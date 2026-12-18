@@ -198,19 +198,14 @@ describe("listStudioAssets — user_media under scope=project (chat uploads)", (
   // registration both succeeded (verified live 2026-12-04: chip Ready,
   // no error, Media stuck at its previous count across reloads). These
   // tests pin the merge, mirroring the generation_jobs fix above.
-  it("a chat upload registered as user_media appears under scope=project", async () => {
+  it("unbound user_media does not leak into scope=project", async () => {
     const { assets, error } = await listStudioAssets({
       clerkId: "clerk-1",
       projectId: PROJECT_ID,
       scope: "project",
     });
     expect(error).toBeNull();
-    const upload = assets.find((a) => a.id === "user_media:media-upload-1");
-    expect(upload).toBeDefined();
-    expect(upload?.kind).toBe("image");
-    expect(upload?.url).toBe("https://cdn.test/upload.png");
-    // user_media has no project binding — the asset stays account-owned.
-    expect(upload?.projectId).toBeNull();
+    expect(assets.find((a) => a.id === "user_media:media-upload-1")).toBeUndefined();
   });
 
   it("another user's user_media never leaks into the project surface", async () => {
@@ -222,13 +217,13 @@ describe("listStudioAssets — user_media under scope=project (chat uploads)", (
     expect(assets.map((a) => a.id)).not.toContain("user_media:media-other-user");
   });
 
-  it("the upload appears exactly once under scope=project (no double-count with project sources)", async () => {
+  it("unbound upload appears zero times under scope=project", async () => {
     const { assets } = await listStudioAssets({
       clerkId: "clerk-1",
       projectId: PROJECT_ID,
       scope: "project",
     });
-    expect(assets.filter((a) => a.id === "user_media:media-upload-1")).toHaveLength(1);
+    expect(assets.filter((a) => a.id === "user_media:media-upload-1")).toHaveLength(0);
   });
 
   it("scope=user still returns the upload (no regression)", async () => {

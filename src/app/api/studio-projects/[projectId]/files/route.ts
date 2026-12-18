@@ -6,6 +6,27 @@ import { createTerminalToken } from "@/lib/terminal-auth";
 import { logFileOperation } from "@/lib/file-audit";
 import { ensureWorkspaceAlive, normalizeFileError, reprepareWorkspace } from "@/lib/studio/workspace-recovery";
 import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import {
+  listGitHubProjectFiles,
+  readGitHubProjectFile,
+} from "@/lib/projects/github-file-fallback";
+import {
+  FILE_SERVICE_SLEEPING_MESSAGE,
+  isSleptServiceError,
+  isSleptServiceResponse,
+} from "@/lib/studio/slept-service-error";
+import {
+  WwwStaticFileError,
+  deleteWwwStaticPath,
+  isWwwStaticProject,
+  isWwwStaticWorkspaceId,
+  listWwwStaticFiles,
+  mkdirWwwStaticPath,
+  readWwwStaticFile,
+  renameWwwStaticPath,
+  writeWwwStaticFile,
+} from "@/lib/studio/www-static-workspace";
+import type { CanonicalProject } from "@/lib/projects/types";
 
 /**
  * Project-bound file operations.
@@ -92,6 +113,125 @@ function terminalUnavailableResponse(
   );
 }
 
+
+/**
+ * Actual-file fallback for GitHub-backed projects when the terminal
+ * service is asleep/unreachable. Read-only by construction: listing and
+ * reading come from the bound repository; mutations still require the
+ * workspace service and return a plain sleeping state instead.
+ */
+async function githubListFallback(projectId: string, userId: string, path: string) {
+  const project = await getProject(projectId, userId).catch(() => null);
+  if (!project) return null;
+  return Promise.resolve(listGitHubProjectFiles(project, userId, path)).catch(() => null);
+}
+
+async function githubReadFallback(
+  projectId: string,
+  userId: string,
+  path: string,
+  encoding?: string,
+) {
+  const project = await getProject(projectId, userId).catch(() => null);
+  if (!project) return null;
+  return Promise.resolve(
+    readGitHubProjectFile(
+      project,
+      userId,
+      path,
+      encoding === "base64" ? "base64" : "utf-8",
+    ),
+  ).catch(() => null);
+}
+
+/**
+ * www-hosted static workspace branch (Option B): a static-template
+ * managed project with no terminal workspace is served entirely from
+ * the www file store — listing, reading, and writing never touch the
+ * terminal service, so they work while it sleeps. Returns the project
+ * when it belongs on this path, null when the terminal path applies
+ * (framework/GitHub projects, and projects already holding a terminal
+ * workspace, whose files live on the terminal volume).
+ */
+async function wwwStaticProject(
+  projectId: string,
+  userId: string,
+): Promise<CanonicalProject | null> {
+  let project: CanonicalProject | null = null;
+  try {
+    project = await getProject(projectId, userId);
+  } catch {
+    project = null;
+  }
+  if (!project || !isWwwStaticProject(project)) return null;
+  if (project.workspaceId && !isWwwStaticWorkspaceId(project.workspaceId)) {
+    return null;
+  }
+  return project;
+}
+
+/** Provision the www workspace on first use (idempotent, terminal-free). */
+async function ensureWwwStaticProvisioned(
+  project: CanonicalProject,
+  userId: string,
+): Promise<void> {
+  if (
+    isWwwStaticWorkspaceId(project.workspaceId) &&
+    project.workspaceStatus === "ready"
+  ) {
+    return;
+  }
+  await reprepareWorkspace(project.id, userId);
+}
+
+function wwwStaticErrorResponse(err: unknown, correlationId: string): NextResponse {
+  if (err instanceof WwwStaticFileError) {
+    return NextResponse.json(
+      {
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+        ...(err.currentSha256 ? { currentSha256: err.currentSha256 } : {}),
+        correlationId,
+      },
+      { status: err.status, headers: { "x-correlation-id": correlationId } },
+    );
+  }
+  const message = err instanceof Error ? err.message : "File operation failed";
+  console.error(JSON.stringify({ correlationId, op: "files.www-static", error: message }));
+  return NextResponse.json(
+    { error: message, correlationId },
+    { status: 500, headers: { "x-correlation-id": correlationId } },
+  );
+}
+
+function sleepingFileResponse(correlationId: string): NextResponse {
+  return NextResponse.json(
+    {
+      error: FILE_SERVICE_SLEEPING_MESSAGE,
+      code: "TERMINAL_UNAVAILABLE",
+      correlationId,
+    },
+    { status: 503, headers: { "x-correlation-id": correlationId } },
+  );
+}
+
+async function isSleptTerminalResponse(resp: Response): Promise<boolean> {
+  if (resp.status !== 404) return false;
+  const text = await resp.clone().text().catch(() => "");
+  return isSleptServiceResponse(resp.status, text);
+}
+
+function plainFileError(error: unknown, fallback: string): string {
+  if (isSleptServiceError(error)) return FILE_SERVICE_SLEEPING_MESSAGE;
+  const raw = error instanceof Error ? error.message : String(error || fallback);
+  const normalized = normalizeFileError(raw);
+  const trimmed = normalized.trim();
+  if (trimmed.startsWith("{") || trimmed.includes('{"')) {
+    return "File service returned an unexpected error. Your project files are safe. Tap Retry to check again.";
+  }
+  return normalized || fallback;
+}
+
 /**
  * GET /api/studio-projects/[projectId]/files?path=...
  * List directory contents in the project workspace.
@@ -104,10 +244,36 @@ export async function GET(
   const correlationId = randomUUID();
   const { userId } = await auth(request);
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const terminalUnavailable = terminalNotConfiguredResponse();
-  if (terminalUnavailable) return terminalUnavailable;
 
   const { projectId } = await params;
+  const path = request.nextUrl.searchParams.get("path") || ".";
+
+  // www-hosted static workspace: serve the listing from the www file
+  // store. This runs before the terminal-config check on purpose —
+  // these projects do not need the terminal service at all.
+  const wwwProject = await wwwStaticProject(projectId, userId);
+  if (wwwProject) {
+    try {
+      await ensureWwwStaticProvisioned(wwwProject, userId);
+      const listing = await listWwwStaticFiles(projectId, path);
+      return NextResponse.json(listing, {
+        headers: { "x-correlation-id": correlationId },
+      });
+    } catch (err) {
+      return wwwStaticErrorResponse(err, correlationId);
+    }
+  }
+
+  const terminalUnavailable = terminalNotConfiguredResponse();
+  if (terminalUnavailable) {
+    const listing = await githubListFallback(projectId, userId, path);
+    if (listing) {
+      return NextResponse.json(listing, {
+        headers: { "x-correlation-id": correlationId },
+      });
+    }
+    return sleepingFileResponse(correlationId);
+  }
 
   try {
     let verified;
@@ -136,7 +302,16 @@ export async function GET(
             await reprepareWorkspace(projectId, userId);
             verified = await verifyProjectWorkspace(projectId, userId);
           }
-        } catch {
+        } catch (recoveryErr) {
+          if (isSleptServiceError(recoveryErr)) {
+            const listing = await githubListFallback(projectId, userId, path);
+            if (listing) {
+              return NextResponse.json(listing, {
+                headers: { "x-correlation-id": correlationId },
+              });
+            }
+            return sleepingFileResponse(correlationId);
+          }
           throw verifyErr;
         }
       } else {
@@ -145,7 +320,6 @@ export async function GET(
     }
 
     const { workspaceId } = verified;
-    const path = request.nextUrl.searchParams.get("path") || ".";
     const { token } = createTerminalToken(userId);
     const upstreamPath = `/ws-files?path=${encodeURIComponent(path)}`;
     const upstreamUrl = new URL(upstreamPath, TERMINAL_BASE()).href;
@@ -159,7 +333,24 @@ export async function GET(
         },
       });
     } catch (upstreamErr) {
+      const listing = await githubListFallback(projectId, userId, path);
+      if (listing) {
+        return NextResponse.json(listing, {
+          headers: { "x-correlation-id": correlationId },
+        });
+      }
+      if (isSleptServiceError(upstreamErr)) return sleepingFileResponse(correlationId);
       return terminalUnavailableResponse(correlationId, "files.list", workspaceId, upstreamUrl, upstreamErr);
+    }
+
+    if (await isSleptTerminalResponse(resp)) {
+      const listing = await githubListFallback(projectId, userId, path);
+      if (listing) {
+        return NextResponse.json(listing, {
+          headers: { "x-correlation-id": correlationId },
+        });
+      }
+      return sleepingFileResponse(correlationId);
     }
 
     // Stale workspace recovery: if the terminal server says the workspace
@@ -194,7 +385,16 @@ export async function GET(
           });
         }
       } catch (recoveryErr) {
-        const msg = recoveryErr instanceof Error ? recoveryErr.message : "Workspace recovery failed";
+        if (isSleptServiceError(recoveryErr)) {
+          const listing = await githubListFallback(projectId, userId, path);
+          if (listing) {
+            return NextResponse.json(listing, {
+              headers: { "x-correlation-id": correlationId },
+            });
+          }
+          return sleepingFileResponse(correlationId);
+        }
+        const msg = plainFileError(recoveryErr, "Workspace recovery failed");
         console.error(JSON.stringify({
           correlationId,
           op: "files.list",
@@ -209,6 +409,15 @@ export async function GET(
 
     if (!resp.ok) {
       const text = await resp.text().catch(() => "Unknown error");
+      if (isSleptServiceResponse(resp.status, text)) {
+        const listing = await githubListFallback(projectId, userId, path);
+        if (listing) {
+          return NextResponse.json(listing, {
+            headers: { "x-correlation-id": correlationId },
+          });
+        }
+        return sleepingFileResponse(correlationId);
+      }
       console.error(JSON.stringify({
         correlationId,
         op: "files.list",
@@ -252,7 +461,16 @@ export async function GET(
     }
     return NextResponse.json(listing, { headers: { "x-correlation-id": correlationId } });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to list files";
+    if (isSleptServiceError(err)) {
+      const listing = await githubListFallback(projectId, userId, path);
+      if (listing) {
+        return NextResponse.json(listing, {
+          headers: { "x-correlation-id": correlationId },
+        });
+      }
+      return sleepingFileResponse(correlationId);
+    }
+    const msg = plainFileError(err, "Failed to list files");
     const code = (err as { code?: string }).code ?? null;
     // Map known workspace errors to proper status codes instead of 500
     const status =
@@ -283,8 +501,6 @@ export async function POST(
   const correlationId = randomUUID();
   const { userId } = await auth(request);
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const terminalUnavailable = terminalNotConfiguredResponse();
-  if (terminalUnavailable) return terminalUnavailable;
 
   const { projectId } = await params;
 
@@ -318,6 +534,93 @@ export async function POST(
     return NextResponse.json({ error: "Invalid workspace path" }, { status: 400 });
   }
 
+  // www-hosted static workspace: every action is served from the www
+  // file store, before any terminal-config check — these projects do
+  // not need the terminal service at all.
+  const wwwProject = await wwwStaticProject(projectId, userId);
+  if (wwwProject) {
+    const wwwWorkspaceId = wwwProject.workspaceId ?? "unknown";
+    try {
+      await ensureWwwStaticProvisioned(wwwProject, userId);
+      let result: unknown;
+      if (action === "read") {
+        result = await readWwwStaticFile(
+          projectId,
+          path,
+          body.encoding === "base64" ? "base64" : "utf-8",
+        );
+      } else if (action === "write") {
+        result = await writeWwwStaticFile(
+          projectId,
+          path,
+          body.content ?? "",
+          body.encoding === "base64" ? "base64" : "utf-8",
+          body.expectedSha256,
+        );
+      } else if (action === "delete") {
+        result = await deleteWwwStaticPath(projectId, path);
+      } else if (action === "mkdir") {
+        result = await mkdirWwwStaticPath(projectId, path);
+      } else {
+        result = await renameWwwStaticPath(projectId, path, newPath);
+      }
+      if (action !== "read") {
+        await Promise.resolve(logFileOperation({
+          userId,
+          projectId,
+          workspaceId: wwwWorkspaceId,
+          action: action as "write" | "delete" | "mkdir" | "rename",
+          path: action === "rename" ? `${path} -> ${newPath}` : path,
+          contentLength: action === "write" ? (body.content?.length ?? 0) : undefined,
+          source: "user",
+          ok: true,
+        })).catch(() => {});
+      }
+      return NextResponse.json(result, {
+        headers: { "x-correlation-id": correlationId },
+      });
+    } catch (err) {
+      if (action !== "read") {
+        await Promise.resolve(logFileOperation({
+          userId,
+          projectId,
+          workspaceId: wwwWorkspaceId,
+          action: action as "write" | "delete" | "mkdir" | "rename",
+          path: action === "rename" ? `${path} -> ${newPath}` : path,
+          contentLength: action === "write" ? (body.content?.length ?? 0) : undefined,
+          source: "user",
+          ok: false,
+          error: err instanceof Error ? err.message : "File operation failed",
+        })).catch(() => {});
+      }
+      return wwwStaticErrorResponse(err, correlationId);
+    }
+  }
+
+  if (terminalNotConfiguredResponse()) {
+    if (action === "read") {
+      const file = await githubReadFallback(projectId, userId, path, body.encoding);
+      if (file) {
+        return NextResponse.json(file, {
+          headers: { "x-correlation-id": correlationId },
+        });
+      }
+    } else {
+      await Promise.resolve(logFileOperation({
+        userId,
+        projectId,
+        workspaceId: "unknown",
+        action: action as "write" | "delete" | "mkdir" | "rename",
+        path: action === "rename" ? `${path} -> ${newPath}` : path,
+        contentLength: action === "write" ? (body.content?.length ?? 0) : undefined,
+        source: "user",
+        ok: false,
+        error: FILE_SERVICE_SLEEPING_MESSAGE,
+      })).catch(() => {});
+    }
+    return sleepingFileResponse(correlationId);
+  }
+
   let workspaceId = "unknown";
   try {
     // Auto-provision if workspace is not ready (same recovery as GET)
@@ -326,13 +629,39 @@ export async function POST(
     } catch (verifyErr) {
       const code = (verifyErr as { code?: string }).code;
       if (code === "WORKSPACE_NOT_PROVISIONED" || code === "WORKSPACE_NOT_READY") {
-        const project = await getProject(projectId, userId);
-        if (project?.workspaceId) {
-          await ensureWorkspaceAlive(projectId, userId, project.workspaceId);
-        } else {
-          await reprepareWorkspace(projectId, userId);
+        try {
+          const project = await getProject(projectId, userId);
+          if (project?.workspaceId) {
+            workspaceId = project.workspaceId;
+            await ensureWorkspaceAlive(projectId, userId, project.workspaceId);
+          } else {
+            await reprepareWorkspace(projectId, userId);
+          }
+          workspaceId = (await verifyProjectWorkspace(projectId, userId)).workspaceId;
+        } catch (recoveryErr) {
+          if (!isSleptServiceError(recoveryErr)) throw recoveryErr;
+          if (action === "read") {
+            const file = await githubReadFallback(projectId, userId, path, body.encoding);
+            if (file) {
+              return NextResponse.json(file, {
+                headers: { "x-correlation-id": correlationId },
+              });
+            }
+          } else {
+            await Promise.resolve(logFileOperation({
+              userId,
+              projectId,
+              workspaceId,
+              action: action as "write" | "delete" | "mkdir" | "rename",
+              path: action === "rename" ? `${path} -> ${newPath}` : path,
+              contentLength: action === "write" ? (body.content?.length ?? 0) : undefined,
+              source: "user",
+              ok: false,
+              error: FILE_SERVICE_SLEEPING_MESSAGE,
+            })).catch(() => {});
+          }
+          return sleepingFileResponse(correlationId);
         }
-        workspaceId = (await verifyProjectWorkspace(projectId, userId)).workspaceId;
       } else {
         throw verifyErr;
       }
@@ -364,7 +693,55 @@ export async function POST(
         body: forwardBody,
       });
     } catch (upstreamErr) {
+      if (action === "read") {
+        const file = await githubReadFallback(projectId, userId, path, body.encoding);
+        if (file) {
+          return NextResponse.json(file, {
+            headers: { "x-correlation-id": correlationId },
+          });
+        }
+      }
+      if (isSleptServiceError(upstreamErr)) {
+        if (action !== "read") {
+          await Promise.resolve(logFileOperation({
+            userId,
+            projectId,
+            workspaceId,
+            action: action as "write" | "delete" | "mkdir" | "rename",
+            path: action === "rename" ? `${path} -> ${newPath}` : path,
+            contentLength: action === "write" ? (body.content?.length ?? 0) : undefined,
+            source: "user",
+            ok: false,
+            error: FILE_SERVICE_SLEEPING_MESSAGE,
+          })).catch(() => {});
+        }
+        return sleepingFileResponse(correlationId);
+      }
       return terminalUnavailableResponse(correlationId, `files.${action}`, workspaceId, upstreamUrl, upstreamErr);
+    }
+
+    if (await isSleptTerminalResponse(resp)) {
+      if (action === "read") {
+        const file = await githubReadFallback(projectId, userId, path, body.encoding);
+        if (file) {
+          return NextResponse.json(file, {
+            headers: { "x-correlation-id": correlationId },
+          });
+        }
+      } else {
+        await Promise.resolve(logFileOperation({
+          userId,
+          projectId,
+          workspaceId,
+          action: action as "write" | "delete" | "mkdir" | "rename",
+          path: action === "rename" ? `${path} -> ${newPath}` : path,
+          contentLength: action === "write" ? (body.content?.length ?? 0) : undefined,
+          source: "user",
+          ok: false,
+          error: FILE_SERVICE_SLEEPING_MESSAGE,
+        })).catch(() => {});
+      }
+      return sleepingFileResponse(correlationId);
     }
 
     // Stale workspace recovery for POST operations — workspace-level 404
@@ -401,7 +778,30 @@ export async function POST(
           });
         }
       } catch (recoveryErr) {
-        const msg = recoveryErr instanceof Error ? recoveryErr.message : "Workspace recovery failed";
+        if (isSleptServiceError(recoveryErr)) {
+          if (action === "read") {
+            const file = await githubReadFallback(projectId, userId, path, body.encoding);
+            if (file) {
+              return NextResponse.json(file, {
+                headers: { "x-correlation-id": correlationId },
+              });
+            }
+          } else {
+            await Promise.resolve(logFileOperation({
+              userId,
+              projectId,
+              workspaceId,
+              action: action as "write" | "delete" | "mkdir" | "rename",
+              path: action === "rename" ? `${path} -> ${newPath}` : path,
+              contentLength: action === "write" ? (body.content?.length ?? 0) : undefined,
+              source: "user",
+              ok: false,
+              error: FILE_SERVICE_SLEEPING_MESSAGE,
+            })).catch(() => {});
+          }
+          return sleepingFileResponse(correlationId);
+        }
+        const msg = plainFileError(recoveryErr, "Workspace recovery failed");
         console.error(JSON.stringify({
           correlationId,
           op: `files.${action}`,
@@ -418,7 +818,7 @@ export async function POST(
 
     // Audit log mutating operations (reads are non-mutating, skip)
     if (action === "write" || action === "delete" || action === "mkdir" || action === "rename") {
-      await logFileOperation({
+      await Promise.resolve(logFileOperation({
         userId,
         projectId,
         workspaceId,
@@ -428,11 +828,22 @@ export async function POST(
         source: "user",
         ok,
         error: ok ? undefined : `HTTP ${resp.status}`,
-      });
+      }));
     }
 
     if (!ok) {
       const text = await resp.text().catch(() => "Unknown error");
+      if (isSleptServiceResponse(resp.status, text)) {
+        if (action === "read") {
+          const file = await githubReadFallback(projectId, userId, path, body.encoding);
+          if (file) {
+            return NextResponse.json(file, {
+              headers: { "x-correlation-id": correlationId },
+            });
+          }
+        }
+        return sleepingFileResponse(correlationId);
+      }
       console.error(JSON.stringify({
         correlationId,
         op: `files.${action}`,
@@ -449,11 +860,20 @@ export async function POST(
 
     return NextResponse.json(await resp.json(), { headers: { "x-correlation-id": correlationId } });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "File operation failed";
+    if (isSleptServiceError(err) && action === "read") {
+      const file = await githubReadFallback(projectId, userId, path, body.encoding);
+      if (file) {
+        return NextResponse.json(file, {
+          headers: { "x-correlation-id": correlationId },
+        });
+      }
+      return sleepingFileResponse(correlationId);
+    }
+    const msg = plainFileError(err, "File operation failed");
 
     // Audit log failed operations
     if (action === "write" || action === "delete" || action === "mkdir" || action === "rename") {
-      await logFileOperation({
+      await Promise.resolve(logFileOperation({
         userId,
         projectId,
         workspaceId: workspaceId === "unknown" ? "unknown" : workspaceId,
@@ -463,11 +883,12 @@ export async function POST(
         source: "user",
         ok: false,
         error: msg,
-      }).catch(() => {});
+      })).catch(() => {});
     }
 
-    const code = (err as { code?: string }).code ?? null;
-    const status =
+    const slept = isSleptServiceError(err);
+    const code = slept ? "TERMINAL_UNAVAILABLE" : (err as { code?: string }).code ?? null;
+    const status = slept ? 503 :
       code === "PROJECT_NOT_FOUND" ? 404 :
       code === "FORBIDDEN" ? 403 :
       code === "WORKSPACE_NOT_PROVISIONED" || code === "WORKSPACE_NOT_READY" ? 409 :

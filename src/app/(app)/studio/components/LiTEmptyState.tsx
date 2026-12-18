@@ -40,6 +40,7 @@ import type {
   FirstMissionFact,
   FirstMissionLaunchpadState,
 } from "../lib/first-mission-launchpad";
+import RestoreContextLine from "./RestoreContextLine";
 
 /**
  * The welcome line shown over the composer before the first run
@@ -101,14 +102,14 @@ export default function LiTEmptyState({
 
   return (
     <div
-      className="relative flex w-full flex-col px-3 py-2"
+      className="relative flex w-full flex-col px-3 py-4 sm:px-6"
       style={{ color: "var(--text-primary)" }}
       data-testid="empty-state"
       data-launchpad-state={launchpadState.key}
       aria-live="polite"
       aria-label="Conversation start"
     >
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
+      <div className="mx-auto flex w-full max-w-5xl flex-col gap-3">
         {!isReady && (
           <section
             className="w-full rounded-lg border px-3 py-2"
@@ -120,15 +121,15 @@ export default function LiTEmptyState({
             data-testid="first-mission-notice"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0 max-w-xl">
+              <div className="min-w-0 max-w-2xl">
                 <div
-                  className="truncate text-[12px] font-black tracking-tight"
+                  className={launchpadState.key === "no_project" ? "text-xl font-black tracking-tight sm:text-2xl" : "truncate text-[12px] font-black tracking-tight"}
                   style={{ color: "var(--text-primary)" }}
                 >
                   {launchpadState.title}
                 </div>
                 <p
-                  className="mt-0.5 line-clamp-2 text-[11px] leading-4"
+                  className={launchpadState.key === "no_project" ? "mt-1 text-sm leading-6" : "mt-0.5 line-clamp-2 text-[11px] leading-4"}
                   style={{ color: "var(--text-secondary)" }}
                 >
                   {launchpadState.description}
@@ -215,7 +216,45 @@ export default function LiTEmptyState({
               </section>
             )}
 
-            {action ? (
+
+            {launchpadState.key === "no_project" && (
+              <div data-testid="studio-first-entry-options">
+                <RestoreContextLine />
+                <p className="mb-2 text-[11px] font-bold uppercase tracking-[0.12em]" style={{ color: "var(--text-muted)" }}>
+                  Or pick a start — describing it below works too
+                </p>
+                <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+                  {([
+                    ["start_website", "Website", "A site for a business, a person, or an idea."],
+                    ["start_app", "App", "Something people use: booking, tracking, a tool."],
+                    ["open_templates", "Template", "Start from a ready-made base."],
+                    ["open_existing", "Existing", "Open a project or connect a repository."],
+                  ] as const).map(([id, label, line]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => onPrimaryAction(id)}
+                      data-testid={`first-entry-${id}`}
+                      className="min-h-20 rounded-xl border p-3 text-left transition hover:opacity-85 active:scale-[0.99]"
+                      style={{ borderColor: "var(--studio-border-strong)", backgroundColor: "rgba(255,255,255,0.02)" }}
+                    >
+                      <span className="block text-sm font-black" style={{ color: "var(--text-primary)" }}>{label}</span>
+                      <span className="mt-1 block text-[11px] leading-4" style={{ color: "var(--text-secondary)" }}>{line}</span>
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onPrimaryAction("start_blank_project")}
+                  data-testid="first-entry-blank"
+                  className="mt-2 text-[12px] font-bold underline-offset-2 hover:underline"
+                  style={{ color: "var(--litt-primary)" }}
+                >
+                  Start completely blank →
+                </button>
+              </div>
+            )}
+            {launchpadState.key !== "no_project" && (action ? (
               <button
                 type="button"
                 onClick={() => onPrimaryAction(action.id)}
@@ -246,8 +285,8 @@ export default function LiTEmptyState({
                   ? "LiTT is still getting set up — everything unlocks when it's done."
                   : "Nothing is available until the checks finish."}
               </div>
-            )}
-            {action?.disabledReason && (
+            ))}
+            {action?.disabledReason && launchpadState.key !== "no_project" && (
               <p id="first-mission-action-reason" className="mt-2 text-[10px]" style={{ color: "var(--text-muted)" }}>
                 {action.disabledReason}
               </p>

@@ -114,6 +114,8 @@ interface LiTTPanelProps {
    * spec's 300–500px range is reachable at common desktop viewports.
    */
   expandedMaxWidth?: string;
+  /** Clean entry (no project): chat takes the full body width — never a half panel beside empty black workspace. */
+  fullWidth?: boolean;
 }
 
 export default function LiTTPanel({
@@ -133,13 +135,16 @@ export default function LiTTPanel({
   microphoneStatus,
   expandedWidth = 320,
   expandedMaxWidth,
+  fullWidth = false,
 }: LiTTPanelProps) {
   return (
     <aside
       className={
         overlay
           ? "fixed z-[70] flex flex-col overflow-hidden rounded-2xl border"
-          : "hidden h-full shrink-0 flex-col overflow-hidden border-r transition-[width] duration-150 ease-out lg:flex"
+          : fullWidth
+            ? "flex h-full min-w-0 flex-1 flex-col overflow-hidden"
+            : "hidden h-full shrink-0 flex-col overflow-hidden border-r transition-[width] duration-150 ease-out lg:flex"
       }
       style={
         overlay
@@ -163,9 +168,9 @@ export default function LiTTPanel({
               // responsive class so the workspace takes the full
               // width while every chat state survives.
               display: hidden ? "none" : undefined,
-              width: collapsed ? 64 : `clamp(300px, ${expandedWidth}px, ${expandedMaxWidth ?? "min(640px, 26vw)"})`,
-              minWidth: collapsed ? 64 : 280,
-              maxWidth: collapsed ? 64 : "36vw",
+              width: fullWidth ? "100%" : collapsed ? 64 : `clamp(300px, ${expandedWidth}px, ${expandedMaxWidth ?? "min(640px, 26vw)"})`,
+              minWidth: fullWidth ? 0 : collapsed ? 64 : 280,
+              maxWidth: fullWidth ? "100%" : collapsed ? 64 : "36vw",
               backgroundColor: "var(--studio-surface)",
               borderRight: "1px solid var(--studio-border)",
               backdropFilter: "blur(12px)",
@@ -175,6 +180,7 @@ export default function LiTTPanel({
       data-collapsed={collapsed}
       data-hidden={hidden}
       data-overlay={overlay}
+      data-full-width={fullWidth}
       aria-label="LiTT assistant panel"
     >
       {/* Collapsed chrome — always mounted, shown only while collapsed.

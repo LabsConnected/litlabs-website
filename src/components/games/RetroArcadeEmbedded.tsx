@@ -41,7 +41,7 @@ import {
   type RetroSystemId,
 } from "@/lib/retro-arcade";
 
-export function RetroArcadeEmbedded() {
+export function RetroArcadeEmbedded({ fullArcade = false }: { fullArcade?: boolean } = {}) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [games, setGames] = useState<RetroGameRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -124,10 +124,10 @@ export function RetroArcadeEmbedded() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <p className="text-[10px] font-black uppercase tracking-[.25em] text-fuchsia-400">
-            Retro Arcade · Standard
+            {fullArcade ? "Full arcade" : "Retro Arcade · Standard"}
           </p>
           <h2 className="mt-1 text-xl font-black sm:text-2xl">
-            Your retro collection
+            {fullArcade ? "LiTT Retro Arcade" : "Your retro collection"}
           </h2>
           <p className="mt-1 text-xs text-white/60">
             {standardGames.length > 0
@@ -153,12 +153,14 @@ export function RetroArcadeEmbedded() {
               event.target.value = "";
             }}
           />
+          {!fullArcade && (
           <Link
             href="/games/retro"
             className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-4 py-2.5 text-sm font-bold text-white/70 transition hover:bg-white/10 hover:text-white"
           >
             Full arcade <ArrowRight size={14} />
           </Link>
+          )}
         </div>
       </div>
 

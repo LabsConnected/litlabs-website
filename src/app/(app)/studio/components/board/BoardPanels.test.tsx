@@ -91,7 +91,13 @@ describe("BoardChatPanel (Command Center)", () => {
     expect(chatProps.onNewChat).toHaveBeenCalled();
   });
 
-  it("the tab bar's empty space drags the whole panel inside BoardPanel; tabs and New Chat still work", () => {
+  it("the tab bar is NOT a drag handle anymore (hybrid: the chat is the fixed column); tabs and New Chat still work", () => {
+    // Larry, 2026-12-17 (Duet walk finding): the chat column's top
+    // bar still showed the grab cursor — a leftover from when the
+    // chat was a floating board panel. In the hybrid the chat is
+    // the fixed left column, so its top bar carries no drag handle:
+    // pressing its empty space must not move any panel, even if the
+    // panel content is mounted inside a BoardPanel by a test.
     const onRectChange = vi.fn();
     const onNewChat = vi.fn();
     wrap(
@@ -110,19 +116,13 @@ describe("BoardChatPanel (Command Center)", () => {
         <BoardChatPanel {...chatProps} onNewChat={onNewChat} />
       </BoardPanel>,
     );
-    // The empty spacer between the tab list and + New Chat is the grab
-    // point users actually land on — it must move the whole panel.
     const newChatButton = screen.getByTestId("board-chat-new-chat");
     const spacer = newChatButton.previousElementSibling as HTMLElement;
     expect(spacer).not.toBeNull();
+    expect(spacer.closest("[data-board-drag-handle]")).toBeNull();
     fireEvent.pointerDown(spacer, { pointerId: 31, clientX: 300, clientY: 100 });
     fireEvent.pointerMove(window, { pointerId: 31, clientX: 340, clientY: 130 });
-    expect(onRectChange).toHaveBeenCalledWith("chat", {
-      x: 140,
-      y: 110,
-      width: 400,
-      height: 300,
-    });
+    expect(onRectChange).not.toHaveBeenCalled();
     fireEvent.pointerUp(window, { pointerId: 31, clientX: 340, clientY: 130 });
     // The tabs inside the same strip keep their own behavior.
     fireEvent.click(screen.getByTestId("board-chat-tab-jobs"));

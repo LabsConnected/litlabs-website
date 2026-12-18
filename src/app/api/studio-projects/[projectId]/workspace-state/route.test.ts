@@ -34,6 +34,7 @@ function mockTerminalReads(
   manifestContent: string | null,
   entryContent: string | null,
   gitCommitCount: number | null = null,
+  draftMarkerContent: string | null = null,
 ) {
   vi.stubGlobal(
     "fetch",
@@ -56,7 +57,12 @@ function mockTerminalReads(
       }
       // file reads
       const body = JSON.parse(String(init?.body ?? "{}")) as { path?: string };
-      const content = body.path === ".litt/scaffold.json" ? manifestContent : entryContent;
+      const content =
+        body.path === ".litt/scaffold.json"
+          ? manifestContent
+          : body.path === ".litt/unfinished-draft.json"
+            ? draftMarkerContent
+            : entryContent;
       if (content === null) {
         return { ok: false, status: 404, json: async () => ({ error: "not found" }) };
       }
@@ -79,7 +85,7 @@ describe("GET /api/studio-projects/[projectId]/workspace-state", () => {
       { params: Promise.resolve({ projectId: "p1" }) },
     );
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ scaffolded: true, touched: false, starterContent: true });
+    expect(await res.json()).toEqual({ scaffolded: true, touched: false, starterContent: true, unfinishedDraft: false, unfinishedDraftReason: null });
   });
 
   it("reports touched=true for the P0-2 case (manifest consumed, second commit landed, marker kept)", async () => {
@@ -92,7 +98,7 @@ describe("GET /api/studio-projects/[projectId]/workspace-state", () => {
       { params: Promise.resolve({ projectId: "p1" }) },
     );
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ scaffolded: false, touched: true, starterContent: true });
+    expect(await res.json()).toEqual({ scaffolded: false, touched: true, starterContent: true, unfinishedDraft: false, unfinishedDraftReason: null });
   });
 
   it("reports scaffolded=false, touched=true, starterContent=false for a real project", async () => {
@@ -103,7 +109,25 @@ describe("GET /api/studio-projects/[projectId]/workspace-state", () => {
       { params: Promise.resolve({ projectId: "p1" }) },
     );
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ scaffolded: false, touched: true, starterContent: false });
+    expect(await res.json()).toEqual({ scaffolded: false, touched: true, starterContent: false, unfinishedDraft: false, unfinishedDraftReason: null });
+  });
+
+  it("reports unfinishedDraft=true with the reason when the draft marker is present (Duet #2)", async () => {
+    mockTerminalReads(
+      null,
+      REAL_HTML,
+      5,
+      JSON.stringify({ failedAt: "2026-12-17T19:00:00.000Z", reason: "Task timed out at the turn limit" }),
+    );
+    const { GET } = await import("./route");
+    const res = await GET(
+      new NextRequest("http://localhost:3000/api/studio-projects/p1/workspace-state"),
+      { params: Promise.resolve({ projectId: "p1" }) },
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.unfinishedDraft).toBe(true);
+    expect(body.unfinishedDraftReason).toBe("Task timed out at the turn limit");
   });
 
   it("returns 401 when unauthenticated", async () => {

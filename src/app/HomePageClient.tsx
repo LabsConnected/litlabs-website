@@ -122,7 +122,7 @@ function HeroSection() {
       <div className="mx-auto max-w-[1280px] px-4 pb-14 pt-28 sm:px-6 sm:pb-16 lg:py-20 lg:pt-32">
         <div className="max-w-3xl">
           <MpPill>
-            <MapPin size={13} /> Spring Lake, Michigan · Serving Grand Haven
+            <MapPin size={13} /> Spring Lake, Michigan · Serving businesses everywhere
           </MpPill>
           <h1 className="mt-5 text-[clamp(2.7rem,8vw,5.2rem)] font-black leading-[0.92] tracking-[-0.04em]">
             Describe it.
@@ -130,7 +130,7 @@ function HeroSection() {
             <span className="hm-glow-green text-[var(--hm-green)]">LiTT builds it.</span>
           </h1>
           <p className="mt-6 max-w-2xl text-lg leading-relaxed text-[#B9B9C0] sm:text-xl">
-            Built in Spring Lake, Michigan, for Grand Haven-area businesses that need websites and apps.
+            Built in Spring Lake, Michigan, for businesses everywhere that need websites and apps.
             Tell LiTT what you need, preview it live, edit by talking, and launch it to a real address.
           </p>
           <div className="mt-7 flex flex-wrap gap-3">
@@ -248,11 +248,11 @@ const SERVICE_STEPS = [
 
 const SERVICE_PACKAGES = [
   {
-    name: "Starter",
+    name: "Digital Starter",
     price: "$50",
     suffix: "one-time",
     d: "One-page site that says who you are, what you do, and how to reach you. Copy included.",
-    cta: "Get the Starter",
+    cta: "Get the Digital Starter",
     href: SERVICE_CHECKOUT_URLS.starter,
   },
   {
@@ -338,7 +338,7 @@ function BusinessServicesSection() {
         ))}
       </div>
 
-      <p className="mt-8 text-center text-sm font-semibold text-zinc-300">
+      <p className="mt-8 text-center text-base font-black text-white">
         Full refund any time before you approve your preview. If we can’t deliver what we promised, full
         refund — no fine print.
       </p>
@@ -408,16 +408,20 @@ function CapabilitiesSection() {
   );
 }
 
-/* ── 5. Project showcase — verified live builds only ─────── */
+/* ── 5. Project showcase — hidden until new LiTT-built proof ──
+   Larry 2026-12-16: hide the sample showcase for now. The code
+   and data below are preserved, not deleted; flip this back on
+   only when new LiTT-built proof replaces the samples. */
+const SHOW_SAMPLE_SHOWCASE = false;
 
 type ShowcaseBuild = {
   name: string;
   trade: string;
   location: string;
   /** Accurate label: "Example build" or "Preview build" — never blurred. */
-  label: "Example build" | "Preview build";
+  label: "Sample build";
   blurb: string;
-  url: string;
+  url?: string;
   /** Real capture of the live site's hero, taken from the site itself. */
   screenshot: string;
 };
@@ -445,9 +449,9 @@ const SHOWCASE_CATEGORIES: ShowcaseCategory[] = [
       name: "AAA Roofing LLC",
       trade: "Roofing",
       location: "Spring Lake, Michigan",
-      label: "Preview build",
+      label: "Sample build",
       blurb:
-        "A preview build for a Spring Lake roofing company: services, the towns it serves, click-to-call, and a quote form — a simple, professional one-visit read.",
+        "A sample concept build for a Spring Lake roofing company: services, the towns it serves, click-to-call, and a quote form — a simple, professional one-visit read.",
       url: "https://litt-preview-aaa-roofing.netlify.app/",
       screenshot: "/showcase/aaa-roofing.png",
     },
@@ -455,53 +459,49 @@ const SHOWCASE_CATEGORIES: ShowcaseCategory[] = [
   {
     category: "Plumbing",
     build: {
-      name: "Affordable Plumbing & Drain Cleaning",
+      name: "Lakeshore Plumbing Co. (fictional)",
       trade: "Plumbing & drain cleaning",
       location: "Grand Haven, Michigan",
-      label: "Preview build",
+      label: "Sample build",
       blurb:
-        "A preview build for a Grand Haven plumbing and drain-cleaning company: services laid out plainly, service area, and a working quote form.",
-      url: "https://litt-preview-affordable-plumbing.netlify.app/",
-      screenshot: "/showcase/affordable-plumbing.png",
+        "A sample build for a fictional Grand Haven plumbing and drain-cleaning business: services laid out plainly, service area, and a working quote form.",
+      screenshot: "/showcase/hero-franks-plumbing.jpg",
     },
   },
   {
     category: "Heating & Cooling",
     build: {
-      name: "Dyer & Deweerd Heating & Cooling",
+      name: "Harbor Heating & Cooling (fictional)",
       trade: "Heating & cooling (HVAC)",
       location: "Grand Haven, Michigan",
-      label: "Preview build",
+      label: "Sample build",
       blurb:
-        "A preview build for a Grand Haven heating and cooling company: a photo-led hero, heating and cooling services, service area, and a working quote form.",
-      url: "https://litt-preview-dyer-deweerd.netlify.app/",
-      screenshot: "/showcase/dyer-deweerd-hvac.png",
+        "A sample build for a fictional Grand Haven heating and cooling business: a photo-led hero, heating and cooling services, service area, and a working quote form.",
+      screenshot: "/showcase/engine-routing.png",
     },
   },
   {
     category: "Construction",
     build: {
-      name: "Murphy Construction",
+      name: "Dune Ridge Construction (fictional)",
       trade: "Construction",
       location: "Grand Haven, Michigan",
-      label: "Preview build",
+      label: "Sample build",
       blurb:
-        "A preview build for a Grand Haven construction company: services up front, service area, and a working quote form.",
-      url: "https://litt-preview-murphy-construction.netlify.app/",
-      screenshot: "/showcase/murphy-construction.png",
+        "A sample build for a fictional Grand Haven construction business: services up front, service area, and a working quote form.",
+      screenshot: "/showcase/cover-architecture.png",
     },
   },
   {
     category: "Cleaning & Maintenance",
     build: {
-      name: "Sterling Maintenance",
+      name: "Shoreline Exterior Care (fictional)",
       trade: "Roof cleaning & exterior services",
       location: "Grand Haven, Michigan",
-      label: "Preview build",
+      label: "Sample build",
       blurb:
-        "A preview build for a local roof-cleaning company: a photo-led hero, image-topped service cards, process, service area, and a working quote form.",
-      url: "https://litt-preview-sterling-maintenance.netlify.app/",
-      screenshot: "/showcase/hero-sterling-maintenance.jpg",
+        "A sample build for a fictional local roof-cleaning business: a photo-led hero, image-topped service cards, process, service area, and a working quote form.",
+      screenshot: "/showcase/hero-roof-cleaning-101.jpg",
     },
   },
 ];
@@ -516,7 +516,7 @@ function ShowcaseCard({ build, lead = false }: { build: ShowcaseBuild; lead?: bo
       <div className={`relative w-full overflow-hidden ${lead ? "aspect-[16/7]" : "aspect-[16/9]"}`}>
         <Image
           src={build.screenshot}
-          alt={`${build.name} — live site hero`}
+          alt={`${build.name} — sample build design`} 
           fill
           sizes={lead ? "(max-width: 1024px) 100vw, 840px" : "(max-width: 1024px) 100vw, 420px"}
           className="object-cover object-top"
@@ -524,7 +524,7 @@ function ShowcaseCard({ build, lead = false }: { build: ShowcaseBuild; lead?: bo
       </div>
       <div className="flex flex-1 flex-col p-6">
         <div className="flex items-center gap-2">
-          <MpPill tone={build.label === "Example build" ? "green" : "purple"}>
+          <MpPill tone="purple">
             <Building2 size={13} /> {build.label}
           </MpPill>
           <span className="hm-mono text-[10px] uppercase tracking-widest text-zinc-500">{build.location}</span>
@@ -532,14 +532,16 @@ function ShowcaseCard({ build, lead = false }: { build: ShowcaseBuild; lead?: bo
         <h3 className="mt-3 text-2xl font-black leading-tight">{build.name}</h3>
         <p className="hm-mono mt-1 text-[11px] uppercase tracking-[0.18em] text-zinc-500">{build.trade}</p>
         <p className="mt-3 flex-1 text-sm leading-relaxed text-zinc-400">{build.blurb}</p>
-        <a
-          href={build.url}
-          target="_blank"
-          rel="noreferrer"
-          className="hm-btn-ghost mt-5 inline-flex items-center gap-2 self-start rounded-full border border-white/20 px-5 py-3 font-bold"
-        >
-          Visit the live site <ArrowUpRight size={18} />
-        </a>
+        {build.url ? (
+          <a
+            href={build.url}
+            target="_blank"
+            rel="noreferrer"
+            className="hm-btn-ghost mt-5 inline-flex items-center gap-2 self-start rounded-full border border-white/20 px-5 py-3 font-bold"
+          >
+            View the sample concept <ArrowUpRight size={18} />
+          </a>
+        ) : null}
       </div>
     </article>
   );
@@ -552,10 +554,10 @@ function ShowcaseSection() {
         kicker="Project showcase"
         title={
           <>
-            Real projects. <span className="text-[var(--hm-green)]">Real possibilities.</span>
+            Sample builds. <span className="text-[var(--hm-green)]">Real possibilities.</span>
           </>
         }
-        copy="One featured example per business category. Only verified, currently-live builds appear here, and each one is labeled accurately — an example build or a preview build, never blurred. Every image is a real capture of the live site it links to."
+        copy="One sample build per business category. These are design concepts with fictional businesses — not customer work, customer results, or endorsements."
       />
       <div className="mt-10 grid gap-x-4 gap-y-10 md:grid-cols-2">
         {SHOWCASE_CATEGORIES.map(({ category, build }, i) => (
@@ -570,6 +572,11 @@ function ShowcaseSection() {
           </div>
         ))}
       </div>
+      <p className="mt-10 border-t border-white/10 pt-5 text-center text-sm font-semibold text-zinc-400">
+        Sample builds are concepts created by LiTTree LabStudios to show design possibilities.
+        Fictional businesses are used where shown; nothing here claims a customer result or endorsement.
+        © 2026 LiTTree LabStudios. Built by Larry Bol in Spring Lake, Michigan.
+      </p>
     </section>
   );
 }
@@ -611,7 +618,7 @@ function CliSection() {
 const PLATFORM_PLANS = [
   { name: "Starter", price: "Free", suffix: "$0 forever" },
   { name: "Creator Lite", price: "$9.99", suffix: "/month" },
-  { name: "Creator", price: "$19.99", suffix: "/month" },
+  { name: "Creator Beta", price: "$19.99", suffix: "/month" },
   { name: "Pro Builder", price: "$39.99", suffix: "/month" },
 ];
 
@@ -646,7 +653,7 @@ function PricingSection() {
         <MpSectionHead
           kicker="Business Services — for businesses"
           title="Or have it built for you."
-          copy="Separate from the platform plans: these are our team building your site, at flat prices — $50 Starter, $150 Website ($75 to start, $75 at launch), $20/mo optional Care, $400 Done-For-You. No mandatory subscriptions, no hidden fees."
+          copy="Separate from the platform plans: these are our team building your site, at flat prices — $50 Digital Starter, $150 Website ($75 to start, $75 at launch), $20/mo optional Care, $400 Done-For-You. No mandatory subscriptions, no hidden fees."
         />
         <Link
           href="/pricing#business-services"
@@ -752,7 +759,7 @@ function LandingPage() {
       <PlatformPreviewSection />
       <BusinessServicesSection />
       <CapabilitiesSection />
-      <ShowcaseSection />
+      {SHOW_SAMPLE_SHOWCASE ? <ShowcaseSection /> : null}
       <CliSection />
       <PricingSection />
       <FaqAndCtaSection />

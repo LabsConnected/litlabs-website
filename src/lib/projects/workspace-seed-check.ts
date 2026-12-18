@@ -104,6 +104,24 @@ const TEMPLATE_SEED_SPECS: Readonly<Record<string, TemplateSeedSpec>> = {
   // the untouched tier in project-repository.ts is unaffected.
 };
 
+/**
+ * www-hosted static workspaces (Option B, 2026-12-17) are clean-start:
+ * provisioning writes NO seed files for them at all (Larry's ruling —
+ * the "Welcome to LiTT" starter scaffold is not seeded on the www
+ * path), so their seed-identity spec is the empty set for every
+ * template: still-on-seed means a completely empty workspace. The
+ * workspace ID prefix is the authority (www-static-workspace.ts,
+ * `wwwStaticWorkspaceId`); it is matched literally here to avoid an
+ * import cycle through project-repository.
+ */
+const WWW_STATIC_WORKSPACE_ID_PREFIX = "www-static-";
+const WWW_STATIC_SEED_SPEC: TemplateSeedSpec = {
+  files: [],
+  scaffoldFiles: [],
+  manifest: false,
+  contentHashes: {},
+};
+
 /** The slice of the workspace transport this check needs. */
 export interface SeedCheckTransport {
   readonly fileOpsReachable: boolean;
@@ -228,7 +246,11 @@ export async function isWorkspaceSeedIdentical(
   project: SeedCheckProject,
   deps?: SeedCheckDeps,
 ): Promise<boolean> {
-  const spec = project.templateId ? TEMPLATE_SEED_SPECS[project.templateId] : undefined;
+  const spec = project.workspaceId?.startsWith(WWW_STATIC_WORKSPACE_ID_PREFIX)
+    ? WWW_STATIC_SEED_SPEC
+    : project.templateId
+      ? TEMPLATE_SEED_SPECS[project.templateId]
+      : undefined;
   if (!spec) return false;
 
   // No ready workspace on record — nothing can be proven about its

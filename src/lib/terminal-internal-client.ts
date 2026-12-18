@@ -11,6 +11,12 @@
 
 import { createPreviewToken } from "@/lib/projects/preview-token";
 import { getTerminalServerUrl, resolveTerminalInternalUrl } from "@/lib/terminal-url";
+import {
+  isSleptServiceResponse,
+  sleptServiceError,
+  TERMINAL_SERVICE_SLEEPING_CODE,
+  TERMINAL_SERVICE_SLEEPING_MESSAGE,
+} from "@/lib/studio/slept-service-error";
 
 const INTERNAL_KEY = () => process.env.TERMINAL_INTERNAL_SERVICE_KEY ?? "";
 const TERMINAL_BASE = () => resolveTerminalInternalUrl().url;
@@ -122,6 +128,28 @@ export async function fetchWithTimeout(
 }
 
 /**
+ * Build the error for a non-OK terminal response. Railway's slept-service
+ * edge payload becomes a plain, coded availability error; it must never
+ * travel upward as raw JSON or be mistaken for a missing workspace/file.
+ * Other terminal errors keep their existing message shape and machine code.
+ */
+function terminalResponseError(operation: string, status: number, text: string): Error {
+  if (isSleptServiceResponse(status, text)) return sleptServiceError();
+
+  let errorCode: string | null = null;
+  try {
+    const parsed = JSON.parse(text) as { code?: unknown; errorCode?: unknown } | null;
+    if (parsed?.errorCode) errorCode = String(parsed.errorCode);
+    else if (parsed?.code) errorCode = String(parsed.code);
+  } catch {
+    // Not JSON — fall through.
+  }
+  const error = new Error(`${operation} failed (${status}): ${text}`);
+  if (errorCode) (error as { code?: string }).code = errorCode;
+  return error;
+}
+
+/**
  * Prepare a workspace on the terminal server.
  * Returns the workspace descriptor with root path and commit SHA.
  */
@@ -156,18 +184,9 @@ export async function prepareWorkspaceInternal(
     // Thread the terminal-server's machine code (e.g. the fail-closed
     // 503's HOST_EXECUTION_DISABLED) onto the error, mirroring
     // startPreviewInternal — callers key truthful UI states off it
-    // instead of parsing it back out of the message text.
-    let errorCode: string | null = null;
-    try {
-      const parsed = JSON.parse(text);
-      if (parsed?.code) errorCode = String(parsed.code);
-      else if (parsed?.errorCode) errorCode = String(parsed.errorCode);
-    } catch {
-      // Not JSON — fall through
-    }
-    const err = new Error(`Workspace prepare failed (${resp.status}): ${text}`);
-    if (errorCode) (err as { code?: string }).code = errorCode;
-    throw err;
+    // instead of parsing it back out of the message text. A slept
+    // service is classified separately by terminalResponseError.
+    throw terminalResponseError("Workspace prepare", resp.status, text);
   }
 
   return (await resp.json()) as WorkspacePrepareResponse;
@@ -198,10 +217,13 @@ export async function getWorkspaceInternal(
     "GET /internal/workspace/{id}",
   );
 
-  if (resp.status === 404) return null;
   if (!resp.ok) {
     const text = await resp.text().catch(() => "Unknown error");
-    throw new Error(`Workspace get failed (${resp.status}): ${text}`);
+    // A genuine terminal 404 means the workspace descriptor is gone.
+    // Railway's slept-service 404 means the whole service is asleep and
+    // must not trigger a doomed re-prepare against that same service.
+    if (resp.status === 404 && !isSleptServiceResponse(resp.status, text)) return null;
+    throw terminalResponseError("Workspace get", resp.status, text);
   }
 
   return (await resp.json()) as WorkspaceGetResponse;
@@ -271,20 +293,9 @@ export async function startPreviewInternal(
 
   if (!resp.ok) {
     const text = await resp.text().catch(() => "Unknown error");
-    // Try to extract the machine code from the terminal-server's error
-    // response — its fail-closed refusals send `code`; other surfaces
-    // have used `errorCode`. Accept either.
-    let errorCode: string | null = null;
-    try {
-      const parsed = JSON.parse(text);
-      if (parsed?.errorCode) errorCode = String(parsed.errorCode);
-      else if (parsed?.code) errorCode = String(parsed.code);
-    } catch {
-      // Not JSON — fall through
-    }
-    const err = new Error(`Preview start failed (${resp.status}): ${text}`);
-    if (errorCode) (err as { code?: string }).code = errorCode;
-    throw err;
+    // Preserve the terminal-server's machine code; classify a slept
+    // service as plain availability instead of raw edge JSON.
+    throw terminalResponseError("Preview start", resp.status, text);
   }
 
   return (await resp.json()) as PreviewStartResponse;
@@ -355,10 +366,12 @@ export async function getPreviewStatusInternal(
     "GET /internal/workspace/{id}/preview/status",
   );
 
-  if (resp.status === 404) return null;
   if (!resp.ok) {
     const text = await resp.text().catch(() => "Unknown error");
-    throw new Error(`Preview status failed (${resp.status}): ${text}`);
+    // Genuine 404: no runtime/workspace status. Slept-service 404:
+    // unavailable, never "stopped" (which would auto-start into sleep).
+    if (resp.status === 404 && !isSleptServiceResponse(resp.status, text)) return null;
+    throw terminalResponseError("Preview status", resp.status, text);
   }
 
   return (await resp.json()) as PreviewStatusResponse;
@@ -433,7 +446,7 @@ export async function restartPreviewInternal(
 
   if (!resp.ok) {
     const text = await resp.text().catch(() => "Unknown error");
-    throw new Error(`Preview restart failed (${resp.status}): ${text}`);
+    throw terminalResponseError("Preview restart", resp.status, text);
   }
 
   return (await resp.json()) as PreviewStartResponse;
@@ -567,6 +580,12 @@ export async function getRuntimeSnapshotInternal(): Promise<unknown> {
 
   if (!resp.ok) {
     const text = await resp.text().catch(() => "Unknown error");
+    if (isSleptServiceResponse(resp.status, text)) {
+      throw sleptServiceError(
+        TERMINAL_SERVICE_SLEEPING_MESSAGE,
+        TERMINAL_SERVICE_SLEEPING_CODE,
+      );
+    }
     throw new Error(`Runtime snapshot failed (${resp.status}): ${text}`);
   }
 

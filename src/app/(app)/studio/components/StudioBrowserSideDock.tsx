@@ -25,6 +25,17 @@
  * exists exactly once; this component is only its Regular chrome.
  * In the Board layout the browser stays a free board panel and this
  * component is never mounted.
+ *
+ * Peek mode (Larry's browser-window spec, 2026-12-17): the header's
+ * PiP button shrinks the dock to ONE small floating thumbnail at the
+ * bottom-right of the Studio body — the same live panel, scaled
+ * down, never a screenshot and never a second instance. The
+ * thumbnail carries an X (dismisses the thumbnail by closing the
+ * dock; the tab session lives in useStudioBrowserStore, so
+ * reopening the Browser restores the same page) and a label chip
+ * naming the active tab's real domain and status. Tapping the
+ * thumbnail expands back to the dock/free panel exactly as it was —
+ * the panel never unmounts, so no reload and no lost state.
  */
 
 import {
@@ -38,8 +49,13 @@ import {
   Globe,
   Maximize2,
   Minimize2,
+  PictureInPicture2,
   X,
 } from "lucide-react";
+import {
+  studioBrowserTabLabel,
+  useStudioBrowserStore,
+} from "../stores/useStudioBrowserStore";
 
 export type BrowserDockSide = "left" | "right";
 
@@ -71,6 +87,11 @@ interface StudioBrowserSideDockProps {
 
 const FLIP_DRAG_THRESHOLD = 140;
 
+/** Peek thumbnail geometry: ~208px wide on Larry's phone, with a
+    short live viewport above its label chip. */
+export const BROWSER_PEEK_WIDTH = 208;
+export const BROWSER_PEEK_VIEWPORT_HEIGHT = 148;
+
 export default function StudioBrowserSideDock({
   side,
   onSideChange,
@@ -82,6 +103,13 @@ export default function StudioBrowserSideDock({
   children,
 }: StudioBrowserSideDockProps) {
   const panelRef = useRef<HTMLElement | null>(null);
+  // Peek (floating thumbnail) mode — local chrome state only; the
+  // browser session itself lives in the store and the panel stays
+  // mounted inside the thumbnail, so expanding is instant.
+  const [peek, setPeek] = useState(false);
+  const activeTab = useStudioBrowserStore((s) =>
+    s.tabs.find((t) => t.id === s.activeTabId),
+  );
   // Free-mode geometry: distance from the anchored side's edge and
   // from the top of the Studio body. Null until the first pop-out,
   // which anchors the panel beside its docked side.
@@ -265,6 +293,17 @@ export default function StudioBrowserSideDock({
       </button>
       <button
         type="button"
+        onClick={() => setPeek(true)}
+        className="grid h-7 w-7 place-items-center rounded-lg transition hover:bg-black/5"
+        style={{ color: "var(--text-muted)" }}
+        aria-label="Shrink browser to a floating preview"
+        title="Floating preview"
+        data-testid="browser-dock-peek"
+      >
+        <PictureInPicture2 size={13} className="pointer-events-none" />
+      </button>
+      <button
+        type="button"
         onClick={onClose}
         className="grid h-7 w-7 place-items-center rounded-lg transition hover:bg-black/5"
         style={{ color: "var(--text-muted)" }}
@@ -298,6 +337,83 @@ export default function StudioBrowserSideDock({
       }}
     />
   );
+
+  if (peek) {
+    // Floating thumbnail: the SAME panel, scaled down in place. The
+    // children stay mounted at their real width inside a clipped,
+    // scaled wrapper, so the page is live and expanding restores it
+    // with no reload. Status text is the active tab's real embed
+    // status — never a fake label.
+    const scale = BROWSER_PEEK_WIDTH / width;
+    const domain = activeTab ? studioBrowserTabLabel(activeTab) : "New tab";
+    const statusText =
+      activeTab?.status === "loading"
+        ? "Working"
+        : activeTab?.status === "blocked"
+          ? "Blocked"
+          : "Live";
+    return (
+      <section
+        ref={panelRef}
+        data-testid="studio-browser-peek"
+        data-side={side}
+        data-mode="peek"
+        aria-label="Browser preview"
+        className="absolute bottom-3 right-3 z-[60] overflow-hidden rounded-2xl border shadow-2xl"
+        style={{
+          backgroundColor: "var(--studio-surface)",
+          borderColor: "var(--studio-border)",
+          width: BROWSER_PEEK_WIDTH,
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setPeek(false)}
+          aria-label="Expand browser"
+          title="Expand browser"
+          data-testid="browser-peek-expand"
+          className="relative block w-full cursor-pointer overflow-hidden text-left"
+          style={{ height: BROWSER_PEEK_VIEWPORT_HEIGHT }}
+        >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute left-0 top-0"
+            style={{
+              width,
+              height: BROWSER_PEEK_VIEWPORT_HEIGHT / scale,
+              transform: `scale(${scale})`,
+              transformOrigin: "top left",
+            }}
+          >
+            {children}
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Hide browser preview"
+          title="Hide preview — the browser session is kept"
+          data-testid="browser-peek-close"
+          className="absolute left-1.5 top-1.5 grid h-6 w-6 place-items-center rounded-full text-white shadow"
+          style={{ backgroundColor: "rgba(10,10,12,0.72)", color: "#fff" }}
+        >
+          <X size={12} className="pointer-events-none" />
+        </button>
+        <div
+          data-testid="browser-peek-label"
+          className="flex items-center gap-1.5 px-2.5 py-1.5"
+        >
+          <Globe size={11} className="shrink-0" style={{ color: "var(--color-accent)" }} />
+          <span className="min-w-0 flex-1 truncate text-[11px] font-bold leading-tight" style={{ color: "var(--text-main)" }}>
+            {domain}
+          </span>
+          <span className="shrink-0 text-[10px] font-semibold leading-tight" style={{ color: "var(--text-muted)" }}>
+            {statusText}
+          </span>
+        </div>
+      </section>
+    );
+  }
 
   if (free) {
     return (

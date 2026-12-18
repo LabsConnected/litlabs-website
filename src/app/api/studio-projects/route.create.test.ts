@@ -100,7 +100,7 @@ const GITHUB_BODY = {
 beforeEach(() => {
   vi.clearAllMocks();
   mockAuth.mockResolvedValue({ userId: USER, clerkId: "clerk_1" });
-  mockListProjects.mockResolvedValue({ projects: [], legacyOnly: [] });
+  mockListProjects.mockResolvedValue({ projects: [], systemProjects: [], legacyOnly: [] });
   mockCreateBlank.mockResolvedValue({ id: "p1", name: "My Site" } as never);
   mockFindReusable.mockResolvedValue(null);
   mockCreateGithub.mockResolvedValue({ id: "p2", name: "acme/site" } as never);
@@ -260,25 +260,19 @@ describe("website-entry empty-project reuse", () => {
     reuseUntouchedBlank: true,
   };
 
-  it("returns the untouched blank from a previous entry instead of minting another", async () => {
+  it("always mints fresh even if untouched blank exists", async () => {
     mockFindReusable.mockResolvedValue({ id: "p-reused", name: "New Website" } as never);
     mockGetProject.mockResolvedValue({ id: "p-reused", name: "New Website", workspaceStatus: "ready" } as never);
     const res = await POST(req("POST", WEBSITE_BODY));
-    expect(res.status).toBe(200);
-    const payload = await res.json();
-    expect(payload.project.id).toBe("p-reused");
-    expect(payload.reused).toBe(true);
-    expect(mockFindReusable).toHaveBeenCalledWith(USER, {
-      name: "New Website",
-      templateId: "blank-static",
-    });
-    expect(mockCreateBlank).not.toHaveBeenCalled();
+    expect(res.status).toBe(201);
+    expect(mockFindReusable).not.toHaveBeenCalled();
+    expect(mockCreateBlank).toHaveBeenCalled();
   });
 
   it("creates fresh when no untouched blank exists", async () => {
     const res = await POST(req("POST", WEBSITE_BODY));
     expect(res.status).toBe(201);
-    expect(mockFindReusable).toHaveBeenCalled();
+    expect(mockFindReusable).not.toHaveBeenCalled();
     expect(mockCreateBlank).toHaveBeenCalled();
     expect((await res.json()).reused).toBeUndefined();
   });

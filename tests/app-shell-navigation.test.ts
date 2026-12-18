@@ -21,6 +21,8 @@
  */
 
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   APP_NAV_MAIN,
   APP_NAV_MORE,
@@ -187,6 +189,32 @@ describe("AppShell Navigation", () => {
     it("main and More items have unique hrefs across both lists", () => {
       const allHrefs = [...APP_NAV_MAIN, ...APP_NAV_MORE].map((i) => i.href);
       expect(allHrefs.length).toBe(new Set(allHrefs).size);
+    });
+  });
+
+  describe("Android parity main menu (Larry, 2026-12-16)", () => {
+    it("mobile main menu renders on every route including Studio, plain labels", () => {
+      const shell = readFileSync(
+        join(process.cwd(), "src/components/AppShell.tsx"),
+        "utf8",
+      );
+      expect(shell).toContain('data-testid="mobile-main-menu"');
+      expect(shell).toContain('aria-label="Main menu"');
+      // Not gated off Studio anymore.
+      expect(shell).not.toMatch(/\{!isStudio && \(\s*<nav/);
+      // Same canonical items as desktop, labels rendered as text.
+      expect(shell).toContain("{item.label}");
+      expect(shell).toContain('item.label !== "Studio"');
+      expect(getVisibleMainNav().map((i) => i.label)).toEqual([
+        "Studio",
+        "Discover",
+        "Projects",
+        "Marketplace",
+        "Games",
+        "CLI",
+        "Deployments",
+        "Docs",
+      ]);
     });
   });
 });

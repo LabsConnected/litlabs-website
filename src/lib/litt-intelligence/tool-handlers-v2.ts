@@ -1477,7 +1477,10 @@ export const handleSiteCompose: ToolHandler = async (inputs, transport) => {
     }
   }
 
-  const validation = validateSitePlan(planInput, pack ? { pack } : undefined);
+  const validation = validateSitePlan(planInput, {
+    ...(pack ? { pack } : {}),
+    projectId: transport.projectId,
+  });
   if (!validation.ok || !validation.plan) {
     return {
       success: false,
@@ -1488,7 +1491,18 @@ export const handleSiteCompose: ToolHandler = async (inputs, transport) => {
     };
   }
 
-  const html = composeSiteHtml(validation.plan);
+  let html: string;
+  try {
+    html = composeSiteHtml(validation.plan, {
+      projectId: transport.projectId,
+      page: path,
+    });
+  } catch (err) {
+    return {
+      success: false,
+      error: `${err instanceof Error ? err.message : String(err)}. Fix the image blueprint and call site.compose again.`,
+    };
+  }
   // Forward the declared full-rebuild intent — a recompose over an
   // existing page is still a full overwrite and must pass the same gate.
   const write = await handleFilesWrite(
@@ -1544,7 +1558,10 @@ export const handleSitePatch: ToolHandler = async (inputs, transport) => {
   }
   const fields: Record<string, unknown> = { ...inputs };
   for (const k of ["path", "projectId", "section", "allowOverwrite"]) delete fields[k];
-  const edit = applySectionEdit(prev, section, fields);
+  const edit = applySectionEdit(prev, section, fields, {
+    projectId: transport.projectId,
+    page: path,
+  });
   if (!edit.ok || !edit.html) return { success: false, error: edit.error ?? "section edit failed" };
   // The splice is server-side surgery on the file — declared a full
   // overwrite internally so the small-lane gate doesn't steer the model

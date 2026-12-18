@@ -20,7 +20,22 @@ describe("public landing demo truth", () => {
     // one-of-each category preview builds, accurately labeled.
     expect(homePage).not.toContain("e15fb697-03a1-43c5-a4d4-71f163ef2d79");
     expect(homePage).toContain("AAA Roofing LLC");
-    expect(homePage).toContain('label: "Preview build"');
+    expect(homePage).toContain('label: "Sample build"');
+    expect(homePage).toContain("Spring Lake, Michigan · Serving businesses everywhere");
+    expect(homePage).toContain(
+      "Built in Spring Lake, Michigan, for businesses everywhere that need websites and apps.",
+    );
+    expect(homePage).not.toContain("Serving Grand Haven");
+    expect(homePage).not.toContain("for Grand Haven-area businesses");
+    // Sample showcase hidden until new LiTT-built proof; code/data preserved.
+    expect(homePage).toContain("const SHOW_SAMPLE_SHOWCASE = false;");
+    expect(homePage).toContain("{SHOW_SAMPLE_SHOWCASE ? <ShowcaseSection /> : null}");
+    expect(homePage).toContain("const SHOWCASE_CATEGORIES");
+    expect(homePage).toContain("Digital Starter");
+    expect(homePage).toContain("Creator Beta");
+    expect(homePage).toContain("(fictional)");
+    expect(homePage).toContain("not customer work, customer results, or endorsements");
+    expect(homePage).not.toContain("Murphy Construction");
     expect(homePage).toContain("https://litt-preview-aaa-roofing.netlify.app/");
     expect(homePage).not.toContain("Example workspace panel");
     expect(homePage).not.toContain("Recorded preview");

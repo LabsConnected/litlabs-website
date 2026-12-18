@@ -154,9 +154,9 @@ function activeProjectKey(userId: string | null): string {
 
 function getActiveProjectId(serverProjectId: string | null | undefined, userId: string | null | undefined): string | null {
   if (typeof window === "undefined") return serverProjectId ?? null;
-  // Server-resolved project ID is authoritative.
-  // localStorage is only a fallback cache, scoped by user.
-  return serverProjectId ?? localStorage.getItem(activeProjectKey(userId ?? null)) ?? null;
+  // Server null is authoritative clean start; cache only if unresolved.
+  if (serverProjectId !== undefined) return serverProjectId;
+  return localStorage.getItem(activeProjectKey(userId ?? null)) ?? null;
 }
 
 /**
@@ -363,6 +363,9 @@ export function useCanonicalConversation({
   // syncing that empty state too early deletes ?conversation= before the
   // server can restore the selected conversation.
   const conversationsHydratedRef = useRef(false);
+  // While an explicit New Chat is being minted, restore paths must not
+  // reselect the old conversation into the clean view.
+  const creatingNewChatRef = useRef(false);
   // Bumped every time the active project actually changes. Sends capture
   // the generation at start; a send that hasn't dispatched yet is cancelled
   // when the project switches under it, so a message can never land in the
@@ -442,6 +445,32 @@ export function useCanonicalConversation({
       inputs: gate.inputs,
     });
   }, [canonicalMessages, selectedConversationId]);
+
+  // Fetch the conversation's CURRENT revision straight from the server
+  // and adopt it in the store. The 409 retry path needs this as its own
+  // step (Duet defect #9): loadMessages only sets the revision as a side
+  // effect when the conversation is still the selected one, so a retry
+  // that trusted the store could resend the same stale revision and
+  // strand the user's message in the box with "changed elsewhere".
+  const refetchConversationRevision = useCallback(async (conversationId: string): Promise<number | null> => {
+    try {
+      const res = await fetch(`/api/studio/conversations/${conversationId}/messages`, {
+        cache: "no-store",
+        credentials: "include",
+        headers: await authHeaders(),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) return null;
+      const data = await res.json() as { revision?: number };
+      if (typeof data.revision !== "number") return null;
+      if (getStore().selectedConversationId === conversationId) {
+        getStore().setRevision(data.revision);
+      }
+      return data.revision;
+    } catch {
+      return null;
+    }
+  }, [getStore, authHeaders]);
 
   // Load messages for a conversation
   const loadMessages = useCallback(async (conversationId: string) => {
@@ -838,7 +867,8 @@ export function useCanonicalConversation({
       // selected conversation no longer exists.
       const liveSelection = getStore().selectedConversationId;
       const keepSelection =
-        liveSelection !== null && conversations.some((c) => c.id === liveSelection);
+        creatingNewChatRef.current ||
+        (liveSelection !== null && conversations.some((c) => c.id === liveSelection));
       if (!keepSelection) {
         const { conversationId, agentSlug } = parseConversationFromUrl(searchParamsRef.current);
         const agentInstanceFromUrl = searchParamsRef.current?.get("agentInstance") ?? null;
@@ -854,13 +884,7 @@ export function useCanonicalConversation({
           if (isCurrent() && getStore().selectedConversationId === conversationId) {
             await recoverInterruptedRuns(conversationId);
           }
-        } else if (conversations.length > 0) {
-          s.selectConversation(conversations[0].id);
-          await loadMessages(conversations[0].id);
-          if (isCurrent() && getStore().selectedConversationId === conversations[0].id) {
-            await recoverInterruptedRuns(conversations[0].id);
-          }
-        }
+        } // history listed only; explicit conversation ID restores transcript
       }
       if (isCurrent()) conversationsHydratedRef.current = true;
     } catch {
@@ -877,6 +901,23 @@ export function useCanonicalConversation({
     const generation = projectGenerationRef.current;
     const isCurrentProject = () => projectGenerationRef.current === generation;
     let projectId = getActiveProjectId(serverProjectId, userId);
+    // Clean New Chat (Larry, 2026-12-16): the old transcript — stale
+    // failures included — leaves the screen the moment New Chat is
+    // tapped, not when the server answers. Selection clears to the
+    // empty view; failure restores the previous conversation.
+    const previousSelection = options?.forceNew ? getStore().selectedConversationId : null;
+    if (options?.forceNew) {
+      creatingNewChatRef.current = true;
+      getStore().selectConversation(null);
+      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("studio:new-chat"));
+    }
+    const restorePreviousSelection = () => {
+      if (!options?.forceNew) return;
+      creatingNewChatRef.current = false;
+      if (previousSelection && getStore().selectedConversationId === null) {
+        getStore().selectConversation(previousSelection);
+      }
+    };
 
     try {
       const res = await fetch("/api/studio/conversations", {
@@ -896,6 +937,7 @@ export function useCanonicalConversation({
       });
       if (!res.ok) {
         const errorBody = await res.json().catch(() => null);
+        restorePreviousSelection();
         if (!isCurrentProject()) return null;
         if (res.status === 429) {
           const retryAfter = res.headers.get("Retry-After");
@@ -909,7 +951,8 @@ export function useCanonicalConversation({
         return null;
       }
       const data = await res.json();
-      if (!isCurrentProject()) return null;
+      if (!isCurrentProject()) { restorePreviousSelection(); return null; }
+      creatingNewChatRef.current = false;
       const conversation = data.conversation as Conversation;
       projectId = data.projectId ?? conversation.projectId ?? projectId;
       if (projectId) setActiveProjectId(projectId, userId);
@@ -930,6 +973,7 @@ export function useCanonicalConversation({
       s.setRevision(1);
       return conversation;
     } catch {
+      restorePreviousSelection();
       if (isCurrentProject()) setSendError("Network error while creating conversation.");
       return null;
     }
@@ -1628,8 +1672,16 @@ export function useCanonicalConversation({
           }
 
           // Revision conflict — reload messages from server and retry once with
-          // the refreshed revision so the user's message still sends.
+          // the refreshed revision so the user's message still sends, with
+          // the typed text intact. The revision for the retry comes from a
+          // dedicated refetch, not from whatever the store happens to hold:
+          // if the reload's side-effecting revision update was skipped
+          // (selection moved, fetch raced a streamed run), the old code
+          // resent the SAME stale revision and the retry 409'd again,
+          // stranding the message (Duet defect #9).
           await loadMessages(activeConversationId);
+          if (!isCurrentProject()) return detachedSend;
+          const freshRevision = await refetchConversationRevision(activeConversationId);
           if (!isCurrentProject()) return detachedSend;
           const s409 = getStore();
           s409.setMessages(
@@ -1637,7 +1689,7 @@ export function useCanonicalConversation({
             s409.getMessages().filter((m) => !m.id.startsWith("optimistic_")),
           );
           seedOptimisticMessages(activeConversationId);
-          response = await makeRequest(s409.revision);
+          response = await makeRequest(freshRevision ?? s409.revision);
           if (!isCurrentProject()) return detachedSend;
           if (response.status === 409) {
             await loadMessages(activeConversationId);
@@ -2123,7 +2175,7 @@ export function useCanonicalConversation({
         // keeps offering Stop and the UI keeps claiming "working".
       }
     },
-    [busy, getStore, createConversation, loadMessages, onRouteToolAction, onRouteInspectorAction, onRunHealthChecks, onOpenProjectNameDialog, onOpenImageStudio, onOpenVideoStudio, onOpenMusicStudio, selectedModel, activeAgentId, activeAgentMode, activeAgentInstanceId, executionMode, setFallbackNotice, authHeaders, isLoaded, requiresReauth, runtimeContext, setSendError, reconcileAndApply, serverProjectId, userId],
+    [busy, getStore, createConversation, loadMessages, refetchConversationRevision, onRouteToolAction, onRouteInspectorAction, onRunHealthChecks, onOpenProjectNameDialog, onOpenImageStudio, onOpenVideoStudio, onOpenMusicStudio, selectedModel, activeAgentId, activeAgentMode, activeAgentInstanceId, executionMode, setFallbackNotice, authHeaders, isLoaded, requiresReauth, runtimeContext, setSendError, reconcileAndApply, serverProjectId, userId],
   );
 
   // Regenerate — calls canonical regenerate API

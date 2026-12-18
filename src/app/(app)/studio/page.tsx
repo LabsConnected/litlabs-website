@@ -28,9 +28,9 @@ const INIT_TIMEOUT_MS = 8_000;
 function StudioLoadingState({ onRetry }: { onRetry: () => void }) {
   const { tokens } = useTheme();
   // The chosen layout's shell is the first paint (Studio entry fix,
-  // Larry 2026-11-18): Regular by default, Board when the user has
-  // enabled the advanced workspace — never a centered spinner /
-  // welcome screen.
+  // Larry 2026-11-18): the hybrid Board by default (Larry,
+  // 2026-12-17), Regular when the user has chosen it — never a
+  // centered spinner / welcome screen.
   const { layoutMode } = useStudioLayoutMode();
   const [elapsed, setElapsed] = useState(false);
 
@@ -146,7 +146,6 @@ function StudioHub() {
           // Repeat entries focus the still-untouched blank from the
           // last entry instead of piling up identical empty projects;
           // the server only reuses a provably untouched one.
-          reuseUntouchedBlank: true,
         }),
       });
       if (!res.ok) {

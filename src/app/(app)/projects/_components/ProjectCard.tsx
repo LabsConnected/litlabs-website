@@ -147,19 +147,31 @@ export default function ProjectCard({
       <div
         aria-hidden="true"
         className="relative h-36 overflow-hidden rounded-xl border bg-white"
-        style={{ borderColor: `${T.borderColor}35` }}
+        style={{
+          borderColor: `${T.borderColor}35`,
+          backgroundColor: state.previewAsleep ? T.boxBg : undefined,
+        }}
         data-testid="project-card-preview"
       >
-        <iframe
-          title={`${name} preview`}
-          src={`/api/preview/${encodeURIComponent(project.id)}/index.html?v=${encodeURIComponent(project.updatedAt ?? "")}`}
-          loading="lazy"
-          sandbox="allow-same-origin"
-          tabIndex={-1}
-          className="pointer-events-none absolute left-0 top-0 origin-top-left border-0"
-          style={{ width: "400%", height: "400%", transform: "scale(0.25)" }}
-        />
-        {project.previewUrl && (
+        {state.previewAsleep ? (
+          <div
+            className="flex h-full items-center justify-center px-6 text-center text-xs font-bold leading-relaxed"
+            style={{ color: T.textMuted }}
+          >
+            Preview asleep. Your files are safe.
+          </div>
+        ) : (
+          <iframe
+            title={`${name} preview`}
+            src={`/api/preview/${encodeURIComponent(project.id)}/index.html?v=${encodeURIComponent(project.updatedAt ?? "")}`}
+            loading="lazy"
+            sandbox="allow-scripts"
+            tabIndex={-1}
+            className="pointer-events-none absolute left-0 top-0 origin-top-left border-0"
+            style={{ width: "400%", height: "400%", transform: "scale(0.25)" }}
+          />
+        )}
+        {!state.previewAsleep && project.previewUrl && (
           <span
             className="absolute right-3 top-2 rounded-full px-2 py-0.5 text-[9px] font-black uppercase"
             style={{

@@ -63,7 +63,7 @@ describe("resolveCurrentProject", () => {
     ]);
     mockSupabase.__setTableResult("projects", []);
 
-    const result = await resolveCurrentProject({ userId: "user-1" });
+    const result = await resolveCurrentProject({ userId: "user-1", allowLatestFallback: true });
 
     expect(result).not.toBeNull();
     expect(result!.projectId).toBe("studio-1");
@@ -90,7 +90,7 @@ describe("resolveCurrentProject", () => {
       },
     ]);
 
-    const result = await resolveCurrentProject({ userId: "user-1" });
+    const result = await resolveCurrentProject({ userId: "user-1", allowLatestFallback: true });
 
     expect(result).not.toBeNull();
     expect(result!.projectId).toBe("legacy-1");
@@ -118,7 +118,7 @@ describe("resolveCurrentProject", () => {
       },
     ]);
 
-    await resolveCurrentProject({ userId: "user-1" });
+    await resolveCurrentProject({ userId: "user-1", allowLatestFallback: true });
 
     // Find the call to "projects" table
     const projectsCalls = fromSpy.mock.calls.filter((c) => c[0] === "projects");
@@ -184,7 +184,7 @@ describe("resolveCurrentProject", () => {
     mockSupabase.__setTableResult("studio_projects", null);
     mockSupabase.__setTableResult("projects", null);
 
-    const result = await resolveCurrentProject({ userId: "user-1" });
+    const result = await resolveCurrentProject({ userId: "user-1", allowLatestFallback: true });
 
     expect(result).toBeNull();
   });
@@ -207,7 +207,7 @@ describe("resolveCurrentProject", () => {
       },
     ]);
 
-    const result = await resolveCurrentProject({ userId: "user-1" });
+    const result = await resolveCurrentProject({ userId: "user-1", explicitProjectId: "blank-1" });
 
     expect(result).not.toBeNull();
     expect(result!.sourceType).toBe("blank");
@@ -222,6 +222,42 @@ it("excludes a newer system project from latest and explicit normal resolution",
     { id: "normal", user_id: "user-1", name: "Normal", is_system: false, updated_at: "2026-10-01" },
   ]);
   mockSupabase.__setTableResult("projects", []);
-  expect((await resolveCurrentProject({ userId: "user-1" }))?.projectId).toBe("normal");
+  expect(await resolveCurrentProject({ userId: "user-1" })).toBeNull();
+  expect((await resolveCurrentProject({ userId: "user-1", explicitProjectId: "normal" }))?.projectId).toBe("normal");
   expect(await resolveCurrentProject({ userId: "user-1", explicitProjectId: "system" })).toBeNull();
+});
+
+describe("clean-start", () => {
+  it("allowLatestFallback:false returns null instead of history", async () => {
+    mockSupabase.__setTableResult("studio_projects", [{ id: "old-1", user_id: "user-1", is_system: false, name: "Old", updated_at: new Date().toISOString() }]);
+    await expect(resolveCurrentProject({ userId: "user-1", allowLatestFallback: false })).resolves.toBeNull();
+  });
+});
+
+describe("explicit latest fallback visibility", () => {
+  it("skips newer generic shells to the newest real project", async () => {
+    mockSupabase.__setTableResult("studio_projects", [
+      { id: "chat", user_id: "user-1", is_system: false, name: "LiTT Chat", updated_at: "2026-10-05" },
+      { id: "real", user_id: "user-1", is_system: false, name: "Roofing", updated_at: "2026-10-01" },
+    ]);
+    mockSupabase.__setTableResult("projects", []);
+    expect(
+      (await resolveCurrentProject({ userId: "user-1", allowLatestFallback: true }))?.projectId,
+    ).toBe("real");
+    // Same history, clean start: nothing auto-opens.
+    expect(await resolveCurrentProject({ userId: "user-1" })).toBeNull();
+  });
+
+  it("generic-only studio history falls through to legacy only on explicit fallback", async () => {
+    mockSupabase.__setTableResult("studio_projects", [
+      { id: "chat", user_id: "user-1", is_system: false, name: "LiTT Chat", updated_at: "2026-10-05" },
+    ]);
+    mockSupabase.__setTableResult("projects", [
+      { id: "legacy-1", user_id: "user-1", repository: "repo", repository_full_name: "owner/repo", owner: "owner", default_branch: "main", working_branch: "main", connection_status: "connected", status: "active", updated_at: "2026-10-01" },
+    ]);
+    expect(
+      (await resolveCurrentProject({ userId: "user-1", allowLatestFallback: true }))?.projectId,
+    ).toBe("legacy-1");
+    expect(await resolveCurrentProject({ userId: "user-1" })).toBeNull();
+  });
 });

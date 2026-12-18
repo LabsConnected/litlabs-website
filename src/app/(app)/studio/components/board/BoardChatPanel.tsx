@@ -165,9 +165,11 @@ export default function BoardChatPanel({
       data-testid="board-chat-panel"
       style={{ backgroundColor: tokens.surface, color: tokens.text }}
     >
+      {/* Top bar of the fixed chat column (hybrid, 2026-12-17): the
+          chat is no longer a draggable board panel, so this bar is
+          plain chrome — no grab cursor, no drag handle. */}
       <div
-        data-board-drag-handle
-        className="flex shrink-0 cursor-grab touch-none items-center gap-1 border-b px-2 py-1.5 active:cursor-grabbing"
+        className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5"
         style={{ borderColor: tokens.border }}
       >
         <div

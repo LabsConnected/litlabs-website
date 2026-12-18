@@ -170,4 +170,38 @@ describe("describeProjectState — reference derivation (used by /projects)", ()
     );
     expect(s.label).toBe("Preview failed");
   });
+
+  it("slept-service runtime 404 reads as Preview asleep without raw JSON or request id", () => {
+    const s = describeProjectState(
+      {
+        workspaceStatus: "ready",
+        runtimeStatus: "failed",
+        updatedAt: iso(1000),
+        runtimeError:
+          'Preview start failed (404): {"status":"error","code":404,"message":"Application not found","request_id":"HWG-example"}',
+      },
+      NOW,
+    );
+    expect(s.label).toBe("Preview asleep");
+    expect(s.detail).toBe(
+      "Preview service is asleep right now. Your files are safe. Tap Retry to check again.",
+    );
+    expect(s.previewAsleep).toBe(true);
+    expect(s.canRetry).toBe(false);
+    expect(s.detail).not.toMatch(/Application not found|request_id|HWG-example|\{/);
+  });
+
+  it("other raw provider payloads do not leak request ids into card detail", () => {
+    const s = describeProjectState(
+      {
+        workspaceStatus: "ready",
+        runtimeStatus: "failed",
+        updatedAt: iso(1000),
+        runtimeError: '{"message":"boom","request_id":"secret-id"}',
+      },
+      NOW,
+    );
+    expect(s.label).toBe("Preview failed");
+    expect(s.detail).not.toMatch(/request_id|secret-id|\{/);
+  });
 });

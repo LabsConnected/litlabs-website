@@ -49,6 +49,10 @@ vi.mock("@/lib/terminal-config", () => ({
   requireTerminalBaseUrl: vi.fn(() => "https://terminal.test"),
 }));
 
+vi.mock("@/lib/projects/github-file-fallback", () => ({
+  readGitHubProjectText: vi.fn(),
+}));
+
 vi.mock("@/lib/terminal-internal-client", () => ({
   startPreviewInternal: vi.fn(),
   restartPreviewInternal: vi.fn(),
@@ -69,7 +73,8 @@ vi.mock("@/lib/terminal-internal-client", () => ({
 }));
 
 import { auth } from "@/lib/auth";
-import { getProject } from "@/lib/projects/project-repository";import { startPreviewInternal,
+import { getProject, updateProjectRuntime } from "@/lib/projects/project-repository";
+import { readGitHubProjectText } from "@/lib/projects/github-file-fallback";import { startPreviewInternal,
   restartPreviewInternal,
   getPreviewStatusInternal,
   isSandboxExecutionAvailable,
@@ -87,6 +92,8 @@ const ensureAliveMock = vi.mocked(ensureWorkspaceAlive);
 const reprepareMock = vi.mocked(reprepareWorkspace);
 const createPreviewTokenMock = vi.mocked(createPreviewToken);
 const sandboxAvailableMock = vi.mocked(isSandboxExecutionAvailable);
+const updateRuntimeMock = vi.mocked(updateProjectRuntime);
+const readFallbackMock = vi.mocked(readGitHubProjectText);
 
 const staticProject = {
   id: "proj-1",
@@ -613,5 +620,112 @@ describe("studio-projects preview route — force restart (round 13)", () => {
     expect(res.status).toBe(200);
     expect(startPreviewMock).toHaveBeenCalledTimes(1);
     expect(restartPreviewMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("studio-projects preview route — slept service", () => {
+  const sleptError = Object.assign(
+    new Error("Preview service is asleep right now. Your files are safe. Tap Retry to check again."),
+    { code: "PREVIEW_SERVICE_SLEEPING" },
+  );
+  const githubProject = {
+    id: "proj-1",
+    userId: "user-1",
+    workspaceId: "ws-1",
+    workspaceRoot: "/data/workspaces/user-1/proj-1",
+    workspaceStatus: "ready",
+    sourceType: "github",
+    framework: "nextjs",
+    developmentCommand: "pnpm dev",
+    packageManager: "pnpm",
+    githubOwner: "LabsConnected",
+    githubRepo: "litlabs-website",
+    githubBranch: "main",
+    rootDirectory: ".",
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    authMock.mockResolvedValue({ userId: "user-1" } as never);
+    getProjectMock.mockResolvedValue({ ...githubProject } as never);
+    readFallbackMock.mockResolvedValue(null);
+    createPreviewTokenMock.mockReturnValue({
+      token: "preview-token-1",
+      expiresAt: Date.now() + 60000,
+    } as never);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("GET reports unreachable plain sleeping, not stopped/failed or raw JSON", async () => {
+    getPreviewStatusMock.mockRejectedValue(sleptError);
+
+    const res = await GET(
+      new Request("https://x.test/api/studio-projects/proj-1/preview") as unknown as import("next/server").NextRequest,
+      makeParams("proj-1"),
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.runtimeStatus).toBe("unreachable");
+    expect(body.runtimeErrorCode).toBe("PREVIEW_SERVICE_SLEEPING");
+    expect(body.runtimeError).toContain("Preview service is asleep");
+    expect(JSON.stringify(body)).not.toContain("Application not found");
+    expect(updateRuntimeMock).not.toHaveBeenCalled();
+  });
+
+  it("GET serves actual GitHub index.html as static fallback when terminal slept", async () => {
+    getProjectMock.mockResolvedValue({ ...githubProject, framework: "static" } as never);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            status: "error",
+            code: 404,
+            message: "Application not found",
+            request_id: "_Spweab6SFyFNH4q0_TJvA",
+          }),
+          { status: 404 },
+        ),
+      ),
+    );
+    readFallbackMock.mockImplementation(async (_project, _userId, path) =>
+      path === "index.html" ? "<html><body>Actual</body></html>" : null,
+    );
+
+    const res = await GET(
+      new Request("https://x.test/api/studio-projects/proj-1/preview") as unknown as import("next/server").NextRequest,
+      makeParams("proj-1"),
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.runtimeStatus).toBe("ready");
+    expect(body.framework).toBe("static");
+    expect(body.previewUrl).toBe("/api/preview/proj-1/t/preview-token-1/index.html");
+    expect(body.source).toBe("github-fallback");
+  });
+
+  it("POST sleeping does not persist failed runtime state", async () => {
+    provisionMock.mockRejectedValue(sleptError);
+
+    const res = await POST(
+      new Request("https://x.test/api/studio-projects/proj-1/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      }) as unknown as import("next/server").NextRequest,
+      makeParams("proj-1"),
+    );
+
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.runtimeStatus).toBe("unreachable");
+    expect(body.runtimeErrorCode).toBe("PREVIEW_SERVICE_SLEEPING");
+    expect(updateRuntimeMock).not.toHaveBeenCalled();
+    expect(startPreviewMock).not.toHaveBeenCalled();
   });
 });

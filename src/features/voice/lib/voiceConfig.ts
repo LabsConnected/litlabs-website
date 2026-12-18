@@ -55,30 +55,20 @@ export const AGENT_VOICE_CONFIG = {
 } as const;
 
 const DEEP_VOICE_PATTERNS = [
-  /david/i,
-  /mark/i,
-  /alex/i,
-  /daniel/i,
-  /google.*us.*english/i,
-  /microsoft.*david/i,
-  /microsoft.*mark/i,
-  /arthur/i,
-  /james/i,
-  /thomas/i,
+  /guy.*natural/i,
+  /christopher.*natural/i,
+  /eric.*natural/i,
+  /ryan.*natural/i,
+  /google uk english male/i,
 ];
 
 const BRIGHT_VOICE_PATTERNS = [
-  /zira/i,
-  /aria/i,
-  /jenny/i,
-  /samantha/i,
-  /victoria/i,
-  /karen/i,
-  /moira/i,
-  /tessa/i,
   /google.*us.*english/i,
-  /microsoft.*zira/i,
-  /microsoft.*aria/i,
+  /aria.*natural/i,
+  /jenny.*natural/i,
+  /sonia.*natural/i,
+  /natasha.*natural/i,
+  /google uk english female/i,
 ];
 
 const VOICE_STORAGE_KEY = "litt-voice-browser-selection";
@@ -87,6 +77,13 @@ export function pickBrowserVoice(
   voices: SpeechSynthesisVoice[],
   agentId: VoiceAgentId,
 ): SpeechSynthesisVoice | null {
+  // Quality neural/network voices only; Microsoft David never returns.
+  voices = voices.filter(
+    (v) =>
+      !/microsoft\s+david|\bdavid\b.*english/i.test(v.name) &&
+      !/microsoft\s+(zira|mark|hazel|susan|george)\b/i.test(v.name) &&
+      (/natural|neural/i.test(v.name) || /google (us|uk) english/i.test(v.name)),
+  );
   if (voices.length === 0) return null;
 
   const enUsVoices = voices.filter((v) => v.lang === "en-US");
@@ -106,7 +103,7 @@ function pickByPatterns(
   const patterns = agentId === "spark" ? BRIGHT_VOICE_PATTERNS : DEEP_VOICE_PATTERNS;
 
   const stored = getStoredVoiceName(agentId);
-  if (stored) {
+  if (stored && !/david/i.test(stored)) {
     const match = voices.find((v) => v.name === stored);
     if (match) return match;
   }

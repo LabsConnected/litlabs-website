@@ -283,20 +283,22 @@ describe("BoardSettingsMenu (Amendment 5)", () => {
     expect(screen.getByTestId("board-settings-ctrl-scroll")).toBeChecked();
   });
 
-  it("carries the layout choice (Amendment 8, demoted 2026-11-22): Regular by default, either pick writes the shared choice", () => {
+  it("carries the layout choice (Amendment 8; default flipped 2026-12-17): Board by default, either pick writes the shared choice", () => {
     renderMenu();
     openMenu();
-    // Regular is the default (no explicit choice made yet); the
-    // Board is the opt-in the user enables here or in Settings.
-    expect(screen.getByTestId("board-settings-layout-classic")).toBeChecked();
-    expect(screen.getByTestId("board-settings-layout-board")).not.toBeChecked();
-    fireEvent.click(screen.getByTestId("board-settings-layout-board"));
-    expect(useBoardSettingsStore.getState().layoutMode).toBe("board");
+    // The hybrid Board is the default (no explicit choice made yet,
+    // Larry 2026-12-17 — superseding the 2026-11-22 Regular
+    // default); Regular is the choice the user makes here or in
+    // Settings.
     expect(screen.getByTestId("board-settings-layout-board")).toBeChecked();
-    // The legacy escape-hatch key stays in sync with the choice.
-    expect(localStorage.getItem("litt:studio:layout-mode")).toBeNull();
+    expect(screen.getByTestId("board-settings-layout-classic")).not.toBeChecked();
     fireEvent.click(screen.getByTestId("board-settings-layout-classic"));
     expect(useBoardSettingsStore.getState().layoutMode).toBe("classic");
+    expect(screen.getByTestId("board-settings-layout-classic")).toBeChecked();
+    // The legacy escape-hatch key stays in sync with the choice.
     expect(localStorage.getItem("litt:studio:layout-mode")).toBe("classic");
+    fireEvent.click(screen.getByTestId("board-settings-layout-board"));
+    expect(useBoardSettingsStore.getState().layoutMode).toBe("board");
+    expect(localStorage.getItem("litt:studio:layout-mode")).toBeNull();
   });
 });

@@ -1114,11 +1114,16 @@ export function planBasicRoutes(
     const aHint = a.provider === hintedProvider ? 0 : 1;
     const bHint = b.provider === hintedProvider ? 0 : 1;
     if (aHint !== bHint) return aHint - bHint;
-    // Larry 2026-12-15: Gemini 429/bad_response on the closing summary
-    // must continue to the Groq free lane next, not OpenRouter.
-    const laneRank = (p: string) => (p === "groq" ? 0 : p === "openrouter" ? 1 : 2);
-    const aLane = laneRank(a.provider); const bLane = laneRank(b.provider);
-    if (aLane !== bLane && (a.provider === "groq" || a.provider === "openrouter") && (b.provider === "groq" || b.provider === "openrouter")) return aLane - bLane;
+    // Free-only order (Larry 2026-12-15): Groq → Gemini → OpenRouter
+    // free. Applies whenever LiTT-paid routes are not authorized
+    // (OWNER included); a hint/local-first above still wins, and
+    // premium/BYOK routing keeps its existing order.
+    if (!opts.allowLittPaidProviders) {
+      const laneRank = (p: string) =>
+        p === "groq" ? 0 : p === "gemini" ? 1 : p === "openrouter" ? 2 : 3;
+      const aLane = laneRank(a.provider); const bLane = laneRank(b.provider);
+      if (aLane !== bLane) return aLane - bLane;
+    }
     const aDeg = a.health === "degraded" ? 1 : 0;
     const bDeg = b.health === "degraded" ? 1 : 0;
     return aDeg - bDeg;

@@ -2,6 +2,13 @@ import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 import { clerkFrontendApiProxy } from "@clerk/backend/proxy";
 import { NextResponse, NextRequest } from "next/server";
 import { isAnonymousDevAllowed, isClerkConfigured, isDeployed } from "@/lib/env";
+import {
+  extractTokenDiagnosticClaims,
+  resolveAuthorizedParties,
+  resolveClerkIssuer,
+  resolveServerClerkProxyUrl,
+  shouldProxyClerkFrontendApi,
+} from "@/lib/clerk-proxy";
 
 // ─── Bot detection ────────────────────────────────────────────────
 // Merged from the former src/middleware.ts. Next.js 16 forbids having
@@ -344,10 +351,23 @@ const isProtectedRoute = (req: NextRequest) => {
 };
 
 const clerkConfigured = isClerkConfigured();
-const clerkAuthorizedParties = (process.env.CLERK_AUTHORIZED_PARTIES ?? "")
-  .split(",")
-  .map((value) => value.trim())
-  .filter(Boolean);
+// One canonical story, derived from the key pair (env isolation):
+// client ClerkProvider uses the www proxy (layout.tsx); server
+// middleware handshake uses the Dashboard-registered apex proxyUrl;
+// authorized parties always include www + apex in production.
+// DEV/staging test pairs get no proxy and env-only parties.
+const clerkPublishableKey = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
+const clerkSecretKey = process.env.CLERK_SECRET_KEY;
+const clerkServerProxyUrl = resolveServerClerkProxyUrl(
+  clerkPublishableKey,
+  clerkSecretKey,
+);
+const clerkAuthorizedParties =
+  resolveAuthorizedParties(
+    clerkPublishableKey,
+    clerkSecretKey,
+    process.env.CLERK_AUTHORIZED_PARTIES,
+  ) ?? [];
 
 /**
  * Test-only auth bypass.
@@ -450,6 +470,29 @@ const innerMiddleware = useClerkMiddleware
       try {
         const authResult = await auth();
         userId = authResult.userId;
+        if (process.env.CLERK_AUTH_DEBUG === "1" && isProtectedRoute(req)) {
+          // Names/origins only — never token or cookie values.
+          const claims = extractTokenDiagnosticClaims(
+            req.cookies.get("__session")?.value,
+          );
+          console.info("[clerk-auth-diagnostic]", {
+            phase: "middleware",
+            pathname: req.nextUrl.pathname,
+            hostname: req.nextUrl.hostname,
+            userPresent: Boolean(userId),
+            sessionCookiePresent: Boolean(req.cookies.get("__session")),
+            serverProxyUrl: clerkServerProxyUrl ?? null,
+            expectedIssuer:
+              resolveClerkIssuer(
+                clerkPublishableKey,
+                clerkSecretKey,
+                process.env.CLERK_ISSUER ??
+                  process.env.NEXT_PUBLIC_CLERK_FRONTEND_API_URL,
+              ) ?? null,
+            authorizedParties: clerkAuthorizedParties,
+            ...claims,
+          });
+        }
       } catch {
         // Clerk unreachable — allow request through, API will 401
       }
@@ -482,6 +525,10 @@ const innerMiddleware = useClerkMiddleware
       // fapiUrl override AND strips Cloudflare infrastructure headers that
       // trigger Error 1000 when forwarded to clerk.litlabs.net.
       frontendApiProxy: { enabled: false },
+      // Custom proxy above disables Clerk's derivation, so the
+      // registered apex proxyUrl must be explicit or the handshake
+      // rejects sessions minted through the proxy (Studio bounce).
+      ...(clerkServerProxyUrl ? { proxyUrl: clerkServerProxyUrl } : {}),
       ...(clerkAuthorizedParties.length > 0
         ? { authorizedParties: clerkAuthorizedParties }
         : {}),
@@ -599,6 +646,17 @@ const CLOUDFLARE_HOP_HEADERS: readonly string[] = [
 async function handleClerkProxy(req: NextRequest): Promise<NextResponse | null> {
   if (!req.nextUrl.pathname.startsWith("/__clerk")) return null;
   if (!isDeployed()) return null;
+  // Environment isolation: only the production key pair proxies to the
+  // production Frontend API. DEV/staging (pk_test/sk_test) use their own
+  // Clerk instance directly; mismatched pairs never proxy.
+  if (
+    !shouldProxyClerkFrontendApi(
+      process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY,
+      process.env.CLERK_SECRET_KEY,
+    )
+  ) {
+    return null;
+  }
 
   const requestHeaders = new Headers(req.headers);
 

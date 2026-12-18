@@ -1451,6 +1451,25 @@ describe("StudioTranscript — FR-077 site-ready moment", () => {
     expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
   });
 
+  it("hides stale failures superseded by a later reply, keeps latest failure actionable", () => {
+    render(
+      <StudioTranscript
+        messages={[
+          { id: "u1", role: "user", content: "are you working yet", createdAt: Date.now() - 2000 },
+          { id: "a1", role: "assistant", content: "We hit a snag, try again.", status: "failed", createdAt: Date.now() - 1000 },
+          { id: "u2", role: "user", content: "are you working yet", createdAt: Date.now() },
+          { id: "a2", role: "assistant", content: "I'm online and ready.", status: "completed", createdAt: Date.now() },
+        ]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onOpenPreview={vi.fn()}
+        onPublishCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText("We hit a snag, try again.")).toBeNull();
+    expect(screen.getByText("I'm online and ready.")).toBeTruthy();
+  });
+
   it("shows NO ready moment for an applied-but-unverified (judge-failed) run: it settles as failed and carries no completion", () => {
     render(
       <StudioTranscript

@@ -54,9 +54,13 @@ import {
   pickBrowserVoice,
   spokenForm,
   voicePitchFor,
+  voiceRateFor,
   VOICE_CHOICE_PREF_KEY,
+  isBannedVoice,
+  storedVoicePreset,
   type BrowserSpeechRecognition,
 } from "@/features/voice/lib/browser-voice";
+import { speakVoicePreset, stopEdgeVoice } from "@/features/voice/lib/edge-voice-client";
 import { useVoiceStore } from "@/features/voice/store/useVoiceStore";
 import { createInitialTimingMetrics, computeLatencies, type VoiceTimingMetrics } from "@/features/voice/types";
 import { useInworldSession, type TranscriptMetadata } from "@/features/voice/hooks/useInworldSession";
@@ -200,6 +204,8 @@ export interface VoiceSessionCtx {
   availableVoices?: SpeechSynthesisVoice[];
   /** Choose + persist a voice by name and speak a short preview. */
   selectVoice?: (name: string) => void;
+  /** Clear any raw browser-voice pick so the named preset is authoritative. */
+  clearVoiceSelection?: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -349,7 +355,13 @@ export function VoiceSessionProvider({
       }
     };
   }, []);
+  const clearVoiceSelection = useCallback(() => {
+    setVoiceName(null);
+    voiceNameRef.current = null;
+    try { localStorage.removeItem(VOICE_CHOICE_PREF_KEY); } catch {}
+  }, []);
   const selectVoice = useCallback((name: string) => {
+    if (isBannedVoice(name)) return;
     setVoiceName(name);
     voiceNameRef.current = name;
     try { localStorage.setItem(VOICE_CHOICE_PREF_KEY, name); } catch {}
@@ -357,14 +369,16 @@ export function VoiceSessionProvider({
     if (typeof window !== "undefined" && window.speechSynthesis) {
       void loadBrowserVoices().then((voices) => {
         const voice = pickBrowserVoice(voices, null, name);
+        if (!voice || voice.name !== name) return;
+        stopEdgeVoice();
         window.speechSynthesis.cancel();
         const utterance = new SpeechSynthesisUtterance(
           "Hey Larry, this is LiTT. This is how I will sound.",
         );
-        if (voice) utterance.voice = voice;
-        utterance.lang = voice?.lang ?? "en-US";
-        utterance.rate = 0.98;
-        utterance.pitch = voicePitchFor(voice, null);
+        utterance.voice = voice;
+        utterance.lang = voice.lang;
+        utterance.rate = 1;
+        utterance.pitch = 1;
         window.speechSynthesis.speak(utterance);
       });
     }
@@ -1303,6 +1317,7 @@ export function VoiceSessionProvider({
 
   const stopSpeaking = useCallback(() => {
     speechCancelledRef.current = true;
+    stopEdgeVoice();
     if (typeof window !== "undefined" && window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
@@ -1427,13 +1442,30 @@ export function VoiceSessionProvider({
       // Explicit voice selection: wait for the async voice list, then
       // Larry's persisted pick or the best natural en-US voice —
       // never the arbitrary browser default he rejected.
+      const preset = storedVoicePreset();
+      if (agentId !== "spark" && preset.id !== "woman" && !voiceNameRef.current) {
+        try {
+          for (const chunk of chunks) {
+            if (speechCancelledRef.current) break;
+            await speakVoicePreset(chunk, preset.id);
+          }
+          finishSpeaking(!speechCancelledRef.current);
+        } catch {
+          const msg = `${preset.label} voice could not speak that reply — the full reply is on screen.`;
+          setErrorMessage(msg);
+          setMicStatus(msg);
+          setConversation(false);
+          finishSpeaking(false);
+        }
+        return;
+      }
       const voices = await loadBrowserVoices();
       const voice = pickBrowserVoice(voices, agentId, voiceNameRef.current);
       chunks.forEach((chunk, index) => {
         const utterance = new SpeechSynthesisUtterance(chunk);
         if (voice) utterance.voice = voice;
         utterance.lang = voice?.lang ?? "en-US";
-        utterance.rate = agentId === "spark" ? 1.0 : 0.98;
+        utterance.rate = agentId === "spark" ? 1.0 : voiceRateFor();
         utterance.pitch = voicePitchFor(voice, agentId);
         utterance.onend = () => {
           if (index === chunks.length - 1) finishSpeaking();
@@ -1785,6 +1817,7 @@ export function VoiceSessionProvider({
       voiceName,
       availableVoices,
       selectVoice,
+      clearVoiceSelection,
     }),
     [
       voiceState, voiceOutputState, voiceInputState, voiceTransportConnected,
@@ -1797,7 +1830,7 @@ export function VoiceSessionProvider({
       selectDevice, setOnTurn, toggleTts, toggleAutoSend,
       submitTranscript, cancelRecording, clearPendingTranscript, setPendingTranscript,
       setOnTranscriptComplete, recordingSeconds,
-      voiceName, availableVoices, selectVoice,
+      voiceName, availableVoices, selectVoice, clearVoiceSelection,
     ],
   );
 

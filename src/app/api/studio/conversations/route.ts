@@ -6,6 +6,7 @@ import { isValidAgentSlug } from "@/lib/studio/agent-registry";
 import { studioLog } from "@/lib/studio/logger";
 import type { AgentSlug } from "@/lib/studio/types";
 import { createBlankProject, getProject, listProjects } from "@/lib/projects/project-repository";
+import { deriveProjectNameFromBrief } from "@/lib/studio/project-name-from-brief";
 
 export const runtime = "nodejs";
 
@@ -43,14 +44,21 @@ async function postHandler(req: NextRequest) {
     // An explicit unavailable target is not permission to bind another project.
     return NextResponse.json({ error: "Project unavailable" }, { status: 404 });
   }
-  if (!projectId) {
-    const existing = await listProjects(userId);
-    projectId = existing.projects[0]?.id ?? existing.legacyOnly[0]?.id ?? "";
-  }
-  if (!projectId) {
+  if (!projectId) { // clean start: first send mints fresh, never binds history
+    // Name the minted project from the first brief when the client
+    // carries one (Duet defect #1) — "New Project" only when the brief
+    // names no business. The messages route applies the same naming on
+    // the first execution turn for clients that create first and send
+    // separately.
+    const briefText =
+      typeof body.firstMessage === "string"
+        ? body.firstMessage
+        : typeof body.brief === "string"
+          ? body.brief
+          : "";
     const chatProject = await createBlankProject({
       userId,
-      name: "LiTT Chat",
+      name: deriveProjectNameFromBrief(briefText) ?? "New Project",
       templateId: "blank-static",
       accessMode: "private",
     });

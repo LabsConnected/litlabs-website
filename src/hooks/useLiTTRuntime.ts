@@ -24,6 +24,10 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { io, type Socket } from "socket.io-client";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
+import {
+  TERMINAL_SERVICE_SLEEPING_CODE,
+  TERMINAL_SERVICE_SLEEPING_MESSAGE,
+} from "@/lib/studio/slept-service-error";
 
 // ─── Types (mirror @litt/agent-core RuntimeState) ──────────────────
 
@@ -92,6 +96,8 @@ export interface UseLiTTRuntimeResult {
   connected: boolean;
   events: RuntimeEvent[];
   error: string | null;
+  /** Manual re-check after a slept-service stop; no-op for socket transport. */
+  retry: () => void;
 }
 
 // ─── Singleton socket management ───────────────────────────────────
@@ -149,6 +155,7 @@ let relayRefCount = 0;
 let relayStarted = false;
 let relayPollMs = 5000;
 let relayConsecutiveFailures = 0;
+let relaySleeping = false;
 
 /** Consecutive failures required before the relay poll starts backing off. */
 export const RELAY_BACKOFF_THRESHOLD = 3;
@@ -190,13 +197,20 @@ async function pollRelayOnce(): Promise<void> {
       } catch {
         /* ignore body parse failures */
       }
-      throw new Error(code);
+      const error = new Error(
+        code === TERMINAL_SERVICE_SLEEPING_CODE
+          ? TERMINAL_SERVICE_SLEEPING_MESSAGE
+          : code,
+      );
+      (error as { code?: string }).code = code;
+      throw error;
     }
     const body = (await resp.json()) as { snapshot?: RuntimeState | null };
     const snapshot = body?.snapshot ?? null;
     if (snapshot) {
       // First success resets the backoff to the base interval.
       relayConsecutiveFailures = 0;
+      relaySleeping = false;
       lastSnapshot = snapshot;
       for (const sub of relaySubscribers) {
         sub.onSnapshot(snapshot);
@@ -206,6 +220,12 @@ async function pollRelayOnce(): Promise<void> {
       throw new Error("relay returned no snapshot");
     }
   } catch (err) {
+    if ((err as { code?: unknown }).code === TERMINAL_SERVICE_SLEEPING_CODE) {
+      // Intentionally slept service: report once and stop. Polling a
+      // service Larry put to sleep only floods the console with 503s;
+      // the manual retry() re-check is the only way back in.
+      relaySleeping = true;
+    }
     relayConsecutiveFailures++;
     const message = err instanceof Error ? err.message : "relay failed";
     for (const sub of relaySubscribers) {
@@ -215,7 +235,7 @@ async function pollRelayOnce(): Promise<void> {
 }
 
 function scheduleNextRelayPoll(): void {
-  if (!relayStarted) return;
+  if (!relayStarted || relaySleeping) return;
   if (relayTimer) clearTimeout(relayTimer);
   relayTimer = setTimeout(() => {
     relayTimer = null;
@@ -239,10 +259,17 @@ async function runRelayPoll(): Promise<void> {
 function subscribeRelay(subscriber: RelaySubscriber, pollMs: number): void {
   relaySubscribers.add(subscriber);
   relayRefCount++;
+  if (relayStarted && relaySleeping) {
+    // A later panel mounting in the same session inherits the plain
+    // asleep state without firing another doomed request.
+    subscriber.onStatus(false, TERMINAL_SERVICE_SLEEPING_MESSAGE);
+    return;
+  }
   if (!relayStarted) {
     relayStarted = true;
     relayPollMs = pollMs;
     relayConsecutiveFailures = 0;
+    relaySleeping = false;
     // Poll immediately so the feed resolves on mount, then on interval.
     void runRelayPoll();
   }
@@ -254,12 +281,25 @@ function unsubscribeRelay(subscriber: RelaySubscriber): void {
   if (relayRefCount <= 0) {
     relayStarted = false;
     relayConsecutiveFailures = 0;
+    relaySleeping = false;
     if (relayTimer) {
       clearTimeout(relayTimer);
       relayTimer = null;
     }
     relayRefCount = 0;
   }
+}
+
+/** Manual re-check: clears the slept stop and polls exactly once. */
+function retryRelay(): void {
+  if (!relayStarted) return;
+  relaySleeping = false;
+  relayConsecutiveFailures = 0;
+  if (relayTimer) {
+    clearTimeout(relayTimer);
+    relayTimer = null;
+  }
+  void runRelayPoll();
 }
 
 // ─── Freshness computation ─────────────────────────────────────────
@@ -447,7 +487,11 @@ export function useLiTTRuntime(options?: {
 
   const freshness = computeFreshness(state, connected, Date.now());
 
-  return { state, freshness, connected, events, error };
+  const retry = useCallback(() => {
+    if (transport === "relay") retryRelay();
+  }, [transport]);
+
+  return { state, freshness, connected, events, error, retry };
 }
 
 // ─── Pure helpers (exported for testing) ───────────────────────────

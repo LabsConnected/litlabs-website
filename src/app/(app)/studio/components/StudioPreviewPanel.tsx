@@ -17,6 +17,11 @@ import {
 import { StudioSecretsPanel } from "./StudioSecretsPanel";
 import { STUDIO_EVENT_REQUEST_DEPLOY } from "@/lib/canvas/panel-actions";
 import { downloadProjectExport } from "../lib/export-project";
+import {
+  PREVIEW_SERVICE_SLEEPING_CODE,
+  PREVIEW_SERVICE_SLEEPING_MESSAGE,
+  isSleptServiceText,
+} from "@/lib/studio/slept-service-error";
 
 /**
  * Preview states — the five canonical states the UI explicitly supports.
@@ -242,6 +247,17 @@ function statusFromPayload(payload: PreviewPayload, workspaceStatus: string | nu
   // failure arriving on a code-less payload poses as a generic crash.
   const errorCode = typeof payload.runtimeErrorCode === "string" && payload.runtimeErrorCode ? payload.runtimeErrorCode : extractEmbeddedErrorCode(error);
   if (runtimeStatus === "ready" && url) return { state: "ready", url, error: null, errorCode: null };
+  // A slept preview service is availability, not a failed start. Older
+  // stored payloads may carry Railway's raw edge JSON with no code;
+  // classify it here so the pane shows plain copy and a Retry re-check.
+  if (errorCode === PREVIEW_SERVICE_SLEEPING_CODE || isSleptServiceText(error)) {
+    return {
+      state: "unreachable",
+      url: null,
+      error: PREVIEW_SERVICE_SLEEPING_MESSAGE,
+      errorCode: PREVIEW_SERVICE_SLEEPING_CODE,
+    };
+  }
   if (runtimeStatus === "starting") return { state: "starting", url, error, errorCode };
   if (runtimeStatus === "restarting") return { state: "restarting", url, error, errorCode };
   if (runtimeStatus === "failed") return { state: "failed", url, error: error ?? "The preview failed to start", errorCode };
@@ -271,9 +287,12 @@ function statusFromPayload(payload: PreviewPayload, workspaceStatus: string | nu
  */
 function humanizePreviewError(error: string | null): string | null {
   if (!error) return null;
+  if (isSleptServiceText(error) || error.includes(PREVIEW_SERVICE_SLEEPING_CODE)) {
+    return PREVIEW_SERVICE_SLEEPING_MESSAGE;
+  }
   const trimmed = error.trim();
   const looksSerialized =
-    /\{\s*"(error|code)"\s*:/.test(trimmed) ||
+    /\{\s*"(error|code|status|message|request_id)"\s*:/.test(trimmed) ||
     (trimmed.startsWith("{") && trimmed.endsWith("}"));
   return looksSerialized ? null : error;
 }
@@ -396,7 +415,7 @@ export default function StudioPreviewPanel({
   // scaffold; `touched` = real activity beyond the seed commit. Null
   // until the lookup resolves — starter labeling waits for the truth
   // rather than guessing.
-  const [workspaceContent, setWorkspaceContent] = useState<{ touched: boolean; starterContent: boolean } | null>(null);
+  const [workspaceContent, setWorkspaceContent] = useState<{ touched: boolean; starterContent: boolean; unfinishedDraft: boolean; unfinishedDraftReason: string | null } | null>(null);
   // ACC-01 F3: bumped on every completed preview-status load. The
   // workspace-state effect keys on it so the starter/content truth is
   // refetched whenever the panel learns anything new about the runtime
@@ -440,6 +459,9 @@ export default function StudioPreviewPanel({
   // top (each new request supersedes the previous, so a slow API would never
   // get a response applied).
   const statusInFlightRef = useRef(false);
+  // Once the slept service answers, automatic status/probe/iframe loads
+  // stop. Only the visible manual Retry may check again.
+  const previewSleepingRef = useRef(false);
   const MAX_START_POLL_ATTEMPTS = 420; // 420 × 3s ≈ 21 min — with the terminal's async accept (C3/C4), the poll is the start's verdict channel, so its window must cover the terminal's own worst case: sandbox install budget (900s) + start health-probe window (120s) + provision/launch slack. The old 110 (≈330s, matched to the start-POST budget) declared "took too long" over starts that were still legitimately installing.
   // Production-build starts carry one more server phase the dev
   // window never priced: the build itself (≤900s) plus the longer
@@ -653,7 +675,8 @@ export default function StudioPreviewPanel({
     return token ? { Authorization: `Bearer ${token}` } : {};
   }, [getToken]);
 
-  const loadStatus = useCallback(async (stale = false) => {
+  const loadStatus = useCallback(async (stale = false, manual = false) => {
+    if (previewSleepingRef.current && !manual) return;
     if (!projectId) {
       setState("not_started");
       setPreviewUrl(null);
@@ -701,6 +724,8 @@ export default function StudioPreviewPanel({
         }
         return next.state;
       });
+      previewSleepingRef.current =
+        next.errorCode === PREVIEW_SERVICE_SLEEPING_CODE;
       setPreviewUrl(next.url);
       setStatusTick((tick) => tick + 1);
       setError(next.error);
@@ -711,7 +736,16 @@ export default function StudioPreviewPanel({
     } catch (loadError) {
       if (seq !== statusSeqRef.current) return;
       setState("unreachable");
-      setError(loadError instanceof Error ? loadError.message : "Preview runtime is unreachable");
+      const message = loadError instanceof Error ? loadError.message : "Preview runtime is unreachable";
+      if (isSleptServiceText(message) || message.includes(PREVIEW_SERVICE_SLEEPING_CODE)) {
+        previewSleepingRef.current = true;
+        setPreviewUrl(null);
+        setError(PREVIEW_SERVICE_SLEEPING_MESSAGE);
+        setErrorCode(PREVIEW_SERVICE_SLEEPING_CODE);
+      } else {
+        setError(humanizePreviewError(message) ?? "Preview runtime is unreachable");
+        setErrorCode(extractEmbeddedErrorCode(message));
+      }
     } finally {
       if (seq === statusSeqRef.current) statusInFlightRef.current = false;
     }
@@ -756,7 +790,7 @@ export default function StudioPreviewPanel({
           setWorkspaceRefusalCode(null);
           return;
         }
-        const payload = await res.json().catch(() => null) as { scaffolded?: unknown; touched?: unknown; starterContent?: unknown; workspaceErrorCode?: unknown } | null;
+        const payload = await res.json().catch(() => null) as { scaffolded?: unknown; touched?: unknown; starterContent?: unknown; workspaceErrorCode?: unknown; unfinishedDraft?: unknown; unfinishedDraftReason?: unknown } | null;
         if (cancelled) return;
         if (!payload) {
           setWorkspaceTruth("no_content");
@@ -774,6 +808,11 @@ export default function StudioPreviewPanel({
         setWorkspaceContent({
           touched: payload.touched === true,
           starterContent: payload.starterContent === true,
+          unfinishedDraft: payload.unfinishedDraft === true,
+          unfinishedDraftReason:
+            typeof payload.unfinishedDraftReason === "string" && payload.unfinishedDraftReason
+              ? payload.unfinishedDraftReason
+              : null,
         });
       } catch {
         if (!cancelled) {
@@ -960,7 +999,19 @@ export default function StudioPreviewPanel({
         });
         if (cancelled) return;
         const payload = await response.json().catch(() => null) as PreviewPayload | null;
-        if (cancelled || !response.ok || !payload) return;
+        if (cancelled) return;
+        if (!response.ok || !payload) {
+          const code = typeof payload?.runtimeErrorCode === "string" ? payload.runtimeErrorCode : null;
+          const message = typeof payload?.runtimeError === "string" ? payload.runtimeError : "";
+          if (code === PREVIEW_SERVICE_SLEEPING_CODE || isSleptServiceText(message)) {
+            previewSleepingRef.current = true;
+            setState("unreachable");
+            setPreviewUrl(null);
+            setError(PREVIEW_SERVICE_SLEEPING_MESSAGE);
+            setErrorCode(PREVIEW_SERVICE_SLEEPING_CODE);
+          }
+          return;
+        }
         const next = statusFromPayload(payload, workspaceStatus);
         if (next.state !== "ready") {
           // The runtime died post-ready. statusFromPayload maps a stopped
@@ -1046,7 +1097,14 @@ export default function StudioPreviewPanel({
         if (preflight.ok && preflightPayload) {
           if (preflightPayload.framework === "static") isStatic = true;
           const adopted = statusFromPayload(preflightPayload, workspaceStatus);
-          if (adopted.state === "starting" || adopted.state === "restarting" || adopted.state === "ready") {
+          if (
+            adopted.state === "starting" ||
+            adopted.state === "restarting" ||
+            adopted.state === "ready" ||
+            adopted.errorCode === PREVIEW_SERVICE_SLEEPING_CODE
+          ) {
+            previewSleepingRef.current =
+              adopted.errorCode === PREVIEW_SERVICE_SLEEPING_CODE;
             setState(adopted.state);
             setPreviewUrl(adopted.url);
             setError(adopted.error);
@@ -1076,10 +1134,16 @@ export default function StudioPreviewPanel({
           setErrorCode(null);
           setFrameKey((value) => value + 1);
         } else {
-          setState("failed");
+          const probeText = probe ? await probe.text().catch(() => "") : "";
+          const sleeping =
+            probe?.status === 503 &&
+            (probeText.includes(PREVIEW_SERVICE_SLEEPING_CODE) ||
+              isSleptServiceText(probeText));
+          previewSleepingRef.current = sleeping;
+          setState(sleeping ? "unreachable" : "failed");
           setPreviewUrl(null);
-          setError(probe?.status === 404 ? "Nothing to preview yet — this project has no index.html built. Build it in chat, then Retry." : probe ? `index.html is not being served for this project (HTTP ${probe.status}).` : "The static preview could not be reached. Retry to check it again.");
-          setErrorCode(null);
+          setError(sleeping ? PREVIEW_SERVICE_SLEEPING_MESSAGE : probe?.status === 404 ? "Nothing to preview yet — this project has no index.html built. Build it in chat, then Retry." : probe ? `index.html is not being served for this project (HTTP ${probe.status}).` : "The static preview could not be reached. Retry to check it again.");
+          setErrorCode(sleeping ? PREVIEW_SERVICE_SLEEPING_CODE : null);
         }
         return;
       }
@@ -1126,7 +1190,9 @@ export default function StudioPreviewPanel({
         const shaped = payload !== null && (typeof payload.runtimeStatus === "string" || typeof payload.runtimeError === "string" || typeof payload.runtimeErrorCode === "string");
         if (!shaped) throw new Error(typeof payload?.runtimeError === "string" ? payload.runtimeError : `Preview preparation failed (${response.status})`);
         const failedNext = statusFromPayload(payload, workspaceStatus);
-        setState("failed");
+        previewSleepingRef.current =
+          failedNext.errorCode === PREVIEW_SERVICE_SLEEPING_CODE;
+        setState(failedNext.errorCode === PREVIEW_SERVICE_SLEEPING_CODE ? "unreachable" : "failed");
         setPreviewUrl(null);
         setError(failedNext.error ?? "The preview did not start. Retry, or check that the project has an index.html.");
         setErrorCode(failedNext.errorCode);
@@ -1182,6 +1248,7 @@ export default function StudioPreviewPanel({
   // Keyed on the project ID only — never the display name, which is not unique.
   useEffect(() => {
     activeProjectRef.current = projectId;
+    previewSleepingRef.current = false;
     startTokenRef.current++;
     startInFlightRef.current = false;
     setPreviewPreparing(false);
@@ -1244,6 +1311,7 @@ export default function StudioPreviewPanel({
     // #901's guard read only the first; a payload-only refusal still
     // auto-started into the wall.
     if (workspaceRefusalCode === HOST_EXECUTION_DISABLED_CODE || errorCode === HOST_EXECUTION_DISABLED_CODE) return;
+    if (errorCode === PREVIEW_SERVICE_SLEEPING_CODE) return;
     if (autoStartedForRef.current === projectId) return;
     if (startInFlightRef.current) return;
     autoStartedForRef.current = projectId;
@@ -1327,6 +1395,7 @@ export default function StudioPreviewPanel({
   // where the refusal is already known before any start is attempted).
   // Both feed this one derivation; there is no second detection path.
   const hostExecKnown = errorCode === HOST_EXECUTION_DISABLED_CODE || workspaceRefusalCode === HOST_EXECUTION_DISABLED_CODE;
+  const previewSleeping = errorCode === PREVIEW_SERVICE_SLEEPING_CODE;
   // hostExecBlocked is the state-scoped presentation derivation (label,
   // detail, notice card, source line): the honest notice replaces the
   // generic failure copy only in the settled states #901 covered.
@@ -1364,8 +1433,8 @@ export default function StudioPreviewPanel({
   // detail/body strings below keep "preview" for the dev-server
   // session and its content, which is the machinery sense, and the
   // Code panel's own preview concept is untouched.
-  const label = !projectId ? "Select a project" : state === "loading" ? "Checking preview…" : state === "starting" ? "Preparing preview…" : state === "restarting" ? "Restarting dev server…" : state === "ready" ? (frameFailed ? "Preview failed to load" : stylingFailed ? "Preview styling failed to apply" : frameCheck === "ok" ? "Preview ready" : "Loading preview…") : state === "stale" ? "Preview may be stale" : state === "not_started" ? (hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_LABEL : awaitingFirstContent ? "No preview yet" : "Preview not started") : state === "unreachable" ? "Preview service is not answering" : state === "failed" ? (isAuthConfigError ? "Authentication configuration error" : hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_LABEL : "Preview failed to start") : "Preview service is not answering";
-  const detail = !projectId ? "Choose an existing project or start a blank project to launch a preview." : state === "ready" && frameFailed ? (frameError ?? "The preview address did not load. Retry to check it again.") : state === "not_started" ? (hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_MESSAGE : awaitingFirstContent ? "Build something in this project and the preview will start automatically. Already have files? Start it manually." : "Preparing your preview automatically…") : state === "unreachable" ? "The preview service is not answering right now — your site and files are safe. Tap Retry to reconnect it." : state === "starting" ? (serveMode === "production-build" ? "Provisioning the workspace, installing dependencies, and running the production build…" : "Provisioning the workspace and starting the dev server…") : state === "restarting" ? "Restarting the dev server…" : state === "stale" ? "A file changed — reloading the preview…" : state === "failed" ? (isAuthConfigError ? (humanError ?? "The Clerk secret key or publishable key is invalid, stale, or mismatched. This is NOT a generic preview failure — add both keys to this project's Studio secrets or the workspace .env.local, then restart the preview.") : hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_MESSAGE : humanError ?? "The preview failed to start. Try restarting it.") : humanError ?? "The preview surface reports only real project runtime state.";
+  const label = !projectId ? "Select a project" : state === "loading" ? "Checking preview…" : state === "starting" ? "Preparing preview…" : state === "restarting" ? "Restarting dev server…" : state === "ready" ? (frameFailed ? "Preview failed to load" : stylingFailed ? "Preview styling failed to apply" : frameCheck === "ok" ? "Preview ready" : "Loading preview…") : state === "stale" ? "Preview may be stale" : state === "not_started" ? (hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_LABEL : awaitingFirstContent ? "No preview yet" : "Preview not started") : state === "unreachable" ? (previewSleeping ? "Preview service is asleep" : "Preview service is not answering") : state === "failed" ? (isAuthConfigError ? "Authentication configuration error" : hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_LABEL : "Preview failed to start") : "Preview service is not answering";
+  const detail = !projectId ? "Choose an existing project or start a blank project to launch a preview." : state === "ready" && frameFailed ? (frameError ?? "The preview address did not load. Retry to check it again.") : state === "not_started" ? (hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_MESSAGE : awaitingFirstContent ? "Build something in this project and the preview will start automatically. Already have files? Start it manually." : "Preparing your preview automatically…") : state === "unreachable" ? (previewSleeping ? PREVIEW_SERVICE_SLEEPING_MESSAGE : "The preview service is not answering right now — your site and files are safe. Tap Retry to reconnect it.") : state === "starting" ? (serveMode === "production-build" ? "Provisioning the workspace, installing dependencies, and running the production build…" : "Provisioning the workspace and starting the dev server…") : state === "restarting" ? "Restarting the dev server…" : state === "stale" ? "A file changed — reloading the preview…" : state === "failed" ? (isAuthConfigError ? (humanError ?? "The Clerk secret key or publishable key is invalid, stale, or mismatched. This is NOT a generic preview failure — add both keys to this project's Studio secrets or the workspace .env.local, then restart the preview.") : hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_MESSAGE : humanError ?? "The preview failed to start. Try restarting it.") : humanError ?? "The preview surface reports only real project runtime state.";
   const dotColor = stylingFailed ? STATUS_DOT_COLOR.stale : STATUS_DOT_COLOR[state];
   const isLive = state === "ready" || state === "stale";
 
@@ -1392,6 +1461,18 @@ export default function StudioPreviewPanel({
   const displayLabel = showStarterNotice ? "Starter template — not built yet" : label;
   const displayDetail = showStarterNotice ? starterDetail : detail;
   const displayDotColor = showStarterNotice ? STATUS_DOT_COLOR.not_started : dotColor;
+
+  // Unfinished-draft truth (Duet defect #2, 2026-12-17): the last
+  // build/edit run wrote files and then failed or was stopped, and no
+  // completed run has cleared the marker since. The frame may render —
+  // the partial work is real and worth seeing — but it must be labeled
+  // as an unfinished draft, never as the finished site. The starter
+  // notice takes precedence: a project still on the scaffold has its
+  // own, more specific label.
+  const showDraftNotice = isLive && !entryIsStarter && workspaceContent?.unfinishedDraft === true;
+  const draftStripText = workspaceContent?.unfinishedDraftReason
+    ? `Unfinished draft — the last build did not finish: ${workspaceContent.unfinishedDraftReason}`
+    : "Unfinished draft — the last build did not finish. What you see is partial work, not the finished site.";
 
   // ── Kimi wiring item 1: staged-loading timer + curtain reveal ──────
   // Elapsed time is measured from the moment THIS panel entered a start
@@ -1462,17 +1543,17 @@ export default function StudioPreviewPanel({
                 : state === "failed"
                   ? { tone: "error", label: "Preview failed to start" }
                   : state === "unreachable"
-                    ? { tone: "error", label: "Preview service is not answering" }
+                    ? { tone: "error", label: previewSleeping ? "Preview service is asleep" : "Preview service is not answering" }
                     : { tone: "idle", label: "Preview not started" };
     setPanelStatus("preview", status);
-  }, [state, startPhase, frameFailed, stylingFailed, setPanelStatus]);
+  }, [state, startPhase, frameFailed, stylingFailed, previewSleeping, setPanelStatus]);
   useEffect(() => () => setPanelStatus("preview", null), [setPanelStatus]);
 
   // Verify the preview address answers before calling it ready. Iframes do
   // not raise onError for HTTP 404/5xx, so the probe is what catches a
   // runtime that reports ready while serving nothing.
   useEffect(() => {
-    if (!isLive || !effectivePreviewUrl) {
+    if (!isLive || !effectivePreviewUrl || previewSleeping) {
       probedUrlRef.current = null;
       return;
     }
@@ -1496,10 +1577,26 @@ export default function StudioPreviewPanel({
           setFrameCheck("ok");
           setFrameError(null);
         } else {
+          const text = await response.text().catch(() => "");
+          const sleeping =
+            response.status === 503 &&
+            (text.includes(PREVIEW_SERVICE_SLEEPING_CODE) ||
+              isSleptServiceText(text));
           setFrameCheck("failed");
-          setFrameError(response.status === 404
-            ? "The preview address returned 404 — index.html was not found for this project."
-            : `The preview address returned HTTP ${response.status}.`);
+          if (sleeping) {
+            // Stop here: unmounting the iframe ends its repeated 503
+            // loads, and the plain asleep state waits for manual Retry.
+            previewSleepingRef.current = true;
+            setState("unreachable");
+            setPreviewUrl(null);
+            setError(PREVIEW_SERVICE_SLEEPING_MESSAGE);
+            setErrorCode(PREVIEW_SERVICE_SLEEPING_CODE);
+            setFrameError(PREVIEW_SERVICE_SLEEPING_MESSAGE);
+          } else {
+            setFrameError(response.status === 404
+              ? "The preview address returned 404 — index.html was not found for this project."
+              : `The preview address returned HTTP ${response.status}.`);
+          }
         }
       } catch {
         if (cancelled) return;
@@ -1524,20 +1621,28 @@ export default function StudioPreviewPanel({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [isLive, effectivePreviewUrl, frameKey]);
+  }, [isLive, effectivePreviewUrl, frameKey, previewSleeping]);
 
   const handleRetry = useCallback(() => {
     setFrameCheck("checking");
     setFrameError(null);
     setIframeFailed(false);
     setFrameKey((value) => value + 1);
+    if (previewSleeping) {
+      // Retry means "check whether it woke / actual static files are
+      // ready now" — never fire a prepare POST into a service Larry
+      // intentionally slept.
+      previewSleepingRef.current = false;
+      void loadStatus(true, true);
+      return;
+    }
     autoStartedForRef.current = projectId;
     // Round 13: in the failed state this button IS "Restart Static View"
     // — an explicit user restart takes the force path, not a plain
     // start that can adopt the wedged runtime. Other states keep
     // the plain start.
     void preparePreview(state === "failed" ? { forceRestart: true } : undefined);
-  }, [preparePreview, projectId, state]);
+  }, [loadStatus, preparePreview, previewSleeping, projectId, state]);
 
   // Export the project's publishable source as a ZIP download. Server-side
   // build — the button only reports what the endpoint actually returned.
@@ -1883,7 +1988,22 @@ export default function StudioPreviewPanel({
             {starterStripText}
           </div>
         )}
-        {isLive && displayUrl && !frameFailed ? (
+        {showDraftNotice && (
+          <div
+            className="mb-2 shrink-0 rounded-md border px-3 py-1.5 text-[10px] font-bold"
+            style={{ borderColor: "rgba(180,120,20,0.45)", backgroundColor: "#fff7e0", color: "#6b4a00" }}
+            role="status"
+            data-testid="preview-unfinished-draft-notice"
+          >
+            {draftStripText}
+          </div>
+        )}
+        {/* No-404 gate: the iframe mounts only after the probe above
+            proved the address answers OK. Mounting while frameCheck is
+            still "checking" rendered the raw 404 document inside the
+            PiP/panel until the probe failed; the loading pane below
+            covers the checking window instead. */}
+        {isLive && displayUrl && frameCheck === "ok" && !frameFailed && !previewSleeping ? (
           <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto rounded-lg border shadow-sm" style={{ borderColor: "var(--studio-border-strong)", backgroundColor: "var(--studio-surface)" }}>
             <iframe
               key={frameKey}

@@ -9,3 +9,9 @@ paths = [
   '''^\.gitleaks\.baseline$''',
   '''^\.gitleaksignore$''',
 ]
+# Microsoft Edge Read Aloud's public trusted-client token. It ships in
+# every Edge install and in open-source edge-tts clients; it is not a
+# LiTT credential and grants no account access. Exact-value only.
+regexes = [
+  '''6A5AA1D4EAFF4E9FB37E23D68491D6F4''',
+]

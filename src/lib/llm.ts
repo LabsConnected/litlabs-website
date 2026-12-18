@@ -101,7 +101,9 @@ export function isLittPaidProvider(provider: LLMProvider): boolean {
 }
 
 /** Free-tier chain used when every candidate would spend LiTT's money. */
-const INCLUDED_FALLBACK_CHAIN: LLMProvider[] = ["gemini", "openrouter-free", "groq"];
+// Larry 2026-12-15: free failover is Groq first (fast, direct), then
+// Gemini, then OpenRouter free — never OpenRouter ahead of Groq.
+const INCLUDED_FALLBACK_CHAIN: LLMProvider[] = ["groq", "gemini", "openrouter-free"];
 
 export interface LLMOptions {
   task?: LLMTask;
@@ -357,7 +359,18 @@ function defaultChain(task: LLMTask, opts: LLMOptions): LLMProvider[] {
   }
 
   const included = withoutGemini.filter((p) => !isLittPaidProvider(p));
-  if (included.length > 0) return included;
+  if (included.length > 0) {
+    // Free-only order is Groq → Gemini → OpenRouter free (Larry
+    // 2026-12-15), whatever order the raw category chain used before
+    // paid filtering (auto/chat led with OpenAI, then Gemini). Other
+    // included lanes keep their relative order after those three; the
+    // Ollama tail stays last.
+    const rank = (p: LLMProvider) => {
+      const i = INCLUDED_FALLBACK_CHAIN.indexOf(p);
+      return i >= 0 ? i : INCLUDED_FALLBACK_CHAIN.length;
+    };
+    return [...included].sort((a, b) => rank(a) - rank(b));
+  }
 
   // Every candidate was litt_paid (e.g. a forged provider: "openai").
   return withOllamaTail(
@@ -384,6 +397,10 @@ function rawDefaultChain(task: LLMTask, opts: LLMOptions): LLMProvider[] {
     return [preferred, ...fallbacks];
   }
 
+  // preferFree is an explicit free-only instruction: it outranks the
+  // category chain (auto/chat would otherwise lead with paid OpenAI).
+  if (opts.preferFree) return [...INCLUDED_FALLBACK_CHAIN];
+
   // Category-based routing takes precedence if specified
   if (opts.category) {
     switch (opts.category) {
@@ -393,7 +410,7 @@ function rawDefaultChain(task: LLMTask, opts: LLMOptions): LLMProvider[] {
           ? ["openai", "gemini", "groq", "openrouter-free"]
           : ["gemini", "groq", "openrouter-free"];
       case "free":
-        return ["gemini", "openrouter-free", "groq"];
+        return ["groq", "gemini", "openrouter-free"];
       case "fast":
         return ["groq", "gemini", "openrouter-free"];
       case "code":
@@ -413,7 +430,7 @@ function rawDefaultChain(task: LLMTask, opts: LLMOptions): LLMProvider[] {
   }
 
   if (opts.preferFree) {
-    return ["gemini", "openrouter-free", "groq"];
+    return ["groq", "gemini", "openrouter-free"];
   }
   switch (task) {
     case "code":
@@ -523,6 +540,34 @@ async function fetchWithTimeout(
 
 /** Hard ceiling on same-provider retries: providerRetries ≤ 3 (4 total attempts). */
 const MAX_SAME_PROVIDER_ATTEMPTS = 4;
+
+/** One lane's failure, kept so the aggregate error names every lane. */
+export interface LaneFailure {
+  provider: LLMProvider;
+  status: number | null;
+  message: string;
+}
+
+/** Every lane failed; `failures` carries each lane, in tried order. */
+export class AllProvidersFailedError extends Error {
+  readonly failures: LaneFailure[];
+  constructor(kind: string, failures: LaneFailure[]) {
+    const named = failures
+      .map((f) => `${f.provider}${f.status ? ` ${f.status}` : ""}: ${f.message.replace(/\s+/g, " ").trim().slice(0, 160)}`)
+      .join("; ");
+    super(`All LLM ${kind}providers failed. ${named}`);
+    this.name = "AllProvidersFailedError";
+    this.failures = failures;
+  }
+}
+
+function laneFailure(provider: LLMProvider, err: unknown): LaneFailure {
+  return {
+    provider,
+    status: err instanceof ProviderError ? err.status : null,
+    message: err instanceof Error ? err.message : String(err),
+  };
+}
 
 /**
  * Backoff delay for same-provider retry index `retryIndex` (0-based):
@@ -969,12 +1014,14 @@ export async function generateText(
   );
 
   let lastErr: unknown = null;
+  const laneFailures: LaneFailure[] = [];
   let attempted = 0; // total provider dispatches (drives metering attemptIndex)
   let providersAttempted = 0; // distinct providers dispatched (empty-response check)
   for (const provider of chain) {
     // Circuit breaker: skip models temporarily marked unavailable
     if (isModelInCooldown(provider)) {
       failover.push(provider);
+      laneFailures.push({ provider, status: null, message: "skipped (cooldown)" });
       continue;
     }
     providersAttempted++;
@@ -1067,6 +1114,9 @@ export async function generateText(
         }
         lastErr = err;
         const isProviderError = err instanceof ProviderError;
+        const lf = laneFailure(provider, err);
+        const lfIdx = laneFailures.findIndex((x) => x.provider === provider);
+        if (lfIdx >= 0) laneFailures[lfIdx] = lf; else laneFailures.push(lf);
         recordLLMCall({
           provider,
           model: "unknown",
@@ -1114,10 +1164,8 @@ export async function generateText(
   if (providersAttempted > 0 && emptyProviders.length === providersAttempted) {
     throw new AllProvidersEmptyError(emptyProviders);
   }
-  throw new Error(
-    `All LLM providers failed. Tried: ${[...failover].join(", ")}. Last error: ${lastErr instanceof Error ? lastErr.message : String(lastErr)
-    }`,
-  );
+  void lastErr;
+  throw new AllProvidersFailedError("", laneFailures);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1217,7 +1265,15 @@ export async function streamText(
   };
 
   let lastErr: unknown = null;
+  const laneFailures: LaneFailure[] = [];
   let attempted = 0;
+  // Same bounded same-provider retry generateText honours (429/5xx/
+  // network, backoff with jitter) — streamText previously ignored
+  // providerRetries, so a rate-limited free lane got no second chance.
+  const sameProviderAttempts = Math.min(
+    MAX_SAME_PROVIDER_ATTEMPTS,
+    Math.max(1, (options.providerRetries ?? 0) + 1),
+  );
   for (const provider of chain) {
     // An aborted execution signal must not start another provider call.
     if (options.signal?.aborted) {
@@ -1226,8 +1282,10 @@ export async function streamText(
     // Circuit breaker: skip models temporarily marked unavailable
     if (isModelInCooldown(provider)) {
       failover.push(provider);
+      laneFailures.push({ provider, status: null, message: "skipped (cooldown)" });
       continue;
     }
+    for (let sameAttempt = 0; sameAttempt < sameProviderAttempts; sameAttempt++) {
     attempted++;
     const attemptStartedAt = new Date();
     const attemptIndex = attempted - 1;
@@ -1244,6 +1302,7 @@ export async function streamText(
         throw new SpendGuardError(guard);
       }
     }
+    const chunksAtAttemptStart = _chunks.length;
     try {
       const chunksBefore = _chunks.length;
       let result: { provider: LLMProvider; model: string; latencyMs: number; failover: LLMProvider[]; finishReason?: string };
@@ -1354,6 +1413,9 @@ export async function streamText(
       }
       lastErr = err;
       const isProviderError = err instanceof ProviderError;
+      const lf = laneFailure(provider, err);
+      const lfIdx = laneFailures.findIndex((x) => x.provider === provider);
+      if (lfIdx >= 0) laneFailures[lfIdx] = lf; else laneFailures.push(lf);
       recordLLMCall({
         provider,
         model: "unknown",
@@ -1377,20 +1439,30 @@ export async function streamText(
       if (isProviderError && err.status === 404) {
         markModelUnavailable(provider);
       }
-      if (!isProviderError || !err.isRetryable) {
-        failover.push(provider);
+      // Retry the SAME lane on transient failure (429 rate limit, 5xx,
+      // network) with backoff — only when nothing was emitted yet, so a
+      // retry can never duplicate partial output. Then fail over.
+      const emittedThisAttempt = _chunks.length > chunksAtAttemptStart;
+      if (
+        isProviderError && err.isRetryable && !emittedThisAttempt &&
+        sameAttempt + 1 < sameProviderAttempts && !options.signal?.aborted
+      ) {
+        await sleepWithAbort(
+          providerRetryDelayMs(sameAttempt, options.providerRetryDelayMs),
+          options.signal,
+        );
         continue;
       }
-      failover.push(provider);
+      break;
     }
+    }
+    failover.push(provider);
   }
   if (attempted > 0 && emptyProviders.length === attempted) {
     throw new AllProvidersEmptyError(emptyProviders);
   }
-  throw new Error(
-    `All LLM streaming providers failed. Tried: ${[...failover].join(", ")}. Last error: ${lastErr instanceof Error ? lastErr.message : String(lastErr)
-    }`,
-  );
+  void lastErr;
+  throw new AllProvidersFailedError("streaming ", laneFailures);
 }
 
 /**

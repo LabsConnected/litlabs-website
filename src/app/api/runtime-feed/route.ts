@@ -1,6 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { auth } from "@/lib/auth";
 import { getRuntimeSnapshotInternal } from "@/lib/terminal-internal-client";
+import {
+  isSleptServiceError,
+  TERMINAL_SERVICE_SLEEPING_CODE,
+  TERMINAL_SERVICE_SLEEPING_MESSAGE,
+} from "@/lib/studio/slept-service-error";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -47,18 +52,25 @@ export async function GET(request: NextRequest) {
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error";
+    const sleeping = isSleptServiceError(err);
     const notConfigured =
       message.includes("not configured") || message.includes("NOT_CONFIGURED");
     return NextResponse.json(
       {
-        code: notConfigured ? "TERMINAL_NOT_CONFIGURED" : "TERMINAL_UNREACHABLE",
+        code: sleeping
+          ? TERMINAL_SERVICE_SLEEPING_CODE
+          : notConfigured
+            ? "TERMINAL_NOT_CONFIGURED"
+            : "TERMINAL_UNREACHABLE",
         // Never leak internal URLs or keys — the client only needs to know
         // the feed is down, not why at the infrastructure level.
-        message: notConfigured
-          ? "Terminal server is not configured."
-          : "Terminal server is unreachable.",
+        message: sleeping
+          ? TERMINAL_SERVICE_SLEEPING_MESSAGE
+          : notConfigured
+            ? "Terminal server is not configured."
+            : "Terminal server is unreachable.",
       },
-      { status: 503 },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
     );
   }
 }

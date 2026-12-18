@@ -1,5 +1,10 @@
 import type { NextRequest } from "next/server";
 import { isAnonymousDevAllowed, isClerkConfigured, isDeployed } from "@/lib/env";
+import {
+  extractTokenDiagnosticClaims,
+  resolveAuthorizedParties,
+  resolveClerkIssuer,
+} from "@/lib/clerk-proxy";
 
 // Lazy-load @clerk/nextjs/server — this module is ~1.6s to import (it
 // pulls in Clerk's full server SDK). Deferring it to first use keeps
@@ -23,11 +28,20 @@ export interface AuthResult {
 }
 
 function getAuthorizedParties(): string[] | undefined {
-  const values = (process.env.CLERK_AUTHORIZED_PARTIES ?? "")
-    .split(",")
-    .map((value) => value.trim())
-    .filter(Boolean);
-  return values.length > 0 ? values : undefined;
+  return resolveAuthorizedParties(
+    process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY,
+    process.env.CLERK_SECRET_KEY,
+    process.env.CLERK_AUTHORIZED_PARTIES,
+  );
+}
+
+function getExpectedIssuer(): string | undefined {
+  return resolveClerkIssuer(
+    process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY,
+    process.env.CLERK_SECRET_KEY,
+    process.env.CLERK_ISSUER ??
+      process.env.NEXT_PUBLIC_CLERK_FRONTEND_API_URL,
+  );
 }
 
 function logAuthDiagnostic(
@@ -40,10 +54,13 @@ function logAuthDiagnostic(
     hostname: req?.nextUrl.hostname ?? null,
     authorizationPresent: Boolean(req?.headers.get("authorization")),
     sessionCookiePresent: Boolean(req?.cookies.get("__session")),
-    expectedIssuer:
-      process.env.CLERK_ISSUER ??
-      process.env.NEXT_PUBLIC_CLERK_FRONTEND_API_URL ??
-      null,
+    expectedIssuer: getExpectedIssuer() ?? null,
+    authorizedParties: getAuthorizedParties() ?? null,
+    // iss/azp claim values only — never the token or cookie value.
+    ...extractTokenDiagnosticClaims(
+      req?.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ??
+        req?.cookies.get("__session")?.value,
+    ),
   });
 }
 
@@ -74,19 +91,22 @@ async function authFromBearerToken(req: NextRequest): Promise<string | null> {
   if (!token || token.length < 10) return null;
   try {
     const { verifyToken } = await loadClerk();
+    const authorizedParties = getAuthorizedParties();
+    const issuer = getExpectedIssuer();
     const payload = await verifyToken(token, {
       secretKey: process.env.CLERK_SECRET_KEY,
-      ...(getAuthorizedParties()
-        ? { authorizedParties: getAuthorizedParties() }
-        : {}),
+      // Align to the registered proxy issuer in production; a stale
+      // clerk-host/www issuer env must not reject proxy-minted tokens.
+      ...(issuer ? { issuer } : {}),
+      ...(authorizedParties ? { authorizedParties } : {}),
     });
     // Clerk JWTs store the user ID in the `sub` claim
     return payload.sub || null;
   } catch {
     logAuthDiagnostic(req, {
       phase: "bearer",
-      userId: null,
-      sessionId: null,
+      userPresent: false,
+      sessionPresent: false,
       status: "error",
       errorCategory: "clerk_bearer_verification_failed",
     });
@@ -132,16 +152,16 @@ export async function auth(req?: NextRequest): Promise<AuthResult> {
     clerkId = result.userId;
     logAuthDiagnostic(req, {
       phase: "cookie",
-      userId: result.userId,
-      sessionId: result.sessionId ?? null,
+      userPresent: Boolean(result.userId),
+      sessionPresent: Boolean(result.sessionId),
       status: result.userId ? "authenticated" : "anonymous",
       errorCategory: null,
     });
   } catch {
     logAuthDiagnostic(req, {
       phase: "cookie",
-      userId: null,
-      sessionId: null,
+      userPresent: false,
+      sessionPresent: false,
       status: "error",
       errorCategory: "clerk_cookie_auth_exception",
     });
@@ -167,8 +187,8 @@ export async function auth(req?: NextRequest): Promise<AuthResult> {
 
   logAuthDiagnostic(req, {
     phase: "final",
-    userId: null,
-    sessionId: null,
+    userPresent: false,
+    sessionPresent: false,
     status: "unauthorized",
     errorCategory: "no_verified_clerk_session",
   });

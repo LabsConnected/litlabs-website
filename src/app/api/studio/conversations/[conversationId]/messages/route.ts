@@ -86,10 +86,19 @@ import {
   type ActionRun,
 } from "@/lib/action-runtime";
 import { failureReasonByMessageId } from "@/lib/studio/message-failure-reason";
+import { isSimpleChatEligible, namedFreeLaneFailure, simpleChatPrompt } from "@/lib/studio/simple-chat";
+import {
+  turnDeadlineMs,
+  hardTimeoutError,
+  isTimeoutAbort,
+  cancelledRunActivity,
+} from "@/lib/studio/turn-deadline";
+import { deriveProjectNameFromBrief } from "@/lib/studio/project-name-from-brief";
+import { syncUnfinishedDraftMarker } from "@/lib/studio/unfinished-draft";
+import { getProject, renameProject } from "@/lib/projects/project-repository";
 // Item 5a — deep import on purpose: the barrel is mocked in route tests,
 // and the persistence hook must stay the real one.
 import { makePersistProgressEvent } from "@/lib/action-runtime/progress-event-persistence";
-import type { ConversationTurn } from "@/lib/litt-intelligence/turn-resolver";
 import { attachActionRunToConversationTask, settleConversationTask } from "@/lib/studio/task-service";
 
 export const runtime = "nodejs";
@@ -253,19 +262,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     try {
       const entitlements = await getOwnerAwareEntitlements(clerkId);
       activeSimulation = entitlements.simulation;
-      // Under an active simulation the isOwner short-circuit must NOT
-      // apply: paid-provider access follows the SIMULATED tier's
-      // entitlements, so e.g. Testing-As Starter (premiumModels=false)
-      // actually loses premium models. Without a simulation, real owner
-      // sessions are unchanged (full access via isOwner).
+      // OWNER is free-only (Larry 2026-12-15 BYOK ruling): being the
+      // owner never authorizes LiTT-paid providers (OpenAI on LiTT's
+      // key). Paid access follows premiumModels for real customers;
+      // under an active simulation it follows the SIMULATED tier, so
+      // Testing-As a premium tier still proves that tier honestly.
       const simulationActive =
         entitlements.simulation !== null && entitlements.simulation !== "owner";
-      allowLittPaidProviders = entitlements.isOwner || entitlements.premiumModels;
-      if (simulationActive) {
-        // Simulation overrides the isOwner short-circuit above: access
-        // follows only the simulated tier's own entitlements.
-        allowLittPaidProviders = entitlements.premiumModels;
-      }
+      allowLittPaidProviders = simulationActive
+        ? entitlements.premiumModels
+        : !entitlements.isOwner && entitlements.premiumModels;
     } catch {
       // On entitlement lookup failure, default-deny (safe)
       allowLittPaidProviders = false;
@@ -494,8 +500,65 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       /^can you (change|make|update|edit)( the| my)? (homepage|site|page)?\s*$/i.test(message.trim());
     const editMatch = message.match(/(?:change|replace|rename|swap)\s+(?:both\s+)?['"]([^'"]{2,80})['"](?:\s+buttons?|\s+links?|\s+text)?\s+(?:to|with)\s+['"]([^'"]{2,80})['"]/i);
     let fastText: string | null = null;
+    let fastFailed = false;
     let fastSources: ReturnType<typeof sourcesFromToolResult> = [];
-    if (detectIncompleteSearchAsk(message)) {
+    // Simple chat fast lane (Larry 2026-12-15): a greeting / bare status
+    // check answers through the FREE fast chain on a compact prompt —
+    // no heavy context, no history, no tools, no paid lane even for the
+    // OWNER. An explicit local/BYOK/provider/model pin is the user's
+    // choice and keeps the normal path.
+    const simpleChatEligible = isSimpleChatEligible(message, body);
+    if (simpleChatEligible) {
+      let collected = "";
+      try {
+        const r = await streamText(
+          simpleChatPrompt(message),
+          (chunk) => { collected += chunk; },
+          {
+            task: "chat",
+            category: "free",
+            preferFree: true,
+            maxTokens: 256,
+            timeoutMs: 12_000,
+            // One backoff retry per free lane on 429/transient failure
+            // before failing over Groq → Gemini → OpenRouter free.
+            providerRetries: 1,
+            providerRetryDelayMs: 750,
+            allowLittPaidProviders: false,
+            metering: {
+              clerkId: clerkId ?? undefined,
+              projectId: conversation.projectId ?? undefined,
+              feature: "studio-simple-chat",
+            },
+            evalMetadata: {
+              agentSlug,
+              agentMode: "simple-chat",
+              conversationId: conversation.id,
+              userId,
+              projectId: conversation.projectId ?? undefined,
+            },
+          },
+        );
+        fastText = collected.trim() || null;
+        if (!fastText) throw new Error("Free chat lane returned an empty reply.");
+        studioLog("message:simple_chat", {
+          conversationId: conversation.id,
+          userId,
+          provider: r.provider,
+          latencyMs: r.latencyMs,
+        });
+      } catch (err) {
+        fastFailed = true;
+        fastText = namedFreeLaneFailure(err);
+        studioLog("message:simple_chat_failed", {
+          conversationId: conversation.id,
+          userId,
+          // Every lane named with its status — never just the last error.
+          errorClass: err instanceof Error ? err.message.slice(0, 600) : "unknown",
+          laneFailures: (err as { failures?: unknown })?.failures ?? null,
+        });
+      }
+    } else if (detectIncompleteSearchAsk(message)) {
       fastText = incompleteSearchClarification(message);
     } else if (incompleteGeneral) {
       fastText = "Sure — change it to what? Tell me the new text, color, or section and I will edit it directly.";
@@ -544,7 +607,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       const { message: fastAssistant } = await insertMessage({
         conversationId: conversation.id, ownerId: userId, projectId: conversation.projectId,
         role: "assistant", agentSlug, agentInstanceId: runtimeAgent?.agentInstanceId || null,
-        content: fastText, status: "completed", parentMessageId: userMessage.id,
+        content: fastText, status: fastFailed ? "failed" : "completed", parentMessageId: userMessage.id,
         ...(fastSources.length > 0 ? { sources: fastSources } : {}),
       });
       if (fastAssistant) {
@@ -552,7 +615,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
         const evt = (o: unknown) => enc.encode(`data: ${JSON.stringify(o)}\n\n`);
         const fastStream = new ReadableStream({ start(controller) {
           controller.enqueue(evt({ type: "text", text: fastText }));
-          controller.enqueue(evt({ type: "done", userMessage, assistantMessage: { ...fastAssistant, content: fastText, status: "completed", ...(fastSources.length ? { sources: fastSources } : {}) }, revision: newRevision, turnKind: "tool_answer" }));
+          controller.enqueue(evt({ type: "done", userMessage, assistantMessage: { ...fastAssistant, content: fastText, status: fastFailed ? "failed" : "completed", ...(fastSources.length ? { sources: fastSources } : {}) }, revision: newRevision, turnKind: "tool_answer" }));
           controller.enqueue(enc.encode("data: [DONE]\n\n"));
           controller.close();
         }});
@@ -1708,9 +1771,19 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // (POST .../cancel), an intentional execution deadline, or controlled
   // server shutdown may abort it.
   const executionAbort = new AbortController();
-  // Hard timeout (Larry 2026-12-13): no 5-minute thinking. Abort at
-  // 90s; settlement below returns a plain fallback instead of hanging.
-  const executionDeadline = setTimeout(() => executionAbort.abort(new Error("hard_timeout_90s")), 90000);
+  // Turn deadline (Larry 2026-12-13, split 2026-12-17): plain chat
+  // keeps the hard 90s cap — no 5-minute thinking. Execution turns
+  // (build/edit runs through the agent loop) get a real budget: a
+  // single plain reply already measures ~37s on the free lane, so a
+  // multi-round build could never fit in 90s and every generate died
+  // at the wall (Duet defect #2). The abort reason names the budget so
+  // settlement can tell a deadline from a user Stop (defect #3).
+  const executionTurn = Boolean(actionContext) || executionRequired;
+  const deadlineMs = turnDeadlineMs(executionTurn);
+  const executionDeadline = setTimeout(
+    () => executionAbort.abort(hardTimeoutError(deadlineMs)),
+    deadlineMs,
+  );
   executionAbort.signal.addEventListener("abort", () => clearTimeout(executionDeadline), { once: true });
   let transportOpen = true;
   const markTransportDetached = (via: string) => {
@@ -1733,6 +1806,31 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       req.signal.addEventListener("abort", onReqAbort, { once: true });
     }
   }
+  // Name a still-unnamed project from the first build brief (Duet
+  // defect #1): chat-created projects are minted as "New Project" and
+  // nothing ever renamed them, even when the brief named the business.
+  // Only an execution turn renames, only while the project still
+  // carries the minted placeholder name, and only when the brief
+  // confidently names a business — otherwise the placeholder stays.
+  if (executionTurn && runProjectId) {
+    try {
+      const project = await getProject(runProjectId, userId);
+      if (project && project.name === "New Project") {
+        const derivedName = deriveProjectNameFromBrief(message || resolvedMessage);
+        if (derivedName) {
+          await renameProject(runProjectId, userId, derivedName);
+          studioLog("message:project_named_from_brief", {
+            conversationId: conversation.id,
+            projectId: runProjectId,
+            userId,
+          });
+        }
+      }
+    } catch {
+      // Naming is cosmetic — it must never block the send.
+    }
+  }
+
   const stream = new ReadableStream({
     async start(controller) {
       console.error(`[messages-route:${rid}] stream opened`);
@@ -2336,7 +2434,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               currentActivity: finalMessageStatus === "completed"
                 ? "Task completed"
                 : finalMessageStatus === "cancelled"
-                  ? "Task cancelled by user"
+                  ? cancelledRunActivity(executionAbort.signal)
                   : "Task failed",
               approvalReference: null,
               failureCode: finalMessageStatus === "failed" ? "TASK_FAILED" : null,
@@ -2383,6 +2481,27 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           studioLog(`message:terminal_status_write_failed mid=${assistantMessage.id}`, {
             conversationId: conversation.id,
             status: finalMessageStatus,
+          });
+        }
+        // Unfinished-draft truth (Duet defect #2): a failed/stopped run
+        // that already wrote files must not leave the preview serving
+        // its partial output as the finished site. Static workspaces
+        // have no git checkpoint to restore, so the settlement records
+        // the draft marker in the workspace; a completed run clears
+        // it. Best-effort — the marker must never fail a settlement.
+        if (v2Transport && v2Result) {
+          const runMutated =
+            v2Result.toolCalls.some((c) => c.mutating && c.success) ||
+            v2Result.workspaceChange?.status === "changed";
+          await syncUnfinishedDraftMarker(v2Transport, {
+            status: finalMessageStatus,
+            mutated: runMutated,
+            reason:
+              failureReason ??
+              v2Result.cancelReason ??
+              (finalMessageStatus === "cancelled"
+                ? cancelledRunActivity(executionAbort.signal)
+                : assistantText.slice(0, 300)),
           });
         }
         // FR-079: the confirmed settled charge for this run, carried into
@@ -3020,6 +3139,9 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
         // cancelled run is persisted/reported as "cancelled" and must NOT
         // also emit a generic "error" event for the same Stop.
         const cancelledBySignal = executionAbort.signal.aborted;
+        // A deadline abort is a timeout, not a user cancellation — the
+        // record must say so (Duet defect #3).
+        const timedOutBySignal = cancelledBySignal && isTimeoutAbort(executionAbort.signal);
         if (!cancelledBySignal) {
           console.error(`[messages-route:${rid}] Stream failed:`, errorMsg, err instanceof Error ? err.stack : "");
         }
@@ -3042,7 +3164,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               actionContext.userId,
               cancelledBySignal ? "cancelled" : "failed",
               {
-                currentActivity: cancelledBySignal ? "Task cancelled by user" : "Task failed",
+                currentActivity: cancelledBySignal ? cancelledRunActivity(executionAbort.signal) : "Task failed",
                 failureCode: cancelledBySignal ? null : "TASK_FAILED",
                 failureMessage: cancelledBySignal ? null : errorMsg.slice(0, 500),
               },
@@ -3065,14 +3187,14 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             ...(cancelledBySignal ? {} : { error: errorMsg }),
           });
         }
-        studioLog(cancelledBySignal ? "message:cancelled" : "message:failed", {
+        studioLog(timedOutBySignal ? "message:timed_out" : cancelledBySignal ? "message:cancelled" : "message:failed", {
           conversationId: conversation.id,
           userId,
           agentSlug,
           errorClass: cancelledBySignal ? undefined : errorMsg,
         });
         if (cancelledBySignal) {
-          safeEvent({ type: "cancelled", reason: "user_stop" });
+          safeEvent({ type: "cancelled", reason: timedOutBySignal ? "timeout" : "user_stop" });
           safeEvent({
             type: "done",
             userMessage,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  listSystemProjects,
   mergeCanonicalProjectList,
   studioProjectHref,
 } from "./canonical-project-list";
@@ -31,5 +32,21 @@ describe("studioProjectHref", () => {
     expect(studioProjectHref("d7758a48-0479-4283-b578-d3b86c3328c4")).toBe(
       "/studio?project=d7758a48-0479-4283-b578-d3b86c3328c4",
     );
+  });
+});
+
+describe("system history bucket", () => {
+  it("keeps system rows out of the selectable merge but lists them separately", () => {
+    const payload = {
+      projects: [
+        { id: "a", name: "Coffee cart" },
+        { id: "sys", name: "Global LiTT", isSystem: true },
+      ],
+      systemProjects: [{ id: "sys", name: "Global LiTT", isSystem: true }],
+      legacyOnly: [{ id: "b", name: "Legacy repo" }],
+    };
+    expect(mergeCanonicalProjectList(payload).map((p) => p.id)).toEqual(["a", "b"]);
+    expect(listSystemProjects(payload).map((p) => p.id)).toEqual(["sys"]);
+    expect(listSystemProjects(null)).toEqual([]);
   });
 });
