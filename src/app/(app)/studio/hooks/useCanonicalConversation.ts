@@ -34,6 +34,7 @@ import {
   type StudioSelectionPayload,
 } from "../context/StudioContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
+import { restoreIndicatorDismissalKey } from "@/lib/projects/project-resolution";
 import { getWebBrowsingEnabled } from "../lib/web-browsing-preference";
 import { notifyAssetsChanged } from "./useAssetsRefresh";
 import {
@@ -1070,6 +1071,72 @@ export function useCanonicalConversation({
   useEffect(() => {
     void loadConversations();
   }, [loadConversations]);
+
+  const rememberedRestoreRef = useRef(false);
+  // Reload restore (rerun #4 defect #4, 2026-12-18): a plain reload
+  // landing on a bare /studio URL came back with a blank chat —
+  // nothing restored the remembered conversation even though
+  // user_active_project records it (and, before this fix, the send
+  // path never updated that record after a build). When the URL
+  // names no conversation, restore the remembered one through the
+  // validated resolve endpoint — the same context the entry
+  // indicator links to: write project+conversation into the URL and
+  // let the normal loader select it and load its messages. Restore
+  // is context only; nothing executes. An explicit conversation in
+  // the URL always wins, a selection made while the fetch is in
+  // flight is never overridden, and a remembered indicator the user
+  // dismissed this session is not forced back on them.
+  useEffect(() => {
+    if (rememberedRestoreRef.current) return;
+    if (!userId) return;
+    const sp = searchParamsRef.current;
+    if (sp && parseConversationFromUrl(sp).conversationId) {
+      rememberedRestoreRef.current = true;
+      return;
+    }
+    if (getStore().selectedConversationId) return;
+    rememberedRestoreRef.current = true;
+    void (async () => {
+      try {
+        const res = await fetch("/api/project/resolve", {
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => null)) as {
+          restore?: {
+            projectId: string;
+            conversationId: string | null;
+            workspaceTool: string | null;
+          } | null;
+        } | null;
+        const restore = data?.restore;
+        if (!restore?.conversationId) return;
+        if (creatingNewChatRef.current) return;
+        if (getStore().selectedConversationId) return;
+        try {
+          if (
+            window.sessionStorage.getItem(
+              restoreIndicatorDismissalKey(restore.projectId),
+            )
+          ) {
+            return;
+          }
+        } catch {
+          // Storage unavailable — restore anyway.
+        }
+        const params = new URLSearchParams(
+          searchParamsRef.current?.toString() ?? "",
+        );
+        params.set("project", restore.projectId);
+        params.set("conversation", restore.conversationId);
+        if (restore.workspaceTool) params.set("tool", restore.workspaceTool);
+        router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+      } catch {
+        // Restore is best-effort — a failure leaves the clean entry.
+      }
+    })();
+  }, [userId, getStore, pathname, router]);
 
 
   // The send function — matches useStudioConversation's contract
