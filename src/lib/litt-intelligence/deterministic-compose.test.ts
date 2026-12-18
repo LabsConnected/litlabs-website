@@ -129,4 +129,62 @@ describe("instant approval plan (Larry 2026-12-13)", () => {
     expect(v.errors).toEqual([]);
     expect(v.ok).toBe(true);
   });
+  // 2026-12-18 live rerun #4: the brief's form fields, hours and
+  // prices must survive the whole composer → repair path.
+  it("plans the brief's own form fields first, dog breed included (rerun #4)", () => {
+    const brief =
+      "Build a one-page website for a dog grooming business in Spring Lake, Michigan. " +
+      "Services with prices, about section, photo gallery, hours, and a booking form with " +
+      "name, phone, dog breed, and preferred date. Dark design with green accents.";
+    const res = deterministicComposeResponse([{ role: "user", content: brief }] as never[], tools);
+    const inputs = res?.toolCalls?.[0]?.inputs as { sections: Array<Record<string, unknown>> };
+    const booking = inputs.sections.find((s) => s.kind === "booking")!;
+    const fields = booking.fields as Array<Record<string, unknown>>;
+    expect(fields.slice(0, 4).map((f) => f.name)).toEqual(["name", "phone", "dog_breed", "date"]);
+    expect(fields.slice(0, 4).map((f) => f.label)).toEqual(["Name", "Phone", "Dog breed", "Preferred date"]);
+    // Standard extras ride along, and no second breed-shaped field.
+    expect(fields.map((f) => f.name)).toContain("pet_name");
+    expect(fields.filter((f) => /breed/i.test(`${f.name} ${f.label}`))).toHaveLength(1);
+    // Through brief-aware repair the field survives canonicalization.
+    const pack = getPack("pets-animals");
+    const repaired = repairSitePlan(inputs as Record<string, unknown>, pack!, { userBrief: brief });
+    const repairedBooking = (repaired.sections as Array<Record<string, unknown>>).find((s) => s.kind === "booking")!;
+    const repairedFields = repairedBooking.fields as Array<Record<string, unknown>>;
+    expect(repairedFields.map((f) => f.name)).toContain("dog_breed");
+    expect(repairedFields.map((f) => f.name)).toContain("pet_name");
+    const v = validateSitePlan(repaired, { pack: pack! });
+    expect(v.errors).toEqual([]);
+  });
+  it("plans pack standard hours as rows and pack prices plainly (rerun #4)", () => {
+    const brief =
+      "Build a one-page website for a dog grooming business in Spring Lake, Michigan. " +
+      "Services with prices, about section, photo gallery, hours, and a booking form with " +
+      "name, phone, dog breed, and preferred date. Dark design with green accents.";
+    const res = deterministicComposeResponse([{ role: "user", content: brief }] as never[], tools);
+    const inputs = res?.toolCalls?.[0]?.inputs as { sections: Array<Record<string, unknown>> };
+    const pack = getPack("pets-animals")!;
+    const hours = inputs.sections.find((s) => s.kind === "hours")!;
+    expect(hours.items).toEqual(pack.demoHours);
+    const services = inputs.sections.find((s) => s.kind === "services")!;
+    const items = services.items as Array<Record<string, unknown>>;
+    expect(items.length).toBeGreaterThanOrEqual(5);
+    for (const it of items) {
+      expect(it.priceSource).toBe("pack");
+      expect(String(it.price)).toContain("$");
+      expect(String(it.text)).not.toContain("Sample price");
+    }
+  });
+  it("a brief naming no form fields keeps the historical booking fields", () => {
+    const res = deterministicComposeResponse(
+      [{ role: "user", content: "Build a website for my dog grooming business in Spring Lake, Michigan." }] as never[],
+      tools,
+    );
+    const inputs = res?.toolCalls?.[0]?.inputs as { sections: Array<Record<string, unknown>> };
+    const booking = inputs.sections.find((s) => s.kind === "booking")!;
+    const fields = booking.fields as Array<Record<string, unknown>>;
+    expect(fields.map((f) => f.name)).toEqual([
+      "name", "phone", "email", "pet_name", "breed", "service", "date", "notes",
+    ]);
+    expect(fields.find((f) => f.name === "breed")?.label).toBe("Breed");
+  });
 });

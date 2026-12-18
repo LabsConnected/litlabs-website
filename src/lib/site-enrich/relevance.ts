@@ -218,6 +218,21 @@ export function scoreRelevance(
     .filter(Boolean)
     .join(" ")
     .toLowerCase();
+  // Real photography only (2026-12-18 live rerun): a gallery slot for
+  // a groomer brushing a dog resolved to an ENGRAVING of a man with a
+  // sword — its metadata carried the grooming words, so it scored
+  // on-topic, and the person check above is bypassed whenever any
+  // grooming-activity token is present. A non-photograph medium in
+  // the candidate's own metadata (title/tags/alt/URL) is a hard
+  // rejection regardless of topic coverage: enrichment exists to put
+  // real photos on pages, and an illustration wearing the right tags
+  // is still an illustration.
+  if (
+    /\b(engraving|engraved|illustration|illustrated|drawing|painting|clipart|clip[-\s]?art|vector|cartoon|sketch|woodcut|etching|lithograph|watercolou?r)\b/
+      .test(`${rawSignalText} ${(signals.url ?? "").toLowerCase()}`)
+  ) {
+    return { score: 0, accept: false, unknown: false, reasons: ["candidate is not a photograph (illustration/engraving medium in metadata)"] };
+  }
   const SIGNAGE_TOKENS = ["sign", "signage", "storefront", "shopfront", "facade", "lettering", "logo", "banner", "poster", "advertisement"];
   const topicAsksSignage = wanted.some((t) => SIGNAGE_TOKENS.includes(t) || t === "exterior" || t === "shop" || t === "store");
   const phoneLike = /(?:\+\d{1,3}[\s().-]?)?(?:\(?0\d{2,4}\)?[\s().-])\d{3,4}[\s().-]\d{3,4}\b/.test(rawSignalText);
