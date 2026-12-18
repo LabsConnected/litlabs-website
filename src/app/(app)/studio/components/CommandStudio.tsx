@@ -3866,6 +3866,23 @@ function CommandStudioContent() {
     conversation.messages.length === 0 &&
     launchpadState.key === "no_project";
 
+  // Entry hug (Larry, 2026-12-18): on the narrow stack the clean-entry
+  // chat column used to stretch to the full screen height — the entry
+  // card sat at the top, the composer docked at the bottom, and the
+  // stretched empty scroll region between them read as a huge empty
+  // black area under the options. In the entry state on narrow widths
+  // the column now HUGS its content instead: the flex-1 chain from the
+  // shell column down to the entry scroll region stops growing, so the
+  // operator bar, composer and Board pull-up tab rise directly under
+  // the card. The gate is this one boolean, so the flip back to the
+  // full-height transcript layout is atomic with cleanEntry itself —
+  // the first message (or binding a project) restores it. Desktop is
+  // untouched: the 404px column beside the Board is intentionally
+  // full height. Every hug-mode wrapper keeps min-h-0 and shrink, so
+  // on a screen shorter than the content the shrink still propagates
+  // to the one overflow-y-auto region, which scrolls.
+  const entryHug = cleanEntry && boardNarrow;
+
   // The LiTT chat content: transcript region + composer bar. Shared by
   // the left panel, the mobile sheet, and the classic panel path via
   // littChatContent = transcript + composer.
@@ -3902,6 +3919,7 @@ function CommandStudioContent() {
           });
         }}
         launchpadState={launchpadState}
+        entryHug={entryHug}
         onFirstMissionAction={handleFirstMissionAction}
         completion={completion}
         onDismissCompletion={() => setCompletion(null)}
@@ -4161,6 +4179,7 @@ function CommandStudioContent() {
   const boardChatContent = (
     <BoardChatPanel
       projectName={displayProjectName}
+      hugContent={entryHug}
       transcript={littTranscript}
       composer={
         <div
@@ -4982,7 +5001,13 @@ function CommandStudioContent() {
                     backgroundColor: "var(--studio-surface)",
                   }}
                 >
-                  <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                  <div
+                    className={
+                      entryHug
+                        ? "flex min-h-0 min-w-0 flex-col"
+                        : "flex min-h-0 min-w-0 flex-1 flex-col"
+                    }
+                  >
                     {boardChatContent}
                   </div>
                   {boardNarrow && !boardNarrowOpen && (
@@ -6538,6 +6563,7 @@ function StudioWorkSurface({
   onRouteToolAction,
   onRegenerateAction,
   launchpadState,
+  entryHug = false,
   onFirstMissionAction,
   completion,
   onDismissCompletion,
@@ -6557,6 +6583,12 @@ function StudioWorkSurface({
   onRouteToolAction: (tool: StudioTool, command?: string) => void;
   onRegenerateAction: (assistantMessageId?: string) => void;
   launchpadState: FirstMissionLaunchpadState;
+  /** Entry hug (Larry, 2026-12-18): clean entry on the narrow stack —
+   *  the surface sizes to its content instead of stretching to the
+   *  full column height, so no empty black region opens under the
+   *  entry card. CommandStudio computes the gate (cleanEntry &&
+   *  boardNarrow); every other surface keeps the flex-1 stretch. */
+  entryHug?: boolean;
   onFirstMissionAction: (action: FirstMissionActionId) => void;
   completion?: { changes: MutationSummary; previewUpdated: boolean; repaired: boolean; siteName?: string | null; awaitingPublishApproval?: boolean } | null;
   onDismissCompletion?: () => void;
@@ -6574,7 +6606,11 @@ function StudioWorkSurface({
   const isEmpty = messages.length === 0 && !loading && !suppressEmptyState;
   return (
     <div
-      className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      className={
+        entryHug
+          ? "relative flex min-h-0 min-w-0 flex-col overflow-hidden"
+          : "relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      }
       style={{
         background: "linear-gradient(180deg, var(--studio-surface) 0%, var(--bg-main) 100%)",
       }}
@@ -6602,7 +6638,11 @@ function StudioWorkSurface({
           board chat panel (BoardChatPanel). */}
       {conversationId && <ChatBrowserLiveView conversationId={conversationId} />}
       {isEmpty ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div
+          className={
+            entryHug ? "min-h-0 overflow-y-auto" : "min-h-0 flex-1 overflow-y-auto"
+          }
+        >
           <LiTEmptyState
             launchpadState={launchpadState}
             onPrimaryAction={onFirstMissionAction}

@@ -63,6 +63,16 @@ const TRY_NEXT_SUGGESTIONS = [
 
 export interface BoardChatPanelProps {
   projectName: string | null;
+  /**
+   * Entry hug (Larry, 2026-12-18): clean entry on the narrow stack.
+   * The panel sizes to its content instead of filling the full column
+   * height (no h-full, transcript wrapper does not grow), so the
+   * composer rises directly under the entry card and no empty black
+   * region opens beneath it. CommandStudio computes the gate
+   * (cleanEntry && boardNarrow); every other state keeps the
+   * full-height stretch.
+   */
+  hugContent?: boolean;
   /** The real conversation transcript (CommandStudio's littTranscript). */
   transcript: ReactNode;
   /** The real composer (CommandStudio's littComposer). */
@@ -110,6 +120,7 @@ export interface BoardChatPanelProps {
 
 export default function BoardChatPanel({
   projectName,
+  hugContent = false,
   transcript,
   composer,
   operatorBar,
@@ -161,7 +172,7 @@ export default function BoardChatPanel({
 
   return (
     <div
-      className="flex h-full min-h-0 flex-col"
+      className={hugContent ? "flex min-h-0 flex-col" : "flex h-full min-h-0 flex-col"}
       data-testid="board-chat-panel"
       style={{ backgroundColor: tokens.surface, color: tokens.text }}
     >
@@ -240,7 +251,13 @@ export default function BoardChatPanel({
             </p>
           )}
 
-          <div className="flex min-h-0 flex-1 flex-col">{transcript}</div>
+          <div
+            className={
+              hugContent ? "flex min-h-0 flex-col" : "flex min-h-0 flex-1 flex-col"
+            }
+          >
+            {transcript}
+          </div>
 
           {/* Useful progress during generation (Finish Spec): the
               current step, named, while the run is live — the plan

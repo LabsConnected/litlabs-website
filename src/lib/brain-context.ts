@@ -45,8 +45,13 @@ type BrainFallbackReason =
 
 /** Proof signal: the Brain answered. Metadata only — never the text. */
 function logBrainLoaded(chars: number, cacheHit: boolean): void {
-  console.info(
-    JSON.stringify({ event: "brain_context_loaded", chars, cacheHit }),
+  console.error(
+    JSON.stringify({
+      message: "brain_context_loaded",
+      event: "brain_context_loaded",
+      chars,
+      cacheHit,
+    }),
   );
 }
 
@@ -55,8 +60,9 @@ function logBrainFallback(
   reason: BrainFallbackReason,
   status?: number,
 ): void {
-  console.warn(
+  console.error(
     JSON.stringify({
+      message: "brain_context_unavailable",
       event: "brain_context_unavailable",
       reason,
       ...(status !== undefined ? { status } : {}),
