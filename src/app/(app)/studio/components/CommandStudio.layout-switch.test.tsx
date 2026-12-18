@@ -464,7 +464,10 @@ if (!Element.prototype.scrollTo) {
 }
 
 import CommandStudio from "./CommandStudio";
-import { useBoardSettingsStore } from "../stores/useBoardSettingsStore";
+import {
+  STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+  useBoardSettingsStore,
+} from "../stores/useBoardSettingsStore";
 
 async function renderCommandStudio() {
   const user = userEvent.setup();
@@ -543,7 +546,21 @@ describe("CommandStudio — layout choice (hybrid Board default, Regular by choi
     expect(useBoardSettingsStore.getState().layoutMode).toBeNull();
   });
 
-  it("the legacy escape hatch still lands in the regular layout", async () => {
+  it("a pre-hybrid escape-hatch value no longer lands in Regular — it reads as never chosen", async () => {
+    // Larry's PC, 2026-12-17: the legacy key holds "classic" from
+    // before the hybrid existed, with no hybrid-era pref stamp.
+    // The versioned preference treats it as unset → hybrid Board.
+    localStorage.setItem("litt:studio:layout-mode", "classic");
+    await renderCommandStudio();
+    await settle();
+    expect(screen.getByTestId("studio-board-shell")).toBeTruthy();
+    expect(screen.queryByTestId("studio-dock")).toBeNull();
+  });
+
+  it("the legacy escape hatch still lands in the regular layout when saved in the hybrid era", async () => {
+    useBoardSettingsStore.setState({
+      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+    });
     localStorage.setItem("litt:studio:layout-mode", "classic");
     await renderCommandStudio();
     await settle();
@@ -623,7 +640,12 @@ describe("CommandStudio — regular layout's smarter right side (Amendment 8)", 
     window.innerHeight = 844;
     try { localStorage.clear(); } catch { /* jsdom without storage */ }
     useBoardSettingsStore.getState().resetBoardSettings();
-    // The regular (classic) layout, via the surviving escape hatch.
+    // The regular (classic) layout, via the surviving escape hatch —
+    // stamped hybrid-era, since an unversioned pre-hybrid value now
+    // reads as never chosen (versioned preference, Larry 2026-12-17).
+    useBoardSettingsStore.setState({
+      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+    });
     localStorage.setItem("litt:studio:layout-mode", "classic");
     capState.projectId = "project-1";
     capState.projectName = "Test Project";

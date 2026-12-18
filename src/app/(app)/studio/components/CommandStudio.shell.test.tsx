@@ -431,7 +431,10 @@ globalThis.PointerEvent = PointerEventStub as typeof PointerEvent;
 import CommandStudio from "./CommandStudio";
 import { BOARD_NO_PROJECT_ID, boardScopeKey } from "./board/board-types";
 import { useBoardLayoutStore } from "../stores/useBoardLayoutStore";
-import { useBoardSettingsStore } from "../stores/useBoardSettingsStore";
+import {
+  STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+  useBoardSettingsStore,
+} from "../stores/useBoardSettingsStore";
 
 // ── Test viewport: 1600x900 desktop — the Studio destination renders the
 // operating shell (rail + stage + inspector + LiTT command layer), NOT the
@@ -723,8 +726,13 @@ describe("Board entry — no project selected (live defect fix, Larry 2026-12-17
 describe("MissionCards — classic desktop dock", () => {
   beforeEach(() => {
     // Force the classic desktop layout (the only layout that renders the
-    // bottom StudioDock); the shell layout is covered above.
+    // bottom StudioDock); the shell layout is covered above. The
+    // escape hatch needs a hybrid-era pref stamp — an unversioned
+    // pre-hybrid value reads as never chosen (Larry, 2026-12-17).
     useBoardSettingsStore.getState().resetBoardSettings();
+    useBoardSettingsStore.setState({
+      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+    });
     window.localStorage.setItem("litt:studio:layout-mode", "classic");
   });
   afterEach(() => {
@@ -862,8 +870,12 @@ describe("Phase 0 — board: agent intents never open panels on their own", () =
 describe("Phase 0 — classic layout: the dock never auto-opens", () => {
   beforeEach(() => {
     // Force the classic layout (the mobile base body and the desktop
-    // escape hatch); the shell layout is covered above.
+    // escape hatch); the shell layout is covered above. The escape
+    // hatch needs a hybrid-era pref stamp (see MissionCards above).
     useBoardSettingsStore.getState().resetBoardSettings();
+    useBoardSettingsStore.setState({
+      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+    });
     window.localStorage.setItem("litt:studio:layout-mode", "classic");
     // Classic dockOpen restores sessionStorage "studio-dock-open" — start
     // from the user-closed state so only this test's actions can open it.

@@ -435,6 +435,10 @@ if (!Element.prototype.scrollTo) {
 
 import CommandStudio from "./CommandStudio";
 import { CodeWorkspace } from "./code/CodeWorkspace";
+import {
+  STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+  useBoardSettingsStore,
+} from "../stores/useBoardSettingsStore";
 
 async function renderCommandStudio() {
   const user = userEvent.setup();
@@ -468,6 +472,12 @@ describe("CommandStudio — canvas-first 2-zone layout", () => {
     try { localStorage.clear(); } catch { /* jsdom without storage */ }
     // Classic shell — the default freeform canvas is a compositor without
     // mounted panels; these assertions target the classic topology.
+    // The escape hatch only counts with a hybrid-era pref stamp —
+    // an unversioned pre-hybrid value reads as never chosen
+    // (versioned preference, Larry 2026-12-17).
+    useBoardSettingsStore.setState({
+      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+    });
     localStorage.setItem("litt:studio:layout-mode", "classic");
     Object.defineProperty(window, "visualViewport", {
       value: {
@@ -690,6 +700,11 @@ describe("CommandStudio — approval gate convergence", () => {
     execState.state.events = [];
     approvalWatch.onSettled = null;
     // Classic shell — approval behavior lives in the panel chat there.
+    // (Hybrid-era stamp so the escape hatch counts — see the first
+    // beforeEach in this file.)
+    useBoardSettingsStore.setState({
+      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+    });
     localStorage.setItem("litt:studio:layout-mode", "classic");
   });
 
@@ -1075,6 +1090,9 @@ describe("CommandStudio — rail consolidation topology (2026-11-25)", () => {
     execState.state.approvalPhase = "idle";
     execState.state.isRunning = false;
     sessionStorage.clear();
+    useBoardSettingsStore.setState({
+      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+    });
     localStorage.setItem("litt:studio:layout-mode", "classic");
   });
 
@@ -1196,6 +1214,9 @@ describe("CommandStudio — mission panels live in the Activity dock", () => {
     capState.projectId = "project-1";
     capState.projectName = "Roast Site";
     sessionStorage.clear();
+    useBoardSettingsStore.setState({
+      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+    });
     localStorage.setItem("litt:studio:layout-mode", "classic");
     window.innerHeight = 844;
     Object.defineProperty(window, "visualViewport", {
