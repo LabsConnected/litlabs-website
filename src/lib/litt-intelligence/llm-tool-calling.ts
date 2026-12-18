@@ -2227,8 +2227,13 @@ export function deterministicComposeResponse(
   // plain prices. The hardcoded list this replaces restated the pack
   // with "Sample price" baked into every text — one of the two
   // sources of the live rerun's every-price-stamped-a-sample defect
-  // (repair's pack copies were the other).
-  const services: Array<Record<string, unknown>> = dog ? PETS_ANIMALS_PACK.demoServices.map(packDemoServiceItem) : [
+  // (repair's pack copies were the other). demoServices is optional
+  // on the pack type, so guard it the same way the hours block below
+  // guards demoHours: if the pack ever ships without demo services,
+  // fall back to the generic price-free list — no fabricated prices,
+  // no sample stamps (CI caught the unguarded access, TS18048).
+  const packDogServices = dog ? PETS_ANIMALS_PACK.demoServices : undefined;
+  const services: Array<Record<string, unknown>> = packDogServices?.length ? packDogServices.map(packDemoServiceItem) : [
     { title: "Core service", text: "The main service, done carefully and checked before we call it finished." },
     { title: "Repairs & fixes", text: "Honest diagnosis first, then the fix we agreed together." },
     { title: "Maintenance", text: "Regular upkeep that prevents bigger problems later." },
