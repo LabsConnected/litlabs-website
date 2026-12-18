@@ -85,7 +85,15 @@ function extractBrainText(raw: string): string | null {
       }
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         const record = parsed as Record<string, unknown>;
-        for (const field of ["text", "brain", "content", "output", "data"]) {
+        for (const field of [
+          "systemPromptPrefix",
+          "system_prompt_prefix",
+          "text",
+          "brain",
+          "content",
+          "output",
+          "data",
+        ]) {
           const value = record[field];
           if (typeof value === "string" && value.trim()) {
             return value.slice(0, BRAIN_MAX_CHARS);

@@ -218,6 +218,83 @@ describe("getBrainContextText", () => {
     expect(logs).not.toContain("test-key-value");
   });
 
+  it("unwraps the n8n Brain Reader envelope (systemPromptPrefix)", async () => {
+    process.env.LITT_BRAIN_KEY = "test-key-value";
+    // The live n8n Brain Reader webhook answers with this exact shape.
+    const fetchMock = vi.fn(async () =>
+      okResponse(
+        JSON.stringify({
+          systemPromptPrefix: "Brain prefix text.",
+          brainChars: 18,
+          source: "litt-brain-reader",
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getBrainContextText()).resolves.toBe("Brain prefix text.");
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(parsedLines(infoSpy)).toEqual([
+      {
+        event: "brain_context_loaded",
+        chars: "Brain prefix text.".length,
+        cacheHit: false,
+      },
+    ]);
+    expect(allLogOutput(infoSpy, warnSpy)).not.toContain(
+      "Brain prefix text.",
+    );
+  });
+
+  it("unwraps the snake_case system_prompt_prefix envelope key", async () => {
+    process.env.LITT_BRAIN_KEY = "test-key-value";
+    const fetchMock = vi.fn(async () =>
+      okResponse(JSON.stringify({ system_prompt_prefix: "Snake brain." })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getBrainContextText()).resolves.toBe("Snake brain.");
+    expect(parsedLines(infoSpy)).toEqual([
+      {
+        event: "brain_context_loaded",
+        chars: "Snake brain.".length,
+        cacheHit: false,
+      },
+    ]);
+  });
+
+  it("still unwraps the other existing envelope keys", async () => {
+    process.env.LITT_BRAIN_KEY = "test-key-value";
+    const fetchMock = vi.fn(async () =>
+      okResponse(JSON.stringify({ content: "Content-key brain." })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getBrainContextText()).resolves.toBe("Content-key brain.");
+    expect(parsedLines(infoSpy)).toEqual([
+      {
+        event: "brain_context_loaded",
+        chars: "Content-key brain.".length,
+        cacheHit: false,
+      },
+    ]);
+  });
+
+  it("returns null with reason empty when the envelope has no known key", async () => {
+    process.env.LITT_BRAIN_KEY = "test-key-value";
+    const fetchMock = vi.fn(async () =>
+      okResponse(JSON.stringify({ somethingElse: "not brain text" })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getBrainContextText()).resolves.toBeNull();
+    expect(infoSpy).not.toHaveBeenCalled();
+    expect(parsedLines(warnSpy)).toEqual([
+      { event: "brain_context_unavailable", reason: "empty" },
+    ]);
+    expect(allLogOutput(infoSpy, warnSpy)).not.toContain("not brain text");
+  });
+
   it("returns null when the webhook answers with an empty body", async () => {
     process.env.LITT_BRAIN_KEY = "test-key-value";
     const fetchMock = vi.fn(async () => okResponse("   "));
