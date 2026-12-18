@@ -30,7 +30,15 @@ function sessionFile(cwd: string): string {
 /** Best-effort cookie export — Chrome's own profile flush is unreliable. */
 async function persistSession(b: CdpBrowser, cwd: string): Promise<void> {
   try {
-    const cookies = await b.getAllCookies();
+    // document.cookie writes propagate renderer → browser cookie store
+    // asynchronously; reading immediately after an action can observe an
+    // empty store and silently drop the session. Poll briefly before
+    // concluding there is genuinely nothing to persist.
+    let cookies = await b.getAllCookies().catch(() => [] as Array<Record<string, unknown>>);
+    for (let i = 0; !cookies.length && i < 5; i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      cookies = await b.getAllCookies().catch(() => [] as Array<Record<string, unknown>>);
+    }
     if (!cookies.length) return;
     const path = sessionFile(cwd);
     mkdirSync(join(cwd, ".litt", "browser"), { recursive: true });
