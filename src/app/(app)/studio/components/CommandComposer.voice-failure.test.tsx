@@ -10,6 +10,10 @@ import { VOICE_FAILURE_MESSAGES } from "@/features/voice/lib/voice-failure";
  * and unsupported — these tests pin that the composer shows the full
  * plain-language message (recovery steps included), keeps the retry
  * affordance honest, and never renders the label twice.
+ *
+ * Unsupported is not a failure (Larry, 2026-12-18): an in-app WebView
+ * without voice support shows a plain grey note, never a red alert —
+ * its test below pins the note and the absence of any alert.
  */
 
 const voice = vi.hoisted(() => ({
@@ -95,12 +99,15 @@ describe("CommandComposer — permission denied / unsupported / transcript-waiti
     expect(mic).not.toBeDisabled();
   });
 
-  it("unsupported: the alert names the remedy and the mic button is disabled (no fake retry)", () => {
+  it("unsupported: a plain note (never an alert) names the remedy and the mic button is disabled (no fake retry)", () => {
     voice.voiceState = "unsupported";
     voice.errorMessage = VOICE_FAILURE_MESSAGES.unsupported;
     renderComposer();
 
-    expect(screen.getByRole("alert")).toHaveTextContent(/isn't supported in this browser/i);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mic-unsupported-note")).toHaveTextContent(
+      /isn't supported in this browser/i,
+    );
     const mic = screen.getByRole("button", { name: /not supported/i });
     expect(mic).toBeDisabled();
   });
