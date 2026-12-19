@@ -224,7 +224,7 @@ export const VOICE_PRESET_PREF_KEY = "litt:voice:preset";
  */
 const MALE_VOICE_PATTERNS: ReadonlyArray<RegExp> = [
   /\bmale\b/i,
-  /\b(guy|christopher|eric|davis|mark|ryan|brian|matthew|james|daniel|alex|fred|tom|george|aaron|arthur|gordon)\b/i,
+  /\b(guy|andrew|christopher|eric|davis|mark|ryan|brian|matthew|james|daniel|alex|fred|tom|george|aaron|arthur|gordon)\b/i,
 ];
 
 const FEMALE_VOICE_PATTERNS: ReadonlyArray<RegExp> = [
@@ -241,7 +241,7 @@ export function voiceGender(name: string): "man" | "woman" | null {
   return null;
 }
 
-export type VoicePresetId = "woman" | "aria" | "jenny" | "guy" | "sonia" | "natasha";
+export type VoicePresetId = "aria" | "sonia" | "natasha" | "andrew" | "christopher" | "ryan";
 export interface VoicePreset {
   id: VoicePresetId;
   label: string;
@@ -254,21 +254,34 @@ export interface VoicePreset {
   gender: "man" | "woman";
 }
 /**
- * Larry, 2026-12-16: Woman stays Google US English. Every other preset
- * is a real named neural voice. Guy must NEVER fall back to a woman's
- * voice with a pitch tweak (that is exactly what he heard): when no
- * exact quality male voice is installed, the free Edge neural route
- * speaks en-US-GuyNeural server-side. Microsoft David is banned from
- * the picker entirely, and robotic legacy duplicates are not offered.
+ * Larry's preset ruling, 2026-12-18 (supersedes 2026-12-16): "Woman"
+ * (en-US) and "Guy" (en-US) are REMOVED — the old default sounded
+ * robotic to him. The sheet is two columns of three: LEFT, three
+ * professional women's voices (Aria, Sonia, Natasha); RIGHT, three
+ * professional men's voices (Andrew, Christopher, Ryan). LiTT is
+ * male: LiTT's own default voice is the top men's voice (Andrew).
+ * A preset must NEVER fall back across gender with a pitch tweak
+ * (that is exactly what he heard in 2026-12): when no exact quality
+ * same-gender voice is installed, the free Edge neural route speaks
+ * the named neural voice server-side. Microsoft David stays banned,
+ * and robotic legacy duplicates are not offered. Stale stored ids
+ * (woman / guy / jenny) resolve to the default below.
  */
 export const VOICE_PRESETS: ReadonlyArray<VoicePreset> = [
-  { id: "woman", locale: "en-US", label: "Woman", match: /google us english/i, pitch: 1.08, rate: 1.02, edgeVoice: null, gender: "woman" },
   { id: "aria", locale: "en-US", label: "Aria", match: /\baria\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-US-AriaNeural", gender: "woman" },
-  { id: "jenny", locale: "en-US", label: "Jenny", match: /\bjenny\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-US-JennyNeural", gender: "woman" },
-  { id: "guy", locale: "en-US", label: "Guy", match: /\bguy\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-US-GuyNeural", gender: "man" },
   { id: "sonia", locale: "en-GB", label: "Sonia", match: /\bsonia\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-GB-SoniaNeural", gender: "woman" },
   { id: "natasha", locale: "en-AU", label: "Natasha", match: /\bnatasha\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-AU-NatashaNeural", gender: "woman" },
+  { id: "andrew", locale: "en-US", label: "Andrew", match: /\bandrew\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-US-AndrewNeural", gender: "man" },
+  { id: "christopher", locale: "en-US", label: "Christopher", match: /\bchristopher\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-US-ChristopherNeural", gender: "man" },
+  { id: "ryan", locale: "en-GB", label: "Ryan", match: /\bryan\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-GB-RyanNeural", gender: "man" },
 ];
+
+/** LiTT's own voice: the top men's preset (Larry, 2026-12-18). */
+export const DEFAULT_VOICE_PRESET_ID: VoicePresetId = "andrew";
+
+export function defaultVoicePreset(): VoicePreset {
+  return VOICE_PRESETS.find((p) => p.id === DEFAULT_VOICE_PRESET_ID) ?? VOICE_PRESETS[0];
+}
 
 /** Larry hates this voice; it is never offered or selected. */
 export function isBannedVoice(name: string): boolean {
@@ -303,13 +316,36 @@ function qualityVoiceKey(voice: SpeechSynthesisVoice): string {
   return `${base}|${normalizedLang(voice.lang).toLowerCase()}`;
 }
 export function voicePresetById(id?: string | null): VoicePreset {
-  return VOICE_PRESETS.find((p) => p.id === id) ?? VOICE_PRESETS[0];
+  // Unknown or removed ids (woman / guy / jenny, pre-2026-12-18 picks)
+  // resolve to LiTT's default — a man's voice — never to a stale pick.
+  return VOICE_PRESETS.find((p) => p.id === id) ?? defaultVoicePreset();
 }
 export function storedVoicePreset(): VoicePreset {
   try {
     if (typeof window !== "undefined") return voicePresetById(window.localStorage.getItem(VOICE_PRESET_PREF_KEY));
   } catch { /* storage unavailable */ }
-  return VOICE_PRESETS[0];
+  return defaultVoicePreset();
+}
+
+/** Fired (window event) whenever any surface changes the voice preset,
+ *  so every open surface re-reads the one stored selection. */
+export const VOICE_PRESET_CHANGED_EVENT = "litt:voice:preset-changed";
+
+/**
+ * The one write path for a preset selection (Larry, 2026-12-18:
+ * Settings → Voice is the single source of truth; the composer sheet
+ * and the Settings card both write through here). Persists the preset
+ * id + gender, clears any raw browser-voice pick so the preset is
+ * authoritative, and notifies other surfaces in this tab.
+ */
+export function persistVoicePresetSelection(preset: VoicePreset): void {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(VOICE_PRESET_PREF_KEY, preset.id);
+    window.localStorage.setItem(VOICE_GENDER_PREF_KEY, preset.gender);
+    window.localStorage.removeItem(VOICE_CHOICE_PREF_KEY);
+    window.dispatchEvent(new CustomEvent(VOICE_PRESET_CHANGED_EVENT, { detail: { presetId: preset.id } }));
+  } catch { /* storage unavailable */ }
 }
 /** Dedupe by voiceURI (real identity); same-language distinct voices stay. */
 export function dedupeBrowserVoices(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice[] {
@@ -332,8 +368,9 @@ export function resolveVoicePreset(
   const distinct = dedupeBrowserVoices(voices);
   const exactVoice = distinct.find((v) => preset.match.test(v.name));
   if (exactVoice) return { preset, voice: exactVoice, exact: true, source: "browser" };
-  if (preset.id === "guy") {
-    // Another real quality male voice is fine; a woman's voice is not.
+  if (preset.gender === "man") {
+    // The men's presets inherit the old Guy rule: another real
+    // quality male voice is fine; a woman's voice is not.
     const male = distinct.find((v) => voiceGender(v.name) === "man");
     if (male) return { preset, voice: male, exact: false, source: "browser" };
   }
@@ -355,16 +392,18 @@ export function voicePitchFor(
   // Larry 2026-12-15: "all these voices are the same". Android locale
   // voices share one engine/default gender, so Man/Woman must differ
   // audibly even when the same underlying voice is returned. Mild
-  // separation only — deep lowering sounded robotic (2026-12-13).
+  // separation only — deep lowering sounded robotic (2026-12-13). The
+  // women's figure is the natural pitch every women's preset carries
+  // (the removed "Woman" preset's 1.08 went with it, 2026-12-18).
   if (preferredGender === "man") return 0.92;
-  if (preferredGender === "woman") return VOICE_PRESETS[0].pitch;
+  if (preferredGender === "woman") return 1.0;
   void voice;
   if (agentId === "spark") return 1.05;
   return storedVoicePreset().pitch;
 }
 export function voiceRateFor(preferredGender?: "man" | "woman" | null): number {
   if (preferredGender === "man") return 0.96;
-  if (preferredGender === "woman") return VOICE_PRESETS[0].rate;
+  if (preferredGender === "woman") return 1.0;
   return storedVoicePreset().rate;
 }
 
@@ -412,11 +451,12 @@ export function pickBrowserVoice(
     const chosen = dedupeBrowserVoices(voices).find((v) => v.name === chosenVoiceName);
     if (chosen) return chosen;
   }
-  const presetVoice = resolveVoicePreset(voices, storedVoicePreset().id).voice;
-  if (presetVoice && agentId !== "spark") return presetVoice;
-  // A non-Woman preset with no exact browser voice speaks through the
-  // Edge neural route, never through a wrong-gender browser fallback.
-  if (agentId !== "spark" && storedVoicePreset().id !== "woman") return null;
+  const resolvedPreset = resolveVoicePreset(voices, storedVoicePreset().id);
+  if (resolvedPreset.voice && agentId !== "spark") return resolvedPreset.voice;
+  // A preset with no exact/same-gender browser voice speaks through
+  // the Edge neural route, never through a wrong-gender browser
+  // fallback. Every current preset carries an Edge voice.
+  if (agentId !== "spark" && resolvedPreset.source === "edge") return null;
   const ranked = rankBrowserVoices(voices);
   // Spark keeps a feminine-leaning pick among the natural tier when
   // one exists; everyone else takes the top-ranked natural voice.

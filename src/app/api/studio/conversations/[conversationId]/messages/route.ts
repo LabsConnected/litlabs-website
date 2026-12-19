@@ -87,7 +87,7 @@ import {
   type ActionRun,
 } from "@/lib/action-runtime";
 import { failureReasonByMessageId } from "@/lib/studio/message-failure-reason";
-import { isSimpleChatEligible, namedFreeLaneFailure, simpleChatPrompt } from "@/lib/studio/simple-chat";
+import { isCapabilityQuestion, isSimpleChatEligible, isSimpleChatMessage, littCapabilityAnswer, namedFreeLaneFailure, simpleChatPrompt } from "@/lib/studio/simple-chat";
 import {
   turnDeadlineMs,
   hardTimeoutError,
@@ -509,7 +509,12 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     // OWNER. An explicit local/BYOK/provider/model pin is the user's
     // choice and keeps the normal path.
     const simpleChatEligible = isSimpleChatEligible(message, body);
-    if (simpleChatEligible) {
+    if (isCapabilityQuestion(message)) {
+      // Identity answer (Larry, 2026-12-18): deterministic and LiTT-
+      // specific — Studio, Board, Brain, AI building. The model's own
+      // attempt at this read like a generic chatbot's capability list.
+      fastText = littCapabilityAnswer();
+    } else if (simpleChatEligible) {
       let collected = "";
       try {
         const r = await streamText(
@@ -1335,7 +1340,20 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       intent: editIntentHit.pattern,
     });
   }
-  const executionRequired = !visionConversation &&
+  // Conversational turns NEVER execute (Larry, 2026-12-18): a greeting,
+  // a bare status/attention check, or a capability question is
+  // conversation even when a codegen model is pinned — the pin means
+  // "answer by generating files" for work requests, and a greeting is
+  // not one. His typed "hi Larry this is lit" rode the execution path,
+  // thought for ~7s, and failed like a job. The fast path answers
+  // these turns first; this guard covers sends that skip it
+  // (duplicates, attachment turns) and pinned-model sends.
+  const conversationalTurn =
+    isSimpleChatMessage(message) ||
+    isCapabilityQuestion(message) ||
+    isSimpleChatMessage(resolvedMessage) ||
+    isCapabilityQuestion(resolvedMessage);
+  const executionRequired = !visionConversation && !conversationalTurn &&
     (!!built.kernelResult.decision.routing.requiresExecution || detcodegenPinned || editIntentHit !== null);
   // Read-only workspace inspection, per the kernel's classification
   // (#905 pattern group, recorded as routing.taskKind). Such a turn

@@ -428,6 +428,20 @@ export function VoiceSessionProvider({
   const conversationModeRef = useRef(false);
   const dictationInterimRef = useRef("");
   const dictationErrorRef = useRef<string | null>(null);
+  /**
+   * Consecutive silent turns inside a voice conversation (2026-12-18).
+   * The loop reopening to silence used to end the conversation AND
+   * raise the red "didn't hear anything — check your microphone"
+   * lecture. Now a silent turn quietly retries listening (bounded);
+   * only after the bound does the conversation pause — with a soft
+   * status line, never an error. Reset whenever words are heard.
+   */
+  const conversationSilentTurnsRef = useRef(0);
+  /** startVoice, reachable from the recognition onend closure defined
+   *  before it (same pattern as resumeMicRef above). */
+  const startVoiceRef = useRef<(options?: { conversation?: boolean }) => Promise<void>>(
+    async () => {},
+  );
   const speechCancelledRef = useRef(false);
   const setConversation = useCallback((next: boolean) => {
     conversationModeRef.current = next;
@@ -978,6 +992,7 @@ export function VoiceSessionProvider({
             // banner from a previous attempt is now false. Clear it
             // the moment speech is heard, not on the next mic start.
             setErrorMessage(null);
+            conversationSilentTurnsRef.current = 0;
             setMicStatus(`Hearing you: “${heardSoFar.slice(-90)}”`);
           }
           if (interim && voiceStateRef.current === "listening") {
@@ -1075,6 +1090,34 @@ export function VoiceSessionProvider({
           }
           if (!finalText) {
             setTranscript("");
+            // Voice conversation (Larry, 2026-12-18): a silent turn is
+            // not a failure and never earns the red lecture. The loop
+            // reopened and heard nothing — maybe he paused, maybe he
+            // is reading. Quietly listen again (bounded); after the
+            // bound, pause the conversation with a soft status line.
+            // No errorMessage either way: nothing broke.
+            if (
+              conversationModeRef.current &&
+              endError !== "not-allowed" &&
+              endError !== "service-not-allowed" &&
+              endError !== "audio-capture"
+            ) {
+              conversationSilentTurnsRef.current += 1;
+              setVoiceState("idle");
+              voiceStateRef.current = "idle";
+              updateDiagnostics({ micActive: false });
+              if (conversationSilentTurnsRef.current <= 2) {
+                setMicStatus("Still listening — talk whenever you're ready.");
+                void startVoiceRef.current({ conversation: true });
+              } else {
+                conversationSilentTurnsRef.current = 0;
+                setConversation(false);
+                setMicStatus(
+                  "I didn't hear anything, so I paused the conversation. Tap the mic when you're ready to talk again.",
+                );
+              }
+              return;
+            }
             setConversation(false);
             const msg =
               endError === "aborted"
@@ -1087,6 +1130,9 @@ export function VoiceSessionProvider({
             updateDiagnostics({ micActive: false });
             return;
           }
+          // Words arrived: the silent-turn count resets, and any stale
+          // mic error is cleared below with the successful turn.
+          conversationSilentTurnsRef.current = 0;
           // Successful dictation: the error banner must not outlive
           // the turn it failed on (Larry, 2026-12-12: dictated turn
           // landed and LiTT replied, banner still showing).
@@ -1178,6 +1224,10 @@ export function VoiceSessionProvider({
     },
     [requestMicrophoneStart],
   );
+
+  useEffect(() => {
+    startVoiceRef.current = startVoice;
+  }, [startVoice]);
 
   // ---------------------------------------------------------------------------
   // stopVoice
@@ -1442,11 +1492,13 @@ export function VoiceSessionProvider({
         return;
       }
 
-      // Explicit voice selection: wait for the async voice list, then
-      // Larry's persisted pick or the best natural en-US voice —
-      // never the arbitrary browser default he rejected.
+      // Named preset route (2026-12-18): every preset is a real named
+      // neural voice — the preset path resolves an exact/same-gender
+      // browser voice or the Edge route, never a wrong-gender
+      // fallback. It is the default for every LiTT turn unless Larry
+      // made a raw browser-voice pick, which stays authoritative.
       const preset = storedVoicePreset();
-      if (agentId !== "spark" && preset.id !== "woman" && !voiceNameRef.current) {
+      if (agentId !== "spark" && !voiceNameRef.current) {
         try {
           for (const chunk of chunks) {
             if (speechCancelledRef.current) break;
@@ -1602,6 +1654,7 @@ export function VoiceSessionProvider({
 
   const cancelRecording = useCallback(() => {
     if (process.env.NODE_ENV !== "production") console.debug("[Voice] cancelRecording");
+    conversationSilentTurnsRef.current = 0;
     setConversation(false);
     setMicStatus(null);
     clearDictationSilenceTimer();
@@ -1632,6 +1685,7 @@ export function VoiceSessionProvider({
   }, [clearDictationSilenceTimer, inworldSession, setConversation, updateDiagnostics]);
 
   const exitConversation = useCallback(() => {
+    conversationSilentTurnsRef.current = 0;
     setConversation(false);
     setMicStatus(null);
     stopSpeaking();

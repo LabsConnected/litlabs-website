@@ -4151,6 +4151,17 @@ function CommandStudioContent() {
       // withholding the resolve handler for another conversation's
       // gate keeps its Approve/Reject actions from mounting here.
       onResolveApproval={visiblePendingApproval ? handleResolveApproval : undefined}
+      // Option A utility bar (Larry, 2026-12-18): New Chat lives in
+      // the bar now (the button above the conversation is removed);
+      // its three-dot menu carries Chat History (the same select +
+      // load the empty state's Recent Chats uses) and Clear Chat,
+      // which deletes the current conversation after the bar's own
+      // confirmation — the same delete the header menu runs.
+      onNewChat={() => {
+        void conversation.createConversation({ forceNew: true });
+      }}
+      onOpenChatHistory={handleSelectConversation}
+      onClearChat={() => { void conversation.deleteConversation(); }}
       terminalStatus={terminalHealthOf(capabilities).label}
       modelLabel={modelLabel}
       lastRunFailed={lastRunFailed}
