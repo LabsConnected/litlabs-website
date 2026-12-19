@@ -99,6 +99,13 @@ export interface ResolvedRunContext {
   history: HistoryEntry[];
   /** Recalled project-scoped memories (authenticated users only). */
   memoryContext: string;
+  /**
+   * Server-verified signed-in identity block (name / preferred name /
+   * owner role / email), assembled by identity-context.ts from the
+   * authenticated Clerk session. Empty when no identity was verified —
+   * owner context is present only for the owner's own session.
+   */
+  identityContext?: string;
   /** User facts (learned preferences, confirmed profile data). */
   factsContext?: string;
 }

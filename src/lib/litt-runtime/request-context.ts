@@ -13,6 +13,10 @@ import { auth } from "@/lib/auth";
 import { isAnonymousDevAllowed } from "@/lib/env";
 import { resolveProject, buildProjectContextBlock, buildStudioContext } from "@/lib/studio/project-resolver";
 import { recallMemories, formatMemoryContext } from "@/lib/studio/memory-service";
+import {
+  buildIdentityContextBlock,
+  resolveIdentityContext,
+} from "@/lib/studio/identity-context";
 import { getConversation, listMessages } from "@/lib/studio/conversation-service";
 import { adaptLegacyCapability } from "@/lib/litt-kernel";
 import { isBrowserBetaAllowed } from "@/lib/litt-intelligence/browser-agent";
@@ -137,10 +141,17 @@ export async function resolveRequestContext(
       kernelCapabilities: [],
       history: (req.history ?? []).slice(-HISTORY_LIMIT),
       memoryContext: "",
+      identityContext: "",
     };
   }
 
   const uid = userId ?? (isDev ? "anonymous-dev" : null);
+
+  // Server-verified identity for this session (name / preferred name /
+  // owner role). Resolved from the Clerk session ID only; null — and
+  // therefore no identity block — when nothing could be verified.
+  const identity = await resolveIdentityContext(clerkId);
+  const identityContext = buildIdentityContextBlock(identity);
 
   // Resolve project server-side when a projectId is supplied.
   let project: ResolvedRunContext["project"] = null;
@@ -233,6 +244,7 @@ export async function resolveRequestContext(
     kernelCapabilities,
     history,
     memoryContext,
+    identityContext,
   };
 }
 
@@ -254,8 +266,15 @@ export function buildRunContextFromStudio(args: {
   agentInstanceId?: string;
   /** Server-side workspace execution availability from canonical runtime context. */
   workspaceExecutionAvailable?: boolean;
+  /**
+   * Server-verified identity block for this session, resolved by the
+   * caller (the Studio route resolves it once per request and shares it
+   * with the fast lane). Assembled by identity-context.ts — never built
+   * from client input.
+   */
+  identityContext?: string;
 }): ResolvedRunContext {
-  const { userId, clerkId, studioCtx, history, memoryContext, runtimeContextHint, agentInstanceId, workspaceExecutionAvailable } = args;
+  const { userId, clerkId, studioCtx, history, memoryContext, runtimeContextHint, agentInstanceId, workspaceExecutionAvailable, identityContext } = args;
   const hint = runtimeContextHint ?? {};
 
   const capabilities: RawCapabilities = {
@@ -326,6 +345,7 @@ export function buildRunContextFromStudio(args: {
     kernelCapabilities,
     history,
     memoryContext,
+    identityContext: identityContext ?? "",
   };
   void agentInstanceId; // reserved for future per-instance context shaping
 }

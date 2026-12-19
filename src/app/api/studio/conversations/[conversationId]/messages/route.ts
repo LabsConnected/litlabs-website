@@ -12,7 +12,12 @@ import {
   touchStreamingMessage,
 } from "@/lib/studio/conversation-service";
 import { resolveAgent, isValidAgentSlug } from "@/lib/studio/agent-registry";
-import { buildStudioContext } from "@/lib/studio/project-resolver";
+import { buildStudioContext, resolveProject } from "@/lib/studio/project-resolver";
+import {
+  buildFastLaneContextBlock,
+  buildIdentityContextBlock,
+  resolveIdentityContext,
+} from "@/lib/studio/identity-context";
 import { resolveCurrentProject } from "@/lib/projects/resolve-current-project";
 import { recallMemories, persistMemory, formatMemoryContext, harvestUserPreferences } from "@/lib/studio/memory-service";
 import { studioLog } from "@/lib/studio/logger";
@@ -279,6 +284,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     }
   }
 
+  // Server-verified identity for this session (Larry, 2026-12-18):
+  // resolved ONCE here from the Clerk session and shared by every lane
+  // below — the simple-chat fast lane and the full prompt both carry
+  // who is speaking (name, preferred name, owner role) on every turn.
+  // Fail closed: an unverifiable identity resolves to null and no
+  // identity context is injected; owner context exists only when the
+  // authenticated Clerk ID is the owner's (identity-context.ts).
+  const identity = await resolveIdentityContext(clerkId);
+  const identityContext = buildIdentityContextBlock(identity);
+
   const body = await req.json().catch(() => null) as Record<string, unknown> | null;
   if (!body) {
     return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
@@ -517,8 +532,21 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     } else if (simpleChatEligible) {
       let collected = "";
       try {
+        // Casual turns carry the same verified facts as build turns
+        // (Larry, 2026-12-18): who is speaking (resolved above) and
+        // the project this conversation is attached to. The project is
+        // the conversation's own bound project, resolved server-side
+        // through the user-scoped resolver — never a guess, and
+        // nothing is injected when no project is bound. This reads
+        // only; it changes no binding and runs nothing.
+        let fastProjectName: string | null = null;
+        if (conversation.projectId) {
+          const boundProject = await resolveProject(userId, conversation.projectId).catch(() => null);
+          fastProjectName = boundProject?.projectName ?? null;
+        }
+        const fastContextBlock = buildFastLaneContextBlock(identity, fastProjectName);
         const r = await streamText(
-          simpleChatPrompt(message),
+          simpleChatPrompt(message, fastContextBlock),
           (chunk) => { collected += chunk; },
           {
             task: "chat",
@@ -1242,6 +1270,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     studioCtx: ctx,
     history,
     memoryContext,
+    identityContext,
     runtimeContextHint: runtimeContext,
     agentInstanceId: runtimeAgent?.agentInstanceId ?? undefined,
     workspaceExecutionAvailable: canonicalCtx.workspaceExecutionAvailable,

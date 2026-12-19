@@ -59,6 +59,7 @@ vi.mock("@/lib/studio/agent-registry", () => ({
 
 vi.mock("@/lib/studio/project-resolver", () => ({
   buildStudioContext: vi.fn(),
+  resolveProject: vi.fn(() => Promise.resolve(null)),
 }));
 
 vi.mock("@/lib/projects/resolve-current-project", () => ({

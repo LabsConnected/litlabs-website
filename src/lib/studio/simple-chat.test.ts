@@ -206,6 +206,40 @@ describe("simpleChatPrompt", () => {
     expect(prompt).toContain("do not claim builds");
     expect(prompt).toContain("User: are you working yet");
   });
+
+  // Larry, 2026-12-18: LiTT must always know who it is talking with and
+  // what project they are inside, even on a simple question. The route
+  // passes the server-verified identity + resolved-project block in.
+  it("carries identity and the resolved project on a simple conversational turn", () => {
+    const contextBlock = [
+      "SIGNED-IN USER (server-verified identity — this is who you are talking with):",
+      "  Name: Larry Bol",
+      "  Preferred name: Larry",
+      'Current project: "Dog Grooming Site" — this conversation is attached to this project.',
+    ].join("\n");
+    const prompt = simpleChatPrompt("hi", contextBlock);
+    expect(prompt).toContain("Larry Bol");
+    expect(prompt).toContain('Current project: "Dog Grooming Site"');
+    expect(prompt).toContain("User: hi");
+  });
+
+  it("includes no project line when no project is resolved", () => {
+    const identityOnly = [
+      "SIGNED-IN USER (server-verified identity — this is who you are talking with):",
+      "  Name: Larry Bol",
+    ].join("\n");
+    const prompt = simpleChatPrompt("hi", identityOnly);
+    expect(prompt).toContain("Larry Bol");
+    expect(prompt).not.toContain("Current project");
+  });
+
+  it("with no verified context the prompt keeps its original shape", () => {
+    const bare = simpleChatPrompt("hi");
+    const empty = simpleChatPrompt("hi", "");
+    expect(empty).toBe(bare);
+    expect(bare).not.toContain("SIGNED-IN USER");
+    expect(bare).not.toContain("Current project");
+  });
 });
 
 describe("namedFreeLaneFailure", () => {
