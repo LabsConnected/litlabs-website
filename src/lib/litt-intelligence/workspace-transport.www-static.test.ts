@@ -106,6 +106,20 @@ describe("createWorkspaceTransport — www static workspace", () => {
     expect(search.results[0].file).toBe("index.html");
   });
 
+  it("listFiles strips secret-pattern names even when the store holds them (walk2 D3)", async () => {
+    store.set(".env", "SECRET=1");
+    store.set(".env.local", "SECRET=2");
+    store.set(".env.example", "KEY=");
+    store.set("index.html", "<h1>Bakery</h1>");
+    const transport = await createWorkspaceTransport("p1", "user-1");
+    const listing = await transport.listFiles(".");
+    const names = listing.entries.map((e) => e.name);
+    expect(names).toContain("index.html");
+    expect(names).toContain(".env.example");
+    expect(names).not.toContain(".env");
+    expect(names).not.toContain(".env.local");
+  });
+
   it("reports exec and git honestly instead of faking them", async () => {
     const transport = await createWorkspaceTransport("p1", "user-1");
     const exec = await transport.exec("npm run build");

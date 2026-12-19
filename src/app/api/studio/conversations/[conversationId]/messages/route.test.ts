@@ -4581,3 +4581,125 @@ describe("POST /api/studio/conversations/[conversationId]/messages — capabilit
     }
   });
 });
+
+// ── Walk2 D6 (2026-12-19) — targetless remarks never execute ───────
+//
+// Larry's walk of the #1332 build, in Sudsy Paws: the spoken remark
+// "I was all needed to get you fixed up properly" was routed to
+// EXECUTION, ran ~10 s, and failed with a work log ("Failed — no
+// work completed"); the clean form "what's needed to get you fixed
+// up properly" behaves the same. Neither names a target — they are
+// remarks about the assistant. The kernel defaults them to
+// think/no-execution; the V1 auto-inspection keyword sweep
+// ("what's needed") is what armed the tools. The route now folds
+// the targetless-remark veto into conversationalTurn (so even a
+// deterministic-codegen pin cannot force execution) and gates the
+// inspection transport on it.
+describe("POST /api/studio/conversations/[conversationId]/messages — walk2 D6 targetless remarks", () => {
+  const HOME_PROJECT_ID = "proj-home-litlabs-website";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetExecutionRegistryForTests();
+
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+    vi.mocked(getConversation).mockResolvedValue({
+      id: "conv-123",
+      projectId: HOME_PROJECT_ID,
+      revision: 1,
+      activeAgentSlug: "litt",
+      ownerId: "user_123",
+    } as any);
+    vi.mocked(buildStudioContext).mockResolvedValue({} as any);
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: true,
+      workspaceId: "ws-home",
+      executionMode: "auto",
+    } as any);
+    vi.mocked(insertMessage).mockImplementation(async (args: any) => ({
+      message: { id: `msg-${args.role}`, ...args },
+      duplicate: false,
+      error: null,
+    }) as any);
+    vi.mocked(updateMessageStatus).mockResolvedValue(true as any);
+    // The mock kernel demands execution for everything except
+    // "hello there" — deliberately hostile: the veto, not the
+    // classifier, is what must keep these remarks conversational.
+    vi.mocked(buildPrompt).mockImplementation((_ctx: unknown, input: { message?: string }) => ({
+      fullPrompt: "test prompt",
+      systemPrompt: "system",
+      agentDisplayName: "LiTT",
+      kernelResult: {
+        decision: {
+          routing: {
+            requiresExecution: !input.message?.includes("hello there"),
+            mode: input.message?.includes("hello there") ? "think" : "build",
+          },
+        },
+      },
+    }) as any);
+    vi.mocked(runAgentLoop).mockResolvedValue({
+      enrichedPrompt: "test prompt",
+      toolExecutions: [],
+      ranTools: false,
+    } as any);
+    vi.mocked(streamText).mockImplementation(async (_prompt: unknown, onChunk: any) => {
+      onChunk("I'm here — still getting fixed up, but I can answer that.");
+      return { provider: "groq", model: "m", latencyMs: 5, failover: [], finishReason: "stop" } as any;
+    });
+    actionRuntimeMocks.createActionRun.mockResolvedValue({
+      id: "action-run-123",
+      userId: "user_123",
+      projectId: HOME_PROJECT_ID,
+      conversationId: "conv-123",
+      kind: "composite",
+      status: "queued",
+    } as any);
+    actionRuntimeMocks.transitionActionRunEventActivity.mockResolvedValue({} as any);
+    actionRuntimeMocks.transitionActionRun.mockResolvedValue({} as any);
+    actionRuntimeMocks.requestActionRunCancellation.mockResolvedValue({} as any);
+  });
+
+  it.each([
+    "what's needed to get you fixed up properly",
+    "I was all needed to get you fixed up properly",
+  ])("remark stays conversational — no execution, no transport, no work-log steps: %s", async (message) => {
+    const res = await POST(
+      makeRequest({ message }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+
+    const done = events.filter((e) => e.type === "done");
+    expect(done).toHaveLength(1);
+    expect(done[0].assistantMessage.status).toBe("completed");
+    expect(done[0].assistantMessage.content).toContain("still getting fixed up");
+
+    // The hard invariants: no launch flow (no execution), no
+    // workspace transport was ever connected for inspection, the
+    // agent loop ran transport-less (so it could run no tools),
+    // and no action run was created for the turn.
+    expect(runLaunchFlow).not.toHaveBeenCalled();
+    expect(createWorkspaceTransport).not.toHaveBeenCalled();
+    expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+    expect(vi.mocked(runAgentLoop).mock.calls[0]?.[3]).toBeUndefined();
+  });
+
+  it("remark + deterministic-codegen pin: still conversational", async () => {
+    const res = await POST(
+      makeRequest({
+        message: "what's needed to get you fixed up properly",
+        model: "ollama/litt-coder:8k",
+      }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const done = events.filter((e) => e.type === "done");
+    expect(done).toHaveLength(1);
+    expect(done[0].assistantMessage.status).toBe("completed");
+    expect(runLaunchFlow).not.toHaveBeenCalled();
+    expect(createWorkspaceTransport).not.toHaveBeenCalled();
+  });
+});

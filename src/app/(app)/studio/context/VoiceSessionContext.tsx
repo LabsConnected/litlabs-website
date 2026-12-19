@@ -175,7 +175,7 @@ export interface VoiceSessionCtx {
   stopVoice: () => void;
   toggleMute: () => void;
   interrupt: () => void;
-  speakText: (text: string, options?: { voiceTurn?: boolean }) => Promise<void>;
+  speakText: (text: string, options?: { voiceTurn?: boolean; userInitiated?: boolean }) => Promise<void>;
   stopSpeaking: () => void;
   selectDevice: (deviceId: string) => void;
   /**
@@ -1393,7 +1393,7 @@ export function VoiceSessionProvider({
   // ---------------------------------------------------------------------------
 
   const speakText = useCallback(
-    async (text: string, options?: { voiceTurn?: boolean }): Promise<void> => {
+    async (text: string, options?: { voiceTurn?: boolean; userInitiated?: boolean }): Promise<void> => {
       // B-02: when nothing will be spoken, a turn waiting in "sending"
       // must still be released — no completion event will ever arrive
       // for it, and the composer leaves the mic disabled in "sending".
@@ -1419,7 +1419,16 @@ export function VoiceSessionProvider({
       } catch {
         explicitlyOff = false;
       }
-      if (!ttsEnabledRef.current && !(options?.voiceTurn && !explicitlyOff)) {
+      // A deliberate tap on one message's speak button (userInitiated)
+      // is the user asking for audio for THAT message: it speaks even
+      // when spoken replies are off, and it changes no preference
+      // (walk2 D4, 2026-12-19 — the button must keep working now that
+      // the unset default is silent).
+      if (
+        !ttsEnabledRef.current &&
+        !options?.userInitiated &&
+        !(options?.voiceTurn && !explicitlyOff)
+      ) {
         finishUnspokenTurn();
         return;
       }

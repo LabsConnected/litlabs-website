@@ -88,6 +88,17 @@ export function sendErrorMessage(errorKind: string | undefined): string | null {
       return "That message couldn't be processed — try rephrasing it.";
     case "conflict":
       return "This conversation changed elsewhere — refresh and try again.";
+    case "project_decision":
+      // The stop-and-ask project prompt is the surface for this
+      // outcome — the composer adds no line of its own (walk2 D5a,
+      // 2026-12-19). This kind used to be reported as "conflict",
+      // which printed the changed-elsewhere line over a project
+      // question.
+      return null;
+    case "refusal":
+      // The Studio-level banner already shows the refusal's real
+      // detail; a second generic line here would bury it (walk2 D5a).
+      return null;
     case "cancelled":
       return null;
     default:

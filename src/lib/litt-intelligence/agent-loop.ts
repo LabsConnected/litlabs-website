@@ -53,10 +53,34 @@ interface EngineeringIntent {
   filesToRead: string[];
 }
 
-const ENGINEERING_KEYWORDS = [
+/**
+ * Status phrases (walk2 D6, 2026-12-19): these used to sit in
+ * ENGINEERING_KEYWORDS, where they matched ANY message containing
+ * them — "what's needed to get you fixed up properly" (a remark
+ * about the assistant) armed the full inspection sweep. They now
+ * count as engineering intent only when the message is also
+ * project-directed (names the project, its code, its files, or a
+ * filename), which is the only reading under which inspecting the
+ * workspace answers the question.
+ */
+const STATUS_PHRASES = [
   "see what",
   "what's needed",
   "whats needed",
+  "what needs",
+  "where do things stand",
+  "where does everything stand",
+  "project status",
+];
+
+const PROJECT_DIRECTED_PATTERN =
+  /\b(project|codebase|code|repo|repository|site|website|web\s?app|app|files?|workspace|build|deploy|branch|release|version)\b/i;
+
+function isProjectDirected(lower: string): boolean {
+  return PROJECT_DIRECTED_PATTERN.test(lower) || /\b[\w-]+\.[\w]{2,5}\b/.test(lower);
+}
+
+const ENGINEERING_KEYWORDS = [
   "audit",
   "scan",
   "inspect",
@@ -69,9 +93,6 @@ const ENGINEERING_KEYWORDS = [
   "diagnose",
   "health",
   "status",
-  "where do things stand",
-  "where does everything stand",
-  "project status",
   "what framework",
   "what stack",
   "what dependencies",
@@ -85,7 +106,6 @@ const ENGINEERING_KEYWORDS = [
   "deploy",
   "get this ready",
   "make it production",
-  "what needs",
   "review the code",
   "review the project",
   "something's wrong",
@@ -169,7 +189,9 @@ const FILE_KEYWORDS = [
 function detectEngineeringIntent(message: string): EngineeringIntent {
   const lower = message.toLowerCase().trim();
 
-  const isEngineering = ENGINEERING_KEYWORDS.some((kw) => lower.includes(kw));
+  const statusPhraseHit =
+    STATUS_PHRASES.some((kw) => lower.includes(kw)) && isProjectDirected(lower);
+  const isEngineering = ENGINEERING_KEYWORDS.some((kw) => lower.includes(kw)) || statusPhraseHit;
   const isGitRelated = GIT_KEYWORDS.some((kw) => lower.includes(kw));
   const isHealthRelated = HEALTH_KEYWORDS.some((kw) => lower.includes(kw));
 

@@ -507,7 +507,11 @@ describe("send() 409 coded refusal — no revision retry", () => {
     // No retry — the refusal is final, not a revision race.
     expect(postCount).toBe(1);
     expect(sendResult?.accepted).toBe(false);
-    expect(sendResult?.errorKind).toBe("conflict");
+    // Walk2 D5a (2026-12-19): a coded refusal reports its own kind,
+    // "refusal" — "conflict" is reserved for evidenced stale
+    // revisions, the only outcome that may claim the conversation
+    // changed elsewhere.
+    expect(sendResult?.errorKind).toBe("refusal");
     // The real refusal message, not "Conversation was updated by another session".
     expect(result.current.sendError).toContain("Tool execution unavailable");
     expect(result.current.sendError).not.toContain("updated by another session");
@@ -1284,7 +1288,10 @@ describe("send() project guard — stop-and-ask prompt + confirmed resubmit", ()
     const { result, sendResult } = await renderAndSend();
 
     expect(sendResult?.accepted).toBe(false);
-    expect(sendResult?.errorKind).toBe("conflict");
+    // Walk2 D5a (2026-12-19): the stop-and-ask outcome reports its
+    // own kind, "project_decision" — it is a question for the user,
+    // not evidence the conversation changed elsewhere.
+    expect(sendResult?.errorKind).toBe("project_decision");
     expect(postBodies).toHaveLength(1);
     expect(postBodies[0].projectContextDecision).toBeUndefined();
     // The prompt carries BOTH projects; the plain error banner stays empty.

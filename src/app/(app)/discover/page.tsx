@@ -4,6 +4,7 @@ export const dynamic = "force-dynamic";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
+import { useServerSessionCheck } from "@/hooks/useServerSessionCheck";
 import { useTheme } from "@/context/ThemeContext";
 import { Loader2 } from "lucide-react";
 import LiTTAppShell from "@/components/app-shell/LiTTAppShell";
@@ -134,6 +135,13 @@ function SignedOutCta() {
 
 export default function DiscoverPage() {
   const { isLoaded, isSignedIn } = useClerkAuth();
+  // Walk2 D5c (2026-12-19): Discover is a hybrid public path — a
+  // client signed-out verdict is verified against the server
+  // session before the public page renders (Larry's live defect:
+  // the signed-out page while signed in). The shell makes the same
+  // check through the same hook, so page and chrome cannot disagree.
+  const sessionCheck = useServerSessionCheck(isLoaded && !isSignedIn);
+  const effectiveSignedIn = isSignedIn || sessionCheck === "signed-in";
   const { tokens, resolvedColors } = useTheme();
   const [authTimedOut, setAuthTimedOut] = useState(false);
   const feedRef = useRef<FeedHandle | null>(null);
@@ -168,7 +176,7 @@ export default function DiscoverPage() {
     });
   };
 
-  if (!isLoaded) {
+  if (!isLoaded || sessionCheck === "checking") {
     return (
       <AuthGateFallback
         timedOut={authTimedOut}
@@ -183,7 +191,7 @@ export default function DiscoverPage() {
     );
   }
 
-  if (!isSignedIn) {
+  if (!effectiveSignedIn) {
     // Signed-out Discover is a hybrid public path under marketing
     // chrome (LayoutShell): it keeps its established single-column
     // reading layout — the LiTTAppShell frame below is the signed-in

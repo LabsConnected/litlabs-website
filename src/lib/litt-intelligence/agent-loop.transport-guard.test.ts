@@ -74,11 +74,23 @@ describe("runAgentLoop — transport guard", () => {
     expect(result.toolExecutions).toEqual([]);
     expect(result.enrichedPrompt).toBe("prompt");
     expect(registry.execute).not.toHaveBeenCalled();
+
+    // The guard itself, on a message that IS inspection-shaped:
+    // intent without a transport still runs nothing.
+    const shaped = await runAgentLoop("check the project status", "proj-home", "prompt");
+    expect(shaped.ranTools).toBe(false);
+    expect(shaped.toolExecutions).toEqual([]);
+    expect(registry.execute).not.toHaveBeenCalled();
   });
 
   it("runs the inspection against the transport when one exists — no workspace-error step", async () => {
     const transport = { projectId: "proj-home", userId: "user-1" } as never;
-    const result = await runAgentLoop("I'll see what all you can do", "proj-home", "prompt", transport);
+    // Project-directed status phrase: still inspection-shaped after
+    // the walk2 D6 narrowing ("see what" counts when the message
+    // names the project). The capability sentence "I'll see what
+    // all you can do" no longer arms the sweep at all — see the
+    // messageNeedsAutoInspection cases below.
+    const result = await runAgentLoop("see what state the project is in", "proj-home", "prompt", transport);
     expect(result.ranTools).toBe(true);
     expect(result.toolExecutions.length).toBe(4);
     for (const exec of result.toolExecutions) {
@@ -101,13 +113,27 @@ describe("runAgentLoop — transport guard", () => {
 });
 
 describe("messageNeedsAutoInspection", () => {
-  it("flags inspection-shaped messages, including the 'see what' trap", () => {
-    expect(messageNeedsAutoInspection("I'll see what all you can do")).toBe(true);
+  it("flags inspection-shaped messages", () => {
     expect(messageNeedsAutoInspection("check the project status")).toBe(true);
+    expect(messageNeedsAutoInspection("see what state the project is in")).toBe(true);
   });
 
   it("leaves plain conversation alone — no transport is ever connected for it", () => {
     expect(messageNeedsAutoInspection("hello, how are you today")).toBe(false);
     expect(messageNeedsAutoInspection("thanks, that looks great")).toBe(false);
+  });
+
+  it("walk2 D6: status phrases no longer arm the sweep for non-project remarks", () => {
+    // The 'see what' trap: a capability sentence, not a project
+    // question — the narrowed phrases require a project-directed
+    // message, so this no longer flags (the route's capability
+    // path answers it, as before).
+    expect(messageNeedsAutoInspection("I'll see what all you can do")).toBe(false);
+    // Larry's two sentences from the 2026-12-19 walk.
+    expect(messageNeedsAutoInspection("what's needed to get you fixed up properly")).toBe(false);
+    expect(messageNeedsAutoInspection("I was all needed to get you fixed up properly")).toBe(false);
+    // The same phrases stay armed when the message IS about the project.
+    expect(messageNeedsAutoInspection("what's needed for the project")).toBe(true);
+    expect(messageNeedsAutoInspection("where do things stand with the deploy")).toBe(true);
   });
 });

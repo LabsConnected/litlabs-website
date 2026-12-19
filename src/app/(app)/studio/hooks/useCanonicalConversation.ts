@@ -47,7 +47,7 @@ import {
   type ReconcileResult,
 } from "../lib/reconcile-run";
 
-export type SendErrorKind = "auth" | "conflict" | "network" | "provider" | "validation" | "cancelled" | "loading";
+export type SendErrorKind = "auth" | "conflict" | "network" | "provider" | "validation" | "cancelled" | "loading" | "project_decision" | "refusal";
 
 /** A project identity as named by the server's project guard. */
 export interface ProjectRef {
@@ -270,10 +270,20 @@ export function useCanonicalConversation({
 } = {}) {
   const [busy, setBusy] = useState(false);
   const [sendError, setSendErrorState] = useState<string | null>(null);
+  // The server refusal CODE that produced the current sendError, when
+  // it came from a coded refusal (walk2 D2, 2026-12-19). The banner
+  // consults it through the safe-refusal allowlist to decide whether
+  // the plain detail may render on phone; flattening the refusal to
+  // a bare string is what let the mobile card rule swallow it.
+  // setSendError always clears the code first — refusal paths set it
+  // explicitly AFTER the text, so a stale code can never survive
+  // into a different error.
+  const [sendErrorCode, setSendErrorCode] = useState<string | null>(null);
   const sendErrorRef = useRef<string | null>(null);
   const setSendError = useCallback((value: string | null) => {
     sendErrorRef.current = value;
     setSendErrorState(value);
+    setSendErrorCode(null);
   }, []);
   // Stop-and-ask project guard: a send the server stopped because it
   // would run against (or silently rebind to) an unconfirmed project.
@@ -464,9 +474,12 @@ export function useCanonicalConversation({
       if (!res.ok) return null;
       const data = await res.json() as { revision?: number };
       if (typeof data.revision !== "number") return null;
-      if (getStore().selectedConversationId === conversationId) {
-        getStore().setRevision(data.revision);
-      }
+      // Record per conversation, selected or not (walk2 D5a,
+      // 2026-12-19): the refetch's whole point is a trustworthy
+      // revision for THIS conversation; gating the record on the
+      // current selection is what let a raced load leave the stale
+      // global in place.
+      getStore().setRevisionForConversation(conversationId, data.revision);
       return data.revision;
     } catch {
       return null;
@@ -492,7 +505,15 @@ export function useCanonicalConversation({
       const chatMsgs = msgs.map(toCanonicalChatMessage);
       const s = getStore();
       s.setMessages(conversationId, chatMsgs);
-      // Revision and restored approvals are shared by the selected conversation.
+      // Record the observed revision for THIS conversation even
+      // when it is not the selected one (walk2 D5a, 2026-12-19):
+      // the per-conversation record is what a later re-selection
+      // restores from, so a background load can no longer leave a
+      // stale global revision behind for the selected conversation.
+      if (typeof data.revision === "number") {
+        s.setRevisionForConversation(conversationId, data.revision);
+      }
+      // Restored approvals are shared by the selected conversation.
       if (getStore().selectedConversationId !== conversationId) return;
       s.setRevision(data.revision ?? 1);
       // Rehydrate a paused approval gate: when the latest assistant message
@@ -655,8 +676,11 @@ export function useCanonicalConversation({
         createdAt: result.userMessage.createdAt,
       });
     }
-    if (isSelected && result.revision != null) {
-      s.setRevision(result.revision);
+    if (result.revision != null) {
+      // Per-conversation record (walk2 D5a): a reconciled run for a
+      // conversation the user has since left still advances THAT
+      // conversation's revision — and only that one's.
+      s.setRevisionForConversation(run.conversationId, result.revision);
     }
     const persistedAssistant = result.assistantMessage;
     const persistedAssistantPatch = persistedAssistant
@@ -873,19 +897,42 @@ export function useCanonicalConversation({
       if (!keepSelection) {
         const { conversationId, agentSlug } = parseConversationFromUrl(searchParamsRef.current);
         const agentInstanceFromUrl = searchParamsRef.current?.get("agentInstance") ?? null;
-        if (conversationId && conversations.some((c) => c.id === conversationId)) {
-          s.selectConversation(conversationId);
+        // A selection that is not in THIS project's freshly fetched
+        // list belongs to another project (or no longer exists):
+        // clear it rather than leave the previous project's chat on
+        // screen under this project's Board (walk2 D1, 2026-12-19).
+        // Optimistic ids are exempt — a just-created conversation is
+        // selected before it can appear in a fetched list.
+        if (
+          liveSelection !== null &&
+          !isOptimisticConversationId(liveSelection) &&
+          !conversations.some((c) => c.id === liveSelection)
+        ) {
+          s.selectConversation(null);
+        }
+        // A URL conversation id that is not in this project's list
+        // is treated as absent (walk2 D1): before this, a stale URL
+        // naming the PREVIOUS project's conversation made the first
+        // branch miss and the restore branch below unreachable (it
+        // required no conversation in the URL at all), so nothing
+        // was selected and the previous chat stayed on screen.
+        const urlConversationId =
+          conversationId && conversations.some((c) => c.id === conversationId)
+            ? conversationId
+            : null;
+        if (urlConversationId) {
+          s.selectConversation(urlConversationId);
           if (agentInstanceFromUrl) {
             useStudioAgentStore.getState().setActiveAgentInstance(agentInstanceFromUrl, agentSlug ?? undefined);
           } else if (agentSlug) {
             s.setActiveAgent(agentSlug);
             setActiveAgentId(agentSlug);
           }
-          await loadMessages(conversationId);
-          if (isCurrent() && getStore().selectedConversationId === conversationId) {
-            await recoverInterruptedRuns(conversationId);
+          await loadMessages(urlConversationId);
+          if (isCurrent() && getStore().selectedConversationId === urlConversationId) {
+            await recoverInterruptedRuns(urlConversationId);
           }
-        } else if (!conversationId) {
+        } else if (!urlConversationId) {
           // Project-open restore (walk fix, 2026-12-18): landing on
           // /studio?project=<id> with no conversation named — the
           // /projects Open/Resume path — used to show an empty
@@ -1156,6 +1203,21 @@ export function useCanonicalConversation({
       rememberedRestoreRef.current = true;
       return;
     }
+    // An explicit project in the URL wins over the remembered pair
+    // (walk2 D1, 2026-12-19): landing on /studio?project=<id> — the
+    // project picker, the /projects Open path — must open THAT
+    // project's chat. Before this guard, a load with an explicit
+    // project and no conversation still fetched the remembered
+    // user_active_project pair and router.replace'd BOTH params to
+    // it, so the Board followed the pick while the chat showed the
+    // remembered project's conversation — Larry's swapped-chats walk
+    // failure. The loader's project-open restore owns selection for
+    // a picked project; a bare /studio landing (no project named)
+    // still restores the remembered pair below.
+    if (sp?.get("project")) {
+      rememberedRestoreRef.current = true;
+      return;
+    }
     if (getStore().selectedConversationId) return;
     rememberedRestoreRef.current = true;
     void (async () => {
@@ -1200,6 +1262,38 @@ export function useCanonicalConversation({
     })();
   }, [userId, getStore, pathname, router]);
 
+  // Chat/Board coherence invariant (walk2 D1, 2026-12-19): when the
+  // URL names a project and names NO conversation, the selected
+  // conversation must belong to that project. The loader and the
+  // restore effect above are the primary defenses; this effect is
+  // the backstop for the races between them (a stale list landing
+  // after a switch, a restore racing a pick). When the store's own
+  // list proves the selection belongs to another project, clear
+  // it — the loader's project-open restore then selects this
+  // project's own conversation.
+  //
+  // The scoping is deliberate: a conversation explicitly named in
+  // the URL (?conversation=) is a chosen cross-project state the
+  // server-side stop-and-ask guard owns (the chat belongs to
+  // project A, the user is viewing project B, and a send asks
+  // before running) — clearing it here would break that guard's
+  // contract. Skipped too when the selection cannot be verified
+  // (not in the list yet, optimistic id, or no project named):
+  // clearing on suspicion would break the new-chat flow.
+  useEffect(() => {
+    if (!selectedConversationId) return;
+    if (isOptimisticConversationId(selectedConversationId)) return;
+    const sp = searchParamsRef.current;
+    if (!sp?.get("project")) return;
+    if (parseConversationFromUrl(sp).conversationId) return;
+    const effectiveProjectId = getActiveProjectId(serverProjectId, userId);
+    if (!effectiveProjectId) return;
+    const selected = conversations.find((c) => c.id === selectedConversationId);
+    if (!selected) return;
+    if (selected.projectId && selected.projectId !== effectiveProjectId) {
+      getStore().selectConversation(null);
+    }
+  }, [selectedConversationId, conversations, serverProjectId, userId, getStore]);
 
   // The send function — matches useStudioConversation's contract
   const send = useCallback(
@@ -1779,7 +1873,7 @@ export function useCanonicalConversation({
               conversationId: activeConversationId,
             });
             mobileDiag("chat_api", "project_decision_required", { code: conflictData.code });
-            return { accepted: false, persisted: true, errorKind: "conflict" };
+            return { accepted: false, persisted: true, errorKind: "project_decision" };
           }
           if (!isStaleRevision) {
             // The user message WAS persisted server-side before the gate —
@@ -1796,8 +1890,9 @@ export function useCanonicalConversation({
               ? `${conflictData.error}: ${conflictData.detail}`
               : conflictData?.error || "The request was refused (409).";
             setSendError(refusalText);
+            setSendErrorCode(conflictData?.code ?? null);
             mobileDiag("chat_api", "message_send_refused", { code: conflictData?.code ?? "unknown" });
-            return { accepted: false, persisted: true, errorKind: "conflict" };
+            return { accepted: false, persisted: true, errorKind: "refusal" };
           }
 
           // Revision conflict — reload messages from server and retry once with
@@ -1838,6 +1933,15 @@ export function useCanonicalConversation({
                   ? `${second.error}: ${second.detail}`
                   : second.error || "The request was refused (409).",
             );
+            // Only the true stale-revision outcome is a "conflict"
+            // (walk2 D5a, 2026-12-19): a coded refusal on the retry
+            // is a refusal with its own code, never evidence that
+            // the conversation changed elsewhere.
+            if (!stillRevision && second) {
+              setSendErrorCode(second.code ?? null);
+              mobileDiag("chat_api", "message_send_refused", { code: second.code ?? "unknown" });
+              return { accepted: false, persisted: false, errorKind: "refusal" };
+            }
             mobileDiag("chat_api", "revision_conflict_unresolved");
             return { accepted: false, persisted: false, errorKind: "conflict" };
           }
@@ -2704,6 +2808,7 @@ export function useCanonicalConversation({
     selectConversation: (id: string | null) => getStore().selectConversation(id),
     loading: loadingState,
     sendError,
+    sendErrorCode,
     reportSendError: setSendError,
     clearSendError: () => setSendError(null),
     requiresReauth,
