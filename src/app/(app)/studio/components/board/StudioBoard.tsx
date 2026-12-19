@@ -1,36 +1,48 @@
 "use client";
 
 /**
- * StudioBoard — the board IS Studio (board-only rebuild, 2026-11-14,
- * BOARD-BLUEPRINT.md).
- *
- * A dotted infinite-feel canvas that fills the whole Studio window,
- * edge to edge: panels keep absolute board positions inside a pan/zoom
- * world layer; the user pans by dragging the background, zooms with
- * Ctrl + mouse wheel (or the toolbar's — % + control), summons panels
- * from the ONE compact pill toolbar floating over the board, tidies,
- * zooms out to the overview, and saves named layout presets.
- *
- * Summoning is a user action only — the board never opens or moves a
- * panel on its own, with one guard: when the window shrinks, panels
- * stranded off-canvas are clamped back within reach (Larry's
- * reachability rule replacing the old right-edge strip defect).
+ * StudioBoard — the board IS Studio (board-only rebuild, 2026-11-14;
+ * the Deck, Larry 2026-12-18).
  *
  * Hybrid composition (Larry, 2026-12-17): the chat is NOT a board
- * panel anymore. CommandStudio renders it as the fixed left column
- * beside this board (one transcript, one composer), so the board
- * never renders, summons, minimizes or lists a "chat" panel — a
- * saved layout may still carry chat panel state, and it is kept in
- * the store untouched, but hybrid rendering ignores it. Board
- * coordinates start at this canvas's own left edge, so no panel can
- * pile over the chat column. On the phone stack the bottom nav's
- * Chat entry is the return-to-chat control (`onReturnToChat`): the
- * board opens full-screen over the chat stack and that entry hands
- * the screen back to the chat.
+ * panel. CommandStudio renders it as the fixed left column beside
+ * this board, so the board never renders, summons, minimizes or
+ * lists a "chat" panel — a saved layout may still carry chat panel
+ * state, kept in the store untouched, but hybrid rendering ignores
+ * it.
  *
- * Panels render their real systems through `renderPanel`; without it,
- * each panel shows an honest slot stating what binds there. No fake
- * systems are rendered.
+ * The Deck (Larry, 2026-12-18, Option A of the Studio Board
+ * Mockups, approved with conditions) is how the board presents its
+ * windows:
+ *
+ * - Desktop: chat left (the shell's column), two tool windows side
+ *   by side on the board, split by a draggable divider. The pill
+ *   toolbar carries the seven tools (Preview, Images, Files, Code,
+ *   Browser, Terminal, Deploy) and assigns them to the active slot;
+ *   a tool lives in at most one slot, so nothing — Preview above
+ *   all — can ever appear twice. Every open window stays MOUNTED:
+ *   the ones not in a slot are parked hidden, so switching tools
+ *   never loses scroll, drafts or preview state. A slot's maximize
+ *   expands it across the whole board while the other slot stays
+ *   mounted underneath.
+ * - Phone: exactly ONE window, full width, switched by the tool
+ *   strip at the bottom (Chat returns to the chat column; then the
+ *   seven tools, each exactly once, no sideways scrolling). The
+ *   remaining windows (Checks, Activity, Jobs, World) live in the
+ *   More sheet, as Jobs did when it became a Board window
+ *   (2026-12-18). Open windows stay mounted and hidden, never
+ *   unmounted, so their state survives switching.
+ *
+ * A saved layout is data, not a presentation: a layout saved with
+ * eight windows open keeps all eight panels, rects and state in
+ * the store — the Deck only decides which of them are on screen
+ * (the store's v7 migration derives the Deck from the saved front
+ * windows). Nothing about a saved arrangement is rewritten by
+ * presenting it.
+ *
+ * Panels render their real systems through `renderPanel`; without
+ * it, each panel shows an honest slot stating what binds there. No
+ * fake systems are rendered.
  */
 
 import {
@@ -61,10 +73,6 @@ import {
 import { useTheme } from "@/context/ThemeContext";
 import { useBoardLayoutStore } from "../../stores/useBoardLayoutStore";
 import {
-  BOARD_TOOLBAR_PANEL_IDS,
-  useBoardSettingsStore,
-} from "../../stores/useBoardSettingsStore";
-import {
   BOARD_PANEL_STATUS_COLORS,
   useBoardPanelStatusStore,
   type BoardPanelStatus,
@@ -76,13 +84,15 @@ import {
 } from "../../stores/useTerminalLogStore";
 import BoardPanel, { beginNoSelectDrag } from "./BoardPanel";
 import BoardSettingsMenu from "./BoardSettingsMenu";
-import { clampRectInsideArea, readableOpenViewport, visiblePanels } from "./board-layout";
+import { boardDeckOf } from "./board-layout";
 import {
   BOARD_ACCENT_VIOLET,
+  BOARD_DECK_TOOL_IDS,
   BOARD_PANEL_IDS,
   boardDefinition,
   boardScopeKey,
   type BoardPanelId,
+  type BoardPanelState,
   type BoardProjectType,
 } from "./board-types";
 
@@ -102,36 +112,24 @@ const PANEL_ICONS: Record<BoardPanelId, LucideIcon> = {
 };
 
 /**
- * The pill toolbar toggles, in this order. The Inspector entry is
- * retired (Amendments 2–3, Larry 2026-11-16): its keepers —
- * approvals, changes, plans — live in the chat column's Jobs tab,
- * so the toolbar no longer summons an Inspector window. Chat is
- * excluded too (hybrid, 2026-12-17): it is the fixed left column,
- * not a panel, so there is no chat summon on the board. The full
- * BOARD_TOOLBAR_PANEL_IDS list still drives Board Settings
- * persistence; only the board's own summon row drops chat.
+ * Panels that live in the Layout menu (desktop) and the phone More
+ * sheet rather than the seven-tool strip. Jobs is its own Board
+ * window (Larry, 2026-12-18), summoned from this menu on desktop
+ * and from the phone's More sheet — never the strip. Activity and
+ * World keep their standing homes here too, and Checks (the health
+ * panel) joins them: the strip is exactly the seven Deck tools, so
+ * every remaining window needs this one other door. Plan and Canvas
+ * & Design stay retired into the Code box (Amendment 4).
  */
-const TOOLBAR_PANELS: BoardPanelId[] = BOARD_TOOLBAR_PANEL_IDS.filter(
-  (id) => id !== "chat",
-);
-
-/**
- * Panels that live in the Layout menu rather than the pill itself.
- * Plan and Canvas & Design used to sit here — the board's scrollable
- * strip (Amendment 4, Larry 2026-11-16): they move inside the Code
- * box, so they leave this menu. Activity stays (it is its own panel
- * by standing rule) and World stays (Larry has not decided its home
- * yet — do not move or remove it). Jobs joins them (Larry,
- * 2026-12-18): it is its own Board window, summoned from this menu
- * on desktop and from the phone's More sheet — never the pill, and
- * no longer the phone hamburger menu.
- */
-const MENU_PANELS: BoardPanelId[] = ["activity", "jobs", "world"];
+const MENU_PANELS: BoardPanelId[] = ["health", "activity", "jobs", "world"];
 
 export const BOARD_MIN_SCALE = 0.25;
 export const BOARD_MAX_SCALE = 2;
 
-/** Ctrl+wheel zoom step: exponential so it feels even at every scale. */
+/** Ctrl+wheel zoom step for the retired free-canvas camera. The Deck
+ *  has no pan/zoom world — the helper stays because Board Settings
+ *  still stores the zoom preferences and its unit tests pin this
+ *  math. */
 export function zoomScale(current: number, deltaY: number): number {
   const next = current * Math.exp(-deltaY * 0.0015);
   return Math.min(BOARD_MAX_SCALE, Math.max(BOARD_MIN_SCALE, next));
@@ -145,10 +143,10 @@ export interface StudioBoardProps {
   renderPanel?: (id: BoardPanelId) => ReactNode;
   /**
    * No project is selected (live defect, Larry 2026-12-17): panels
-   * keep their real chrome — title bar, drag, minimize, close — but
-   * their content is the plain "Select or start a project" empty
-   * state, never a bound system running on an empty project id and
-   * never a blank shell. The board is summoned under the
+   * keep their real chrome — title bar, minimize, close — but their
+   * content is the plain "Select or start a project" empty state,
+   * never a bound system running on an empty project id and never
+   * a blank shell. The board is summoned under the
    * BOARD_NO_PROJECT_ID scope in this state.
    */
   noProject?: boolean;
@@ -163,9 +161,9 @@ export interface StudioBoardProps {
   onPickProject?: () => void;
   onStartProject?: () => void;
   /**
-   * Hybrid phone stack: the bottom nav's Chat entry returns to the
-   * chat column (the board is full-screen over it) instead of
-   * summoning a chat panel — there is no chat panel anymore.
+   * Hybrid phone stack: the strip's Chat entry returns to the chat
+   * column (the board is a sheet over it) instead of summoning a
+   * chat panel — there is no chat panel anymore.
    */
   onReturnToChat?: () => void;
 }
@@ -182,24 +180,18 @@ export default function StudioBoard({
 }: StudioBoardProps) {
   const { tokens } = useTheme();
   const scope = boardScopeKey(userId, projectId);
-  // Board settings (Amendment 5): the toolbar shows only the panels
-  // Larry left on in Board Settings. Ctrl+scroll and the default zoom
-  // are read fresh from the same store where they are used.
-  const toolbarPanels = useBoardSettingsStore((s) => s.toolbarPanels);
   const ensureScope = useBoardLayoutStore((s) => s.ensureScope);
   const layout = useBoardLayoutStore((s) => s.scopes[scope] ?? null);
   const store = useBoardLayoutStore;
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
+  const slotsRowRef = useRef<HTMLDivElement | null>(null);
   const [presetName, setPresetName] = useState("");
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   // Phone layout (Studio Finish Spec, Larry 2026-11-14; widened to
   // the whole mobile tier, Larry 2026-12-17): below 1024px — phones
   // AND small tablets, the same boundary as the Studio mobile tier —
-  // the board is NOT the desktop board shrunk — panels stack full
-  // width in one scroll column and a bottom nav (Chat · Preview ·
-  // Files · More) jumps between them. Panels stay mounted, so drafts,
-  // scroll and preview state survive switching.
+  // the board presents the Deck's one window instead of the desktop
+  // two-slot split.
   const [narrow, setNarrow] = useState(false);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [offline, setOffline] = useState(false);
@@ -220,7 +212,6 @@ export default function StudioBoard({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [boardMenu]);
-  const worldRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -243,169 +234,10 @@ export default function StudioBoard({
       window.removeEventListener("offline", goOffline);
     };
   }, []);
-  const panSession = useRef<{ pointerId: number; startX: number; startY: number; panX: number; panY: number } | null>(null);
-  const lastSizeRef = useRef({ width: 0, height: 0 });
 
   useEffect(() => {
     ensureScope(userId, projectId, projectType);
   }, [ensureScope, userId, projectId, projectType]);
-
-  // The board element only exists once the scope layout does, so the
-  // DOM effects below key off its first appearance.
-  const hasLayout = layout !== null;
-
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const measure = () => {
-      const width = el.clientWidth;
-      const height = el.clientHeight;
-      if (width === lastSizeRef.current.width && height === lastSizeRef.current.height) return;
-      const shrank =
-        lastSizeRef.current.width > 0 &&
-        (width < lastSizeRef.current.width || height < lastSizeRef.current.height);
-      lastSizeRef.current = { width, height };
-      setContainerSize({ width, height });
-      // Reachability guard (user rule): when the window shrinks, rescue
-      // panels that would strand off-canvas. Growing never moves a panel.
-      // The rescue clamps into the VISIBLE REGION — origin included,
-      // computed from the camera exactly as the render path computes
-      // it — never a size-only box at the board origin: under pan, a
-      // panel dragged flush to the top edge sits at a negative board
-      // y, and an origin-(0,0) rescue snapped it back down by the pan
-      // offset on the next shrink, reopening the drag-to-top gap the
-      // #1303 drag fix closed (Larry, 2026-12-18).
-      if (shrank && width > 0 && height > 0) {
-        const state = store.getState();
-        const current = state.scopes[scope];
-        if (current) {
-          const scale = current.viewport.scale || 1;
-          state.clampPanels(scope, {
-            x: Math.round(-current.viewport.panX / scale),
-            y: Math.round(-current.viewport.panY / scale),
-            width: Math.round(width / scale),
-            height: Math.round(height / scale),
-          });
-        }
-      }
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [scope, store, hasLayout]);
-
-  // Ctrl + mouse-wheel zoom (Larry's board rule). Native listener with
-  // passive:false — React's wheel handling cannot reliably preventDefault,
-  // and the page must not scroll/zoom under the gesture. Trackpad pinch
-  // arrives as ctrl+wheel in browsers, so it zooms too.
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const onWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey && !event.metaKey) return;
-      // Board Settings toggle (Amendment 5): with Ctrl+scroll zoom
-      // off, the gesture is left alone entirely — no zoom, and the
-      // page keeps its normal scroll behavior.
-      if (!useBoardSettingsStore.getState().ctrlScrollZoom) return;
-      event.preventDefault();
-      const state = store.getState();
-      const current = state.scopes[scope];
-      if (!current) return;
-      const rect = el.getBoundingClientRect();
-      const cursorX = event.clientX - rect.left;
-      const cursorY = event.clientY - rect.top;
-      const { panX, panY, scale } = current.viewport;
-      const nextScale = zoomScale(scale || 1, event.deltaY);
-      if (nextScale === scale) return;
-      // Keep the board point under the cursor under the cursor.
-      const boardX = (cursorX - panX) / (scale || 1);
-      const boardY = (cursorY - panY) / (scale || 1);
-      state.setViewport(scope, {
-        scale: nextScale,
-        panX: Math.round(cursorX - boardX * nextScale),
-        panY: Math.round(cursorY - boardY * nextScale),
-      });
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, [scope, store, hasLayout]);
-
-  // Default zoom (Board Settings, Amendment 5): a board that still
-  // sits at the untouched seed viewport starts at Larry's chosen
-  // default zoom. A viewport he has panned or zoomed himself — which
-  // is what the persisted layout holds — is never overridden.
-  const zoomSeededForScope = useRef<string | null>(null);
-  useEffect(() => {
-    if (!layout) return;
-    if (zoomSeededForScope.current === scope) return;
-    zoomSeededForScope.current = scope;
-    const percent = useBoardSettingsStore.getState().defaultZoomPercent;
-    if (percent === 100) return;
-    const v = layout.viewport;
-    if (v.panX === 0 && v.panY === 0 && (v.scale || 1) === 1) {
-      store.getState().setViewport(scope, { panX: 0, panY: 0, scale: percent / 100 });
-    }
-  }, [layout, scope, store]);
-
-  // Frame on open (Larry, 2026-11-22; readable-open rule, Duet
-  // 2026-12-17): the saved panel arrangement can be larger than the
-  // window it reopens in, and a saved camera can sit at a fit zoom
-  // or a stale pan — either way the board must not open with panels
-  // past the edges and no visible way to reach them. Once per scope,
-  // after the container has a real size, readableOpenViewport
-  // decides the opening camera: the stored one when it already shows
-  // everything at a readable zoom, 100% framed on the panels when
-  // 100% can show them all, Fit framing only when it cannot. Camera
-  // only: panel rects are never rewritten here. Runs after the
-  // default-zoom seed above, so it judges the camera the seed left
-  // behind. The phone stack has no pan/zoom world, so it is skipped
-  // while narrow.
-  const fitCheckedForScope = useRef<string | null>(null);
-  useEffect(() => {
-    if (narrow) return;
-    if (fitCheckedForScope.current === scope) return;
-    if (containerSize.width <= 0 || containerSize.height <= 0) return;
-    // Judge the camera only AFTER the default-zoom seed above has
-    // processed this scope, and read that camera from the store, not
-    // from this render's `layout` (Greptile review, PR #1098). On a
-    // project switch the board stays mounted with the container
-    // already measured, so this effect can run in a commit where the
-    // new scope exists in the store but the seed has not applied yet
-    // (that render's layout was still null, so the seed returned
-    // early); and in the commit where the seed does apply, this
-    // effect's closure still holds the pre-seed render. Either way,
-    // judging the stale camera marked the new scope as fitted at
-    // 100% while the seeded camera (say 150%) overflowed, and the
-    // once-per-scope guard then skipped the fit forever, leaving
-    // panels off-screen. The seed marks its ref for every scope it
-    // processes — before its percent check — so an unseeded scope
-    // simply waits here, unmarked, for the post-seed commit; effects
-    // run in declaration order, so by the time this runs in that
-    // commit the store holds the camera the seed left behind.
-    if (zoomSeededForScope.current !== scope) return;
-    const current = store.getState().scopes[scope];
-    if (!current) return;
-    fitCheckedForScope.current = scope;
-    if (current.overviewReturnViewport) return;
-    // Readable open (Duet, 2026-12-17) supersedes the fit-only rule:
-    // the board opens at 100% whenever 100% can show the open panels,
-    // and only falls back to Fit framing when it cannot — the old
-    // rule reopened saved fit cameras at 62%/28% and left a stored
-    // 100% camera's stale pan with every window out of view. The
-    // chat panel is marked closed for the framing: in the hybrid it
-    // is the fixed column beside the board, never a board window,
-    // so its saved rect must not drag the camera (it was half of
-    // the shrink-to-62% defect). Panel rects are never rewritten —
-    // camera only, exactly like the fit rule before it.
-    const framablePanels = {
-      ...current.panels,
-      chat: { ...current.panels.chat, open: false },
-    };
-    const fit = readableOpenViewport(framablePanels, current.viewport, containerSize);
-    if (fit) store.getState().setViewport(scope, fit);
-  }, [layout, scope, store, containerSize, narrow]);
 
   // Kimi wiring item 2: panel header statuses. These two store hooks
   // must stay ABOVE the layout early return — hooks cannot appear after
@@ -417,86 +249,60 @@ export default function StudioBoard({
   const chatRunning = useExecutionStore((s) => s.isRunning);
 
   if (!layout) return null;
-  const { viewport } = layout;
-  const area = {
-    width: Math.max(containerSize.width, 1),
-    height: Math.max(containerSize.height, 1),
+  const deck = boardDeckOf(layout);
+  // Panel header status dots (Kimi wiring item 2): the store hooks
+  // live above the layout early return; here we only derive values.
+  const chatStatus: BoardPanelStatus | null = chatRunning
+    ? { tone: "working", label: "LiTT is working", pulse: true }
+    : null;
+  const statusForPanel = (id: BoardPanelId): BoardPanelStatus | null =>
+    id === "chat" ? chatStatus : panelStatuses[id] ?? null;
+  // Every window on screen or parked behind the strip: open and not
+  // minimized, chat excluded (hybrid — it is the shell's column).
+  const openPanels = BOARD_PANEL_IDS.map((id) => layout.panels[id]).filter(
+    (p) => p.id !== "chat" && p.open && !p.minimized,
+  );
+  const minimized = BOARD_PANEL_IDS.map((id) => layout.panels[id]).filter(
+    (p) => p.id !== "chat" && p.open && p.minimized,
+  );
+  const isOnScreen = (p: BoardPanelState) => p.open && !p.minimized;
+  // Desktop slots, defensively resolved: a slot whose panel was
+  // closed or minimized out from under it (the store repairs this
+  // on every close/minimize; this is the belt to its braces) reads
+  // as an honestly empty slot, never a stale window.
+  const slotPanel = (slot: 0 | 1): BoardPanelState | null => {
+    const id = deck.slots[slot];
+    if (!id) return null;
+    const panel = layout.panels[id];
+    return panel && isOnScreen(panel) ? panel : null;
   };
-  // Panel coordinates live in the unscaled board space; maximize fills the
-  // visible container, expressed in board coordinates.
-  const visibleArea = {
-    width: Math.round(area.width / (viewport.scale || 1)),
-    height: Math.round(area.height / (viewport.scale || 1)),
-  };
-  // The visible REGION (origin + size) in board coordinates — what
-  // maximize snaps to (spec §4b + mapping §7). The origin is the part
-  // the old size-only area missed: under pan, the visible top-left is
-  // (-panX/scale, -panY/scale), not (0, 0), so a size-only maximize
-  // landed at the board origin, potentially off-screen, with drag
-  // disabled while maximized.
-  const visibleRegion = {
-    x: Math.round(-viewport.panX / (viewport.scale || 1)),
-    y: Math.round(-viewport.panY / (viewport.scale || 1)),
-    width: visibleArea.width,
-    height: visibleArea.height,
-  };
-
-  const onBackgroundPointerDown = (event: ReactPointerEvent) => {
-    // No pan gesture in the phone stack — the column scrolls instead.
-    if (narrow) return;
-    const target = event.target as HTMLElement;
-    if (target.closest("[data-panel-id]") || target.closest("[data-board-chrome]")) return;
-    // Pointer capture for the same reason as BoardPanel's drag sessions:
-    // a pan that crosses the Preview iframe otherwise stops receiving
-    // pointermove in this document and leaks its session on pointerup.
-    const captureTarget = event.currentTarget as HTMLElement;
-    if (typeof captureTarget.setPointerCapture === "function") {
-      try {
-        captureTarget.setPointerCapture(event.pointerId);
-      } catch {
-        // Non-active pointer / jsdom — window listeners still apply.
-      }
-    }
-    panSession.current = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      panX: viewport.panX,
-      panY: viewport.panY,
-    };
-    // A background pan is a drag too — the page must not select text
-    // under it (Duet, 2026-12-17). Released in onEnd below.
-    const releaseNoSelect = beginNoSelectDrag();
-    const onMove = (move: PointerEvent) => {
-      const session = panSession.current;
-      if (!session || move.pointerId !== session.pointerId) return;
-      store.getState().setViewport(scope, {
-        ...viewport,
-        panX: session.panX + (move.clientX - session.startX),
-        panY: session.panY + (move.clientY - session.startY),
-      });
-    };
-    const onEnd = (up: PointerEvent) => {
-      if (up.pointerId !== panSession.current?.pointerId) return;
-      panSession.current = null;
-      releaseNoSelect();
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onEnd);
-      window.removeEventListener("pointercancel", onEnd);
-      if (typeof captureTarget.hasPointerCapture === "function") {
-        try {
-          if (captureTarget.hasPointerCapture(up.pointerId)) {
-            captureTarget.releasePointerCapture(up.pointerId);
-          }
-        } catch {
-          // Capture already gone (browser releases it on pointerup).
-        }
-      }
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onEnd);
-    window.addEventListener("pointercancel", onEnd);
-  };
+  const expandedPanel = deck.expandedSlot !== null ? slotPanel(deck.expandedSlot) : null;
+  const visibleSlotPanels: BoardPanelState[] =
+    deck.expandedSlot !== null
+      ? expandedPanel
+        ? [expandedPanel]
+        : []
+      : ([slotPanel(0), slotPanel(1)].filter(Boolean) as BoardPanelState[]);
+  const visibleSlotIds = new Set(visibleSlotPanels.map((p) => p.id));
+  // Every other open window is parked: mounted and hidden in the
+  // same render list (see the desktop Deck below), state fully
+  // preserved, one strip/toolbar tap away from a slot.
+  // The phone's one window, defensively resolved the same way.
+  const mobilePanel = ((): BoardPanelState | null => {
+    const active = layout.panels[deck.mobileActive];
+    if (active && active.id !== "chat" && isOnScreen(active)) return active;
+    return (
+      openPanels.slice().sort((a, b) => b.z - a.z)[0] ?? null
+    );
+  })();
+  const frontPanelId = narrow
+    ? (mobilePanel?.id ?? null)
+    : (slotPanel(deck.activeSlot)?.id ??
+      slotPanel((1 - deck.activeSlot) as 0 | 1)?.id ??
+      null);
+  const presetNames = Object.keys(layout.presets).sort();
+  const menuButton =
+    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11px] font-medium transition-colors hover:bg-black/5";
 
   /** Return to the chat column (hybrid phone stack): the board
    *  hands the screen back — no panel opens, no layout state moves. */
@@ -505,6 +311,13 @@ export default function StudioBoard({
     onReturnToChat?.();
   };
 
+  /**
+   * Summon a window onto the screen. One path for the toolbar, the
+   * strip, the menus and the tray: the store's open/restore actions
+   * surface the panel in the Deck — the phone's one window, and the
+   * active desktop slot (a panel living in the other slot swaps
+   * into the active one; it never duplicates).
+   */
   const summon = (id: BoardPanelId) => {
     // Chat is the fixed left column in the hybrid — never a panel.
     // A chat summon is the return-to-chat path, nothing more.
@@ -513,82 +326,153 @@ export default function StudioBoard({
       return;
     }
     const panel = layout.panels[id];
-    if (!panel.open) store.getState().openPanel(scope, id);
-    else if (panel.minimized) store.getState().restorePanel(scope, id);
-    else store.getState().bringToFront(scope, id);
+    if (panel.minimized) store.getState().restorePanel(scope, id);
+    else store.getState().openPanel(scope, id);
   };
 
-  /** Phone bottom-nav jump: summon the panel if needed, then scroll
-   *  it into view in the stack. Panels are never unmounted by a jump,
-   *  so their internal state (composer draft, preview, scroll inside
-   *  the panel) survives. */
-  const jumpToPanel = (id: BoardPanelId) => {
+  /** Phone strip / More-sheet switch: summon, then close the sheet.
+   *  The panel is never unmounted by a switch, so its internal state
+   *  (drafts, scroll, preview) survives. */
+  const switchToPanel = (id: BoardPanelId) => {
     summon(id);
     setMobileSheetOpen(false);
-    window.setTimeout(() => {
-      const el = containerRef.current?.querySelector(`[data-panel-id="${id}"]`);
-      el?.scrollIntoView({ block: "start", behavior: "smooth" });
-    }, 60);
   };
 
-  const setScale = (nextScale: number) => {
-    const clamped = Math.min(BOARD_MAX_SCALE, Math.max(BOARD_MIN_SCALE, nextScale));
-    // Zoom toward the center of the visible board.
-    const centerX = area.width / 2;
-    const centerY = area.height / 2;
-    const boardX = (centerX - viewport.panX) / (viewport.scale || 1);
-    const boardY = (centerY - viewport.panY) / (viewport.scale || 1);
-    store.getState().setViewport(scope, {
-      scale: clamped,
-      panX: Math.round(centerX - boardX * clamped),
-      panY: Math.round(centerY - boardY * clamped),
-    });
+  /** The divider drag: slot 1's share of the row follows the
+   *  pointer; the store clamps it to the usable band. Pointer
+   *  capture for the same reason as BoardPanel's drag sessions —
+   *  a drag crossing the Preview iframe must not lose the gesture. */
+  const onDividerPointerDown = (event: ReactPointerEvent) => {
+    const row = slotsRowRef.current;
+    if (!row) return;
+    const captureTarget = event.currentTarget as HTMLElement;
+    if (typeof captureTarget.setPointerCapture === "function") {
+      try {
+        captureTarget.setPointerCapture(event.pointerId);
+      } catch {
+        // Non-active pointer / jsdom — window listeners still apply.
+      }
+    }
+    const releaseNoSelect = beginNoSelectDrag();
+    const onMove = (move: PointerEvent) => {
+      if (move.pointerId !== event.pointerId) return;
+      const rect = row.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      store.getState().setDeckSlotRatio(scope, (move.clientX - rect.left) / rect.width);
+    };
+    const onEnd = (up: PointerEvent) => {
+      if (up.pointerId !== event.pointerId) return;
+      releaseNoSelect();
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
   };
 
-  // The minimize tray never lists chat (hybrid): a minimized chat
-  // panel state in a saved layout stays in the store, unrestored —
-  // the chat column is always visible beside the board.
-  const minimized = BOARD_PANEL_IDS.map((id) => layout.panels[id]).filter(
-    (p) => p.id !== "chat" && p.open && p.minimized,
-  );
-  // Panel header status dots (Kimi wiring item 2): the store hooks
-  // live above the layout early return; here we only derive values.
-  const chatStatus: BoardPanelStatus | null = chatRunning
-    ? { tone: "working", label: "LiTT is working", pulse: true }
-    : null;
-  const statusForPanel = (id: BoardPanelId): BoardPanelStatus | null =>
-    id === "chat" ? chatStatus : panelStatuses[id] ?? null;
-  // The frontmost visible panel carries the emphasis ring/shadow.
-  // Chat is filtered out of the board's visible set (hybrid): the
-  // layout store may still hold an open chat panel from a saved
-  // layout, but the board never renders it — the chat column does.
-  const visibleNow = visiblePanels(layout).filter((p) => p.id !== "chat");
-  const frontPanelId =
-    visibleNow.length > 0
-      ? visibleNow.reduce((front, p) => (p.z > front.z ? p : front), visibleNow[0]).id
-      : null;
-  // Phone no-project stack (walk fix, 2026-12-18): in the narrow
-  // stack with NO project selected, every open panel renders the
-  // same "Select or start a project" placeholder, so the phone
-  // showed a tower of identical empty boxes (the QA scan counted 8).
-  // The Board Tools Contract's no-project state is ONE compact,
-  // honest starting point — so the stack renders only the front
-  // panel's placeholder. The phone bottom nav still works: summoning
-  // a panel brings it to front, and the front panel is the one that
-  // renders. Desktop, and the phone WITH a project, are unchanged.
-  const stackPanels =
-    narrow && noProject
-      ? visibleNow.filter((p) => p.id === frontPanelId)
-      : visibleNow;
-  const presetNames = Object.keys(layout.presets).sort();
-  const zoomPercent = Math.round((viewport.scale || 1) * 100);
-  const menuButton =
-    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11px] font-medium transition-colors hover:bg-black/5";
+  const panelBody = (panel: BoardPanelState): ReactNode => {
+    if (noProject) {
+      return (
+        <div
+          data-testid={`board-panel-no-project-${panel.id}`}
+          className="flex h-full flex-col items-center justify-center gap-1 p-4 text-center"
+        >
+          <p className="text-xs font-semibold" style={{ color: tokens.text }}>
+            Select or start a project
+          </p>
+          <p className="max-w-[240px] text-[11px] leading-4" style={{ color: tokens.textMuted }}>
+            This panel works on a project. Pick a project, start a
+            new one, or describe what you want to build in the chat.
+          </p>
+          {(onPickProject || onStartProject) && (
+            <div className="pointer-events-auto mt-2 flex flex-wrap items-center justify-center gap-1.5">
+              {onPickProject && (
+                <button
+                  type="button"
+                  data-testid={`board-panel-pick-project-${panel.id}`}
+                  className="rounded-full border px-2.5 py-0.5 text-[11px] font-medium hover:bg-black/5 max-md:min-h-[44px] max-md:px-3.5"
+                  style={{ borderColor: tokens.border, color: tokens.text }}
+                  onClick={onPickProject}
+                >
+                  Pick a project
+                </button>
+              )}
+              {onStartProject && (
+                <button
+                  type="button"
+                  data-testid={`board-panel-start-project-${panel.id}`}
+                  className="rounded-full border px-2.5 py-0.5 text-[11px] font-medium hover:bg-black/5 max-md:min-h-[44px] max-md:px-3.5"
+                  style={{ borderColor: tokens.border, color: tokens.text }}
+                  onClick={onStartProject}
+                >
+                  Start a project
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+    if (renderPanel) return renderPanel(panel.id);
+    return (
+      <div
+        data-testid={`board-panel-slot-${panel.id}`}
+        className="flex h-full items-center justify-center p-4 text-center text-xs"
+        style={{ color: tokens.textMuted }}
+      >
+        {boardDefinition(panel.id).bindingNote}
+      </div>
+    );
+  };
+
+  const renderWindow = (
+    panel: BoardPanelState,
+    opts: {
+      maximized: boolean;
+      onToggleMaximize: (id: BoardPanelId) => void;
+      hideMaximize?: boolean;
+    },
+  ) => {
+    const PanelIcon = PANEL_ICONS[panel.id];
+    return (
+      <BoardPanel
+        key={panel.id}
+        id={panel.id}
+        title={boardDefinition(panel.id).title}
+        rect={panel.rect}
+        zIndex={panel.z}
+        maximized={opts.maximized}
+        deck
+        hideMaximize={opts.hideMaximize}
+        icon={<PanelIcon size={13} />}
+        status={statusForPanel(panel.id)}
+        front={panel.id === frontPanelId}
+        onRectChange={() => {
+          // Deck geometry belongs to the slots, never to the panel:
+          // BoardPanel in deck mode reports no rect changes.
+        }}
+        onBringToFront={(id) => {
+          store.getState().bringToFront(scope, id);
+          const slotIdx = deck.slots.indexOf(id);
+          if (!narrow && slotIdx >= 0) {
+            store.getState().setDeckActiveSlot(scope, slotIdx as 0 | 1);
+          }
+        }}
+        onMinimize={(id) => store.getState().minimizePanel(scope, id)}
+        onToggleMaximize={opts.onToggleMaximize}
+        onClose={(id) => store.getState().closePanel(scope, id)}
+      >
+        {panelBody(panel)}
+      </BoardPanel>
+    );
+  };
 
   const renderSummonButton = (id: BoardPanelId) => {
     const def = boardDefinition(id);
     const Icon = PANEL_ICONS[id];
-    const open = layout.panels[id].open && !layout.panels[id].minimized;
+    const inSlot = deck.slots.includes(id) && isOnScreen(layout.panels[id]);
     // Live indicators (Kimi wiring item 11): the panel's OWN published
     // status as a dot on the toolbar button — visible while the panel
     // is closed or behind others — plus its count badge when it
@@ -600,10 +484,10 @@ export default function StudioBoard({
         key={id}
         type="button"
         data-testid={`board-summon-${id}`}
-        aria-pressed={open}
+        aria-pressed={inSlot}
         className="pointer-events-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors"
         style={
-          open
+          inSlot
             ? { backgroundColor: BOARD_ACCENT_VIOLET, color: "#FFFFFF" }
             : { color: tokens.text }
         }
@@ -629,7 +513,7 @@ export default function StudioBoard({
             style={
               status.tone === "error"
                 ? { backgroundColor: "#EF4444", color: "#FFFFFF" }
-                : open
+                : inSlot
                   ? { backgroundColor: "rgba(255,255,255,0.22)", color: "#FFFFFF" }
                   : { backgroundColor: tokens.surfaceElevated, color: tokens.textMuted }
             }
@@ -641,6 +525,40 @@ export default function StudioBoard({
     );
   };
 
+  const renderEmptySlot = (slot: 0 | 1) => (
+    <div
+      data-testid={`board-deck-empty-${slot}`}
+      className="flex h-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed p-4 text-center"
+      style={{ borderColor: tokens.border }}
+    >
+      <p className="text-xs font-semibold" style={{ color: tokens.text }}>
+        No window in this slot
+      </p>
+      <p className="max-w-[260px] text-[11px] leading-4" style={{ color: tokens.textMuted }}>
+        Open a tool here — it stays open behind the others when you
+        switch, exactly as you left it.
+      </p>
+      <div className="pointer-events-auto mt-1 flex flex-wrap items-center justify-center gap-1.5">
+        {BOARD_DECK_TOOL_IDS.map((id) => {
+          const Icon = PANEL_ICONS[id];
+          return (
+            <button
+              key={id}
+              type="button"
+              data-testid={`board-deck-pick-${slot}-${id}`}
+              className="flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium hover:bg-black/5"
+              style={{ borderColor: tokens.border, color: tokens.text }}
+              onClick={() => store.getState().setDeckSlotPanel(scope, slot, id)}
+            >
+              <Icon size={12} aria-hidden />
+              {boardDefinition(id).title}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+
   return (
     <div
       ref={containerRef}
@@ -650,14 +568,12 @@ export default function StudioBoard({
         backgroundColor: tokens.background,
         color: tokens.text,
         backgroundImage: `radial-gradient(circle, ${tokens.border} 1px, transparent 1px)`,
-        backgroundSize: `${24 * viewport.scale}px ${24 * viewport.scale}px`,
-        backgroundPosition: `${viewport.panX}px ${viewport.panY}px`,
+        backgroundSize: "24px 24px",
       }}
-      onPointerDown={onBackgroundPointerDown}
       onContextMenu={(event) => {
         // Board background menu (Kimi wiring item 10): only the bare
         // board summons it — right-clicks on panels and chrome keep
-        // their native behavior. Desktop only; the phone stack has no
+        // their native behavior. Desktop only; the phone has no
         // right-click and its More sheet covers the same ground.
         if (narrow) return;
         const target = event.target as HTMLElement;
@@ -666,141 +582,136 @@ export default function StudioBoard({
         setBoardMenu({ x: event.clientX, y: event.clientY });
       }}
     >
-      {/* World layer — panels live in board coordinates under pan/zoom.
-          On the phone the same panels render as one full-width stack
-          in a scroll column (no transform, no absolute geometry). */}
-      <div
-        ref={worldRef}
-        className={
-          narrow
-            ? "absolute inset-0 flex flex-col gap-3 overflow-y-auto p-3 pb-24"
-            : "absolute left-0 top-0 h-full w-full"
-        }
-        style={
-          narrow
-            ? undefined
-            : {
-                transform: `translate(${viewport.panX}px, ${viewport.panY}px) scale(${viewport.scale})`,
-                transformOrigin: "0 0",
-              }
-        }
-      >
-        {stackPanels.map((panel) => {
-          const PanelIcon = PANEL_ICONS[panel.id];
-          return (
-          <BoardPanel
-            key={panel.id}
-            id={panel.id}
-            title={boardDefinition(panel.id).title}
-            rect={panel.rect}
-            zIndex={panel.z}
-            maximized={panel.maximized}
-            stacked={narrow}
-            icon={<PanelIcon size={13} />}
-            status={statusForPanel(panel.id)}
-            front={panel.id === frontPanelId}
-            scale={viewport.scale}
-            onRectChange={(id, rect) =>
-              store
-                .getState()
-                .setPanelRect(
-                  scope,
-                  id,
-                  // Drop clamp (live defect, Larry 2026-11-20): a drag
-                  // or resize commits through here on every move, so
-                  // clamping the rect to the visible region means a
-                  // panel can never be dropped half off the right or
-                  // bottom edge with its header controls cut off.
-                  // Before the container is measured there is no
-                  // visible region to clamp against — pass through.
-                  containerSize.width > 0 && containerSize.height > 0
-                    ? clampRectInsideArea(rect, visibleRegion)
-                    : rect,
-                )
-            }
-            onBringToFront={(id) => store.getState().bringToFront(scope, id)}
-            onMinimize={(id) => store.getState().minimizePanel(scope, id)}
-            onToggleMaximize={(id) =>
-              store.getState().toggleMaximize(scope, id, {
-                // Walk fix (2026-12-18): a maximized panel filled the
-                // visible region exactly, so its title bar — with the
-                // close/restore controls — ran UNDER the floating
-                // toolbar pill (top-3 + ~38px tall, z-9999) and could
-                // not be reached. Maximize now snaps below a toolbar
-                // clearance (56 screen px, converted to board
-                // coordinates) so the header always stays reachable.
-                // Restore uses the stored pre-maximize rect and is
-                // unaffected; ordinary drags keep the full region.
-                x: visibleRegion.x,
-                y: visibleRegion.y + Math.ceil(56 / (viewport.scale || 1)),
-                width: visibleRegion.width,
-                height: Math.max(
-                  1,
-                  visibleRegion.height - Math.ceil(56 / (viewport.scale || 1)),
-                ),
-              })
-            }
-            onClose={(id) => store.getState().closePanel(scope, id)}
-          >
-            {noProject ? (
+      {!narrow ? (
+        /* Desktop Deck: two slots side by side under the floating
+           toolbar (52px of top clearance, so a window's name bar
+           never runs under the pill — the #1325 maximize repair,
+           kept structurally). The slots row (cells + divider +
+           empty-slot states) and every open window render stacked
+           in ONE grid cell, each window positioned over its slot
+           by margins. A window's tree position never changes —
+           slotted, expanded or parked — so moving between them
+           never unmounts it: scroll, drafts and preview state
+           survive every switch (Larry's Deck condition 4). */
+        <div
+          data-testid="board-deck-slots"
+          className="absolute inset-0 grid px-3 pb-3"
+          style={{ paddingTop: 52 }}
+        >
+          <div ref={slotsRowRef} className="col-start-1 row-start-1 flex items-stretch">
+            <div
+              data-testid="board-deck-slot-0"
+              className="relative min-w-0"
+              style={{ width: `${deck.slotRatio * 100}%` }}
+              onPointerDown={() => store.getState().setDeckActiveSlot(scope, 0)}
+            >
+              {!slotPanel(0) && deck.expandedSlot === null ? renderEmptySlot(0) : null}
+            </div>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize the two board windows"
+              data-testid="board-deck-divider"
+              className="group relative w-3 flex-none cursor-ew-resize touch-none"
+              onPointerDown={onDividerPointerDown}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowLeft") {
+                  store.getState().setDeckSlotRatio(scope, deck.slotRatio - 0.02);
+                } else if (event.key === "ArrowRight") {
+                  store.getState().setDeckSlotRatio(scope, deck.slotRatio + 0.02);
+                }
+              }}
+              tabIndex={0}
+            >
+              <span
+                aria-hidden
+                className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2"
+                style={{ backgroundColor: tokens.border }}
+              />
+            </div>
+            <div
+              data-testid="board-deck-slot-1"
+              className="relative min-w-0 flex-1"
+              onPointerDown={() => store.getState().setDeckActiveSlot(scope, 1)}
+            >
+              {!slotPanel(1) && deck.expandedSlot === null ? renderEmptySlot(1) : null}
+            </div>
+          </div>
+          {openPanels.map((panel) => {
+            const inSlot = visibleSlotIds.has(panel.id);
+            const slotIdx = inSlot ? deck.slots.indexOf(panel.id) : -1;
+            const isExpanded = deck.expandedSlot !== null && inSlot;
+            return (
               <div
-                data-testid={`board-panel-no-project-${panel.id}`}
-                className="flex h-full flex-col items-center justify-center gap-1 p-4 text-center"
+                key={panel.id}
+                data-testid={isExpanded ? "board-deck-slot-expanded" : undefined}
+                aria-hidden={!inSlot}
+                className={`col-start-1 row-start-1 min-w-0 ${inSlot ? "" : "hidden"}`}
+                style={
+                  !inSlot || isExpanded
+                    ? undefined
+                    : slotIdx === 0
+                      ? {
+                          width: `calc(${deck.slotRatio * 100}% - 6px)`,
+                          marginLeft: 0,
+                          justifySelf: "start",
+                        }
+                      : {
+                          width: `calc(${(1 - deck.slotRatio) * 100}% - 6px)`,
+                          marginLeft: `calc(${deck.slotRatio * 100}% + 6px)`,
+                          justifySelf: "start",
+                        }
+                }
               >
-                <p className="text-xs font-semibold" style={{ color: tokens.text }}>
-                  Select or start a project
-                </p>
-                <p className="max-w-[240px] text-[11px] leading-4" style={{ color: tokens.textMuted }}>
-                  This panel works on a project. Pick a project, start a
-                  new one, or describe what you want to build in the chat.
-                </p>
-                {(onPickProject || onStartProject) && (
-                  <div className="pointer-events-auto mt-2 flex flex-wrap items-center justify-center gap-1.5">
-                    {onPickProject && (
-                      <button
-                        type="button"
-                        data-testid={`board-panel-pick-project-${panel.id}`}
-                        className="rounded-full border px-2.5 py-0.5 text-[11px] font-medium hover:bg-black/5 max-md:min-h-[44px] max-md:px-3.5"
-                        style={{ borderColor: tokens.border, color: tokens.text }}
-                        onClick={onPickProject}
-                      >
-                        Pick a project
-                      </button>
-                    )}
-                    {onStartProject && (
-                      <button
-                        type="button"
-                        data-testid={`board-panel-start-project-${panel.id}`}
-                        className="rounded-full border px-2.5 py-0.5 text-[11px] font-medium hover:bg-black/5 max-md:min-h-[44px] max-md:px-3.5"
-                        style={{ borderColor: tokens.border, color: tokens.text }}
-                        onClick={onStartProject}
-                      >
-                        Start a project
-                      </button>
-                    )}
-                  </div>
-                )}
+                {renderWindow(panel, {
+                  maximized: isExpanded,
+                  onToggleMaximize: () => {
+                    if (slotIdx >= 0) {
+                      store.getState().toggleDeckSlotExpanded(scope, slotIdx as 0 | 1);
+                    }
+                  },
+                })}
               </div>
-            ) : renderPanel ? (
-              renderPanel(panel.id)
-            ) : (
-              <div
-                data-testid={`board-panel-slot-${panel.id}`}
-                className="flex h-full items-center justify-center p-4 text-center text-xs"
-                style={{ color: tokens.textMuted }}
-              >
-                {boardDefinition(panel.id).bindingNote}
-              </div>
-            )}
-          </BoardPanel>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      ) : (
+        /* Phone Deck: exactly ONE window, full width and height of
+           the board's sheet area. Open windows stay mounted — the
+           ones behind the strip are hidden, never unmounted — so
+           switching loses nothing. With no project selected the
+           placeholders carry no state, so only the one window
+           renders at all (the walk-fix rule: one honest starting
+           point, never a tower of identical empty boxes). */
+        <div
+          className="absolute inset-0 px-3 pt-3"
+          style={{ paddingBottom: "calc(104px + env(safe-area-inset-bottom))" }}
+        >
+          {(noProject
+            ? mobilePanel
+              ? [mobilePanel]
+              : []
+            : openPanels
+          ).map((panel) => (
+            <div
+              key={panel.id}
+              className={panel.id === mobilePanel?.id ? "h-full" : "hidden"}
+              aria-hidden={panel.id !== mobilePanel?.id}
+            >
+              {renderWindow(panel, {
+                maximized: false,
+                hideMaximize: true,
+                onToggleMaximize: () => {},
+              })}
+            </div>
+          ))}
+        </div>
+      )}
 
-      {/* Empty-board state (Kimi wiring item 10): every panel closed
-          and nothing minimized to restore. Pointer-events stay off so
-          the message never blocks pan or the background menu. */}
-      {visibleNow.length === 0 && minimized.length === 0 && (
+      {/* Empty-board state: every panel closed and nothing minimized
+          to restore. Pointer-events stay off so the message never
+          blocks the board. */}
+      {openPanels.length === 0 && minimized.length === 0 && (
         <div
           data-board-chrome
           data-testid="board-empty-state"
@@ -812,8 +723,8 @@ export default function StudioBoard({
             </p>
             <p className="mt-1 text-xs" style={{ color: tokens.textMuted }}>
               {narrow
-                ? "Open the More menu below to add panels."
-                : "Use the toolbar above — or right-click anywhere on the board — to open panels."}
+                ? "Open a tool from the strip below."
+                : "Use the toolbar above to open a tool in a slot."}
             </p>
           </div>
         </div>
@@ -821,41 +732,30 @@ export default function StudioBoard({
 
       {/* ONE compact pill toolbar floating over the board (mockup),
           CENTERED in the board's top bar area — left-1/2 with a -50%
-          self-translate, never docked to either edge. Hidden on the
-          phone — the bottom nav + More sheet own that job there
-          (Finish Spec).
+          self-translate, never docked to either edge. It carries the
+          seven Deck tools, the Layout menu and Board Settings.
+          Hidden on the phone — the tool strip owns that job there.
           Click-through (Larry, 2026-11-18): the pill is
           pointer-events-none and every control inside it opts back
-          in with pointer-events-auto. The pill floats over the
-          top-center panel header strip, and as a solid box it was
-          swallowing nearly every panel drag that started at the top
-          of the board — presses hit the pill instead of the drag
-          handle. Presses on the pill's padding and gaps now fall
-          through to the panel header beneath; the pill's position
-          and appearance are unchanged. */}
+          in with pointer-events-auto, so presses on its padding and
+          gaps fall through to the window beneath. */}
       <div
         data-board-chrome
         data-testid="board-toolbar"
         className={`pointer-events-none absolute left-1/2 top-3 z-[9999] max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-0.5 rounded-full border px-1.5 py-1 shadow-md ${narrow ? "hidden" : "flex"}`}
         style={{ backgroundColor: tokens.surface, borderColor: tokens.border }}
       >
-        {/* The horizontal scroll region wraps ONLY the summon row.
-            It must never contain the Layout or Board Settings menus:
-            a scroll container clips its absolutely-positioned
-            descendants to its own box, and overflow-x:auto forces
-            overflow-y to compute to auto as well — when this pill
-            itself carried overflow-x-auto, both menus collapsed into
-            it as a ~35px strip showing one row at a time (live
-            defect, 2026-11-17). The menus stay direct children of
-            the pill, outside any scroll container, so their popovers
-            render at content size below the toolbar. min-w-0 lets
-            this row actually shrink (and scroll) instead of pushing
-            the pill past its max-width. */}
+        {/* The seven Deck tools — always all seven, each exactly
+            once (Larry's Deck conditions). The row is the toolbar's
+            only summon row; the Layout and Settings menus stay
+            direct children of the pill, outside any scroll
+            container, so no scroll box can clip their popovers
+            into the pill (the 2026-11-17 strip defect). */}
         <div
-          data-testid="board-toolbar-scroll"
-          className="flex min-w-0 items-center gap-0.5 overflow-x-auto"
+          data-testid="board-toolbar-tools"
+          className="flex min-w-0 items-center gap-0.5"
         >
-          {TOOLBAR_PANELS.filter((id) => toolbarPanels[id]).map(renderSummonButton)}
+          {BOARD_DECK_TOOL_IDS.map(renderSummonButton)}
         </div>
         <span className="mx-1 h-4 w-px shrink-0" style={{ backgroundColor: tokens.border }} />
         <div className="relative shrink-0">
@@ -897,25 +797,6 @@ export default function StudioBoard({
                 );
               })}
               <div className="my-1 h-px" style={{ backgroundColor: tokens.border }} />
-              <button
-                type="button"
-                data-testid="board-tidy"
-                className={menuButton}
-                style={{ color: tokens.text }}
-                onClick={() => store.getState().tidy(scope, visibleArea)}
-              >
-                Tidy
-              </button>
-              <button
-                type="button"
-                data-testid="board-overview"
-                className={menuButton}
-                style={{ color: tokens.text }}
-                aria-pressed={layout.overviewReturnViewport !== null}
-                onClick={() => store.getState().toggleOverview(scope, area)}
-              >
-                {layout.overviewReturnViewport ? "Exit overview" : "Overview"}
-              </button>
               <button
                 type="button"
                 data-testid="board-reset"
@@ -976,66 +857,20 @@ export default function StudioBoard({
             </div>
           )}
         </div>
-        {/* Board Settings (Amendment 5): how the board behaves — open
-            size, maximize, placement, layout memory, zoom, and which
-            panels this toolbar shows. */}
+        {/* Board Settings (Amendment 5): how the board behaves.
+            Its per-tool toolbar toggles predate the Deck; the strip
+            is frozen at exactly the seven tools by Larry's Deck
+            conditions, so the toggles no longer add or remove strip
+            entries — the menu itself stays the board's settings
+            home. */}
         <BoardSettingsMenu />
-        <span className="mx-1 h-4 w-px shrink-0" style={{ backgroundColor: tokens.border }} />
-        {/* Zoom control — "— 100% +" (mockup), plus preset levels. */}
-        <div className="flex shrink-0 items-center gap-0.5" data-testid="board-zoom-control">
-          <button
-            type="button"
-            data-testid="board-zoom-out"
-            aria-label="Zoom out"
-            className="pointer-events-auto flex h-6 w-6 items-center justify-center rounded-full text-xs"
-            style={{ color: tokens.text }}
-            onClick={() => setScale((viewport.scale || 1) - 0.1)}
-          >
-            —
-          </button>
-          <select
-            data-testid="board-zoom-select"
-            aria-label="Zoom level"
-            className="pointer-events-auto bg-transparent text-[11px] font-medium"
-            style={{ color: tokens.text }}
-            value={layout.overviewReturnViewport ? "fit" : String(zoomPercent)}
-            onChange={(e) => {
-              if (e.target.value === "fit") {
-                if (!layout.overviewReturnViewport) store.getState().toggleOverview(scope, area);
-              } else {
-                if (layout.overviewReturnViewport) store.getState().toggleOverview(scope, area);
-                setScale(Number(e.target.value) / 100);
-              }
-            }}
-          >
-            <option value="fit">Fit</option>
-            {[50, 75, 100, 125, 150, 200].map((pct) => (
-              <option key={pct} value={String(pct)}>
-                {pct}%
-              </option>
-            ))}
-            {![50, 75, 100, 125, 150, 200].includes(zoomPercent) && (
-              <option value={String(zoomPercent)}>{zoomPercent}%</option>
-            )}
-          </select>
-          <button
-            type="button"
-            data-testid="board-zoom-in"
-            aria-label="Zoom in"
-            className="pointer-events-auto flex h-6 w-6 items-center justify-center rounded-full text-xs"
-            style={{ color: tokens.text }}
-            onClick={() => setScale((viewport.scale || 1) + 0.1)}
-          >
-            +
-          </button>
-        </div>
       </div>
 
       {/* Offline state (Finish Spec): honest, specific, and it does
           not block the board — layouts persist on this device.
           Click-through like the pill (2026-11-18): the banner is
           plain status text at the same top-center coordinates, so
-          it must never swallow a panel drag either. */}
+          it must never swallow a press either. */}
       {offline && (
         <div
           data-board-chrome
@@ -1048,13 +883,21 @@ export default function StudioBoard({
         </div>
       )}
 
-      {/* Minimize tray: restore returns the panel's exact rect. */}
+      {/* Minimize tray: restore returns the panel to the screen —
+          in the Deck that means a slot (desktop) and the phone's
+          one window, via the store's surfacing restore. */}
       {minimized.length > 0 && (
         <div
           data-board-chrome
           data-testid="board-tray"
-          className={`absolute left-1/2 z-[9999] flex -translate-x-1/2 items-center gap-1.5 rounded-full border px-2 py-1.5 shadow-md ${narrow ? "bottom-24" : "bottom-3"}`}
-          style={{ backgroundColor: tokens.surface, borderColor: tokens.border }}
+          className={`absolute left-1/2 z-[9999] flex -translate-x-1/2 items-center gap-1.5 rounded-full border px-2 py-1.5 shadow-md ${narrow ? "" : "bottom-3"}`}
+          style={{
+            backgroundColor: tokens.surface,
+            borderColor: tokens.border,
+            ...(narrow
+              ? { bottom: "calc(140px + env(safe-area-inset-bottom))" }
+              : {}),
+          }}
         >
           {minimized.map((panel) => (
             <button
@@ -1157,37 +1000,44 @@ export default function StudioBoard({
         </>
       )}
 
-      {/* Phone bottom navigation — Chat · Preview · Files · More
-          (Finish Spec). Targets are 56px tall, the bar respects the
-          bottom safe area, and the More sheet carries every remaining
-          panel plus Settings (its phone home). */}
+      {/* Phone Deck chrome: the More row, the terminal peek, and the
+          tool strip. The strip is the phone's one navigation for
+          tools: Chat (return to the chat column) plus the seven
+          tools, each exactly once, every cell flex-1 — at 360px
+          each cell is ~45px wide, so nothing scrolls sideways. The
+          remaining windows (Checks, Activity, Jobs, World) live in
+          the More sheet, never duplicated in the strip. */}
       {narrow && (
         <>
           {mobileSheetOpen && (
             <div
               data-board-chrome
               data-testid="board-mobile-more-sheet"
-              className="absolute inset-x-3 bottom-[calc(76px+env(safe-area-inset-bottom))] z-[9999] rounded-2xl border p-2 shadow-xl"
-              style={{ backgroundColor: tokens.surface, borderColor: tokens.border }}
+              className="absolute inset-x-3 z-[9999] rounded-2xl border p-2 shadow-xl"
+              style={{
+                backgroundColor: tokens.surface,
+                borderColor: tokens.border,
+                bottom: "calc(108px + env(safe-area-inset-bottom))",
+              }}
             >
               <div className="grid grid-cols-2 gap-1">
-                {BOARD_PANEL_IDS.filter((id) => id !== "chat").map((id) => {
+                {MENU_PANELS.map((id) => {
                   const def = boardDefinition(id);
                   const Icon = PANEL_ICONS[id];
-                  const open = layout.panels[id].open && !layout.panels[id].minimized;
+                  const active = mobilePanel?.id === id;
                   return (
                     <button
                       key={id}
                       type="button"
                       data-testid={`board-mobile-more-${id}`}
-                      aria-pressed={open}
+                      aria-pressed={active}
                       className="flex items-center gap-2 rounded-xl px-3 text-left text-xs font-semibold"
                       style={
-                        open
+                        active
                           ? { backgroundColor: BOARD_ACCENT_VIOLET, color: "#FFFFFF", minHeight: 48 }
                           : { color: tokens.text, minHeight: 48 }
                       }
-                      onClick={() => jumpToPanel(id)}
+                      onClick={() => switchToPanel(id)}
                     >
                       <Icon size={15} aria-hidden />
                       {def.title}
@@ -1208,10 +1058,11 @@ export default function StudioBoard({
             </div>
           )}
           {/* Terminal peek strip (Kimi wiring item 12): while the
-              terminal panel is open in the phone stack, its latest
-              real log line stays visible above the nav — colored by
-              kind — and tapping it jumps to the terminal. It renders
-              only when the terminal has actually emitted a line. */}
+              terminal panel is open on the phone, its latest real
+              log line stays visible above the strip — colored by
+              kind — and tapping it switches to the terminal. It
+              renders only when the terminal has actually emitted
+              a line. */}
           {layout.panels.terminal.open && lastTerminalLog && !mobileSheetOpen && (
             <button
               type="button"
@@ -1219,11 +1070,11 @@ export default function StudioBoard({
               data-testid="board-terminal-peek"
               className="absolute inset-x-0 z-[9998] flex items-center gap-2 border-t px-3 py-1.5 text-left"
               style={{
-                bottom: "calc(56px + env(safe-area-inset-bottom))",
+                bottom: "calc(104px + env(safe-area-inset-bottom))",
                 backgroundColor: tokens.surfaceElevated,
                 borderColor: tokens.border,
               }}
-              onClick={() => jumpToPanel("terminal")}
+              onClick={() => switchToPanel("terminal")}
             >
               <SquareTerminal
                 size={12}
@@ -1242,6 +1093,41 @@ export default function StudioBoard({
               </span>
             </button>
           )}
+          {/* The More pill row: the one door to the non-strip
+              windows and Settings on the phone. */}
+          <div
+            data-board-chrome
+            className="absolute inset-x-0 z-[9998] flex items-center justify-end px-3"
+            style={{ bottom: "calc(56px + env(safe-area-inset-bottom))", height: 44 }}
+          >
+            <button
+              type="button"
+              data-testid="board-mobile-nav-more"
+              aria-expanded={mobileSheetOpen}
+              className="flex items-center gap-1.5 rounded-full border px-3 text-[11px] font-bold shadow-md"
+              style={{
+                borderColor: tokens.border,
+                backgroundColor: tokens.surface,
+                color: mobileSheetOpen ? BOARD_ACCENT_VIOLET : tokens.text,
+                minHeight: 36,
+              }}
+              onClick={() => setMobileSheetOpen((open) => !open)}
+            >
+              <MoreHorizontal size={15} aria-hidden />
+              More
+              {/* More carries an error dot when ANY panel has
+                  published an error (item 11) — the panels behind
+                  the sheet should not fail silently. */}
+              {!mobileSheetOpen &&
+                Object.values(panelStatuses).some((s) => s?.tone === "error") && (
+                  <span
+                    data-testid="board-mobile-nav-more-error-dot"
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: "#EF4444" }}
+                  />
+                )}
+            </button>
+          </div>
           <nav
             data-board-chrome
             data-testid="board-mobile-nav"
@@ -1253,26 +1139,48 @@ export default function StudioBoard({
               paddingBottom: "env(safe-area-inset-bottom)",
             }}
           >
-            {(
-              [
-                ["chat", "Chat", MessageSquare],
-                ["preview", "Static View", Monitor],
-                ["files", "Files", FolderOpen],
-              ] as [BoardPanelId, string, LucideIcon][]
-            ).map(([id, label, Icon]) => {
-              // Phone live indicators (Kimi wiring item 11): the same
-              // per-panel published statuses as the desktop toolbar —
-              // a dot (chat running, preview working), or the count
-              // badge when the panel publishes one (files changed).
+            <button
+              type="button"
+              data-testid="board-mobile-nav-chat"
+              className="flex flex-1 flex-col items-center justify-center gap-0.5 px-0.5 text-[9px] font-bold"
+              style={{ color: tokens.text, minHeight: 56 }}
+              onClick={returnToChat}
+            >
+              <span className="relative flex">
+                <MessageSquare size={20} aria-hidden />
+                {chatStatus ? (
+                  <span
+                    data-testid="board-mobile-nav-dot-chat"
+                    title={chatStatus.label}
+                    className={`absolute -right-1.5 -top-1 h-2 w-2 rounded-full ${chatStatus.pulse ? "animate-pulse" : ""}`}
+                    style={{ backgroundColor: BOARD_PANEL_STATUS_COLORS[chatStatus.tone] }}
+                  />
+                ) : null}
+              </span>
+              <span className="w-full truncate text-center">Chat</span>
+            </button>
+            {BOARD_DECK_TOOL_IDS.map((id) => {
+              const def = boardDefinition(id);
+              const Icon = PANEL_ICONS[id];
+              // Phone live indicators (Kimi wiring item 11): the
+              // same per-panel published statuses as the desktop
+              // toolbar — a dot, or the count badge when the panel
+              // publishes one (files changed).
               const status = statusForPanel(id);
+              const active = mobilePanel?.id === id;
               return (
                 <button
                   key={id}
                   type="button"
                   data-testid={`board-mobile-nav-${id}`}
-                  className="flex flex-1 flex-col items-center justify-center gap-0.5 text-[10px] font-bold"
-                  style={{ color: tokens.text, minHeight: 56 }}
-                  onClick={() => (id === "chat" ? returnToChat() : jumpToPanel(id))}
+                  aria-pressed={active}
+                  className="flex flex-1 flex-col items-center justify-center gap-0.5 px-0.5 text-[9px] font-bold"
+                  style={{
+                    color: active ? BOARD_ACCENT_VIOLET : tokens.text,
+                    backgroundColor: active ? tokens.surfaceElevated : undefined,
+                    minHeight: 56,
+                  }}
+                  onClick={() => switchToPanel(id)}
                 >
                   <span className="relative flex">
                     <Icon size={20} aria-hidden />
@@ -1298,34 +1206,10 @@ export default function StudioBoard({
                       />
                     ) : null}
                   </span>
-                  {label}
+                  <span className="w-full truncate text-center">{def.title}</span>
                 </button>
               );
             })}
-            <button
-              type="button"
-              data-testid="board-mobile-nav-more"
-              aria-expanded={mobileSheetOpen}
-              className="flex flex-1 flex-col items-center justify-center gap-0.5 text-[10px] font-bold"
-              style={{ color: mobileSheetOpen ? BOARD_ACCENT_VIOLET : tokens.text, minHeight: 56 }}
-              onClick={() => setMobileSheetOpen((open) => !open)}
-            >
-              <span className="relative flex">
-                <MoreHorizontal size={20} aria-hidden />
-                {/* More carries an error dot when ANY panel has
-                    published an error (item 11) — the panels behind
-                    the sheet should not fail silently. */}
-                {!mobileSheetOpen &&
-                  Object.values(panelStatuses).some((s) => s?.tone === "error") && (
-                    <span
-                      data-testid="board-mobile-nav-more-error-dot"
-                      className="absolute -right-1.5 -top-1 h-2 w-2 rounded-full"
-                      style={{ backgroundColor: "#EF4444" }}
-                    />
-                  )}
-              </span>
-              More
-            </button>
           </nav>
         </>
       )}
