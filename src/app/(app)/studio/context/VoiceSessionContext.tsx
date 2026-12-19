@@ -66,6 +66,7 @@ import { useVoiceStore } from "@/features/voice/store/useVoiceStore";
 import { createInitialTimingMetrics, computeLatencies, type VoiceTimingMetrics } from "@/features/voice/types";
 import { useInworldSession, type TranscriptMetadata } from "@/features/voice/hooks/useInworldSession";
 import { validateTranscript, type RejectionReason, type TranscriptValidationResult } from "@/features/voice/lib/transcript-validation";
+import { isIncompleteUtterance, normalizeTranscriptForDedup } from "@/features/voice/lib/turn-detection";
 import { VOICE_GATE_CONFIG } from "@/features/voice/lib/voice-gate-config";
 import { readAutoSendEnabled, readTtsEnabled } from "@/features/voice/lib/voice-prefs";
 import {
@@ -291,6 +292,22 @@ const DEVICE_STORAGE_KEY = "litt:voice:deviceId";
 const TTS_PREF_KEY = "litt:voice:ttsEnabled";
 const AUTO_SEND_PREF_KEY = "litt:voice:autoSendEnabled";
 
+// Transcript-aware turn-taking (Larry, 2026-12-19): a finalized fragment
+// that reads unfinished ("who made the", "…bigger and") is NOT a turn.
+// In conversation mode the session accumulates fragments across the
+// recognizer's own endpoints (Android ends a session per utterance) and
+// delivers ONE merged turn. The caps below bound every false positive:
+// after this many continuation restarts — or this much elapsed turn
+// time — whatever exists is delivered as-is, and Larry's explicit Stop
+// always flushes immediately. See lib/turn-detection.ts for why the
+// LiveKit/Pipecat detectors do not fit this architecture.
+const TURN_SILENCE_STOP_MS = 2_200;
+const TURN_SILENCE_STOP_INCOMPLETE_MS = 4_000;
+const TURN_FRAGMENT_MAX_RESTARTS = 4;
+const TURN_FRAGMENT_MAX_MS = 30_000;
+/** Same words delivered again inside this window = the same turn. */
+const DELIVERY_DEDUP_WINDOW_MS = 3_000;
+
 export function VoiceSessionProvider({
   children,
 }: {
@@ -429,6 +446,26 @@ export function VoiceSessionProvider({
   const dictationInterimRef = useRef("");
   const dictationErrorRef = useRef<string | null>(null);
   /**
+   * Turn accumulation (2026-12-19): fragments of ONE conversation turn
+   * held across recognizer sessions while the words still read
+   * unfinished. Cleared on delivery, on cancel/exit, and when the
+   * restart/time caps force a flush.
+   */
+  const turnFragmentsRef = useRef("");
+  const turnRestartsRef = useRef(0);
+  const turnStartedAtRef = useRef<number | null>(null);
+  /** True once THIS recognition session's onend has run its delivery —
+   *  the silence-stop catch invokes onend manually, and the browser
+   *  may still fire the real one; the second run must be a no-op. */
+  const sessionEndedRef = useRef(false);
+  /** True when the user tapped Stop — onend flushes whatever exists,
+   *  even a fragment that still reads unfinished. */
+  const dictationFlushRef = useRef(false);
+  /** Last delivered turn (normalized) + when — shared by BOTH delivery
+   *  paths (browser recognition and the Inworld transcript handler) so
+   *  one spoken turn can never be delivered twice. */
+  const lastDeliveryRef = useRef<{ text: string; at: number } | null>(null);
+  /**
    * Consecutive silent turns inside a voice conversation (2026-12-18).
    * The loop reopening to silence used to end the conversation AND
    * raise the red "didn't hear anything — check your microphone"
@@ -452,6 +489,31 @@ export function VoiceSessionProvider({
       clearTimeout(dictationSilenceTimerRef.current);
       dictationSilenceTimerRef.current = null;
     }
+  }, []);
+
+  /**
+   * Claim the delivery of a turn's text. Returns false when the same
+   * normalized words were already delivered inside the dedup window —
+   * whichever path asks second (browser onend vs the Inworld final
+   * transcript) is the duplicate and must not deliver again.
+   */
+  const claimDelivery = useCallback((text: string): boolean => {
+    const normalized = normalizeTranscriptForDedup(text);
+    if (!normalized) return false;
+    const now = Date.now();
+    const last = lastDeliveryRef.current;
+    if (last && last.text === normalized && now - last.at < DELIVERY_DEDUP_WINDOW_MS) {
+      return false;
+    }
+    lastDeliveryRef.current = { text: normalized, at: now };
+    return true;
+  }, []);
+
+  /** Drop any accumulated turn fragments (delivery done, or discarded). */
+  const resetTurnAccumulation = useCallback(() => {
+    turnFragmentsRef.current = "";
+    turnRestartsRef.current = 0;
+    turnStartedAtRef.current = null;
   }, []);
 
   // Keep pref refs in sync
@@ -592,6 +654,15 @@ export function VoiceSessionProvider({
 
         // Transcript accepted
         const acceptedText = validation.transcript;
+        // Cross-path duplicate guard (2026-12-19): the browser
+        // recognition path may already have delivered these exact
+        // words for this same spoken turn — one turn, one delivery.
+        if (!claimDelivery(acceptedText)) {
+          console.debug("[Voice Pipeline] duplicate delivery suppressed", { transcript: acceptedText.slice(0, 80) });
+          setVoiceState("idle");
+          voiceStateRef.current = "idle";
+          return;
+        }
         submittedTranscriptRef.current = acceptedText;
         setTranscript(acceptedText);
         turnNumberRef.current += 1;
@@ -984,8 +1055,14 @@ export function VoiceSessionProvider({
             }
           }
           dictationInterimRef.current = interim.trim();
-          // Live words in the composer placeholder while speaking.
-          const heardSoFar = `${dictationFinalRef.current} ${interim}`.trim();
+          // Live words in the composer placeholder while speaking —
+          // prefixed with any fragments already accumulated for this
+          // turn, so what he sees is the whole turn, not just this
+          // recognizer session's slice of it.
+          const sessionWords = `${dictationFinalRef.current} ${interim}`.trim();
+          const heardSoFar = turnFragmentsRef.current
+            ? `${turnFragmentsRef.current} ${sessionWords}`.trim()
+            : sessionWords;
           setTranscript(heardSoFar);
           if (heardSoFar) {
             // Words are landing — any stale "didn't hear anything"
@@ -1001,9 +1078,16 @@ export function VoiceSessionProvider({
           }
           // Endpointing: every heard word resets the silence clock.
           // About two seconds after he stops talking, recognition stops
-          // itself and onend delivers/sends the finalized words.
+          // itself and onend delivers/sends the finalized words. When
+          // the words so far read UNFINISHED (trailing "and", "who made
+          // the"), the clock runs longer — a mid-sentence pause to
+          // think must not end the turn (Larry, 2026-12-19).
           if (dictationFinalRef.current.trim() || interim.trim()) {
-            scheduleSilenceStop(2_200);
+            scheduleSilenceStop(
+              isIncompleteUtterance(heardSoFar)
+                ? TURN_SILENCE_STOP_INCOMPLETE_MS
+                : TURN_SILENCE_STOP_MS,
+            );
           }
         };
 
@@ -1055,6 +1139,13 @@ export function VoiceSessionProvider({
 
         recognition.onend = () => {
           if (generation !== sessionGenerationRef.current) return;
+          // Delivered-once (2026-12-19): the silence-stop catch invokes
+          // onend manually when stop() throws, and the browser may
+          // still fire the real onend afterwards — the same words ran
+          // through delivery twice and showed up as two messages.
+          // The first run owns the session; later runs are no-ops.
+          if (sessionEndedRef.current) return;
+          sessionEndedRef.current = true;
           clearDictationSilenceTimer();
           recognitionRef.current = null;
           micActiveRef.current = false;
@@ -1065,15 +1156,23 @@ export function VoiceSessionProvider({
           // Android Chrome often ends with only an interim result and
           // no final — discarding it made real speech vanish. The
           // words he saw on screen are the words that send.
-          const finalText = (
+          let finalText = (
             dictationFinalRef.current.trim() || dictationInterimRef.current.trim()
           ).trim();
+          // A continuation session that heard nothing new flushes the
+          // fragments already accumulated for this turn (see below).
+          const flushedFragments = !finalText && Boolean(turnFragmentsRef.current);
+          if (flushedFragments) {
+            finalText = turnFragmentsRef.current;
+          }
           const endError = dictationErrorRef.current;
           dictationFinalRef.current = "";
           dictationInterimRef.current = "";
           dictationErrorRef.current = null;
           if (dictationCancelledRef.current) {
             dictationCancelledRef.current = false;
+            resetTurnAccumulation();
+            dictationFlushRef.current = false;
             setTranscript("");
             setConversation(false);
             setMicStatus(null);
@@ -1137,9 +1236,66 @@ export function VoiceSessionProvider({
           // the turn it failed on (Larry, 2026-12-12: dictated turn
           // landed and LiTT replied, banner still showing).
           setErrorMessage(null);
+          // The whole turn: fragments accumulated from earlier
+          // recognizer sessions in this turn + this session's words.
+          const mergedText = flushedFragments
+            ? finalText
+            : turnFragmentsRef.current
+              ? `${turnFragmentsRef.current} ${finalText}`.trim()
+              : finalText;
+          const explicitStop = dictationFlushRef.current;
+          dictationFlushRef.current = false;
+          // Turn-taking (Larry, 2026-12-19): in a voice conversation,
+          // a fragment that still reads unfinished is NOT a turn yet.
+          // Hold it, reopen the mic for the SAME turn, and merge the
+          // continuation when it lands — "who made the" must never be
+          // sent as a whole message. Bounded by the restart and
+          // turn-time caps; Larry's explicit Stop flushes at once.
+          if (
+            conversationModeRef.current &&
+            !explicitStop &&
+            !flushedFragments &&
+            mergedText.split(/\s+/).length >= 2 &&
+            isIncompleteUtterance(mergedText)
+          ) {
+            if (turnStartedAtRef.current === null) {
+              turnStartedAtRef.current = Date.now();
+            }
+            const turnElapsed = Date.now() - turnStartedAtRef.current;
+            if (
+              turnRestartsRef.current < TURN_FRAGMENT_MAX_RESTARTS &&
+              turnElapsed < TURN_FRAGMENT_MAX_MS
+            ) {
+              turnFragmentsRef.current = mergedText;
+              turnRestartsRef.current += 1;
+              setTranscript(mergedText);
+              setMicStatus("Still listening — go on…");
+              setVoiceState("idle");
+              voiceStateRef.current = "idle";
+              updateDiagnostics({ micActive: false });
+              void startVoiceRef.current({ conversation: true }).then(() => {
+                // The reopened session start clears the transcript
+                // line — put his held words back so he can see the
+                // turn he is still in the middle of.
+                if (turnFragmentsRef.current) {
+                  setTranscript(turnFragmentsRef.current);
+                }
+              });
+              return;
+            }
+          }
+          resetTurnAccumulation();
+          // One spoken turn = one delivery: if the other delivery
+          // path (Inworld) already delivered these exact words for
+          // this turn, this run is the duplicate — drop it quietly.
+          // State is left alone: the first delivery's flow owns it.
+          if (!claimDelivery(mergedText)) {
+            updateDiagnostics({ micActive: false });
+            return;
+          }
           // Words land in the composer for review; the user sends them.
-          submittedTranscriptRef.current = finalText;
-          setTranscript(finalText);
+          submittedTranscriptRef.current = mergedText;
+          setTranscript(mergedText);
           turnNumberRef.current += 1;
           setTiming({
             recordingEndedAt: Date.now(),
@@ -1149,7 +1305,7 @@ export function VoiceSessionProvider({
             micActive: false,
             provider: "browser",
             turnNumber: turnNumberRef.current,
-            lastTranscript: finalText.slice(0, 60),
+            lastTranscript: mergedText.slice(0, 60),
             lastRejectionReason: "accepted",
             lastRejectionExplanation: "Browser dictation into composer.",
           });
@@ -1163,16 +1319,20 @@ export function VoiceSessionProvider({
               setVoiceState("idle");
               voiceStateRef.current = "idle";
             }
-            onTranscriptCompleteRef.current(finalText);
+            onTranscriptCompleteRef.current(mergedText);
           } else {
             setConversation(false);
             setMicStatus(null);
-            setPendingTranscriptState(finalText);
+            setPendingTranscriptState(mergedText);
             setVoiceState("transcript_ready");
             voiceStateRef.current = "transcript_ready";
           }
         };
 
+        // Fresh recognition session: its onend has not run yet, and no
+        // explicit Stop is pending against it.
+        sessionEndedRef.current = false;
+        dictationFlushRef.current = false;
         recognition.start();
         activeRef.current = true;
         micActiveRef.current = true;
@@ -1207,7 +1367,7 @@ export function VoiceSessionProvider({
         micStartInProgressRef.current = false;
       }
     },
-    [cleanup, clearDictationSilenceTimer, logMicStart, setConversation, setTiming, updateDiagnostics],
+    [cleanup, clearDictationSilenceTimer, logMicStart, setConversation, setTiming, updateDiagnostics, claimDelivery, resetTurnAccumulation],
   );
 
   // ---------------------------------------------------------------------------
@@ -1238,6 +1398,10 @@ export function VoiceSessionProvider({
     // Browser dictation: stop() flushes final results, then onend lands
     // the words in the composer for review.
     if (recognitionRef.current) {
+      // Explicit Stop (2026-12-19): flush whatever exists — even a
+      // fragment that still reads unfinished. The turn-taking hold in
+      // onend applies to recognizer endpoints, never to Larry's tap.
+      dictationFlushRef.current = true;
       clearDictationSilenceTimer();
       setMicStatus(
         dictationFinalRef.current.trim() || dictationInterimRef.current.trim()
@@ -1655,6 +1819,8 @@ export function VoiceSessionProvider({
   const cancelRecording = useCallback(() => {
     if (process.env.NODE_ENV !== "production") console.debug("[Voice] cancelRecording");
     conversationSilentTurnsRef.current = 0;
+    // Cancel discards the whole turn, accumulated fragments included.
+    resetTurnAccumulation();
     setConversation(false);
     setMicStatus(null);
     clearDictationSilenceTimer();
@@ -1682,10 +1848,12 @@ export function VoiceSessionProvider({
     setTranscript("");
     setMicLevel(0);
     updateDiagnostics({ micActive: false });
-  }, [clearDictationSilenceTimer, inworldSession, setConversation, updateDiagnostics]);
+  }, [clearDictationSilenceTimer, inworldSession, setConversation, updateDiagnostics, resetTurnAccumulation]);
 
   const exitConversation = useCallback(() => {
     conversationSilentTurnsRef.current = 0;
+    // Leaving the conversation discards any held turn fragments.
+    resetTurnAccumulation();
     setConversation(false);
     setMicStatus(null);
     stopSpeaking();
@@ -1719,7 +1887,7 @@ export function VoiceSessionProvider({
     setTranscript("");
     setMicLevel(0);
     updateDiagnostics({ micActive: false });
-  }, [clearDictationSilenceTimer, setConversation, stopSpeaking, updateDiagnostics]);
+  }, [clearDictationSilenceTimer, setConversation, stopSpeaking, updateDiagnostics, resetTurnAccumulation]);
 
   const resumeConversation = useCallback(() => {
     if (!conversationModeRef.current) return;
