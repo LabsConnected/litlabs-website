@@ -21,6 +21,7 @@ export type BoardPanelId =
   | "media"
   | "browser"
   | "activity"
+  | "jobs"
   | "world";
 
 export type BoardProjectType = "website" | "game";
@@ -211,6 +212,17 @@ export const BOARD_PANEL_INVENTORY: BoardPanelDefinition[] = [
     defaultRect: { x: 1152, y: 384, width: 436, height: 320 },
     defaultOpenFor: [],
     bindingNote: "Binds to StudioActivityPanel — its own board panel, never a chat tab.",
+  },
+  {
+    id: "jobs",
+    title: "Jobs",
+    defaultRect: { x: 1152, y: 72, width: 436, height: 400 },
+    // Closed until requested, like Terminal and Activity: Jobs is a
+    // window the user summons (Layout menu on desktop, the More
+    // sheet on the phone), never a default-open panel.
+    defaultOpenFor: [],
+    bindingNote:
+      "Binds to ChatJobsView — the real run state (plan steps, live task steps, checks summary, approvals, changes), the same shared body the chat panel's Jobs tab renders. Jobs is its own Board window (Larry, 2026-12-18: 'Job is supposed to be it's own window not in hamburger').",
   },
   {
     id: "world",

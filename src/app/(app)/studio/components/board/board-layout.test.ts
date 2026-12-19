@@ -275,6 +275,35 @@ describe("clampPanelsToArea", () => {
     expect(clamped.preview.rect).toEqual(layout.panels.preview.rect);
     expect(clamped.chat.rect).toEqual(layout.panels.chat.rect);
   });
+
+  it("never piles open panels onto one identical rect when the area shrinks under them (walk fix, 2026-12-18)", () => {
+    // Every default panel is larger than this transient area, so the
+    // bare full-fit clamp mapped them all to (0,0,320,240) — and the
+    // store persisted the pile. After the fix the open panels keep
+    // distinct header positions.
+    const layout = defaultBoardLayout("website");
+    const clamped = clampPanelsToArea(layout.panels, { width: 320, height: 240 });
+    const openRects = Object.values(clamped)
+      .filter((p) => p.open && !p.minimized)
+      .map((p) => p.rect);
+    expect(openRects.length).toBeGreaterThan(2);
+    const keys = openRects.map((r) => `${r.x},${r.y},${r.width},${r.height}`);
+    expect(new Set(keys).size).toBe(keys.length);
+    const origins = openRects.map((r) => `${r.x},${r.y}`);
+    expect(new Set(origins).size).toBe(origins.length);
+  });
+
+  it("de-stacks panels that shared one rect before the clamp", () => {
+    const layout = defaultBoardLayout("website");
+    const shared = { x: 436, y: 72, width: 700, height: 532 };
+    for (const id of ["preview", "browser", "code"] as const) {
+      layout.panels[id] = { ...layout.panels[id], open: true, minimized: false, rect: { ...shared } };
+    }
+    const clamped = clampPanelsToArea(layout.panels, { width: 1640, height: 800 });
+    const rects = ["preview", "browser", "code"].map((id) => clamped[id as keyof typeof clamped].rect);
+    const keys = rects.map((r) => `${r.x},${r.y},${r.width},${r.height}`);
+    expect(new Set(keys).size).toBe(3);
+  });
 });
 
 describe("clampRectInsideArea (drop clamp)", () => {

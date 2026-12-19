@@ -63,18 +63,18 @@ const TRY_NEXT_SUGGESTIONS = [
 export interface BoardChatPanelProps {
   projectName: string | null;
   /**
-   * Entry hug (Larry, 2026-12-18): clean entry on the narrow stack.
-   * The panel sizes to its content instead of filling the full column
-   * height (no h-full, transcript wrapper does not grow), so the
-   * composer rises directly under the entry card and no empty black
-   * region opens beneath it. CommandStudio computes the gate
-   * (cleanEntry && boardNarrow); every other state keeps the
-   * full-height stretch. The hug state is also the phone entry
-   * surface, so the panel's first-action line is not rendered there:
-   * the entry card carries its own first line, and showing both was
-   * a duplicate intro (Larry, 2026-12-18 phone walk).
+   * Phone entry state (Larry, 2026-12-18 18:03): clean entry on the
+   * narrow stack. The panel keeps the ordinary full-height layout —
+   * an earlier same-day hug/bottom-anchor geometry packed the card
+   * and composer into a bottom-anchored group and left a dead black
+   * stretch above the card; Larry's proof retired it. The one
+   * behavior this flag still carries: the panel's first-action line
+   * is not rendered in the entry state, because the entry card
+   * carries its own first line and showing both was a duplicate
+   * intro (Larry, 2026-12-18 phone walk). CommandStudio computes
+   * the gate (cleanEntry && boardNarrow).
    */
-  hugContent?: boolean;
+  entryState?: boolean;
   /** The real conversation transcript (CommandStudio's littTranscript). */
   transcript: ReactNode;
   /** The real composer (CommandStudio's littComposer). */
@@ -146,7 +146,7 @@ export interface BoardChatPanelProps {
 
 export default function BoardChatPanel({
   projectName,
-  hugContent = false,
+  entryState = false,
   transcript,
   composer,
   operatorBar,
@@ -208,7 +208,7 @@ export default function BoardChatPanel({
 
   return (
     <div
-      className={hugContent ? "flex min-h-0 flex-col" : "flex h-full min-h-0 flex-col"}
+      className="flex h-full min-h-0 flex-col"
       data-testid="board-chat-panel"
       style={{ backgroundColor: tokens.surface, color: tokens.text }}
     >
@@ -279,11 +279,11 @@ export default function BoardChatPanel({
               do. It disappears the moment a run exists. The wording is
               the single LITT_WELCOME_LINE constant in LiTEmptyState —
               Larry's final pick changes it in exactly one place.
-              Suppressed in the hug state (phone entry): the entry card
+              Suppressed in the phone entry state: the entry card
               directly under it opens with its own first line saying
               the same thing, and two intros stacked read as clutter
               (Larry, 2026-12-18 phone walk). */}
-          {planSteps.length === 0 && !isRunning && !hugContent && (
+          {planSteps.length === 0 && !isRunning && !entryState && (
             <p
               data-testid="board-chat-first-action"
               className="shrink-0 px-3 pb-1 pt-2 text-[11px] font-medium"
@@ -293,11 +293,7 @@ export default function BoardChatPanel({
             </p>
           )}
 
-          <div
-            className={
-              hugContent ? "flex min-h-0 flex-col" : "flex min-h-0 flex-1 flex-col"
-            }
-          >
+          <div className="flex min-h-0 flex-1 flex-col">
             {transcript}
           </div>
 

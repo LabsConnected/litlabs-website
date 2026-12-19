@@ -42,6 +42,7 @@ import {
 } from "react";
 import {
   Activity,
+  Briefcase,
   ClipboardCheck,
   Code2,
   FolderOpen,
@@ -96,6 +97,7 @@ const PANEL_ICONS: Record<BoardPanelId, LucideIcon> = {
   media: ImageIcon,
   browser: Globe,
   activity: Activity,
+  jobs: Briefcase,
   world: Gamepad2,
 };
 
@@ -119,9 +121,12 @@ const TOOLBAR_PANELS: BoardPanelId[] = BOARD_TOOLBAR_PANEL_IDS.filter(
  * strip (Amendment 4, Larry 2026-11-16): they move inside the Code
  * box, so they leave this menu. Activity stays (it is its own panel
  * by standing rule) and World stays (Larry has not decided its home
- * yet — do not move or remove it).
+ * yet — do not move or remove it). Jobs joins them (Larry,
+ * 2026-12-18): it is its own Board window, summoned from this menu
+ * on desktop and from the phone's More sheet — never the pill, and
+ * no longer the phone hamburger menu.
  */
-const MENU_PANELS: BoardPanelId[] = ["activity", "world"];
+const MENU_PANELS: BoardPanelId[] = ["activity", "jobs", "world"];
 
 export const BOARD_MIN_SCALE = 0.25;
 export const BOARD_MAX_SCALE = 2;
@@ -562,6 +567,19 @@ export default function StudioBoard({
     visibleNow.length > 0
       ? visibleNow.reduce((front, p) => (p.z > front.z ? p : front), visibleNow[0]).id
       : null;
+  // Phone no-project stack (walk fix, 2026-12-18): in the narrow
+  // stack with NO project selected, every open panel renders the
+  // same "Select or start a project" placeholder, so the phone
+  // showed a tower of identical empty boxes (the QA scan counted 8).
+  // The Board Tools Contract's no-project state is ONE compact,
+  // honest starting point — so the stack renders only the front
+  // panel's placeholder. The phone bottom nav still works: summoning
+  // a panel brings it to front, and the front panel is the one that
+  // renders. Desktop, and the phone WITH a project, are unchanged.
+  const stackPanels =
+    narrow && noProject
+      ? visibleNow.filter((p) => p.id === frontPanelId)
+      : visibleNow;
   const presetNames = Object.keys(layout.presets).sort();
   const zoomPercent = Math.round((viewport.scale || 1) * 100);
   const menuButton =
@@ -667,7 +685,7 @@ export default function StudioBoard({
               }
         }
       >
-        {visibleNow.map((panel) => {
+        {stackPanels.map((panel) => {
           const PanelIcon = PANEL_ICONS[panel.id];
           return (
           <BoardPanel
@@ -702,7 +720,26 @@ export default function StudioBoard({
             }
             onBringToFront={(id) => store.getState().bringToFront(scope, id)}
             onMinimize={(id) => store.getState().minimizePanel(scope, id)}
-            onToggleMaximize={(id) => store.getState().toggleMaximize(scope, id, visibleRegion)}
+            onToggleMaximize={(id) =>
+              store.getState().toggleMaximize(scope, id, {
+                // Walk fix (2026-12-18): a maximized panel filled the
+                // visible region exactly, so its title bar — with the
+                // close/restore controls — ran UNDER the floating
+                // toolbar pill (top-3 + ~38px tall, z-9999) and could
+                // not be reached. Maximize now snaps below a toolbar
+                // clearance (56 screen px, converted to board
+                // coordinates) so the header always stays reachable.
+                // Restore uses the stored pre-maximize rect and is
+                // unaffected; ordinary drags keep the full region.
+                x: visibleRegion.x,
+                y: visibleRegion.y + Math.ceil(56 / (viewport.scale || 1)),
+                width: visibleRegion.width,
+                height: Math.max(
+                  1,
+                  visibleRegion.height - Math.ceil(56 / (viewport.scale || 1)),
+                ),
+              })
+            }
             onClose={(id) => store.getState().closePanel(scope, id)}
           >
             {noProject ? (

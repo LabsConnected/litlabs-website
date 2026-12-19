@@ -254,14 +254,73 @@ export function defaultBoardLayout(projectType: BoardProjectType): BoardLayoutSt
  * camera pass the region; size-only callers keep the old origin
  * behavior.
  */
+function sameRect(a: BoardRect, b: BoardRect): boolean {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+/**
+ * Cascade a clamped rect off an exact stack (walk fix, 2026-12-18):
+ * step diagonally from the clamped position, keeping the header
+ * band's top-left inside the area, until the rect no longer sits
+ * exactly on a placed one. Size is the clamped size — only the
+ * position moves. Best effort: when the area is too small for any
+ * offset to fit, the furthest cascade still wins over an exact pile.
+ */
+function cascadeOffExactStack(
+  rect: BoardRect,
+  placed: BoardRect[],
+  area: BoardSeedArea,
+): BoardRect {
+  const originX = area.x ?? 0;
+  const originY = area.y ?? 0;
+  const maxX = originX + Math.max(0, Math.round(area.width) - BOARD_PLACEMENT_STEP);
+  const maxY = originY + Math.max(0, Math.round(area.height) - BOARD_PLACEMENT_STEP);
+  let candidate = rect;
+  for (let k = 1; k <= 12; k++) {
+    candidate = {
+      ...rect,
+      x: Math.min(rect.x + k * BOARD_PLACEMENT_STEP, maxX),
+      y: Math.min(rect.y + k * BOARD_PLACEMENT_STEP, maxY),
+    };
+    if (!placed.some((p) => sameRect(p, candidate))) return candidate;
+  }
+  return candidate;
+}
+
 export function clampPanelsToArea(
   panels: Record<BoardPanelId, BoardPanelState>,
   area: BoardSeedArea,
 ): Record<BoardPanelId, BoardPanelState> {
   const next = {} as Record<BoardPanelId, BoardPanelState>;
+  // Walk fix (2026-12-18): the full-fit clamp maps EVERY panel
+  // larger than the area to the same rect — the area's origin at the
+  // area's size. When the shrink-rescue ran against a small or
+  // transient area (a window resize mid-flight, a sheet animating),
+  // every open panel landed on one identical rect and the layout
+  // store PERSISTED the pile, so opening the project afterwards
+  // showed all windows stacked exactly on top of each other. The
+  // clamp now de-stacks as it goes: panels are placed in z order
+  // (bottom first, so the topmost window keeps the prime spot) and
+  // any open panel that would land exactly on an already-placed one
+  // cascades off it, the way findOpenPosition refuses an exact stack
+  // at summon time. Panels that merely overlap keep their clamped
+  // rect untouched, and closed/minimized panels clamp exactly as
+  // before (their placement is decided at summon time).
+  const placedVisible: BoardRect[] = [];
+  const ordered = BOARD_PANEL_IDS.map((id) => panels[id]).sort((a, b) => a.z - b.z);
+  const rectById = new Map<BoardPanelId, BoardRect>();
+  for (const panel of ordered) {
+    let rect = clampRectInsideArea(panel.rect, area);
+    if (panel.open && !panel.minimized) {
+      if (placedVisible.some((p) => sameRect(p, rect))) {
+        rect = cascadeOffExactStack(rect, placedVisible, area);
+      }
+      placedVisible.push(rect);
+    }
+    rectById.set(panel.id, rect);
+  }
   for (const id of BOARD_PANEL_IDS) {
-    const panel = panels[id];
-    next[id] = { ...panel, rect: clampRectInsideArea(panel.rect, area) };
+    next[id] = { ...panels[id], rect: rectById.get(id) as BoardRect };
   }
   return next;
 }

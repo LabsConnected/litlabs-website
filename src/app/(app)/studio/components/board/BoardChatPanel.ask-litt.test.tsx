@@ -62,14 +62,15 @@ describe("BoardChatPanel — ask-litt lands on the Chat tab (ACC-01 F8b)", () =>
 });
 
 /**
- * Entry hug (Larry, 2026-12-18): in the clean-entry state on the
- * narrow stack the panel must size to its content — a full-height
- * panel with a growing transcript wrapper is what stretched the
- * empty entry scroll region into the huge black area under the
- * first-entry options. hugContent is CommandStudio's gate
- * (cleanEntry && boardNarrow); the default keeps the stretch.
+ * Phone entry state (Larry, 2026-12-18 18:03): the panel keeps the
+ * ordinary full-height layout in the entry state too — the same-day
+ * hug/bottom-anchor geometry that packed the card and composer into
+ * a bottom-anchored group was retired by Larry's phone proof (dead
+ * black stretch above the card). entryState is CommandStudio's gate
+ * (cleanEntry && boardNarrow); its one remaining behavior is the
+ * duplicate first-action line suppression below.
  */
-describe("BoardChatPanel — entry hug", () => {
+describe("BoardChatPanel — phone entry state", () => {
   const chatProps = {
     projectName: null,
     transcript: <div data-testid="transcript-stub" />,
@@ -79,16 +80,16 @@ describe("BoardChatPanel — entry hug", () => {
     onOpenFiles: vi.fn(),
   };
 
-  it("hugContent drops the full-height root and the growing transcript wrapper", () => {
+  it("entryState keeps the full-height root and the growing transcript wrapper", () => {
     render(
       <ThemeProvider>
-        <BoardChatPanel {...chatProps} hugContent />
+        <BoardChatPanel {...chatProps} entryState />
       </ThemeProvider>,
     );
     const panel = screen.getByTestId("board-chat-panel");
-    expect(panel.classList.contains("h-full")).toBe(false);
+    expect(panel.classList.contains("h-full")).toBe(true);
     const wrapper = screen.getByTestId("transcript-stub").parentElement;
-    expect(wrapper?.classList.contains("flex-1")).toBe(false);
+    expect(wrapper?.classList.contains("flex-1")).toBe(true);
     expect(wrapper?.classList.contains("min-h-0")).toBe(true);
   });
 
@@ -104,7 +105,7 @@ describe("BoardChatPanel — entry hug", () => {
     expect(wrapper?.classList.contains("flex-1")).toBe(true);
   });
 
-  it("hugContent drops the duplicate first-action line — the entry card carries its own", () => {
+  it("entryState drops the duplicate first-action line — the entry card carries its own", () => {
     // Before any run: the state in which the first-action line
     // would otherwise render.
     useExecutionStore.setState({
@@ -115,7 +116,7 @@ describe("BoardChatPanel — entry hug", () => {
     });
     render(
       <ThemeProvider>
-        <BoardChatPanel {...chatProps} hugContent />
+        <BoardChatPanel {...chatProps} entryState />
       </ThemeProvider>,
     );
     // Larry, 2026-12-18 phone walk: on the phone entry surface the
