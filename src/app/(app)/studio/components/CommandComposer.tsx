@@ -45,6 +45,26 @@ import ShareMenu from "./ShareMenu";
 import type { StudioSelectionPayload } from "./studioSelectionPayload";
 
 /**
+ * Voice-turn failure kinds that must NOT end a voice conversation
+ * (Larry, 2026-12-18): a provider or network failure is a bad TURN,
+ * not a dead session. His live session showed the provider banner
+ * over the orb panel and the conversation torn down around it —
+ * "keeps glitching and stopping on me". These kinds get the grace
+ * path: the failure is surfaced once and spoken once, then the mic
+ * reopens (speakText resumes listening when it ends) — the
+ * provider-error equivalent of the silent-turn retry. Auth,
+ * validation and conflict failures keep the old behavior: they are
+ * about the session or the message, not a transient lane failure.
+ */
+export function isRecoverableVoiceTurnFailure(errorKind: string | undefined): boolean {
+  return errorKind === "provider" || errorKind === "network";
+}
+
+/** The one spoken line for a failed voice turn — said once, never looped. */
+export const VOICE_TURN_FAILURE_LINE =
+  "That one didn't go through. I'm still here — say it again when you're ready.";
+
+/**
  * Human-readable reason for a rejected send, keyed by SendResult.errorKind.
  * 2026-12-03 Studio reliability audit: previously every rejection restored
  * the typed text with zero indication of why — this is the one place that
@@ -386,7 +406,18 @@ export default function CommandComposer({
   useEffect(() => {
     setOnTurn((text) =>
       onSend(text).then((result) => {
-        if (result?.reply) void speakText(result.reply, { voiceTurn: true });
+        if (result?.reply) {
+          void speakText(result.reply, { voiceTurn: true });
+        } else if (
+          !result?.accepted &&
+          conversationModeRef.current &&
+          isRecoverableVoiceTurnFailure(result?.errorKind)
+        ) {
+          // Provider-error grace, same as the dictation path below:
+          // speak the failure once — speakText reopens the mic when
+          // it ends, so the conversation survives a failed turn.
+          void speakText(VOICE_TURN_FAILURE_LINE, { voiceTurn: true });
+        }
       }),
     );
   }, [onSend, setOnTurn, speakText]);
@@ -444,6 +475,21 @@ export default function CommandComposer({
             } else if (stillInConversation) {
               resumeConversation?.();
             }
+          } else if (
+            conversationModeRef.current &&
+            isRecoverableVoiceTurnFailure(result?.errorKind)
+          ) {
+            // Provider-error grace (Larry, 2026-12-18): the turn
+            // failed, the conversation must not. The banner shows
+            // the failure once; the spoken line says it once;
+            // speakText reopens the mic when it ends, so the session
+            // returns to listening instead of dying under the banner.
+            // The words stay sent (the failed turn is already in the
+            // transcript) and the box stays clear for the next turn.
+            pendingVoiceReplyRef.current = false;
+            onChange("");
+            setSendError(sendErrorMessage(result?.errorKind));
+            void speakText(VOICE_TURN_FAILURE_LINE, { voiceTurn: true });
           } else {
             pendingVoiceReplyRef.current = false;
             onChange(dictated);
@@ -452,9 +498,18 @@ export default function CommandComposer({
           }
         } catch {
           pendingVoiceReplyRef.current = false;
-          onChange(dictated);
-          exitConversation?.();
-          setSendError(sendErrorMessage("network"));
+          if (conversationModeRef.current) {
+            // A thrown send in conversation mode is a network-class
+            // failure — same grace as above, never a torn-down
+            // session.
+            onChange("");
+            setSendError(sendErrorMessage("network"));
+            void speakText(VOICE_TURN_FAILURE_LINE, { voiceTurn: true });
+          } else {
+            onChange(dictated);
+            exitConversation?.();
+            setSendError(sendErrorMessage("network"));
+          }
         }
       })();
     });
