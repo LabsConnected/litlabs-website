@@ -129,6 +129,7 @@ vi.mock("@/context/WalletContext", () => ({
 }));
 
 vi.mock("@clerk/nextjs", () => ({
+  useUser: () => ({ user: { firstName: "Test", fullName: "Test User", username: "test", imageUrl: null } }),
   UserButton: () => <div data-testid="user-button" />,
   useAuth: () => ({ userId: "test-user-id", isLoaded: true, isSignedIn: true }),
 }));
@@ -957,58 +958,56 @@ describe("Hybrid shell — phone width (390px)", () => {
     expect(screen.queryByTestId("board-panel-chat")).toBeNull();
   });
 
-  it("the hamburger menu carries Chat only — Jobs is NOT in the hamburger; Jobs stays reachable as its own Board window (Larry, 2026-12-18)", async () => {
+  it("the hamburger menu (Bottom Sheet B) carries Chat as a tile — Jobs is NOT in the hamburger; Jobs stays reachable as its own Board window (Larry, 2026-12-18)", async () => {
     const { user } = await renderStudioShell();
     await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
     // Amendment 2 (Larry, 2026-12-18) put Chat / Jobs entries in the
-    // hamburger drop-down; Larry's later 2026-12-18 ruling retired
-    // the Jobs entry — "Job is supposed to be it's own window not
-    // in hamburger". The menu keeps the Chat entry alone.
+    // hamburger menu; Larry's later 2026-12-18 ruling retired the
+    // Jobs entry — "Job is supposed to be it's own window not in
+    // hamburger". The menu (Bottom Sheet B since 2026-12-19) keeps
+    // the Chat tile and no Jobs tile.
     await user.click(screen.getByTestId("mobile-studio-menu"));
-    expect(screen.getByTestId("mobile-studio-nav-tab-chat")).toHaveAttribute("aria-selected", "true");
-    expect(screen.queryByTestId("mobile-studio-nav-tab-jobs")).toBeNull();
-    // Jobs is reached through the Board instead: the menu's Board
-    // entry pulls the sheet up, and the board's More sheet summons
-    // the Jobs window.
-    await user.click(screen.getByTestId("mobile-studio-nav-board"));
+    const sheet = screen.getByTestId("studio-menu-sheet");
+    expect(within(sheet).getByTestId("studio-menu-tile-chat")).toBeTruthy();
+    expect(within(sheet).queryByText("Jobs")).toBeNull();
+    // Jobs is reached through the Board instead: the sheet's Open
+    // Board button pulls the board up, and the board's More sheet
+    // summons the Jobs window.
+    await user.click(within(sheet).getByTestId("studio-menu-open-board"));
+    await waitFor(() => expect(screen.queryByTestId("studio-menu-sheet")).toBeNull());
     await user.click(screen.getByTestId("board-mobile-nav-more"));
     expect(screen.getByTestId("board-mobile-more-sheet")).toBeTruthy();
     await user.click(screen.getByTestId("board-mobile-more-jobs"));
     expect(screen.getByTestId("board-panel-jobs")).toBeTruthy();
   });
 
-  it("the hamburger opens a drop-down with the site destinations; its Board entry pulls the sheet up", async () => {
+  it("the hamburger opens Bottom Sheet B with the nine tiles; Open Board pulls the board sheet up", async () => {
     const { user } = await renderStudioShell();
     await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
-    // Closed until tapped — the panel is a real drop-down, not a
+    // Closed until tapped — the sheet is a real bottom sheet, not a
     // navigation row stacked over the Studio.
-    expect(screen.queryByTestId("mobile-studio-nav-menu")).toBeNull();
+    expect(screen.queryByTestId("studio-menu-sheet")).toBeNull();
     await user.click(screen.getByTestId("mobile-studio-menu"));
-    const menu = screen.getByTestId("mobile-studio-nav-menu");
-    // Amendments 2 + 4 (Larry, 2026-12-18): the menu leads with
-    // the Chat entry above the site destinations. The Jobs entry
-    // Amendment 2 added is retired (Larry, 2026-12-18: Jobs is its
-    // own Board window, "not in hamburger"). New Chat is NOT in
-    // the menu either — since the walk follow-up it lives only in
-    // the utility bar above the composer (stubbed in this suite,
-    // so no "New Chat" text renders in this shell at all) — and
-    // Clear is not in the menu.
-    expect(within(menu).queryByTestId("mobile-studio-nav-new-chat")).toBeNull();
-    expect(within(menu).queryByTestId("mobile-studio-nav-clear")).toBeNull();
-    expect(within(menu).getByTestId("mobile-studio-nav-tab-chat")).toBeTruthy();
-    expect(within(menu).queryByTestId("mobile-studio-nav-tab-jobs")).toBeNull();
+    const sheet = screen.getByTestId("studio-menu-sheet");
+    // Bottom Sheet B (Larry, 2026-12-18): nine uniform tiles — Chat
+    // plus the eight main-nav destinations (Studio included; it is
+    // a tile like the rest). Jobs is NOT a tile (its own Board
+    // window). New Chat is NOT in the menu either — since the walk
+    // follow-up it lives only in the utility bar above the composer
+    // (stubbed in this suite, so no "New Chat" text renders in this
+    // shell at all) — and Clear is not in the menu.
+    expect(within(sheet).queryByText("New Chat")).toBeNull();
+    expect(within(sheet).queryByText("Clear Chat")).toBeNull();
     expect(screen.queryAllByText("New Chat")).toHaveLength(0);
-    for (const label of ["Discover", "Projects", "Marketplace", "Games", "CLI", "Deployments", "Docs"]) {
-      expect(within(menu).getByText(label)).toBeTruthy();
+    for (const label of ["Chat", "Studio", "Discover", "Projects", "Marketplace", "Games", "CLI", "Deployments", "Docs"]) {
+      expect(within(sheet).getByText(label)).toBeTruthy();
     }
-    // Studio itself stays out — it is the current workspace.
-    expect(within(menu).queryByText("Studio")).toBeNull();
-    // The menu's Board entry keeps the hamburger's previous job:
-    // it closes the panel and pulls the board sheet up.
+    // The sheet's Open Board button keeps the hamburger's previous
+    // job: it closes the sheet and pulls the board sheet up.
     const region = screen.getByTestId("studio-hybrid-board-region");
     expect(region.classList.contains("hidden")).toBe(true);
-    await user.click(screen.getByTestId("mobile-studio-nav-board"));
-    expect(screen.queryByTestId("mobile-studio-nav-menu")).toBeNull();
+    await user.click(within(sheet).getByTestId("studio-menu-open-board"));
+    await waitFor(() => expect(screen.queryByTestId("studio-menu-sheet")).toBeNull());
     expect(region.classList.contains("hidden")).toBe(false);
   });
 
@@ -1218,8 +1217,13 @@ describe("Phone entry layout — phone width, no project (390px)", () => {
   it("the entry card rides at the top of a full-height column — no bottom anchor, no hug", async () => {
     await renderStudioShell();
     await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
-    // The clean-entry card itself is what renders in this state.
-    expect(screen.getByTestId("studio-first-entry-options")).toBeTruthy();
+    // This fixture's account has NO conversation history — a
+    // brand-new account — so the empty state is the §4 welcome
+    // (layout finish, 2026-12-19), not the Dec-16 entry options.
+    // The geometry assertions below are about the shell column the
+    // empty state rides in, whichever empty state renders.
+    expect(screen.getByTestId("studio-welcome")).toBeTruthy();
+    expect(screen.queryByTestId("studio-first-entry-options")).toBeNull();
 
     const surfaces = document.querySelectorAll("[data-studio-surface]");
     expect(surfaces).toHaveLength(1);
@@ -1255,7 +1259,9 @@ describe("Phone entry layout — phone width, no project (390px)", () => {
     window.innerHeight = DESKTOP_HEIGHT;
     await renderStudioShell();
     await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
-    expect(screen.getByTestId("studio-first-entry-options")).toBeTruthy();
+    // Brand-new fixture (no conversation history): the §4 welcome
+    // is the empty state here too, on desktop as on phone.
+    expect(screen.getByTestId("studio-welcome")).toBeTruthy();
 
     const surface = document.querySelector("[data-studio-surface]") as HTMLElement;
     expect(surface).toBeTruthy();

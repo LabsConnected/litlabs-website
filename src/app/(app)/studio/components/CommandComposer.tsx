@@ -3,11 +3,11 @@
 import Image from "next/image";
 import { FormEvent, useEffect, useRef, useState, useCallback } from "react";
 import {
+  ArrowUp,
   Camera,
   Mic,
   MicOff,
   MousePointer2,
-  Send,
   Square,
   Loader2,
   Plus,
@@ -26,6 +26,12 @@ import { speakVoicePreset, stopEdgeVoice } from "@/features/voice/lib/edge-voice
 import { VoiceSettingsPanel } from "@/features/voice/components/VoiceSettingsPanel";
 import { VoiceOrbPanel, VoiceMiniOrb } from "./VoiceOrbPanel";
 import { useOrbSurface } from "@/features/voice/lib/orb-surface-store";
+import { useWelcomeOrbMounted } from "@/features/voice/lib/orb-element-claim";
+import { LittVoiceOrb } from "@/features/voice/components/LittVoiceOrb";
+import { useSpeakingAnalyser } from "@/features/voice/lib/use-speaking-analyser";
+import ComposerStatusHeader from "./ComposerStatusHeader";
+import { deriveComposerStatus } from "../lib/composer-status";
+import { useExecutionStore } from "../stores/useExecutionStore";
 import {
   setWebBrowsingEnabled,
 } from "../lib/web-browsing-preference";
@@ -745,6 +751,67 @@ export default function CommandComposer({
   })();
   const MicIcon = micState.icon;
 
+  // ── C+ integrated status (Larry, 2026-12-19) ──────────────────
+  // ONE status for the whole composer, derived from the existing
+  // sources (voice session, chat busy, execution store, send
+  // error) and shown in the header row inside the panel. The chat
+  // Thinking card, the recording strip, and the Operator header
+  // line are gone — this header is the only status voice.
+  const runActive = useExecutionStore((s) => s.isRunning);
+  const runPhase = useExecutionStore((s) => s.phase);
+  const composerStatus = deriveComposerStatus({
+    sendError,
+    voiceState,
+    voiceSpeaking: voiceOutputState === "speaking",
+    conversationMode,
+    micStatus,
+    voiceErrorPresent: Boolean(errorMessage),
+    busy,
+    runActive,
+    runPhase,
+    voicePhaseLabel: STATUS_LABELS[voiceState],
+  });
+  const retrySend = () => {
+    // submit() only calls preventDefault on its event — a stub
+    // event re-runs the exact same send path with the restored text.
+    void submit({ preventDefault: () => undefined } as unknown as FormEvent);
+  };
+  const stopListening = conversationMode
+    ? () => {
+        conversationModeRef.current = false;
+        pendingVoiceReplyRef.current = false;
+        exitConversation?.();
+      }
+    : stopVoice;
+  const stopListeningLabel = conversationMode
+    ? "Stop voice conversation"
+    : autoSendEnabled
+      ? "Stop and send recording"
+      : "Stop recording";
+  const stopSpeakingNow =
+    voiceState === "assistant_speaking" ? interrupt : stopSpeaking;
+
+  // Speaking button 2+4 (Larry, 2026-12-19): while the voice
+  // surface is closed, the owner composer's orb button carries the
+  // REAL honeycomb orb element (60px; 56px compact) — live lime
+  // waveform while listening, pulsing green ring, rotating purple
+  // rings while thinking, voice-synced waveform while speaking,
+  // breathing glow at idle. When the panel or mini orb is open —
+  // or the welcome screen holds the element — the button falls
+  // back to the glyph disc, so exactly ONE <litt-voice-orb> exists.
+  const welcomeOrbMounted = useWelcomeOrbMounted();
+  const showButtonOrb = isOrbOwner && orbSurface === "closed" && !welcomeOrbMounted;
+  const speakingAnalyser = useSpeakingAnalyser(voiceOutputState === "speaking");
+  const buttonOrbState = isMuted
+    ? "muted"
+    : voiceState === "assistant_speaking" || voiceOutputState === "speaking"
+      ? "speaking"
+      : voiceState === "processing" || voiceState === "sending"
+        ? "thinking"
+        : voiceState === "listening" || voiceState === "user_speaking"
+          ? "listening"
+          : "idle";
+
   return (
     <div
       data-testid="studio-command-composer"
@@ -772,20 +839,11 @@ export default function CommandComposer({
       </div>
       )}
 
-      {/* Rejected-send reason (2026-12-03 Studio reliability audit) — the
-          typed text is already restored above; this is the honest reason
-          it bounced back, instead of the user guessing why "nothing
-          happened." */}
-      {sendError && (
-        <p
-          role="alert"
-          data-testid="composer-send-error"
-          className="mx-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium"
-          style={{ backgroundColor: "rgba(239,68,68,0.1)", color: "#EF4444" }}
-        >
-          {sendError}
-        </p>
-      )}
+      {/* Rejected-send reason: since C+ (2026-12-19) it renders in
+          the composer status header's Failed row ("Couldn't
+          respond." + this reason, Retry + dismiss) — the red banner
+          that used to sit here was a second error surface and is
+          gone. The composer-send-error testid moved with it. */}
 
       {/* F1 selection context chips (SLICE B) — derived from the structured
           StudioSelectionPayload that Agent C attaches to the LLM send
@@ -934,16 +992,23 @@ export default function CommandComposer({
         />
       )}
 
-      {/* Composer — input gets its own row so controls cannot squeeze it */}
+      {/* Composer — Floating Glass A (Larry, 2026-12-18 pick;
+          built 2026-12-19): a floating glass card, 24px radius,
+          the glass-panel material (translucent, blurred, inset top
+          highlight) with a soft lifted shadow. Text area on top,
+          one control row below, and — C+ — the ONE status header
+          row inside the card, above the text. */}
       <div
         className={`glass-panel relative flex flex-wrap items-end gap-1.5 px-2 py-2 transition-all ${dragOver ? "glass-active" : ""}`}
         style={{
           borderColor: dragOver ? "rgba(23,122,54,0.55)" : "var(--studio-border)",
-          backgroundColor: dragOver ? "rgba(23,122,54,0.08)" : "var(--bg-main)",
+          backgroundColor: dragOver ? "rgba(23,122,54,0.08)" : undefined,
           maxWidth: "var(--studio-composer-max-w)",
           width: "100%",
           margin: "0 auto",
-          boxShadow: "0 8px 24px rgba(14,60,26,0.08)",
+          borderRadius: 24,
+          boxShadow:
+            "inset 0 1px 0 rgba(255,255,255,0.09), 0 18px 44px rgba(3,20,8,0.30)",
         }}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
@@ -951,12 +1016,38 @@ export default function CommandComposer({
       >
         {/* Drag overlay */}
         {dragOver && (
-          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl" style={{ backgroundColor: "rgba(23,122,54,0.08)" }}>
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[24px]" style={{ backgroundColor: "rgba(23,122,54,0.08)" }}>
             <span className="text-[11px] font-bold" style={{ color: "#0c5a26" }}>
               Drop files to attach
             </span>
           </div>
         )}
+
+        {/* C+ status header — the ONLY status surface (2026-12-19).
+            Hidden when idle; fixed height when shown so the chat
+            above never jumps. */}
+        <ComposerStatusHeader
+          status={composerStatus}
+          micLevel={micLevel}
+          recordingSeconds={recordingSeconds}
+          voiceName={voicePresetById(voicePreset).label}
+          onRetry={sendError ? retrySend : undefined}
+          onDismissError={sendError ? () => setSendError(null) : undefined}
+          onStopListening={stopListening}
+          stopListeningLabel={stopListeningLabel}
+          onCancelRecording={
+            conversationMode
+              ? undefined
+              : () => {
+                  conversationModeRef.current = false;
+                  pendingVoiceReplyRef.current = false;
+                  cancelRecording();
+                }
+          }
+          onStopSpeaking={stopSpeakingNow}
+          onStopThinking={onCancel}
+          onStopBuilding={onCancel}
+        />
 
         {/* The attach button and the model chip render in the
             controls row below the textarea (walk follow-up,
@@ -1163,7 +1254,9 @@ export default function CommandComposer({
             useStudioModelStore object that drives sends, so the
             chip and the sent model can never drift apart. */}
         {modelLabel && onOpenSelector && (
-          <button type="button" onClick={onOpenSelector} className={`flex ${compact ? "h-11" : "h-10"} min-w-0 shrink items-center rounded-xl border px-2 text-[11px] font-bold transition active:scale-95`} style={{ borderColor: "color-mix(in srgb, var(--litt-primary) 40%, transparent)", color: "var(--litt-primary)" }} aria-label={`Change model, current ${modelLabel}`} data-testid="composer-model-chip">
+          <button type="button" onClick={onOpenSelector} className={`flex ${compact ? "h-11" : "h-10"} min-w-0 shrink items-center gap-1.5 rounded-xl border px-2 text-[11px] font-bold transition active:scale-95`} style={{ borderColor: "color-mix(in srgb, var(--litt-primary) 40%, transparent)", color: "var(--litt-primary)" }} aria-label={`Change model, current ${modelLabel}`} data-testid="composer-model-chip">
+            {/* Green status dot (Floating Glass A control row). */}
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: "#22C55E" }} aria-hidden />
             <span className="max-w-[110px] truncate">{modelLabel}</span>
           </button>
         )}
@@ -1291,13 +1384,22 @@ export default function CommandComposer({
             still carried by the send button itself (it becomes the
             cancel control while a run is live). */}
 
-        {/* Voice Orb (Option A, Larry 2026-12-18): starts the live
-            voice conversation — the microphone beside it is dictation
-            only. While a session runs, tapping toggles the full orb
-            and the floating mini orb. The live-feed status dot that
-            used to ride the removed gear lives here now. The disc is
-            a button glyph, not the orb itself: the real
-            <litt-voice-orb> element renders in the panel above. */}
+        {/* Voice Orb (Option A, Larry 2026-12-18; speaking button
+            2+4, Larry 2026-12-19): starts the live voice
+            conversation — the microphone beside it is dictation
+            only. While the voice surface is closed, this button
+            carries the REAL honeycomb orb (Larry's uploaded
+            <litt-voice-orb>, used as-is): 60px, 56px on the phone
+            tier — purple glass core, lime audio-reactive waveform,
+            pulsing green listening ring, rotating purple thinking
+            rings, voice-synced speaking waveform, breathing idle
+            glow, NO sound effects, inline — never floating. When
+            the panel/mini surface opens (or the welcome screen
+            holds the element), the button falls back to the glyph
+            disc so exactly one orb element exists. Tapping toggles
+            the full panel and the in-flow mini orb. The live-feed
+            status dot that used to ride the removed gear lives
+            here. */}
         <button
           type="button"
           onClick={() => {
@@ -1305,7 +1407,13 @@ export default function CommandComposer({
             else openOrb();
           }}
           data-testid="composer-voice-orb"
-          className={`pointer-events-auto relative flex ${compact ? "h-11 w-11" : "h-10 w-10"} shrink-0 touch-manipulation items-center justify-center rounded-full transition-all hover:bg-black/5`}
+          className={`pointer-events-auto relative flex shrink-0 touch-manipulation items-center justify-center rounded-full transition-all ${
+            showButtonOrb
+              ? compact
+                ? "h-14 w-14"
+                : "h-[60px] w-[60px]"
+              : `${compact ? "h-11 w-11" : "h-10 w-10"} hover:bg-black/5`
+          }`}
           style={{
             boxShadow: conversationMode
               ? "0 0 0 2px rgba(168,85,247,0.45)"
@@ -1318,24 +1426,37 @@ export default function CommandComposer({
               : "Voice input isn't supported in this browser. Tap for details."
           }
         >
-          <span
-            aria-hidden
-            className="pointer-events-none relative block h-6 w-6 shrink-0 rounded-full"
-            style={{
-              background: "radial-gradient(circle at 35% 30%, #B48AFF, #7C3AED 55%, #2A1650)",
-              boxShadow: "inset 0 0 0 1.5px rgba(182,255,0,0.55), 0 0 8px rgba(168,85,247,0.35)",
-            }}
-          />
+          {showButtonOrb ? (
+            <span aria-hidden className="pointer-events-none block">
+              <LittVoiceOrb
+                state={buttonOrbState}
+                analyser={speakingAnalyser}
+                size={compact ? 56 : 60}
+              />
+            </span>
+          ) : (
+            <span
+              aria-hidden
+              className="pointer-events-none relative block h-6 w-6 shrink-0 rounded-full"
+              style={{
+                background: "radial-gradient(circle at 35% 30%, #B48AFF, #7C3AED 55%, #2A1650)",
+                boxShadow: "inset 0 0 0 1.5px rgba(182,255,0,0.55), 0 0 8px rgba(168,85,247,0.35)",
+              }}
+            />
+          )}
           {executionHint ? <span data-testid="settings-status-dot" className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full" style={{ backgroundColor: "#e3b341" }} /> : null}
         </button>
 
-        {/* Send */}
+        {/* Send — Floating Glass A (Larry, 2026-12-18): the big
+            glowing lime circle, ~48px, bold dark up-arrow, at the
+            far right of the control row. While a run is live it
+            becomes the Stop control, as before. */}
         <button
           type="button"
           data-testid="studio-send-button"
           onClick={busy ? onCancel : submit}
           disabled={disabled || (!busy && !value.trim() && snapshots.length === 0 && attachments.length === 0)}
-          className={`flex ${compact ? "h-11 min-w-11 px-3" : "h-10 min-w-10 px-2.5"} shrink-0 items-center justify-center gap-1.5 rounded-full text-[12px] font-black transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-50`}
+          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
           aria-label={busy ? "Cancel response" : "Send message"}
           title={busy ? "Cancel response" : "Send message"}
           style={{
@@ -1343,142 +1464,27 @@ export default function CommandComposer({
               ? "rgba(227,179,65,0.18)"
               : value.trim() || snapshots.length || attachments.length
                 ? "linear-gradient(135deg, var(--litt-primary), var(--color-accent-strong))"
-                : "transparent",
-            color: busy ? "#e3b341" : value.trim() || snapshots.length || attachments.length ? "#000" : "var(--text-muted)",
-            boxShadow: value.trim() || snapshots.length || attachments.length ? "var(--studio-glow-green)" : "none",
+                : "color-mix(in srgb, var(--text-muted) 14%, transparent)",
+            color: busy ? "#e3b341" : value.trim() || snapshots.length || attachments.length ? "#0B0F06" : "var(--text-muted)",
+            boxShadow: value.trim() || snapshots.length || attachments.length ? "var(--studio-glow-green), 0 6px 20px rgba(182,255,0,0.35)" : "none",
           }}
         >
           {busy ? (
-            <Square size={16} className="pointer-events-none shrink-0" />
+            <Square size={17} className="pointer-events-none shrink-0" />
           ) : (
-            <>
-              <Send size={18} className="pointer-events-none shrink-0" />
-              {(value.trim() || snapshots.length || attachments.length) ? <span>Send</span> : null}
-            </>
+            <ArrowUp size={22} strokeWidth={2.75} className="pointer-events-none shrink-0" />
           )}
         </button>
         </div>
       </div>
 
-      {/* Inline recording indicator — replaces the old transcript review panel.
-          Shows waveform, timer, and Cancel/Stop while recording.
-          No separate textarea, no duplicate Send button. */}
-      {(conversationMode ||
-        (micStatus && voiceState === "idle" && !errorMessage) ||
-        voiceState === "listening" ||
-        voiceState === "user_speaking" ||
-        voiceState === "requesting_permission" ||
-        voiceState === "connecting" ||
-        voiceState === "processing" ||
-        voiceState === "sending" ||
-        voiceState === "assistant_speaking") && (
-        <div
-          className="flex h-11 max-h-11 flex-nowrap items-center gap-2 overflow-hidden rounded-full border px-3 py-0 text-[11px] font-bold"
-          style={{ color: "var(--text-muted)", borderColor: "var(--color-accent)", backgroundColor: "color-mix(in srgb, var(--color-accent) 8%, var(--studio-elevated))" }}
-          data-testid="recording-indicator"
-        >
-          {/* Waveform / level meter — 5 bars that scale with micLevel */}
-          {(voiceState === "listening" || voiceState === "user_speaking") && (
-            <span className="flex items-end gap-0.5" aria-hidden>
-              {[0, 1, 2, 3, 4].map((i) => {
-                const baseHeight = 3;
-                const levelHeight = Math.max(baseHeight, Math.round(micLevel * 14));
-                const height = i === 2 ? levelHeight : Math.max(baseHeight, Math.round(levelHeight * (0.5 + Math.abs(Math.sin(Date.now() / 200 + i)) * 0.5)));
-                return (
-                  <span
-                    key={i}
-                    className="inline-block w-1 rounded-full bg-accent transition-all"
-                    style={{ height: `${height}px` }}
-                  />
-                );
-              })}
-            </span>
-          )}
-
-          {/* Timer — mm:ss format */}
-          {(voiceState === "listening" || voiceState === "user_speaking") && (
-            <span className="tabular-nums text-accent">
-              {String(Math.floor(recordingSeconds / 60)).padStart(2, "0")}:
-              {String(recordingSeconds % 60).padStart(2, "0")}
-            </span>
-          )}
-
-          {/* Status text */}
-          <span
-            className="min-w-0 flex-1 truncate leading-none"
-            data-testid="mic-status-line"
-            role="status"
-            aria-live="polite"
-          >
-            <span className="font-black uppercase tracking-wide">
-              {voiceState === "assistant_speaking"
-                ? "Speaking"
-                : voiceState === "processing" || voiceState === "sending"
-                  ? "Thinking"
-                  : voiceState === "idle"
-                    ? "Paused"
-                    : "Listening"}
-            </span>
-            {" — "}
-            {micStatus ??
-              (voiceState === "listening" || voiceState === "user_speaking"
-                ? autoSendEnabled || conversationMode
-                  ? "Listening — pause when done and I will send"
-                  : "Listening — pause when done"
-                : STATUS_LABELS[voiceState])}
-            {isMuted ? " · muted" : ""}
-          </span>
-
-          {(voiceState === "processing" ||
-            voiceState === "sending" ||
-            voiceState === "assistant_speaking") && (
-            <button
-              type="button"
-              onClick={() => {
-                conversationModeRef.current = false;
-                pendingVoiceReplyRef.current = false;
-                exitConversation?.();
-              }}
-              className="ml-auto h-7 shrink-0 whitespace-nowrap rounded-full px-2.5 text-[11px] font-black hover:bg-black/5"
-              style={{ color: "#e3b341" }}
-              aria-label="Stop voice conversation"
-              data-testid="voice-conversation-stop"
-            >
-              Stop
-            </button>
-          )}
-
-          {/* Cancel button — discards recording and exits the loop */}
-          {(voiceState === "listening" || voiceState === "user_speaking") && (
-            <button
-              type="button"
-              onClick={() => {
-                conversationModeRef.current = false;
-                pendingVoiceReplyRef.current = false;
-                cancelRecording();
-              }}
-              className="ml-auto h-7 shrink-0 whitespace-nowrap rounded-full px-2.5 text-[11px] font-bold hover:bg-black/5"
-              style={{ color: conversationMode ? "#e3b341" : "var(--text-muted)" }}
-              aria-label={conversationMode ? "Stop voice conversation" : "Cancel recording"}
-              data-testid={conversationMode ? "voice-conversation-stop" : undefined}
-            >
-              {conversationMode ? "Stop" : "Cancel"}
-            </button>
-          )}
-
-          {/* Stop button — finalizes transcript into composer */}
-          {(voiceState === "listening" || voiceState === "user_speaking") && (
-            <button
-              type="button"
-              onClick={stopVoice}
-              className="h-7 shrink-0 whitespace-nowrap rounded-full bg-accent px-2.5 text-[11px] font-black text-on-accent"
-              aria-label={autoSendEnabled ? "Stop and send recording" : "Stop recording"}
-            >
-              {autoSendEnabled ? "Stop & send" : "Stop"}
-            </button>
-          )}
-        </div>
-      )}
+      {/* The recording-indicator strip that lived here is DELETED
+          (C+, Larry 2026-12-19): listening / speaking / paused /
+          thinking all read out in the ComposerStatusHeader inside
+          the panel now — one status surface, not two. Its Stop /
+          Cancel / Stop-&-send actions folded into the header's
+          single Stop (stopVoice finalizes; conversation Stop exits
+          the conversation). */}
 
       {/* Error / permission denied status. For permission_denied the
           errorMessage IS the full plain-language text (the canonical

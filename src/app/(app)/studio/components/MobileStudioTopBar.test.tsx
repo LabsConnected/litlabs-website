@@ -1,10 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import MobileStudioTopBar from "./MobileStudioTopBar";
 
 vi.mock("@/hooks/useClerkAuth", () => ({
   useClerkAuth: () => ({ getToken: vi.fn().mockResolvedValue("test-token") }),
+}));
+
+vi.mock("@clerk/nextjs", () => ({
+  useUser: () => ({
+    user: {
+      firstName: "Larry",
+      fullName: "Larry Bol",
+      username: null,
+      imageUrl: null,
+    },
+  }),
 }));
 
 describe("MobileStudioTopBar stacking (FR-062)", () => {
@@ -60,7 +71,8 @@ describe("MobileStudioTopBar slim row (phone top-bar slimming, Larry 2026-12-18)
     expect(within(bar).getByTitle("Switch active project")).toBeTruthy();
     expect(within(bar).getByTestId("mobile-studio-menu")).toBeTruthy();
     // Amendment 2 (Larry, 2026-12-18): the Chat / Jobs toggle row is
-    // gone entirely — switching lives in the hamburger drop-down.
+    // gone entirely — switching lives in the hamburger menu (Bottom
+    // Sheet B since 2026-12-19).
     expect(screen.queryByTestId("mobile-panel-tab-chat")).toBeNull();
     expect(screen.queryByTestId("mobile-panel-tab-jobs")).toBeNull();
     // Walk follow-up (Larry, 2026-12-18 23:07: "the new chat top
@@ -96,7 +108,7 @@ describe("MobileStudioTopBar slim row (phone top-bar slimming, Larry 2026-12-18)
     expect(within(bar).getByTestId("mobile-studio-menu")).toBeTruthy();
   });
 
-  it("the hamburger drop-down leads with Chat alone — Jobs is NOT in the hamburger (Larry, 2026-12-18) — then the site links, Board at the foot; no New Chat, no Clear", () => {
+  it("the hamburger opens Bottom Sheet B — nine tiles led by Chat, Jobs NOT a tile (Larry, 2026-12-18), no New Chat, no Clear; Open Board at the foot", async () => {
     const onPanelTabChange = vi.fn();
     render(
       <MobileStudioTopBar
@@ -110,34 +122,29 @@ describe("MobileStudioTopBar slim row (phone top-bar slimming, Larry 2026-12-18)
       />,
     );
     fireEvent.click(screen.getByTestId("mobile-studio-menu"));
-    const menu = screen.getByTestId("mobile-studio-nav-menu");
-    // Order: the Chat entry, the seven destinations, Board. The Jobs
-    // entry is gone — Jobs is its own Board window now.
-    const order = within(menu)
-      .getAllByRole("menuitem")
-      .map((el) => el.getAttribute("data-testid"));
-    expect(order).toEqual([
-      "mobile-studio-nav-tab-chat",
-      ...NAV_ITEMS.map((i) => `mobile-studio-nav-item-${i.label.toLowerCase()}`),
-      "mobile-studio-nav-board",
-    ]);
-    expect(screen.queryByTestId("mobile-studio-nav-tab-jobs")).toBeNull();
-    // New Chat is not in this menu (and, since the walk follow-up,
-    // not in the row either — the utility bar holds the one phone
-    // New Chat) and Clear is not in this menu — neither renders as
-    // a menu entry.
-    expect(screen.queryByTestId("mobile-studio-nav-new-chat")).toBeNull();
-    expect(screen.queryByTestId("mobile-studio-nav-clear")).toBeNull();
-    // The current tab is marked on its entry.
-    expect(screen.getByTestId("mobile-studio-nav-tab-chat")).toHaveAttribute("aria-selected", "true");
-
-    // The Chat entry drives the panel tab and closes the menu.
-    fireEvent.click(screen.getByTestId("mobile-studio-nav-tab-chat"));
+    const sheet = screen.getByTestId("studio-menu-sheet");
+    // Nine uniform tiles: Chat + Studio + the seven destinations.
+    const tiles = [
+      "studio-menu-tile-chat",
+      "studio-menu-tile-studio",
+      ...NAV_ITEMS.map((i) => `studio-menu-tile-${i.label.toLowerCase()}`),
+    ];
+    for (const id of tiles) {
+      expect(within(sheet).getByTestId(id)).toBeTruthy();
+    }
+    // Jobs is its own Board window — never a menu tile.
+    expect(within(sheet).queryByText("Jobs")).toBeNull();
+    expect(within(sheet).queryByText("New Chat")).toBeNull();
+    expect(within(sheet).queryByText("Clear Chat")).toBeNull();
+    // The Chat tile drives the panel tab and closes the sheet.
+    fireEvent.click(within(sheet).getByTestId("studio-menu-tile-chat"));
     expect(onPanelTabChange).toHaveBeenCalledWith("chat");
-    expect(screen.queryByTestId("mobile-studio-nav-menu")).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByTestId("studio-menu-sheet")).toBeNull(),
+    );
   });
 
-  it("the hamburger opens a drop-down panel with the site links; Board stays reachable", () => {
+  it("the sheet's site tiles are real links; Open Board keeps the menu's previous job", async () => {
     const onOpenMenu = vi.fn();
     render(
       <MobileStudioTopBar
@@ -148,23 +155,23 @@ describe("MobileStudioTopBar slim row (phone top-bar slimming, Larry 2026-12-18)
         navItems={NAV_ITEMS}
       />,
     );
-    // No panel — and no direct menu action — until the tap.
-    expect(screen.queryByTestId("mobile-studio-nav-menu")).toBeNull();
+    // No sheet — and no direct menu action — until the tap.
+    expect(screen.queryByTestId("studio-menu-sheet")).toBeNull();
     fireEvent.click(screen.getByTestId("mobile-studio-menu"));
     expect(onOpenMenu).not.toHaveBeenCalled();
-    const menu = screen.getByTestId("mobile-studio-nav-menu");
+    const sheet = screen.getByTestId("studio-menu-sheet");
     for (const item of NAV_ITEMS) {
-      const link = within(menu).getByText(item.label);
-      expect(link.closest("a")).toHaveAttribute("href", item.href);
+      const tile = within(sheet).getByTestId(
+        `studio-menu-tile-${item.label.toLowerCase()}`,
+      );
+      expect(tile.closest("a") ?? tile).toHaveAttribute("href", item.href);
     }
-    // No chat actions are wired in this render, so none are offered.
-    expect(screen.queryByTestId("mobile-studio-nav-new-chat")).toBeNull();
-    expect(screen.queryByTestId("mobile-studio-nav-clear")).toBeNull();
-    expect(screen.queryByTestId("mobile-studio-nav-tab-chat")).toBeNull();
-    // The Board entry keeps the menu's previous job: close + fire.
-    fireEvent.click(screen.getByTestId("mobile-studio-nav-board"));
+    // The Open Board button keeps the menu's previous job: close + fire.
+    fireEvent.click(within(sheet).getByTestId("studio-menu-open-board"));
     expect(onOpenMenu).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId("mobile-studio-nav-menu")).toBeNull();
+    await waitFor(() =>
+      expect(screen.queryByTestId("studio-menu-sheet")).toBeNull(),
+    );
   });
 
   it("without navItems the menu button keeps its direct action (tool-surface bar)", () => {
@@ -181,6 +188,6 @@ describe("MobileStudioTopBar slim row (phone top-bar slimming, Larry 2026-12-18)
     );
     fireEvent.click(screen.getByTestId("mobile-studio-menu"));
     expect(onOpenMenu).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId("mobile-studio-nav-menu")).toBeNull();
+    expect(screen.queryByTestId("studio-menu-sheet")).toBeNull();
   });
 });

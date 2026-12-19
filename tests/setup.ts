@@ -118,6 +118,21 @@ if (typeof window !== "undefined" && !window.matchMedia) {
   }) as typeof window.matchMedia;
 }
 
+// jsdom has no ResizeObserver. The <litt-voice-orb> element
+// constructs one in its constructor (it is Larry's uploaded
+// component, used as-is), and since the C+ layout finish the orb
+// rides in the composer button — so any composer render needs the
+// stub. Inert: observe/unobserve/disconnect do nothing, matching
+// the local stub the single-orb test already carried.
+if (typeof globalThis.ResizeObserver === "undefined") {
+  class ResizeObserverStub {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  (globalThis as Record<string, unknown>).ResizeObserver = ResizeObserverStub;
+}
+
 beforeEach(() => {
   localStorage.clear();
   globalThis.__TEST_VIEWPORT_WIDTH__ = 1440;

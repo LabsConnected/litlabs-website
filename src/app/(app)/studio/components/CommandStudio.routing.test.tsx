@@ -104,6 +104,7 @@ vi.mock("@/context/WalletContext", () => ({
 }));
 
 vi.mock("@clerk/nextjs", () => ({
+  useUser: () => ({ user: { firstName: "Test", fullName: "Test User", username: "test", imageUrl: null } }),
   UserButton: () => <div data-testid="user-button" />,
   useAuth: () => ({ userId: "test-user-id", isLoaded: true, isSignedIn: true }),
 }));

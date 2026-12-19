@@ -7,7 +7,6 @@ import { parseJarvisActions } from "@/lib/litt-context";
 import { ActionChips } from "./canvas/ActionChips";
 import {
   ExecutionBlock,
-  ExecutionDetailsExpander,
   toolActivityDotColor,
   type ExecutionDetailRecord,
 } from "./ExecutionBlock";
@@ -20,8 +19,8 @@ import {
   type AgentId,
 } from "../stores/useStudioAgentStore";
 import type { StudioTool } from "../lib/studio-destinations";
-import type { MutationSummary, ExecutionEvent, ExecutionPhase } from "../stores/useExecutionStore";
-import { customerToolLabel, useExecutionStore } from "../stores/useExecutionStore";
+import type { MutationSummary, ExecutionPhase } from "../stores/useExecutionStore";
+import { customerToolLabel } from "../stores/useExecutionStore";
 import {
   requirementForMode,
   evaluateCompletion,
@@ -279,91 +278,15 @@ export function progressSuffixFor(phase: ExecutionPhase, elapsedS: number): stri
 }
 
 /** Event types too low-level for the compact chat progress list. */
-const PROGRESS_HIDDEN_TYPES = new Set(["reasoning", "status", "model_routing"]);
-
-function eventDotColor(event: ExecutionEvent): string {
-  if (event.type === "tool_error" || (event.type === "build_result" && event.success === false)) return "#ef4444";
-  if (event.type === "tool_result" || event.type === "build_result" || event.type === "finished") {
-    return event.success === false ? "#ef4444" : "#4ade80";
-  }
-  if (event.type === "checkpoint" || event.type === "preview" || event.type === "deploy") return "var(--litt-primary)";
-  return "#e3b341";
-}
-
 /**
- * StreamingProgress — the concise, live progress block at the top of the
- * streaming assistant bubble. Reads the existing execution store (the same
- * state that feeds the LiTT Live tab), so no new plumbing was needed.
- * Shows a headline ("Thinking" → "Searching" → "Answering", or
- * "Building" → "Starting preview" → "Preview ready" for build turns)
- * plus the last few meaningful steps, never low-level file reads or
- * model-routing chatter.
+ * The chat Thinking card that used to render here (StreamingProgress:
+ * headline + step rows + details expander at the top of the streaming
+ * bubble) is DELETED (C+, Larry 2026-12-19). It was one of three
+ * status surfaces that contradicted each other; the ONE status now
+ * lives in the composer's C+ status header, and technical execution
+ * detail lives in Jobs. phaseHeadline / progressSuffixFor stay
+ * exported — the Board chat panel and tests still use them.
  */
-function StreamingProgress() {
-  const phase = useExecutionStore((s) => s.phase);
-  const events = useExecutionStore((s) => s.events);
-  const isRunning = useExecutionStore((s) => s.isRunning);
-  const runStartedAt = useExecutionStore((s) => s.runStartedAt);
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => { if (!isRunning) return; const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, [isRunning]);
-  if (!isRunning) return null;
-  const elapsedS = runStartedAt ? Math.max(0, Math.floor((now - runStartedAt) / 1000)) : 0;
-  const rotating = progressSuffixFor(phase, elapsedS);
-
-  const lastPreview = [...events].reverse().find((e) => e.type === "preview");
-  const lastDeploy = [...events].reverse().find((e) => e.type === "deploy");
-  let headline: string;
-  if (lastPreview) {
-    headline = lastPreview.success === true
-      ? "Preview ready"
-      : lastPreview.success === false ? "Preview needs attention" : "Starting preview";
-  } else if (lastDeploy) {
-    headline = lastDeploy.success === true
-      ? "Deploy complete"
-      : lastDeploy.success === false ? "Deploy needs attention" : "Deploying";
-  } else {
-    headline = phaseHeadline(phase);
-  }
-
-  const steps = events
-    .filter((e) => !e.lowLevel && !PROGRESS_HIDDEN_TYPES.has(e.type) && e.summary?.trim())
-    .slice(-4);
-
-  // The full raw event firehose — tool calls, step ticks, retries, internal
-  // status transitions — stays behind the collapsed Details expander. These
-  // are factual records of what happened; they never claim to be the result.
-  const rawDetails: ExecutionDetailRecord[] = events
-    .filter((e) => e.summary?.trim())
-    .map((e) => ({ id: e.id, summary: e.summary, dotColor: eventDotColor(e) }));
-
-  return (
-    <div data-testid="studio-live-progress" className="mb-2 border-b pb-2" style={{ borderColor: "color-mix(in srgb, var(--color-accent) 18%, transparent)" }} aria-live="polite">
-      <div className="flex items-center gap-2 text-[12px] font-bold" style={{ color: "var(--text-main)" }}>
-        {/* One slim strip only (Larry, 2026-12-18): the step word plus
-            the moving line below. The bouncing dots that used to sit
-            here next to the bar are gone — two signals was too much. */}
-        <span>{headline} — {rotating}…</span>
-        <span className="ml-auto tabular-nums" data-testid="loading-timer">{elapsedS}s</span>
-      </div>
-      <div className="mt-2 h-1.5 overflow-hidden rounded-full" style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 18%, transparent)" }} role="progressbar" aria-label="LiTT working"><div className="litt-loading-bar h-full rounded-full" style={{ backgroundColor: "var(--litt-primary)" }} /></div>
-      {steps.length > 0 && (
-        <ul className="mt-1.5 flex flex-col gap-1">
-          {steps.map((event) => (
-            <li key={event.id} className="flex items-start gap-1.5 text-[10px] leading-4" style={{ color: "var(--text-muted)" }}>
-              <span
-                className="mt-1 inline-block h-1 w-1 shrink-0 rounded-full"
-                style={{ backgroundColor: eventDotColor(event) }}
-                aria-hidden
-              />
-              <span className="min-w-0 flex-1 truncate">{event.summary}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <ExecutionDetailsExpander details={rawDetails} />
-    </div>
-  );
-}
 
 /* ── Quality verdict checklist — collapsed rendering ────────────────
    The agent loop appends the quality verdict as a ```quality-checklist
@@ -695,6 +618,7 @@ export default function StudioTranscript({
   onOpenPreview,
   onPublishCompletion,
   ptyUsable = false,
+  conversationId = null,
 }: {
   messages: ChatMessage[];
   busy: boolean;
@@ -735,6 +659,13 @@ export default function StudioTranscript({
    * parent — this component never reads useTerminalStore directly.
    */
   ptyUsable?: boolean;
+  /**
+   * The conversation on screen — keys the scroll-position restore
+   * (layout order §2): where you left a conversation is where you
+   * land when you come back to it. Absent (tests/previews) disables
+   * restore; the transcript then behaves exactly as before.
+   */
+  conversationId?: string | null;
 }) {
   const messages = useMemo(
     () => orderMessagesChronologically(rawMessages),
@@ -795,7 +726,81 @@ export default function StudioTranscript({
     const pinned = distance <= 80;
     scrollPinnedRef.current = pinned;
     if (pinned) setHasUnseenMessages(false);
+    saveScrollPositionRef.current();
   }, []);
+
+  // ── Conversation position restore (layout order §2, Larry
+  // 2026-12-18; built 2026-12-19): leaving a conversation saves
+  // where you were reading; coming back lands you there — never a
+  // welcome screen, never a restart at the top. Saved per
+  // conversation in sessionStorage (this tab's session only). If
+  // you left pinned to the bottom, restore resolves to pinned and
+  // the normal follow-the-tail behavior takes over.
+  const conversationIdRef = useRef<string | null>(conversationId);
+  useEffect(() => {
+    conversationIdRef.current = conversationId;
+  }, [conversationId]);
+  const lastSavedScrollRef = useRef<{ id: string; top: number; at: number } | null>(null);
+  // The saver reads only refs, so one stable closure serves every
+  // render; handleTranscriptScroll (defined above) calls it via the
+  // ref on every scroll.
+  const saveScrollPositionRef = useRef<() => void>(() => {
+    const el = scrollRef.current;
+    const id = conversationIdRef.current;
+    if (!el || !id) return;
+    const now = Date.now();
+    const last = lastSavedScrollRef.current;
+    if (
+      last &&
+      last.id === id &&
+      Math.abs(last.top - el.scrollTop) < 24 &&
+      now - last.at < 1000
+    ) {
+      return;
+    }
+    lastSavedScrollRef.current = { id, top: el.scrollTop, at: now };
+    try {
+      window.sessionStorage.setItem(
+        `litt:transcript-scroll:${id}`,
+        JSON.stringify({ top: el.scrollTop, height: el.scrollHeight }),
+      );
+    } catch {
+      // Storage unavailable — restore simply doesn't happen.
+    }
+  });
+
+  const restoredConversationRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!conversationId || messages.length === 0) return;
+    if (restoredConversationRef.current === conversationId) return;
+    restoredConversationRef.current = conversationId;
+    let saved: { top: number; height: number } | null = null;
+    try {
+      const raw = window.sessionStorage.getItem(
+        `litt:transcript-scroll:${conversationId}`,
+      );
+      if (raw) saved = JSON.parse(raw) as { top: number; height: number };
+    } catch {
+      saved = null;
+    }
+    if (!saved) return;
+    const target = saved;
+    requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (!el) return;
+      // Scale for height drift since the save (images settling,
+      // late content) when the drift is modest; clamp wild ratios.
+      const ratio = target.height > 0 ? el.scrollHeight / target.height : 1;
+      const scale = ratio > 0.5 && ratio < 2 ? ratio : 1;
+      el.scrollTop = Math.min(
+        el.scrollHeight,
+        Math.max(0, target.top * scale),
+      );
+      const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+      scrollPinnedRef.current = distance <= 80;
+      if (scrollPinnedRef.current) setHasUnseenMessages(false);
+    });
+  }, [conversationId, messages.length]);
 
   // ── Typewriter (Kimi wiring item 3) ────────────────────────────────
   // Smooths the REAL stream's chunk arrivals for the latest streaming
@@ -975,6 +980,12 @@ export default function StudioTranscript({
           }
           const isLastAssistant = !isUser && index === messages.length - 1 && !busy;
           const showThinkingPlaceholder = !isUser && isStreaming && !hasContent;
+          // C+ (Larry, 2026-12-19): a streaming turn with no content
+          // yet renders NO bubble — the "LiTT is working…" placeholder
+          // card is deleted with the other duplicate status surfaces.
+          // The composer's status header carries Thinking/Building;
+          // the bubble appears when real content does.
+          if (showThinkingPlaceholder) return null;
           const command = !isUser ? parseJarvisActions(message.content).find((a) => a.command)?.command : undefined;
           const key = message.id || `msg_${index}`;
           // Typewriter display text (Kimi wiring item 3): only the
@@ -1089,27 +1100,8 @@ export default function StudioTranscript({
                   }}
                   aria-busy={showThinkingPlaceholder}
                 >
-                  {!isUser && isStreaming && <StreamingProgress />}
                   {isUser ? (
                     <span className="select-text">{message.content}</span>
-                  ) : showThinkingPlaceholder ? (
-                    <div
-                      className="flex min-h-[2.25rem] w-full flex-col justify-center gap-1.5 text-[12px]"
-                      style={{ color: "var(--text-muted)" }}
-                    >
-                      {/* The same one slim strip as the run progress
-                          above (Larry, 2026-12-18): step word + moving
-                          line, no bouncing dots. */}
-                      <span>LiTT is working…</span>
-                      <span
-                        className="block h-1 w-full overflow-hidden rounded-full"
-                        style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 18%, transparent)" }}
-                        role="progressbar"
-                        aria-label="LiTT working"
-                      >
-                        <span className="litt-loading-bar block h-full rounded-full" style={{ backgroundColor: "var(--litt-primary)" }} />
-                      </span>
-                    </div>
                   ) : isFailed ? (
                     // Plain lanes, never raw error text/codes: name the
                     // free lanes that were tried (whitelisted from the

@@ -297,7 +297,7 @@ describe("StudioTranscript — Phase 1.1 functional tests", () => {
     expect(container.querySelectorAll(".animate-pulse").length).toBe(0);
   });
 
-  it("renders streaming assistant bubble even when content is empty", () => {
+  it("renders NO bubble for a content-less streaming turn — status lives in the composer header (C+, Larry 2026-12-19)", () => {
     const messages: ChatMessage[] = [
       { role: "user", content: "Thinking...", createdAt: Date.now() },
       { role: "assistant", content: "", status: "streaming", createdAt: Date.now() },
@@ -310,8 +310,11 @@ describe("StudioTranscript — Phase 1.1 functional tests", () => {
         onRouteToolAction={vi.fn()}
       />,
     );
-    // The streaming assistant bubble should now visibly show thinking state.
-    expect(screen.getByText(/LiTT is working/i)).toBeTruthy();
+    // The "LiTT is working…" placeholder card is deleted: it was one
+    // of three contradicting status surfaces. The C+ composer header
+    // carries Thinking now; the bubble appears when content does.
+    expect(screen.queryByText(/LiTT is working/i)).toBeNull();
+    expect(screen.getByText("Thinking...")).toBeTruthy();
   });
 
   it("shows Retry button for failed assistant messages", () => {
@@ -652,7 +655,7 @@ describe("StudioTranscript — conversation/execution separation", () => {
     expect(screen.getByText("Editing index.html")).toBeInTheDocument();
   });
 
-  it("collapses the live run's raw events behind Details while running", () => {
+  it("shows NO live-run progress or raw events in the transcript while running (C+, Larry 2026-12-19)", () => {
     useExecutionStore.setState({
       phase: "editing",
       isRunning: true,
@@ -683,21 +686,18 @@ describe("StudioTranscript — conversation/execution separation", () => {
       true,
     );
 
-    // One concise progress block for the live run.
-    expect(screen.getByTestId("studio-live-progress")).toBeInTheDocument();
-
-    // The raw firehose stays collapsed.
-    const toggle = screen.getByTestId("execution-details-toggle");
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    // C+ (Larry, 2026-12-19): the live progress block that used to
+    // sit at the top of the streaming bubble is DELETED — the chat
+    // Thinking card was one of three contradicting status surfaces.
+    // The transcript carries no live-run status and no raw event
+    // firehose at all now: status lives in the composer's C+ header
+    // and technical execution detail lives in Jobs.
+    expect(screen.queryByTestId("studio-live-progress")).toBeNull();
+    expect(screen.queryByTestId("execution-details-toggle")).toBeNull();
     expect(screen.queryByTestId("execution-details")).toBeNull();
     expect(screen.queryByText("Reading index.html")).toBeNull();
     expect(screen.queryByText("Considering layout options")).toBeNull();
-
-    fireEvent.click(toggle);
-
-    expect(screen.getByTestId("execution-details")).toBeInTheDocument();
-    expect(screen.getByText("Reading index.html")).toBeInTheDocument();
-    expect(screen.getByText("Considering layout options")).toBeInTheDocument();
+    expect(screen.getByText("Audit my site")).toBeTruthy();
   });
 
   it("derives the success verdict from execution evidence inside the execution lane", () => {
@@ -1563,23 +1563,18 @@ describe("StudioTranscript — live progress suffix gating (2026-12-18)", () => 
     );
   }
 
-  it("never rotates build-stage labels for a plain chat turn", () => {
+  it("renders no live progress surface for a plain chat turn (C+ — status moved to the composer header)", () => {
     for (const phase of ["planning", "researching", "answering"] as const) {
       const { unmount } = renderLiveRun(phase);
-      const progress = screen.getByTestId("studio-live-progress");
-      expect(progress.textContent).not.toMatch(
-        /Reading your project|Planning the build|Writing the page|Checking photos and sections|Verifying the preview/,
-      );
+      expect(screen.queryByTestId("studio-live-progress")).toBeNull();
       unmount();
       useExecutionStore.getState().reset();
     }
   });
 
-  it("still rotates build-stage labels during a build phase", () => {
+  it("renders no live progress surface during a build phase either — the header carries Building", () => {
     renderLiveRun("editing");
-    const progress = screen.getByTestId("studio-live-progress");
-    expect(progress.textContent).toContain("Building");
-    expect(progress.textContent).toContain("Reading your project");
+    expect(screen.queryByTestId("studio-live-progress")).toBeNull();
   });
 
   describe("progressSuffixFor", () => {
@@ -1627,5 +1622,68 @@ describe("StudioTranscript — live progress suffix gating (2026-12-18)", () => 
       expect(NEUTRAL_PROGRESS_SUFFIXES).toContain(progressSuffixFor("answering", 7));
       expect(NEUTRAL_PROGRESS_SUFFIXES).toContain(progressSuffixFor("researching", 11));
     });
+  });
+});
+
+describe("StudioTranscript — conversation position restore (layout order §2, Larry 2026-12-18)", () => {
+  const MESSAGES = [
+    { role: "user", content: "First question", createdAt: Date.now() },
+    { role: "assistant", content: "First answer", status: "completed", createdAt: Date.now() },
+  ] as never[];
+
+  function stubScrollGeometry(el: HTMLElement) {
+    Object.defineProperty(el, "scrollHeight", { value: 1000, configurable: true });
+    Object.defineProperty(el, "clientHeight", { value: 400, configurable: true });
+  }
+
+  it("saves the reading position per conversation on scroll", () => {
+    render(
+      <StudioTranscript
+        messages={MESSAGES}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        conversationId="conv-restore-1"
+      />,
+    );
+    const el = screen.getByTestId("studio-transcript");
+    stubScrollGeometry(el);
+    el.scrollTop = 240;
+    fireEvent.scroll(el);
+    const raw = window.sessionStorage.getItem("litt:transcript-scroll:conv-restore-1");
+    expect(raw).toBeTruthy();
+    expect(JSON.parse(raw as string).top).toBe(240);
+  });
+
+  it("restores the saved position when the conversation reopens", async () => {
+    window.sessionStorage.setItem(
+      "litt:transcript-scroll:conv-restore-2",
+      JSON.stringify({ top: 240, height: 1000 }),
+    );
+    render(
+      <StudioTranscript
+        messages={MESSAGES}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        conversationId="conv-restore-2"
+      />,
+    );
+    const el = screen.getByTestId("studio-transcript");
+    stubScrollGeometry(el);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(el.scrollTop).toBe(240);
+  });
+
+  it("without a saved position (or no conversation id) nothing is restored", async () => {
+    render(
+      <StudioTranscript
+        messages={MESSAGES}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+      />,
+    );
+    const el = screen.getByTestId("studio-transcript");
+    stubScrollGeometry(el);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(el.scrollTop).toBe(0);
   });
 });

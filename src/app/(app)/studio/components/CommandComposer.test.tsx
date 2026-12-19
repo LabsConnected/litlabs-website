@@ -403,8 +403,10 @@ describe("CommandComposer — Phase 1.1 functional tests", () => {
 
     const input = screen.getByRole("textbox", { name: /message input/i });
     expect(input.style.minHeight).toBe("40px");
-    // 44px action buttons are untouched in compact mode.
-    expect(screen.getByRole("button", { name: /send message/i }).className).toContain("h-11");
+    // 44px action buttons are untouched in compact mode; the send
+    // control is the Floating Glass A lime circle — 48px on every
+    // tier since the layout finish (2026-12-19).
+    expect(screen.getByRole("button", { name: /send message/i }).className).toContain("h-12");
   });
 
   it("shows no model picker and no execution-mode dropdown in the composer row (chat-bar cleanup, 2026-11-20)", () => {
@@ -752,18 +754,24 @@ describe("CommandComposer — Larry phone voice correction (2026-12-11)", () => 
     rerender(
       <CommandComposer value="No name is Larry" onChange={onChange} onSend={onSend} busy={false} />,
     );
-    expect(screen.getByTestId("studio-send-button")).toHaveTextContent("Send");
+    // Floating Glass A (2026-12-19): the send control is the labeled
+    // lime circle — its accessible name carries the action now.
+    expect(screen.getByTestId("studio-send-button")).toHaveAttribute("aria-label", "Send message");
   });
 
-  it("recording controls say Stop & send when auto-send is on", () => {
+  it("the C+ status header carries listening with its Stop when auto-send is on", () => {
     voiceMock.state = "listening";
     render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
-    expect(screen.getByTestId("recording-indicator")).toHaveTextContent(
-      "Listening — pause when done and I will send",
-    );
+    // C+ (2026-12-19): the recording strip is deleted; the ONE
+    // status lives in the header inside the composer, with the
+    // settled Pro HD label and the same stop-and-send action.
+    const header = screen.getByTestId("composer-status-header");
+    expect(header).toHaveAttribute("data-state", "listening");
+    expect(header).toHaveTextContent("Listening");
     expect(screen.getByRole("button", { name: /stop and send recording/i })).toHaveTextContent(
-      "Stop & send",
+      "Stop",
     );
+    expect(screen.queryByTestId("recording-indicator")).toBeNull();
   });
 
   it("every control sits in ONE nowrap controls row — the send arrow can never wrap to its own row (walk follow-up, Larry 2026-12-18)", () => {
