@@ -35,7 +35,7 @@ import {
   HISTORY_LIMIT,
 } from "@/lib/litt-runtime";
 import { slugToMode } from "@/lib/litt-intelligence/agent-identity";
-import { runAgentLoop } from "@/lib/litt-intelligence/agent-loop";
+import { runAgentLoop, messageNeedsAutoInspection } from "@/lib/litt-intelligence/agent-loop";
 import { runAgentLoopV2, type AgentLoopConfig } from "@/lib/litt-intelligence/agent-loop-v2";
 import { findToolCallMarkup, stripToolCallMarkupText } from "@/lib/litt-intelligence/tool-call-markup";
 import { detectProseToolIntent } from "@/lib/litt-intelligence/prose-tool-intent";
@@ -1585,9 +1585,22 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   if (useV2 && v2Transport) {
     v2Config = buildV2Config();
   } else if (!visionConversation) {
-    // Do not pre-connect the terminal for normal chat. A later explicit
-    // workspace-tool reroute may connect the already verified project.
-    v1Result = await runAgentLoop(resolvedMessage, runProjectId ?? "", prompt);
+    // The V1 pre-LLM auto-inspection runs workspace-scoped tools, and
+    // those tools require a transport. Connect one ONLY when this turn
+    // will actually inspect AND a verified workspace is in context —
+    // connectWorkspaceForExecution returns null otherwise (e.g. the
+    // repo-backed home project on www, whose workspace cannot
+    // provision on the hosted service). Plain chat never pre-connects.
+    // Without a transport the inspection is skipped entirely (the
+    // agent-loop guard): a chat turn must never record workspace
+    // steps it had no way to run — the "0 of 4 steps complete —
+    // failed" work log Larry hit on a capability question
+    // (2026-12-18). A later explicit workspace-tool reroute may still
+    // connect the already verified project.
+    const inspectionTransport = messageNeedsAutoInspection(resolvedMessage)
+      ? await connectWorkspaceForExecution()
+      : null;
+    v1Result = await runAgentLoop(resolvedMessage, runProjectId ?? "", prompt, inspectionTransport ?? undefined);
     finalPrompt = v1Result.enrichedPrompt;
     // Anaphoric follow-up with a project in context: don't let this fall
     // through to a generic chat reply — nudge toward a targeted clarification.
@@ -2774,6 +2787,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                   images: visionConversation ? images : undefined,
                   maxTokens: 2048,
                   modelOverride: visionConversation ? undefined : modelOverride,
+                  // One backoff retry per lane on a transient failure
+                  // (429 / 5xx / network) before failing over — the
+                  // simple-chat fast lane above already passes this;
+                  // the main conversation lane never did, so a single
+                  // rate-limit blip on each free lane inside one
+                  // minute killed the whole turn ("The AI provider
+                  // couldn't complete this", Larry 2026-12-18 23:07 ET,
+                  // succeeding on manual retry a minute later).
+                  providerRetries: 1,
+                  providerRetryDelayMs: 750,
                   signal: executionAbort.signal,
                   // P1: Server-side entitlement gates paid providers.
                   // Never from client input — derived from auth above.

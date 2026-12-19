@@ -142,6 +142,53 @@ describe("capability questions (2026-12-18)", () => {
     }
   });
 
+  it("matches statement forms and lead-ins — Larry's exact live failure first", () => {
+    for (const m of [
+      "I'll see what all you can do",
+      "i'll see what all you can do",
+      "I'll see what you can do",
+      "let me see what you can do",
+      "let me see what all can you do",
+      "show me what you can do",
+      "show me what all you can do",
+      "i want to see what you can do",
+      "what all you can do",
+      "what you can do?",
+      "what are your capabilities",
+      "what are you capable of",
+      "what all do you do",
+    ]) {
+      expect(isCapabilityQuestion(m), m).toBe(true);
+    }
+  });
+
+  it("matches mild typos in the core question", () => {
+    for (const m of [
+      "wat can you do",
+      "wht all can you do",
+      "what can u do",
+      "what all can u do",
+    ]) {
+      expect(isCapabilityQuestion(m), m).toBe(true);
+    }
+  });
+
+  it("never lets a lead-in or a fragment smuggle in a task", () => {
+    for (const m of [
+      "show me the homepage",
+      "show me what you built",
+      "let me see the preview",
+      "i'll see what i can do",
+      "show me what you can do about this error",
+      "what can you do about the broken header",
+      "what do you do with my data",
+      "wat can you build for me",
+      "what can u build",
+    ]) {
+      expect(isCapabilityQuestion(m), m).toBe(false);
+    }
+  });
+
   it("answers with LiTT's real features, never a generic chatbot list", () => {
     const answer = littCapabilityAnswer();
     expect(answer).toContain("Studio");

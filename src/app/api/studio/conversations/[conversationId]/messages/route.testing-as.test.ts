@@ -136,6 +136,7 @@ vi.mock("@/lib/action-runtime", () => actionRuntimeMocks);
 
 vi.mock("@/lib/litt-intelligence/agent-loop", () => ({
   runAgentLoop: vi.fn(),
+  messageNeedsAutoInspection: vi.fn(() => false),
 }));
 
 vi.mock("@/lib/litt-intelligence/agent-loop-v2", () => ({

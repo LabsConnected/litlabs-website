@@ -354,6 +354,24 @@ function formatToolResultsBlock(
   return lines.join("\n");
 }
 
+/**
+ * Whether runAgentLoop would auto-inspect for this message. The
+ * messages route uses it to decide whether connecting a workspace
+ * transport for the V1 lane is worth anything: inspection turns get
+ * the verified project's transport, plain chat never pre-connects.
+ */
+export function messageNeedsAutoInspection(message: string): boolean {
+  const intent = detectEngineeringIntent(message);
+  return (
+    intent.shouldScan ||
+    intent.shouldGitStatus ||
+    intent.shouldReadPackageJson ||
+    intent.shouldHealthCheck ||
+    intent.shouldListFiles ||
+    intent.filesToRead.length > 0
+  );
+}
+
 // ─── Main agent loop entry point ──────────────────────────────────
 
 /**
@@ -385,6 +403,23 @@ export async function runAgentLoop(
     intent.filesToRead.length > 0;
 
   if (!hasAnyIntent) {
+    return {
+      enrichedPrompt: originalPrompt,
+      toolExecutions: [],
+      ranTools: false,
+    };
+  }
+
+  // No transport → no inspection (Larry's live failure, 2026-12-18).
+  // Every auto-inspection tool is workspace-scoped and fails closed
+  // without a transport ("This tool requires an active project
+  // workspace"). Running the inspection anyway fabricated a work log
+  // of guaranteed failures — his capability question in the selected
+  // home project recorded "0 of 4 steps complete — failed" for work
+  // that never had a workspace to run against. The inspection is an
+  // enrichment, never a job: without a transport the turn answers
+  // from the plain prompt and records NO execution steps.
+  if (!transport) {
     return {
       enrichedPrompt: originalPrompt,
       toolExecutions: [],

@@ -138,6 +138,11 @@ vi.mock("@/lib/action-runtime", () => actionRuntimeMocks);
 
 vi.mock("@/lib/litt-intelligence/agent-loop", () => ({
   runAgentLoop: vi.fn(),
+  // The route only calls this to decide whether the V1 inspection is
+  // worth connecting a transport for; these lifecycle tests keep the
+  // pre-inspection-transport behavior (no connection) — the real
+  // classifier is covered in agent-loop.transport-guard.test.ts.
+  messageNeedsAutoInspection: vi.fn(() => false),
 }));
 
 vi.mock("@/lib/litt-intelligence/agent-loop-v2", () => ({
@@ -246,6 +251,7 @@ import { buildPrompt } from "@/lib/litt-runtime";
 import { resolveMediaShowRequest } from "@/lib/litt-intelligence/media-show";
 import { resolveTurn } from "@/lib/litt-intelligence/turn-resolver";
 import { provisionWorkspaceForProject } from "@/lib/studio/workspace-recovery";
+import { littCapabilityAnswer } from "@/lib/studio/simple-chat";
 
 // ── Helpers ──
 
@@ -4312,5 +4318,237 @@ describe("POST /api/studio/conversations/[conversationId]/messages — media-sho
       "completed",
       "I can see a red cup on a wooden table.",
     );
+  });
+});
+
+// ── Capability / workspace acceptance (Larry, 2026-12-18) ──────────
+//
+// Larry's exact live failure, in the home project
+// (LabsConnected/litlabs-website selected): "I'll see what all you
+// can do" first died on a provider error, then returned a GENERIC
+// capability list while an execution ran behind it — "Work log ·
+// 0 of 4 steps complete — failed", every step "This tool requires
+// an active project workspace". His rulings: a question must never
+// start a build, and workspace resolution blocks run 5. These tests
+// pin both halves with his exact wording.
+describe("POST /api/studio/conversations/[conversationId]/messages — capability + workspace acceptance (2026-12-18)", () => {
+  const HOME_PROJECT_ID = "proj-home-litlabs-website";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetExecutionRegistryForTests();
+
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+    vi.mocked(getConversation).mockResolvedValue({
+      id: "conv-123",
+      projectId: HOME_PROJECT_ID,
+      revision: 1,
+      activeAgentSlug: "litt",
+      ownerId: "user_123",
+    } as any);
+    vi.mocked(buildStudioContext).mockResolvedValue({} as any);
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: true,
+      workspaceId: "ws-home",
+      executionMode: "auto",
+    } as any);
+    vi.mocked(insertMessage).mockImplementation(async (args: any) => ({
+      message: { id: `msg-${args.role}`, ...args },
+      duplicate: false,
+      error: null,
+    }) as any);
+    vi.mocked(updateMessageStatus).mockResolvedValue(true as any);
+    // Earlier describes re-implement these two mocks for their own
+    // scenarios and clearAllMocks does not restore factory behavior —
+    // pin the file's canonical shapes so the build path below is the
+    // shipped routing, not a leftover stub.
+    vi.mocked(buildPrompt).mockImplementation((_ctx: unknown, input: { message?: string }) => ({
+      fullPrompt: "test prompt",
+      systemPrompt: "system",
+      agentDisplayName: "LiTT",
+      kernelResult: {
+        decision: {
+          routing: {
+            requiresExecution: !input.message?.includes("hello there"),
+            mode: input.message?.includes("hello there") ? "think" : "build",
+          },
+        },
+      },
+    }) as any);
+    vi.mocked(runAgentLoop).mockResolvedValue({
+      enrichedPrompt: "test prompt",
+      toolExecutions: [],
+      ranTools: false,
+    } as any);
+    actionRuntimeMocks.createActionRun.mockResolvedValue({
+      id: "action-run-123",
+      userId: "user_123",
+      projectId: HOME_PROJECT_ID,
+      conversationId: "conv-123",
+      kind: "composite",
+      status: "queued",
+    } as any);
+    actionRuntimeMocks.transitionActionRunEventActivity.mockResolvedValue({} as any);
+    actionRuntimeMocks.transitionActionRun.mockResolvedValue({} as any);
+    actionRuntimeMocks.requestActionRunCancellation.mockResolvedValue({} as any);
+  });
+
+  it("acceptance (a): Larry's exact words in the home project get the deterministic answer — no job, no charge, no provider call", async () => {
+    const res = await POST(
+      makeRequest({ message: "I'll see what all you can do" }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events, raw } = await readSSE(res);
+
+    const done = events.filter((e) => e.type === "done");
+    expect(done).toHaveLength(1);
+    expect(done[0].assistantMessage.content).toBe(littCapabilityAnswer());
+    expect(done[0].assistantMessage.status).toBe("completed");
+    expect(done[0].turnKind).toBe("tool_answer");
+
+    // The hard invariant: a question never starts a build. No launch
+    // flow, no agent loop, no action run, no billing reservation, no
+    // workspace connection, no provider call.
+    expect(runLaunchFlow).not.toHaveBeenCalled();
+    expect(runAgentLoop).not.toHaveBeenCalled();
+    expect(streamText).not.toHaveBeenCalled();
+    expect(buildPrompt).not.toHaveBeenCalled();
+    expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+    expect(reserveCredits).not.toHaveBeenCalled();
+    expect(createWorkspaceTransport).not.toHaveBeenCalled();
+    expect(raw).not.toContain("requires an active project workspace");
+  });
+
+  it("capability battery: statement forms and variants all take the answer-only path", async () => {
+    for (const message of [
+      "show me what you can do",
+      "let me see what you can do",
+      "what all can you do",
+      "what can you do for me",
+      "what do you do",
+    ]) {
+      vi.clearAllMocks();
+      // clearAllMocks wipes implementations — restore the essentials.
+      vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+      vi.mocked(getConversation).mockResolvedValue({
+        id: "conv-123",
+        projectId: HOME_PROJECT_ID,
+        revision: 1,
+        activeAgentSlug: "litt",
+        ownerId: "user_123",
+      } as any);
+      vi.mocked(buildStudioContext).mockResolvedValue({} as any);
+      vi.mocked(insertMessage).mockImplementation(async (args: any) => ({
+        message: { id: `msg-${args.role}`, ...args },
+        duplicate: false,
+        error: null,
+      }) as any);
+
+      const res = await POST(
+        makeRequest({ message }),
+        { params: Promise.resolve({ conversationId: "conv-123" }) },
+      );
+      expect(res.status, message).toBe(200);
+      const { events } = await readSSE(res);
+      const done = events.filter((e) => e.type === "done");
+      expect(done, message).toHaveLength(1);
+      expect(done[0].assistantMessage.content, message).toBe(littCapabilityAnswer());
+      expect(runLaunchFlow, message).not.toHaveBeenCalled();
+      expect(streamText, message).not.toHaveBeenCalled();
+      expect(reserveCredits, message).not.toHaveBeenCalled();
+    }
+  });
+
+
+  it("acceptance (b): a small real build in the same project runs on the verified transport — no workspace-error step anywhere", async () => {
+    const fakeTransport = {
+      projectId: HOME_PROJECT_ID,
+      userId: "user_123",
+      workspaceId: "ws-home",
+      fileOpsReachable: true,
+    };
+    vi.mocked(createWorkspaceTransport).mockResolvedValue(fakeTransport as any);
+    vi.mocked(runLaunchFlow).mockResolvedValue({
+      success: true,
+      status: "preview_ready",
+      previewUrl: "https://preview.example.com",
+      productionUrl: null,
+      finalText: "Done — added the booking form.",
+      agentLoopResult: {
+        stepsUsed: 1,
+        toolCalls: [
+          { toolId: "files.write", toolCallId: "tc1", inputs: { path: "index.html" }, success: true, mutating: true, summary: "saved", paths: ["index.html"] },
+        ],
+        workspaceChange: { status: "changed", files: ["index.html"], checkpointSha: "abc1234", rollbackAvailable: true },
+        cancelled: false,
+        pendingApproval: null,
+      } as any,
+      cancelled: false,
+      totalDurationMs: 100,
+    } as any);
+
+    const res = await POST(
+      makeRequest({ message: "add a booking form to the site" }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events, raw } = await readSSE(res);
+
+    // The build ran through the launch flow on the transport created
+    // for THIS project — not a null transport.
+    expect(runLaunchFlow).toHaveBeenCalledTimes(1);
+    const launchOptions = vi.mocked(runLaunchFlow).mock.calls[0][0] as any;
+    expect(launchOptions.transport).toBe(fakeTransport);
+    expect(launchOptions.projectId).toBe(HOME_PROJECT_ID);
+
+    const done = events.filter((e) => e.type === "done");
+    expect(done).toHaveLength(1);
+    expect(done[0].assistantMessage.status).toBe("completed");
+    expect(raw).not.toContain("requires an active project workspace");
+    for (const e of events.filter((x) => x.type === "tool_execution")) {
+      expect(e.summary ?? "").not.toContain("requires an active project workspace");
+    }
+  });
+
+  it("counter-battery: genuine build asks never get the canned capability answer", async () => {
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      projectId: HOME_PROJECT_ID,
+      userId: "user_123",
+      workspaceId: "ws-home",
+      fileOpsReachable: true,
+    } as any);
+    vi.mocked(runLaunchFlow).mockResolvedValue({
+      success: true,
+      status: "preview_ready",
+      previewUrl: "https://preview.example.com",
+      productionUrl: null,
+      finalText: "Done.",
+      agentLoopResult: {
+        stepsUsed: 1,
+        toolCalls: [
+          { toolId: "files.write", toolCallId: "tc1", inputs: { path: "index.html" }, success: true, mutating: true, summary: "saved", paths: ["index.html"] },
+        ],
+        workspaceChange: { status: "changed", files: ["index.html"], checkpointSha: "abc1234", rollbackAvailable: true },
+        cancelled: false,
+        pendingApproval: null,
+      } as any,
+      cancelled: false,
+      totalDurationMs: 100,
+    } as any);
+
+    for (const message of ["build me a site", "change the heading", "add a booking form"]) {
+      vi.mocked(runLaunchFlow).mockClear();
+      const res = await POST(
+        makeRequest({ message }),
+        { params: Promise.resolve({ conversationId: "conv-123" }) },
+      );
+      expect(res.status, message).toBe(200);
+      const { events } = await readSSE(res);
+      const done = events.filter((e) => e.type === "done");
+      expect(done, message).toHaveLength(1);
+      expect(done[0].assistantMessage.content, message).not.toBe(littCapabilityAnswer());
+      expect(runLaunchFlow, message).toHaveBeenCalledTimes(1);
+    }
   });
 });

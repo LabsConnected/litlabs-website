@@ -109,10 +109,35 @@ export function isSimpleChatMessage(message: string): boolean {
  */
 const CAPABILITY_QUESTION_PATTERNS: RegExp[] = [
   /^(ok|okay|so|hey|hi|hello)?[,.! ]*what (all )?(can|could) you do( right now| for me| here| in (the )?studio)?[?!. ]*$/i,
-  /^what (do|can) you (do|help( me)? with)[?!. ]*$/i,
+  /^what (all )?(do|can) you (do|help( me)? with)[?!. ]*$/i,
   /^what are you( able to do)?[?!. ]*$/i,
   /^who are you[?!. ]*$/i,
   /^what can litt do[?!. ]*$/i,
+  // Statement forms (Larry's live failure, 2026-12-18 23:07 ET): the
+  // same capability question wearing a lead-in — "I'll see what all
+  // you can do", "let me see what you can do", "show me what you can
+  // do". The lead-in is a wrapper, not a task: the WHOLE message must
+  // still be only the capability core, in question word order
+  // ("what all can you do") or statement word order ("what all you
+  // can do"), with the same small set of harmless tails. Anything
+  // more — a target, an object, "about the broken header" — misses
+  // and takes the normal path, so a lead-in can never smuggle a task
+  // into the answer-only lane.
+  /^(i'll see|i will see|let me see|let's see|lets see|show me|i want to see|i wanna see|i'd like to see|id like to see)[,.! ]+what (all )?(can|could) you do( right now| for me| here| today| in (the )?studio)?[?!. ]*$/i,
+  /^(i'll see|i will see|let me see|let's see|lets see|show me|i want to see|i wanna see|i'd like to see|id like to see)[,.! ]+what (all )?you (can|could) do( right now| for me| here| today| in (the )?studio)?[?!. ]*$/i,
+  // Statement word order with no lead-in: "what all you can do",
+  // "what you can do?" — a fragment-shaped ask is still just asking.
+  /^what (all )?you (can|could) do( right now| for me| here| today)?[?!. ]*$/i,
+  // Capability nouns: "what are your capabilities",
+  // "what are you capable of".
+  /^what are your capabilities[?!. ]*$/i,
+  /^what are you capable of[?!. ]*$/i,
+  // Mild typos in the core question (Larry, 2026-12-18: "even if I
+  // get words wrong it should catch"): wat/wht for what, u for you.
+  // Bounded to the bare core — a typo'd task ("wat can you build")
+  // still misses, because the core must end at "do".
+  /^(ok|okay|so|hey|hi|hello)?[,.! ]*(wat|wht) (all )?(can|could) (you|u) do( right now| for me| here)?[?!. ]*$/i,
+  /^what (all )?(can|could) u do( right now| for me| here)?[?!. ]*$/i,
 ];
 
 export function isCapabilityQuestion(message: string): boolean {
