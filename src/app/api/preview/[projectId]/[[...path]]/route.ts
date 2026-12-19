@@ -139,8 +139,80 @@ function validatePreviewPath(segments: string[]): string | null {
   return null;
 }
 
+/**
+ * Walk fix (2026-12-18): the /projects card renders this route's
+ * index.html in an <iframe> as the card's preview art. When the
+ * workspace isn't set up, the route answered with a JSON body
+ * ({"error":"Workspace not provisioned"}) and the iframe painted
+ * that raw JSON on the card — the QA scan's "Workspace not
+ * provisioned on cards" sighting that desktop text searches could
+ * never find, because the wording lived in the iframe body, not the
+ * card's own text. A human loading the ENTRY document now gets a
+ * plain-words HTML page for the not-ready / not-found / signed-out
+ * states; every other request keeps its JSON error.
+ *
+ * The negotiation is deliberately narrow, because two security
+ * contracts sit on the same branches (CI, PR #1323):
+ * - Programmatic callers keep the JSON contract. A request that
+ *   declares itself JSON (Content-Type: application/json, or an
+ *   Accept asking for application/json without text/html) is an
+ *   API caller, never a person in a browser — browsers send no
+ *   Content-Type on a GET navigation and always offer text/html.
+ *   tests/preview-tokenless-bypass.test.ts encodes this: its
+ *   session-less entry request is built as a JSON API request and
+ *   must receive { error: "Unauthorized" } as JSON.
+ * - Only the ENTRY document earns the plain-words page. An
+ *   unauthorized in-preview navigation to some other .html file
+ *   keeps the historic JSON rejection, which the browser renders
+ *   as the document text ("Unauthorized") —
+ *   tests/preview-static-token-browser.test.ts encodes that.
+ * The rejection itself never changes: same status, no content
+ * served. Only the error body's format is negotiated.
+ */
+function isEntryDocumentPath(segments: string[]): boolean {
+  const isIndex = (s: string | undefined) => /^index\.html?$/i.test(s ?? "");
+  if (segments.length === 0) return true;
+  if (segments.length === 1) return isIndex(segments[0]);
+  // Token prefix with no file part → the entry document (index.html).
+  if (segments.length === 2 && segments[0] === "t") return true;
+  if (segments.length === 3 && segments[0] === "t") return isIndex(segments[2]);
+  return false;
+}
+
+function isJsonDeclaringRequest(req: NextRequest): boolean {
+  const contentType = req.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json")) return true;
+  const accept = req.headers.get("accept") ?? "";
+  return accept.includes("application/json") && !accept.includes("text/html");
+}
+
+function wantsPlainWordsDocument(req: NextRequest, segments: string[]): boolean {
+  return isEntryDocumentPath(segments) && !isJsonDeclaringRequest(req);
+}
+
+function documentMessageResponse(message: string, status: number): NextResponse {
+  const body = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Preview</title></head>
+<body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#0b0f0c;color:#a7b3a9;font:14px/1.5 system-ui,sans-serif;">
+<p style="max-width:32ch;text-align:center;padding:1rem;">${message}</p>
+</body>
+</html>`;
+  return new NextResponse(body, {
+    status,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+const PREVIEW_NOT_READY_MESSAGE =
+  "This project's preview isn't ready yet. Open the project in Studio to finish setting it up.";
+
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: { params: Promise<{ projectId: string; path?: string[] }> },
 ) {
   const { projectId, path: pathSegments } = await params;
@@ -160,7 +232,7 @@ export async function GET(
   let presentedToken: string | null = null;
   let tokenWorkspaceId: string | null = null;
   let tokenAssets: string[] | null = null;
-  const { userId: sessionUserId } = await auth(_req);
+  const { userId: sessionUserId } = await auth(req);
   if (sessionUserId) {
     userId = sessionUserId;
     // A session request may still arrive under a minted `/t/<token>/`
@@ -197,12 +269,18 @@ export async function GET(
     }
   }
   if (!userId) {
+    if (wantsPlainWordsDocument(req, segments)) {
+      return documentMessageResponse("Sign in to see this preview.", 401);
+    }
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   // Ownership enforced here: getProject returns null unless this user owns it.
   const project = await getProject(projectId, userId);
   if (!project) {
+    if (wantsPlainWordsDocument(req, segments)) {
+      return documentMessageResponse("This project couldn't be found.", 404);
+    }
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
   const githubFallbackAvailable = hasGitHubFileFallback(project);
@@ -210,6 +288,9 @@ export async function GET(
   // in the www file store, served below with no terminal call.
   const wwwStatic = isWwwStaticWorkspaceId(project.workspaceId);
   if (!project.workspaceId && !githubFallbackAvailable) {
+    if (wantsPlainWordsDocument(req, segments)) {
+      return documentMessageResponse(PREVIEW_NOT_READY_MESSAGE, 409);
+    }
     return NextResponse.json({ error: "Workspace not provisioned" }, { status: 409 });
   }
   if (

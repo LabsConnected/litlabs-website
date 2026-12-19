@@ -37,6 +37,10 @@ import LiTTAppShell from "@/components/app-shell/LiTTAppShell";
 import { useTheme } from "@/context/ThemeContext";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { createManagedStudioProject, takeSubmissionKey, type CreateSubmission } from "@/lib/projects/create-project-request";
+import {
+  isProtectedHomeProject,
+  PROTECTED_HOME_PROJECT_DELETE_ERROR,
+} from "@/lib/projects/protected-project";
 import type { ProjectTemplateId } from "@/lib/projects/types";
 import ProjectNameDialog from "@/app/(app)/studio/components/ProjectNameDialog";
 import {
@@ -251,13 +255,16 @@ export default function ProjectsPage() {
   }, []);
 
   const toggleSelect = useCallback((id: string) => {
+    // The protected home project can never be selected for deletion.
+    const target = projects.find((p) => p.id === id);
+    if (target && isProtectedHomeProject(target)) return;
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  }, []);
+  }, [projects]);
 
   const exitSelectMode = useCallback(() => {
     setSelectMode(false);
@@ -265,10 +272,19 @@ export default function ProjectsPage() {
   }, []);
 
   const runDelete = useCallback(async (targets: Project[]) => {
+    // Backstop: the protected home project is never a delete target,
+    // even if a stale selection somehow contains it. The server
+    // refuses it too (403) — this keeps the UI honest about why.
+    const deletable = targets.filter((p) => !isProtectedHomeProject(p));
+    if (deletable.length === 0) {
+      setConfirmTargets(null);
+      setNotice(PROTECTED_HOME_PROJECT_DELETE_ERROR);
+      return;
+    }
     setDeleting(true);
     setNotice(null);
     const results = await Promise.allSettled(
-      targets.map(async (p) => {
+      deletable.map(async (p) => {
         const res = await fetch(`/api/studio-projects/${encodeURIComponent(p.id)}`, { method: "DELETE" });
         if (!res.ok) throw new Error(`delete failed for ${p.name || p.id}`);
       }),

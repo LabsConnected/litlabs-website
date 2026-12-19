@@ -229,6 +229,31 @@ describe("GET /api/preview/[projectId]/[[...path]]", () => {
     assertZeroSubprocesses();
   });
 
+  it("answers a not-provisioned DOCUMENT request with plain-words HTML, never raw JSON (walk fix, 2026-12-18)", async () => {
+    // The /projects card iframes this document as its preview art;
+    // the JSON error body used to paint "Workspace not provisioned"
+    // on the card. Asset requests keep the JSON error.
+    getProjectMock.mockResolvedValue({ id: "proj-1", userId: "user-1", workspaceId: null } as never);
+    const doc = await GET(
+      new Request("https://x.test/api/preview/proj-1/index.html") as unknown as import("next/server").NextRequest,
+      makeParams("proj-1", ["index.html"]),
+    );
+    expect(doc.status).toBe(409);
+    expect(doc.headers.get("content-type")).toContain("text/html");
+    const body = await doc.text();
+    expect(body).toContain("preview isn't ready yet");
+    expect(body).not.toContain("Workspace not provisioned");
+    expect(body).not.toContain('"error"');
+
+    const asset = await GET(
+      new Request("https://x.test/api/preview/proj-1/logo.png") as unknown as import("next/server").NextRequest,
+      makeParams("proj-1", ["logo.png"]),
+    );
+    expect(asset.status).toBe(409);
+    expect(asset.headers.get("content-type")).toContain("application/json");
+    assertZeroSubprocesses();
+  });
+
   it("serves binary PNG bytes without corruption (base64 round-trip)", async () => {
     const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
     const base64Content = pngBytes.toString("base64");

@@ -20,6 +20,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ChevronLeft, Menu, Plus } from "lucide-react";
+import { BrandLogo } from "@/components/branding/BrandLogo";
 import StudioProjectPicker from "./StudioProjectPicker";
 import { BOARD_ACCENT_VIOLET } from "./board/board-types";
 
@@ -47,11 +48,15 @@ export interface MobileStudioTopBarProps {
   /** A run is in flight — surfaced as a small working dot by the menu. */
   busy?: boolean;
   /**
-   * Chat / Jobs switching (phone top-bar slimming, Larry 2026-12-18;
-   * Amendment 2): when panelTab + onPanelTabChange are provided, the
-   * hamburger drop-down carries Chat / Jobs entries that drive the
-   * chat panel's tab. The segmented toggle row is gone entirely —
-   * the slim row itself stays picker + hamburger only.
+   * Chat / Jobs switching state (phone top-bar slimming, Larry
+   * 2026-12-18; Amendment 2): when panelTab + onPanelTabChange are
+   * provided, the hamburger drop-down carries a Chat entry that
+   * drives the chat panel's tab back to Chat. The Jobs entry this
+   * menu carried as an interim route is retired (Larry, 2026-12-18):
+   * Jobs is its own Board window. The panelTab state itself stays —
+   * the chat panel and the Board still drive it. The segmented
+   * toggle row is gone entirely — the slim row itself stays
+   * picker + hamburger only.
    */
   panelTab?: MobilePanelTab;
   onPanelTabChange?: (tab: MobilePanelTab) => void;
@@ -61,9 +66,9 @@ export interface MobileStudioTopBarProps {
    * a real drop-down panel listing these links instead of firing
    * onOpenMenu directly. onOpenMenu, when also provided, stays
    * reachable as the panel's "Board" entry, so the board sheet keeps
-   * its menu path up. The drop-down leads with the Chat / Jobs
-   * entries (Amendment 2) above these links; New Chat stays in the
-   * row and Clear is not in this menu (Amendment 4).
+   * its menu path up. The drop-down leads with the Chat entry above
+   * these links; New Chat stays in the row and Clear is not in this
+   * menu (Amendment 4).
    */
   navItems?: MobileNavItem[];
 }
@@ -127,6 +132,19 @@ export default function MobileStudioTopBar({
       style={BAR_STYLE}
       data-testid="mobile-studio-topbar"
     >
+      {/* Compact full logo (Larry, 2026-12-18 18:03): the top-bar
+          slimming hid the AppShell brand mark below md on Studio
+          routes — it had rendered as a clipped sliver stacked over
+          this row — and the slim row itself carried no logo, so
+          phone Studio lost the mark entirely. Larry's standing
+          ruling is the logo lives at the top of Studio, so the row
+          now carries it: the wide Tech-Nature artwork via BrandLogo's
+          full variant, scaled to the row height (size 20 → a ~72×24
+          image on its white chip, object-contain — the whole logo,
+          never cropped or clipped), at the row's left like the
+          desktop header. One slim row still: the picker flexes and
+          truncates, New Chat and the hamburger keep their places. */}
+      <BrandLogo variant="full" size={20} href="/studio" />
       {chatOpen ? (
         <div className="min-w-0 flex-1">
           <StudioProjectPicker
@@ -225,12 +243,13 @@ export default function MobileStudioTopBar({
           panel — the Board contract's drop-down requirement. The
           Board entry keeps the menu's previous job (pull the board
           sheet up) reachable from the same button. Amendment 2
-          (Larry, 2026-12-18): the panel leads with the Chat / Jobs
-          entries, above the site destinations; the Jobs entry is
-          the interim route to the existing Jobs panel view (the
-          Jobs Board window is a separate Board-lane ruling, not
-          built here). Amendment 4: New Chat is NOT in this menu —
-          it stays in the row — and neither is Clear. */}
+          (Larry, 2026-12-18) led the panel with Chat / Jobs
+          entries; the Jobs entry was the interim route to the Jobs
+          view, and Larry's later 2026-12-18 ruling retired it —
+          Jobs is its own Board window now, not a hamburger entry —
+          so the panel leads with Chat alone. Amendment 4: New Chat
+          is NOT in this menu — it stays in the row — and neither
+          is Clear. */}
       {navItems && navOpen && (
         <div
           role="menu"
@@ -244,7 +263,15 @@ export default function MobileStudioTopBar({
         >
           {chatOpen && panelTab && onPanelTabChange && (
             <>
-              {(["chat", "jobs"] as const).map((t) => (
+              {/* Chat only (Larry, 2026-12-18): the Jobs entry that
+                  Amendment 2 put in this menu was the interim route
+                  to the Jobs view — Jobs is now its own Board
+                  window, summoned from the Board, "not in
+                  hamburger". The Chat entry stays: it returns the
+                  chat panel to its Chat tab. The panelTab state
+                  itself is untouched (the Board and the desktop
+                  chat column still drive it). */}
+              {(["chat"] as const).map((t) => (
                 <button
                   key={t}
                   type="button"
@@ -260,7 +287,7 @@ export default function MobileStudioTopBar({
                     onPanelTabChange(t);
                   }}
                 >
-                  {t === "chat" ? "Chat" : "Jobs"}
+                  Chat
                 </button>
               ))}
             </>

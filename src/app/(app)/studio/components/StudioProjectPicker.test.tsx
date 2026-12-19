@@ -476,3 +476,56 @@ describe("StudioProjectPicker stacking above the mobile chat sheet (FR-062)", ()
     expect(screen.queryByTestId("project-picker-menu")).toBeNull();
   });
 });
+
+describe("StudioProjectPicker protected home project", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    cleanup();
+  });
+
+  async function openPickerWithHomeProject() {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          projects: [
+            {
+              id: "home-1",
+              name: "LiTT Home",
+              sourceType: "github",
+              githubFullName: "LabsConnected/litlabs-website",
+            },
+            { id: "p1", name: "Alpha", sourceType: "litt-managed" },
+          ],
+          legacyOnly: [],
+        }),
+        { status: 200 },
+      ),
+    );
+    render(
+      <StudioProjectPicker
+        projectId="p1"
+        projectName="Alpha"
+        onSelect={vi.fn()}
+        onCreateProject={vi.fn()}
+        onDeleteProject={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTitle("Switch active project"));
+    await waitFor(() => expect(screen.getByText("LiTT Home")).toBeTruthy());
+    return fetchMock;
+  }
+
+  it("shows the protected label instead of a delete button for the home project", async () => {
+    await openPickerWithHomeProject();
+
+    expect(screen.getByText("Home project · Protected")).toBeTruthy();
+    expect(screen.queryByLabelText("Delete project LiTT Home")).toBeNull();
+  });
+
+  it("still offers delete for a normal project in the same list", async () => {
+    await openPickerWithHomeProject();
+
+    expect(screen.getByLabelText("Delete project Alpha")).toBeTruthy();
+  });
+});

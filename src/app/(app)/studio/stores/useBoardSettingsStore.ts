@@ -160,6 +160,7 @@ export const DEFAULT_BOARD_SETTINGS: BoardSettings = {
     media: true,
     browser: true,
     activity: false,
+    jobs: false,
     world: false,
   },
 };

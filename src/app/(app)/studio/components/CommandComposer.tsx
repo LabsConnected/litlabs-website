@@ -24,6 +24,7 @@ import { persistVoicePresetSelection, storedVoicePreset, voicePresetById, VOICE_
 import { speakVoicePreset, stopEdgeVoice } from "@/features/voice/lib/edge-voice-client";
 import { VoiceSettingsPanel } from "@/features/voice/components/VoiceSettingsPanel";
 import { VoiceOrbPanel, VoiceMiniOrb } from "./VoiceOrbPanel";
+import { useOrbSurface } from "@/features/voice/lib/orb-surface-store";
 import {
   setWebBrowsingEnabled,
 } from "../lib/web-browsing-preference";
@@ -238,10 +239,15 @@ export default function CommandComposer({
   const [voicePreset, setVoicePreset] = useState<VoicePresetId>(() => storedVoicePreset().id);
   // Voice orb UI (Option A, 2026-12-18): the full panel and the mini
   // orb are two views of the ONE session in VoiceSessionContext.
-  // orbUiOpen = the voice surface is on screen; orbHidden = collapsed
-  // to the floating mini orb while the session keeps running.
-  const [orbUiOpen, setOrbUiOpen] = useState(false);
-  const [orbHidden, setOrbHidden] = useState(false);
+  // The surface now lives in the shared orb-surface store (double-orb
+  // fix, 2026-12-18): one page-wide value — closed | panel | mini —
+  // plus render ownership, so exactly ONE orb surface can exist no
+  // matter how many composer instances are mounted. orbUiOpen = the
+  // voice surface is on screen; orbHidden = collapsed to the floating
+  // mini orb while the session keeps running.
+  const { surface: orbSurface, isOwner: isOrbOwner, setSurface: setOrbSurface } = useOrbSurface();
+  const orbUiOpen = orbSurface !== "closed";
+  const orbHidden = orbSurface === "mini";
   // Voice Settings is one panel everywhere (approved architecture):
   // the chat header's More → Voice Settings dispatches
   // "studio:open-voice-settings"; any surface's preset change fires
@@ -343,10 +349,9 @@ export default function CommandComposer({
     void startVoice({ conversation: false });
   }, [startVoice]);
   const openOrb = useCallback(() => {
-    setOrbUiOpen(true);
-    setOrbHidden(false);
+    setOrbSurface("panel");
     if (!conversationModeRef.current) startConversation();
-  }, [startConversation]);
+  }, [setOrbSurface, startConversation]);
   // A cleanly ended session closes the orb surface by itself. A
   // failure state keeps it open so Failed + Retry stays reachable.
   const prevConversationRef = useRef(false);
@@ -354,10 +359,9 @@ export default function CommandComposer({
     const was = prevConversationRef.current;
     prevConversationRef.current = conversationMode;
     if (orbUiOpen && was && !conversationMode && voiceState === "idle") {
-      setOrbUiOpen(false);
-      setOrbHidden(false);
+      setOrbSurface("closed");
     }
-  }, [orbUiOpen, conversationMode, voiceState]);
+  }, [orbUiOpen, setOrbSurface, conversationMode, voiceState]);
 
   // One voice door: the Voice Settings sheet. Tapping a named preset
   // makes it authoritative immediately (any older raw browser-voice
@@ -812,19 +816,22 @@ export default function CommandComposer({
       )}
 
       {/* Voice orb surface (Option A): the full panel, or the floating
-          mini orb while it is hidden — one session, two views. */}
-      {orbUiOpen && !orbHidden && (
+          mini orb while it is hidden — one session, two views. Only
+          the surface OWNER renders it (orb-surface store): with two
+          composer instances mounted, the other renders no orb at
+          all, so a second <litt-voice-orb> can never appear. */}
+      {isOrbOwner && orbUiOpen && !orbHidden && (
         <VoiceOrbPanel
           voicePreset={voicePreset}
           onSelectVoicePreset={chooseVoicePreset}
-          onHide={() => setOrbHidden(true)}
-          onClose={() => { setOrbUiOpen(false); setOrbHidden(false); }}
+          onHide={() => setOrbSurface("mini")}
+          onClose={() => setOrbSurface("closed")}
         />
       )}
-      {orbUiOpen && orbHidden && (
+      {isOrbOwner && orbUiOpen && orbHidden && (
         <VoiceMiniOrb
           state={isMuted ? "muted" : voiceState === "assistant_speaking" ? "speaking" : voiceState === "processing" || voiceState === "sending" ? "thinking" : voiceState === "listening" || voiceState === "user_speaking" ? "listening" : "idle"}
-          onRestore={() => setOrbHidden(false)}
+          onRestore={() => setOrbSurface("panel")}
         />
       )}
 
@@ -887,7 +894,14 @@ export default function CommandComposer({
             the speaker's Voice Settings sheet — two doors to one panel.
             The speaker/orb is now the only voice door; the gear's live-
             feed status dot rides on the orb button below. */}
-        {compact && modelLabel && onOpenSelector && (
+        {/* Model chip on EVERY form factor (walk fix, 2026-12-18):
+            PR #1316 gated this chip on `compact`, which only the
+            phone layout passes, so desktop Studio showed no model
+            name in or near the composer — only "LiTT Auto" in the
+            Operator status line. The label comes from the same
+            useStudioModelStore object that drives sends, so the
+            chip and the sent model can never drift apart. */}
+        {modelLabel && onOpenSelector && (
           <button type="button" onClick={onOpenSelector} className="flex h-11 min-w-0 shrink items-center rounded-xl border px-2 text-[11px] font-bold transition active:scale-95" style={{ borderColor: "color-mix(in srgb, var(--litt-primary) 40%, transparent)", color: "var(--litt-primary)" }} aria-label={`Change model, current ${modelLabel}`} data-testid="composer-model-chip">
             <span className="max-w-[110px] truncate">{modelLabel}</span>
           </button>
@@ -1160,7 +1174,7 @@ export default function CommandComposer({
         <button
           type="button"
           onClick={() => {
-            if (orbUiOpen) setOrbHidden((h) => !h);
+            if (orbUiOpen) setOrbSurface(orbHidden ? "panel" : "mini");
             else openOrb();
           }}
           data-testid="composer-voice-orb"

@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase";
 import { getInstallationOctokit } from "@/lib/github-app";
+import {
+  isProtectedHomeProjectRepoFullName,
+  PROTECTED_HOME_PROJECT_DELETE_ERROR,
+} from "@/lib/projects/protected-project";
 
 /**
  * GET /api/projects/[projectId]
@@ -120,6 +124,29 @@ export async function DELETE(
   }
 
   const { projectId } = await params;
+
+  // The protected home project can never be deleted — by any account,
+  // including the OWNER. A legacy row bound to the home repository is
+  // the same project record, so it is refused here too, with the same
+  // plain-words reason as the canonical delete route.
+  const { data: identityRow } = await supabaseAdmin
+    .from("projects")
+    .select("repository_full_name")
+    .eq("id", projectId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (
+    identityRow &&
+    isProtectedHomeProjectRepoFullName(
+      (identityRow as { repository_full_name: string | null })
+        .repository_full_name,
+    )
+  ) {
+    return NextResponse.json(
+      { error: PROTECTED_HOME_PROJECT_DELETE_ERROR },
+      { status: 403 },
+    );
+  }
 
   const { error } = await supabaseAdmin
     .from("projects")

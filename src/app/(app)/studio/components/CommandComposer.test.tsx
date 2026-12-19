@@ -91,6 +91,38 @@ describe("CommandComposer — Phase 1.1 functional tests", () => {
     expect(onSend).toHaveBeenCalledWith("Hello LiTT", undefined);
   });
 
+  it("shows the model chip on desktop (non-compact) and phone (compact) alike (walk fix, 2026-12-18)", () => {
+    const onOpenSelector = vi.fn();
+    const desktop = render(
+      <CommandComposer
+        value=""
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+        busy={false}
+        modelLabel="LiTT Auto"
+        onOpenSelector={onOpenSelector}
+      />,
+    );
+    const chip = screen.getByTestId("composer-model-chip");
+    expect(chip).toHaveTextContent("LiTT Auto");
+    fireEvent.click(chip);
+    expect(onOpenSelector).toHaveBeenCalledTimes(1);
+    desktop.unmount();
+
+    render(
+      <CommandComposer
+        value=""
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+        busy={false}
+        compact
+        modelLabel="LiTT Auto"
+        onOpenSelector={onOpenSelector}
+      />,
+    );
+    expect(screen.getByTestId("composer-model-chip")).toHaveTextContent("LiTT Auto");
+  });
+
   it("busy state exposes cancellation instead of submitting again", async () => {
     const onSend = vi.fn().mockResolvedValue({ accepted: true, reply: "response" });
     const onCancel = vi.fn();
