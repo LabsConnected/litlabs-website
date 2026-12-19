@@ -20,6 +20,13 @@
  * Controls: mute/unmute, assistant audio on/off, hide (collapses to
  * the mini orb; the session keeps running), end session (releases
  * the mic via exitConversation), and quick voice switching.
+ *
+ * Single-orb rule (double-orb fix, 2026-12-18): this panel and the
+ * mini orb below are rendered ONLY by the composer instance that
+ * owns the shared orb surface (orb-surface-store) — one page-wide
+ * surface value (closed | panel | mini) means the two can never be
+ * on screen together, and a second composer instance renders no orb
+ * at all.
  */
 
 import { useEffect, useRef, useState } from "react";
