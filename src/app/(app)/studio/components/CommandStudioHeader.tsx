@@ -355,6 +355,12 @@ export default function CommandStudioHeader({
         const ws = runtime.workspaceStatus;
         const chip = workspaceReconnecting
           ? { color: "#e3b341", label: "Workspace reconnecting…", short: "Reconnecting", pulse: true }
+          : runtime.error?.code === HOST_EXECUTION_DISABLED_CODE
+            // The stored status can read "ready" for a repo-gated
+            // project — the gate code outranks it, so the chip never
+            // claims "Workspace ready" for a project that cannot
+            // execute on the hosted service (Larry, 2026-12-19).
+            ? { color: "#e3b341", label: HOST_EXECUTION_UNAVAILABLE_SHORT, short: "Unavailable", pulse: false }
           : ws === "ready"
             ? { color: "#48EE38", label: "Workspace ready", short: "Workspace ready", pulse: false }
             : ws === "provisioning" || ws === "preparing"

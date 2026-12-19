@@ -61,7 +61,6 @@ vi.mock("@/lib/studio/agent-registry", () => ({
 
 vi.mock("@/lib/studio/project-resolver", () => ({
   buildStudioContext: vi.fn(),
-  resolveProject: vi.fn(() => Promise.resolve(null)),
 }));
 
 vi.mock("@/lib/projects/resolve-current-project", () => ({
@@ -251,6 +250,7 @@ import { buildPrompt } from "@/lib/litt-runtime";
 import { resolveMediaShowRequest } from "@/lib/litt-intelligence/media-show";
 import { resolveTurn } from "@/lib/litt-intelligence/turn-resolver";
 import { provisionWorkspaceForProject } from "@/lib/studio/workspace-recovery";
+import { HOST_EXECUTION_UNAVAILABLE_MESSAGE } from "@/lib/projects/runtime-state";
 import { littCapabilityAnswer } from "@/lib/studio/simple-chat";
 
 // ── Helpers ──
@@ -1296,6 +1296,34 @@ describe("POST /api/studio/conversations/[conversationId]/messages — SSE strea
       code: "TOOL_EXECUTION_UNAVAILABLE",
     });
     expect(runAgentLoop).not.toHaveBeenCalled();
+    expect(streamText).not.toHaveBeenCalled();
+  });
+
+  it("repo-gated project: one up-front 409 with the plain sandbox message, no auto-provision attempt, no run (2026-12-19)", async () => {
+    // Live failure: a build ask in the home project (repo-backed,
+    // execution disabled by design) started a run that looped raw
+    // "Host execution is disabled" step errors. The gate now refuses
+    // once, up front, with the honest message — and §7.9 must not
+    // waste a doomed provisioning attempt on a by-design gate.
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: false,
+      executionGate: "host-execution-unavailable",
+      workspaceId: "ws-123",
+      executionMode: "auto",
+    } as any);
+
+    const response = await POST(makeRequest({ message: "Change only the selected button text" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({
+      code: "TOOL_EXECUTION_UNAVAILABLE",
+      detail: HOST_EXECUTION_UNAVAILABLE_MESSAGE,
+    });
+    expect(provisionWorkspaceForProject).not.toHaveBeenCalled();
+    expect(runAgentLoop).not.toHaveBeenCalled();
+    expect(runLaunchFlow).not.toHaveBeenCalled();
     expect(streamText).not.toHaveBeenCalled();
   });
 

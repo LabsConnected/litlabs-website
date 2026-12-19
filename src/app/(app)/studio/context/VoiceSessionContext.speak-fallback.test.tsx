@@ -112,15 +112,28 @@ describe("speakText — free browser speech, no cloud path", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("voice-in speaks back when the pref was never set, and persists ON", async () => {
+  it("voice-in speaks back when the pref was never set — and writes NOTHING to the pref (2026-12-19)", async () => {
+    // A voice turn used to flip the spoken-replies preference ON and
+    // persist it, so every later TYPED reply was read aloud too. The
+    // preference now changes only through the toggle / Settings.
     const getSession = mountSession();
     expect(getSession().ttsEnabled).toBe(true);
     await act(async () => {
       void getSession().speakText("Hey Larry, I hear you.", { voiceTurn: true });
     });
     expect(vi.mocked(window.speechSynthesis.speak)).toHaveBeenCalledTimes(1);
-    expect(getSession().ttsEnabled).toBe(true);
-    expect(localStorage.getItem("litt:voice:ttsEnabled")).toBe("1");
+    expect(localStorage.getItem("litt:voice:ttsEnabled")).toBeNull();
+  });
+
+  it("voice-in does not re-enable spoken replies after the user turned them off and back on in a later session", async () => {
+    // Session 1: user turns spoken replies off — persisted "0".
+    localStorage.setItem("litt:voice:ttsEnabled", "0");
+    const getSession = mountSession();
+    await act(async () => {
+      await getSession().speakText("Hey Larry.", { voiceTurn: true });
+    });
+    expect(vi.mocked(window.speechSynthesis.speak)).not.toHaveBeenCalled();
+    expect(localStorage.getItem("litt:voice:ttsEnabled")).toBe("0");
   });
 
   it("voice-in stays silent when spoken replies were explicitly turned off", async () => {

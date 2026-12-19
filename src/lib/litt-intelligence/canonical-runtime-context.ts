@@ -19,6 +19,8 @@
 import "server-only";
 
 import { verifyProjectWorkspace } from "@/lib/projects/project-repository";
+import { isHostExecutionPermitted } from "@/lib/host-execution-guard";
+import { isSandboxExecutionAvailable } from "@/lib/terminal-internal-client";
 import { getStudioContext } from "@/lib/capabilities/studio-context";
 import { capabilityNotice, type WorkspaceShape } from "@/lib/studio/workspace-capability";
 import type { DeploymentStatus } from "@/lib/deployments/user-deployment";
@@ -36,6 +38,16 @@ export interface CanonicalRuntimeContext {
   workspaceRoot: string | null;
   /** Server-side workspace execution is available (verifyProjectWorkspace passed). */
   workspaceExecutionAvailable: boolean;
+  /**
+   * Why execution is unavailable when a by-design gate — not a missing
+   * workspace — is the cause. "host-execution-unavailable": the project
+   * is GitHub-backed and the hosted service cannot open repo workspaces
+   * until a verified sandbox exists (the repo gate /api/project-runtime
+   * computes from the same facts). Null when no gate applies.
+   * Optional for the same reason as workspaceFileOpsFailing above:
+   * partial context literals in tests and fallbacks omit it.
+   */
+  executionGate?: "host-execution-unavailable" | null;
   terminalConnected: boolean;
   terminalStatus: "connected" | "disconnected" | "connecting" | "error" | "unavailable";
   terminalServerAlive: boolean;
@@ -110,6 +122,7 @@ export async function buildCanonicalRuntimeContext(
     workspaceId: null,
     workspaceReady: false,
     workspaceExecutionAvailable: false,
+    executionGate: null,
     workspaceRoot: null,
     terminalConnected: false,
     terminalStatus: "disconnected",
@@ -156,6 +169,24 @@ export async function buildCanonicalRuntimeContext(
     // A verified static workspace supports file tools. Shell execution is
     // restricted separately by tool health and the terminal-server Gate 1.
     ctx.workspaceExecutionAvailable = true;
+    // Repo gate (build honesty, Larry 2026-12-19): a GitHub-backed
+    // project whose stored workspace status reads "ready" still cannot
+    // EXECUTE on the hosted service — opening the repo as a live
+    // workspace is fail-closed until a verified sandbox exists (the
+    // same first-principles gate /api/project-runtime computes).
+    // Trusting the DB row alone flipped execution on here, so a build
+    // ask in the home project started a run whose steps failed one by
+    // one with "Host execution is disabled". Reads are NOT gated:
+    // workspaceReady and writePermission keep the verified values —
+    // only execution is refused, up front, by the messages route.
+    if (
+      verified.project.githubFullName &&
+      !isHostExecutionPermitted() &&
+      !(await isSandboxExecutionAvailable(userId))
+    ) {
+      ctx.workspaceExecutionAvailable = false;
+      ctx.executionGate = "host-execution-unavailable";
+    }
     ctx.projectName = verified.project.name;
     ctx.framework = verified.project.framework ?? null;
     ctx.branch = verified.project.githubBranch ?? verified.project.githubDefaultBranch ?? null;

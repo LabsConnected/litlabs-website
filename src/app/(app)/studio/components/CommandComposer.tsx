@@ -610,6 +610,13 @@ export default function CommandComposer({
     onChange("");
     setSnapshots([]);
     clearAll();
+    // Capture and clear the voice-turn flag BEFORE the send settles
+    // (Larry, 2026-12-19): it used to be read after the await and only
+    // cleared on acceptance, so a detached or rejected send left it
+    // set — and the NEXT typed send inherited voiceTurn:true and its
+    // reply was read aloud even though that turn was typed.
+    const wasVoiceTurn = pendingVoiceReplyRef.current;
+    pendingVoiceReplyRef.current = false;
     try {
       const result = await onSend(textToSend, attachments.length ? attachments : undefined);
       if (result?.detached) return;
@@ -621,9 +628,8 @@ export default function CommandComposer({
         setSendError(sendErrorMessage(result?.errorKind));
       }
       if (result?.reply) {
-        void speakText(result.reply, { voiceTurn: pendingVoiceReplyRef.current });
+        void speakText(result.reply, { voiceTurn: wasVoiceTurn });
       }
-      if (result?.accepted) pendingVoiceReplyRef.current = false;
     } finally {
       submittingRef.current = false;
     }
@@ -914,11 +920,53 @@ export default function CommandComposer({
           </div>
         )}
 
-        {/* The attach button and the model chip render in the
-            controls row below the textarea (walk follow-up,
-            2026-12-18) — they moved after the textarea in DOM order
-            so the whole row is one nowrap container; their popovers
-            stay mounted here, beside their trigger's state. */}
+        {/* Attachment menu — universal 10-option popover */}
+        <button
+          ref={attachTriggerRef}
+          type="button"
+          onClick={() => {
+            if (attachTriggerRef.current) setAttachAnchorRect(attachTriggerRef.current.getBoundingClientRect());
+            setShowAttach((v) => !v);
+          }}
+          className="relative grid h-11 w-11 shrink-0 place-items-center rounded-xl border transition"
+          style={{
+            color: showAttach ? "#177a36" : "var(--text-muted)",
+            borderColor: showAttach ? "var(--studio-border-strong)" : "transparent",
+            backgroundColor: showAttach ? "rgba(23,122,54,0.08)" : "transparent",
+          }}
+          aria-label="Attach files, media, or links"
+          title="Attach"
+          aria-expanded={Boolean(showAttach)}
+        >
+          <Plus
+            size={18}
+            className={`pointer-events-none shrink-0 transition-transform ${showAttach ? "rotate-45" : ""}`}
+          />
+          {attachments.length > 0 && (
+            <span
+              className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full px-1 text-[8px] font-black"
+              style={{ backgroundColor: "#177a36", color: "#fff" }}
+            >
+              {attachments.length}
+            </span>
+          )}
+        </button>
+        {/* REMOVED (Larry, 2026-12-18): the settings gear. It duplicated
+            the speaker's Voice Settings sheet — two doors to one panel.
+            The speaker/orb is now the only voice door; the gear's live-
+            feed status dot rides on the orb button below. */}
+        {/* Model chip on EVERY form factor (walk fix, 2026-12-18):
+            PR #1316 gated this chip on `compact`, which only the
+            phone layout passes, so desktop Studio showed no model
+            name in or near the composer — only "LiTT Auto" in the
+            Operator status line. The label comes from the same
+            useStudioModelStore object that drives sends, so the
+            chip and the sent model can never drift apart. */}
+        {modelLabel && onOpenSelector && (
+          <button type="button" onClick={onOpenSelector} className="flex h-11 min-w-0 shrink items-center rounded-xl border px-2 text-[11px] font-bold transition active:scale-95" style={{ borderColor: "color-mix(in srgb, var(--litt-primary) 40%, transparent)", color: "var(--litt-primary)" }} aria-label={`Change model, current ${modelLabel}`} data-testid="composer-model-chip">
+            <span className="max-w-[110px] truncate">{modelLabel}</span>
+          </button>
+        )}
         {/* AttachmentMenu stays mounted once the attach button has been
             used (anchorRect is set on first click and never cleared): its
             hidden file inputs must remain in the document while Android's
@@ -1021,11 +1069,16 @@ export default function CommandComposer({
           value={value}
           onChange={(e) => {
             if (sendError) setSendError(null);
+            // Manual typing always cancels a pending voice reply
+            // (Larry, 2026-12-19): the flag used to clear only inside
+            // conversation mode or while speaking, so dictating a
+            // message and then editing it by hand still sent it as a
+            // voice turn — and the typed reply was read aloud.
+            pendingVoiceReplyRef.current = false;
             // Typing means the user is taking over — exit the voice
             // conversation and stop speaking immediately.
             if (conversationModeRef.current || voiceOutputState === "speaking") {
               conversationModeRef.current = false;
-              pendingVoiceReplyRef.current = false;
               exitConversation?.();
               stopSpeaking();
             }
@@ -1054,71 +1107,6 @@ export default function CommandComposer({
           data-testid="studio-command-input"
         />
 
-        {/* Controls row (walk follow-up, Larry 2026-12-18): every
-            control lives in ONE nowrap row under the textarea. The
-            panel above wraps (plugin chips + textarea take their
-            own full rows), but this row never wraps — when the
-            desktop chat column (404px at both 1280px and 1440px
-            viewports) squeezes it, the model chip (min-w-0 +
-            truncate) absorbs the squeeze and the send arrow stays
-            on the row. Before this, the ungated model chip (#1325)
-            pushed the row past the column width and the send
-            button wrapped onto a row of its own. On the desktop
-            (non-compact) surface the round buttons run 40px
-            instead of 44px so the whole row — attach, chip,
-            speaker, camera, share, mic, orb, send — fits the
-            column with the chip's label intact; the phone
-            (compact) keeps its 44px touch targets. No control is
-            removed or hidden on either surface. */}
-        <div className="flex w-full min-w-0 flex-nowrap items-center gap-1" data-testid="composer-controls-row">
-        {/* Attachment menu — universal 10-option popover */}
-        <button
-          ref={attachTriggerRef}
-          type="button"
-          onClick={() => {
-            if (attachTriggerRef.current) setAttachAnchorRect(attachTriggerRef.current.getBoundingClientRect());
-            setShowAttach((v) => !v);
-          }}
-          className={`relative grid ${compact ? "h-11 w-11" : "h-10 w-10"} shrink-0 place-items-center rounded-xl border transition`}
-          style={{
-            color: showAttach ? "#177a36" : "var(--text-muted)",
-            borderColor: showAttach ? "var(--studio-border-strong)" : "transparent",
-            backgroundColor: showAttach ? "rgba(23,122,54,0.08)" : "transparent",
-          }}
-          aria-label="Attach files, media, or links"
-          title="Attach"
-          aria-expanded={Boolean(showAttach)}
-        >
-          <Plus
-            size={18}
-            className={`pointer-events-none shrink-0 transition-transform ${showAttach ? "rotate-45" : ""}`}
-          />
-          {attachments.length > 0 && (
-            <span
-              className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full px-1 text-[8px] font-black"
-              style={{ backgroundColor: "#177a36", color: "#fff" }}
-            >
-              {attachments.length}
-            </span>
-          )}
-        </button>
-        {/* REMOVED (Larry, 2026-12-18): the settings gear. It duplicated
-            the speaker's Voice Settings sheet — two doors to one panel.
-            The speaker/orb is now the only voice door; the gear's live-
-            feed status dot rides on the orb button below. */}
-        {/* Model chip on EVERY form factor (walk fix, 2026-12-18):
-            PR #1316 gated this chip on `compact`, which only the
-            phone layout passes, so desktop Studio showed no model
-            name in or near the composer — only "LiTT Auto" in the
-            Operator status line. The label comes from the same
-            useStudioModelStore object that drives sends, so the
-            chip and the sent model can never drift apart. */}
-        {modelLabel && onOpenSelector && (
-          <button type="button" onClick={onOpenSelector} className={`flex ${compact ? "h-11" : "h-10"} min-w-0 shrink items-center rounded-xl border px-2 text-[11px] font-bold transition active:scale-95`} style={{ borderColor: "color-mix(in srgb, var(--litt-primary) 40%, transparent)", color: "var(--litt-primary)" }} aria-label={`Change model, current ${modelLabel}`} data-testid="composer-model-chip">
-            <span className="max-w-[110px] truncate">{modelLabel}</span>
-          </button>
-        )}
-
         {/* Spoken replies toggle — visible at phone width too: Larry
             drives Studio from his phone, and a speak-back control he
             cannot see is a control he does not have (2026-12-11). */}
@@ -1131,7 +1119,7 @@ export default function CommandComposer({
             setTtsPopoverOpen((v) => !v);
           }}
           data-testid="composer-tts-settings"
-          className={`pointer-events-auto flex ${compact ? "h-11 w-11" : "h-10 w-10"} shrink-0 touch-manipulation items-center justify-center rounded-full transition-all hover:bg-black/5`}
+          className="pointer-events-auto flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center rounded-full transition-all hover:bg-black/5"
           style={{
             color: ttsEnabled ? "var(--color-accent)" : "var(--text-muted)",
             boxShadow: voiceOutputState === "speaking" ? "0 0 0 2px color-mix(in srgb, var(--color-accent) 35%, transparent)" : undefined,
@@ -1166,7 +1154,7 @@ export default function CommandComposer({
         <button
           type="button"
           onClick={() => setCameraPreviewOpen((v) => !v)}
-          className={`pointer-events-auto hidden sm:flex ${compact ? "h-11 w-11" : "h-10 w-10"} shrink-0 touch-manipulation items-center justify-center rounded-full transition-all hover:bg-black/5`}
+          className="pointer-events-auto hidden sm:flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center rounded-full transition-all hover:bg-black/5"
           style={{
             color: cameraPreviewOpen ? "var(--color-accent)" : "var(--text-muted)",
             boxShadow: cameraPreviewOpen ? "0 0 0 2px color-mix(in srgb, var(--color-accent) 30%, transparent)" : undefined,
@@ -1181,7 +1169,7 @@ export default function CommandComposer({
         <button
           type="button"
           onClick={() => setShareMenuOpen((v) => !v)}
-          className={`pointer-events-auto hidden sm:flex ${compact ? "h-11 w-11" : "h-10 w-10"} shrink-0 touch-manipulation items-center justify-center rounded-full transition-all hover:bg-black/5`}
+          className="pointer-events-auto hidden sm:flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center rounded-full transition-all hover:bg-black/5"
           style={{
             color: shareMenuOpen || liveActive ? "#177a36" : "var(--text-muted)",
             boxShadow: shareMenuOpen ? "0 0 0 2px rgba(23,122,54,0.35)" : undefined,
@@ -1208,7 +1196,7 @@ export default function CommandComposer({
           type="button"
           onClick={micState.onClick}
           disabled={micState.disabled}
-          className={`pointer-events-auto flex ${compact ? "h-11 w-11" : "h-10 w-10"} shrink-0 touch-manipulation items-center justify-center rounded-full transition-all ${
+          className={`pointer-events-auto flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center rounded-full transition-all ${
             !micState.disabled && "hover:bg-black/5"
           } ${micState.disabled && "cursor-not-allowed"}`}
           style={{
@@ -1256,7 +1244,7 @@ export default function CommandComposer({
             else openOrb();
           }}
           data-testid="composer-voice-orb"
-          className={`pointer-events-auto relative flex ${compact ? "h-11 w-11" : "h-10 w-10"} shrink-0 touch-manipulation items-center justify-center rounded-full transition-all hover:bg-black/5`}
+          className="pointer-events-auto relative flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center rounded-full transition-all hover:bg-black/5"
           style={{
             boxShadow: conversationMode
               ? "0 0 0 2px rgba(168,85,247,0.45)"
@@ -1286,7 +1274,7 @@ export default function CommandComposer({
           data-testid="studio-send-button"
           onClick={busy ? onCancel : submit}
           disabled={disabled || (!busy && !value.trim() && snapshots.length === 0 && attachments.length === 0)}
-          className={`flex ${compact ? "h-11 min-w-11 px-3" : "h-10 min-w-10 px-2.5"} shrink-0 items-center justify-center gap-1.5 rounded-full text-[12px] font-black transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-50`}
+          className="flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 text-[12px] font-black transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
           aria-label={busy ? "Cancel response" : "Send message"}
           title={busy ? "Cancel response" : "Send message"}
           style={{
@@ -1308,7 +1296,6 @@ export default function CommandComposer({
             </>
           )}
         </button>
-        </div>
       </div>
 
       {/* Inline recording indicator — replaces the old transcript review panel.

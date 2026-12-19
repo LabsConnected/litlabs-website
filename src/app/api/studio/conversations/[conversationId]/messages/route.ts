@@ -12,13 +12,9 @@ import {
   touchStreamingMessage,
 } from "@/lib/studio/conversation-service";
 import { resolveAgent, isValidAgentSlug } from "@/lib/studio/agent-registry";
-import { buildStudioContext, resolveProject } from "@/lib/studio/project-resolver";
-import {
-  buildFastLaneContextBlock,
-  buildIdentityContextBlock,
-  resolveIdentityContext,
-} from "@/lib/studio/identity-context";
+import { buildStudioContext } from "@/lib/studio/project-resolver";
 import { resolveCurrentProject } from "@/lib/projects/resolve-current-project";
+import { HOST_EXECUTION_UNAVAILABLE_MESSAGE } from "@/lib/projects/runtime-state";
 import { recallMemories, persistMemory, formatMemoryContext, harvestUserPreferences } from "@/lib/studio/memory-service";
 import { studioLog } from "@/lib/studio/logger";
 import { getBrainContextText } from "@/lib/brain-context";
@@ -99,7 +95,7 @@ import {
   isTimeoutAbort,
   cancelledRunActivity,
 } from "@/lib/studio/turn-deadline";
-import { deriveProjectNameFromBrief } from "@/lib/studio/project-name-from-brief";
+import { deriveProjectNameFromBrief, shouldAutoNameProjectFromBrief } from "@/lib/studio/project-name-from-brief";
 import { syncUnfinishedDraftMarker } from "@/lib/studio/unfinished-draft";
 import { getProject, renameProject } from "@/lib/projects/project-repository";
 // Item 5a — deep import on purpose: the barrel is mocked in route tests,
@@ -283,16 +279,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       allowLittPaidProviders = false;
     }
   }
-
-  // Server-verified identity for this session (Larry, 2026-12-18):
-  // resolved ONCE here from the Clerk session and shared by every lane
-  // below — the simple-chat fast lane and the full prompt both carry
-  // who is speaking (name, preferred name, owner role) on every turn.
-  // Fail closed: an unverifiable identity resolves to null and no
-  // identity context is injected; owner context exists only when the
-  // authenticated Clerk ID is the owner's (identity-context.ts).
-  const identity = await resolveIdentityContext(clerkId);
-  const identityContext = buildIdentityContextBlock(identity);
 
   const body = await req.json().catch(() => null) as Record<string, unknown> | null;
   if (!body) {
@@ -532,21 +518,8 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     } else if (simpleChatEligible) {
       let collected = "";
       try {
-        // Casual turns carry the same verified facts as build turns
-        // (Larry, 2026-12-18): who is speaking (resolved above) and
-        // the project this conversation is attached to. The project is
-        // the conversation's own bound project, resolved server-side
-        // through the user-scoped resolver — never a guess, and
-        // nothing is injected when no project is bound. This reads
-        // only; it changes no binding and runs nothing.
-        let fastProjectName: string | null = null;
-        if (conversation.projectId) {
-          const boundProject = await resolveProject(userId, conversation.projectId).catch(() => null);
-          fastProjectName = boundProject?.projectName ?? null;
-        }
-        const fastContextBlock = buildFastLaneContextBlock(identity, fastProjectName);
         const r = await streamText(
-          simpleChatPrompt(message, fastContextBlock),
+          simpleChatPrompt(message),
           (chunk) => { collected += chunk; },
           {
             task: "chat",
@@ -1224,6 +1197,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     runProjectId &&
     !visionConversation &&
     !canonicalCtx.workspaceExecutionAvailable &&
+    // A by-design execution gate (repo-backed project on the hosted
+    // service) can never be provisioned away — attempting it would
+    // only re-run the doomed prepare and re-stamp the project failed.
+    // Skip straight to the honest gate below (2026-12-19).
+    !canonicalCtx.executionGate &&
     (classifyIntent(resolvedMessage, { hasProject: true }).requiresExecution ||
       editIntentHit !== null)
   ) {
@@ -1270,7 +1248,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     studioCtx: ctx,
     history,
     memoryContext,
-    identityContext,
     runtimeContextHint: runtimeContext,
     agentInstanceId: runtimeAgent?.agentInstanceId ?? undefined,
     workspaceExecutionAvailable: canonicalCtx.workspaceExecutionAvailable,
@@ -1484,7 +1461,13 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       {
         error: "Tool execution unavailable for this task",
         code: "TOOL_EXECUTION_UNAVAILABLE",
-        detail: "No verified workspace execution path is available. The request was not sent to a text-only model.",
+        // Repo-gated projects get the plain, specific reason (the same
+        // copy the header and Files surfaces use) instead of the
+        // generic no-path line — one up-front message, no run, no
+        // looped raw "Host execution is disabled" step errors.
+        detail: canonicalCtx.executionGate === "host-execution-unavailable"
+          ? HOST_EXECUTION_UNAVAILABLE_MESSAGE
+          : "No verified workspace execution path is available. The request was not sent to a text-only model.",
         projectId: runProjectId ?? null,
         workspaceId: canonicalCtx.workspaceId ?? null,
       },
@@ -1882,10 +1865,19 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // Only an execution turn renames, only while the project still
   // carries the minted placeholder name, and only when the brief
   // confidently names a business — otherwise the placeholder stays.
+  // NEVER on an edit turn (Larry, 2026-12-19): a headline edit in the
+  // still-unnamed dog grooming project renamed the PROJECT to
+  // "Gentle Grooming for Spring Lake Dogs" instead of changing the
+  // headline — the brief-derivation read the edit text as a naming
+  // brief. An edit turn never renames a project; renaming happens
+  // only when the user explicitly asks, through the rename tools.
   if (executionTurn && runProjectId) {
     try {
       const project = await getProject(runProjectId, userId);
-      if (project && project.name === "New Project") {
+      if (
+        project &&
+        shouldAutoNameProjectFromBrief({ projectName: project.name, isEditTurn: editIntentHit !== null })
+      ) {
         const derivedName = deriveProjectNameFromBrief(message || resolvedMessage);
         if (derivedName) {
           await renameProject(runProjectId, userId, derivedName);

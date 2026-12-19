@@ -36,6 +36,7 @@ import {
   type ProjectRuntimeState,
   type RuntimePhase,
 } from "@/lib/projects/runtime-state";
+import { HOST_EXECUTION_DISABLED_CODE } from "@/lib/host-execution-guard";
 import { resolveStudioProjectId } from "../lib/first-run-handoff";
 
 const POLL_INTERVAL_MS = 15_000;
@@ -228,7 +229,14 @@ export function useProjectRuntime(options?: { disabled?: boolean }): UseProjectR
         terminalSessionId: terminalSessionId ?? serverState.terminalSessionId,
         // Real probe — replaces the old hardcoded `false`.
         terminalServerReachable: serverReachable,
-        executionAvailable: workspaceReady && serverReachable,
+        // A server-reported execution gate (repo-backed project on the
+        // hosted service) overrides the reachability math: the server
+        // is reachable and the workspace row reads ready, yet execution
+        // is unavailable by design (2026-12-19).
+        executionAvailable:
+          workspaceReady &&
+          serverReachable &&
+          serverState.error?.code !== HOST_EXECUTION_DISABLED_CODE,
         readAccess: workspaceReady, // reads work even if terminal is down (via API)
         writeSurfaceAvailable,
         writeAccess: writeSurfaceAvailable, // legacy alias

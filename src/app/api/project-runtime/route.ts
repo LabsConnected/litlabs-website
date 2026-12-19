@@ -198,11 +198,26 @@ export async function GET(request: NextRequest) {
   } else {
     // Workspace is ready — terminal connection is client-side
     phase = "ready";
+    // Build honesty (Larry, 2026-12-19): a repo-gated project whose
+    // stored status reads "ready" used to report NO error here, so the
+    // Studio header showed "Workspace ready, Verified" while every
+    // build step failed "Host execution is disabled". The gate applies
+    // from the same first principles even when the row says ready:
+    // report the coded gate so every surface tells the truth. Phase
+    // stays "ready" and reads stay open — an already-provisioned
+    // project is never re-locked; only execution is unavailable.
+    if (repoGate) {
+      error = {
+        code: HOST_EXECUTION_DISABLED_CODE,
+        message: HOST_EXECUTION_UNAVAILABLE_MESSAGE,
+      };
+    }
   }
 
   const state: ProjectRuntimeState = {
     phase,
-    executionAvailable: phase === "ready", // hook will refine with terminal state
+    // Repo-gated projects never report execution available (2026-12-19).
+    executionAvailable: phase === "ready" && !repoGate, // hook will refine with terminal state
     workspaceProvisioned: Boolean(workspaceId) && workspaceStatus === "ready",
     terminalConnected: false, // client-side hook sets this
     terminalServerReachable: false, // client-side hook sets this
