@@ -765,6 +765,40 @@ describe("CommandComposer — Larry phone voice correction (2026-12-11)", () => 
       "Stop & send",
     );
   });
+
+  it("every control sits in ONE nowrap controls row — the send arrow can never wrap to its own row (walk follow-up, Larry 2026-12-18)", () => {
+    // Regression: once the model chip was ungated on desktop
+    // (#1325), the composer's wrapping panel pushed the send
+    // button past the 404px chat column and it dropped to a row of
+    // its own at 1280px and 1440px. The controls now live in a
+    // dedicated flex-nowrap row; the model chip is the only
+    // shrinkable member, so the row fits by truncating the chip,
+    // never by wrapping Send.
+    render(
+      <CommandComposer
+        value="hello"
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+        busy={false}
+        modelLabel="LiTT Auto"
+        onOpenSelector={vi.fn()}
+      />,
+    );
+    const row = screen.getByTestId("composer-controls-row");
+    expect(row.className).toContain("flex-nowrap");
+    // Attach, the model chip, and Send are all members of the row.
+    expect(row.contains(screen.getByRole("button", { name: /attach files/i }))).toBe(true);
+    expect(row.contains(screen.getByTestId("composer-model-chip"))).toBe(true);
+    expect(row.contains(screen.getByTestId("studio-send-button"))).toBe(true);
+    // The chip — not the send button — absorbs any squeeze.
+    expect(screen.getByTestId("composer-model-chip").className).toContain("min-w-0");
+    expect(screen.getByTestId("composer-model-chip").className).toContain("shrink");
+    expect(screen.getByTestId("studio-send-button").className).toContain("shrink-0");
+    // No control was removed to make the row fit: speaker, mic and
+    // the voice orb all render inside the row too.
+    expect(row.contains(screen.getByTestId("composer-tts-settings"))).toBe(true);
+    expect(row.contains(screen.getByTestId("composer-voice-orb"))).toBe(true);
+  });
 });
 
 
