@@ -132,9 +132,12 @@ vi.mock("@/lib/supabase", () => {
       }
 
       if (this._method === "delete") {
-        // Simulate ownership-scoped delete: only return data if userId matches
-        if (userIdFilter && idFilter && userIdFilter.value === "user-A" && idFilter.value === "proj-A") {
-          resolve({ data: { id: "proj-A" }, error: null });
+        // Simulate ownership-scoped delete: only return data if userId matches.
+        // proj-home is included on purpose: the raw DELETE would succeed
+        // for it, so the protected-home-project test below passes only
+        // because deleteProject's guard refuses before ever deleting.
+        if (userIdFilter && idFilter && userIdFilter.value === "user-A" && (idFilter.value === "proj-A" || idFilter.value === "proj-home")) {
+          resolve({ data: { id: idFilter.value }, error: null });
         } else {
           resolve({ data: null, error: null });
         }
@@ -249,6 +252,49 @@ vi.mock("@/lib/supabase", () => {
                 runtime_error: null,
                 framework: "static",
                 package_manager: "none",
+                root_directory: ".",
+                development_command: null,
+                build_command: null,
+                test_command: null,
+                install_command: null,
+                workspace_type: "website",
+                created_at: "2024-01-01T00:00:00Z",
+                updated_at: "2024-01-01T00:00:00Z",
+              },
+              error: null,
+            });
+            return;
+          }
+          // The protected home project: owned by user-A, bound to the
+          // LabsConnected/litlabs-website repository.
+          if (userIdFilter && idFilter && userIdFilter.value === "user-A" && idFilter.value === "proj-home") {
+            resolve({
+              data: {
+                id: "proj-home",
+                user_id: "user-A",
+                name: "LiTT Home",
+                slug: "litt-home",
+                source_type: "github",
+                access_mode: "private",
+                template_id: null,
+                github_installation_id: 111,
+                github_repository_id: 999,
+                github_owner: "LabsConnected",
+                github_repo: "litlabs-website",
+                github_full_name: "LabsConnected/litlabs-website",
+                github_default_branch: "main",
+                github_branch: "main",
+                latest_commit_sha: null,
+                workspace_id: null,
+                workspace_status: "ready",
+                workspace_root: null,
+                workspace_error: null,
+                workspace_prepared_at: null,
+                runtime_status: "stopped",
+                preview_url: null,
+                runtime_error: null,
+                framework: "nextjs",
+                package_manager: "pnpm",
                 root_directory: ".",
                 development_command: null,
                 build_command: null,
@@ -485,6 +531,14 @@ describe("project-repository ownership enforcement", () => {
 
     it("returns false when userId is empty or undefined", async () => {
       const result = await deleteProject("proj-A", "");
+      expect(result).toBe(false);
+    });
+
+    it("refuses to delete the protected home project, even for its owner", async () => {
+      // The mock's raw DELETE would succeed for proj-home (see the
+      // delete branch above) — only deleteProject's protected-project
+      // guard makes this false.
+      const result = await deleteProject("proj-home", "user-A");
       expect(result).toBe(false);
     });
   });

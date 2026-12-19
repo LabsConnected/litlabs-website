@@ -6,6 +6,10 @@ import {
   renameProject,
 } from "@/lib/projects/project-repository";
 import { validateProjectName } from "@/lib/projects/project-name";
+import {
+  isProtectedHomeProject,
+  PROTECTED_HOME_PROJECT_DELETE_ERROR,
+} from "@/lib/projects/protected-project";
 
 /**
  * GET /api/studio-projects/[projectId]
@@ -41,6 +45,10 @@ export async function GET(
  *
  * Returns a generic 404 for both "not found" and "not owned" so a foreign
  * user cannot determine whether the project exists.
+ *
+ * Exception: the protected home project (protected-project.ts) is refused
+ * with 403 and a plain-words reason once ownership is verified — its owner
+ * is allowed to know exactly why the delete was refused.
  */
 export async function DELETE(
   _request: NextRequest,
@@ -59,6 +67,17 @@ export async function DELETE(
   const project = await getProject(projectId, userId);
   if (!project) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
+  }
+
+  // The protected home project can never be deleted — by any account,
+  // including the OWNER. The caller owns it (ownership was verified
+  // above), so it gets the plain-words reason instead of the generic
+  // 404. deleteProject() refuses it too, as a backstop.
+  if (isProtectedHomeProject(project)) {
+    return NextResponse.json(
+      { error: PROTECTED_HOME_PROJECT_DELETE_ERROR },
+      { status: 403 },
+    );
   }
 
   const success = await deleteProject(projectId, userId);

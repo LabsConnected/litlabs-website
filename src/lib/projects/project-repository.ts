@@ -19,6 +19,7 @@ import {
 } from "@/lib/terminal-internal-client";
 import type { StudioProjectRow, LegacyProjectRow } from "./types";
 import { normalizeProjectName } from "./project-name";
+import { isProtectedHomeProjectRepoFullName } from "./protected-project";
 import { isWorkspaceSeedIdentical } from "./workspace-seed-check";
 import {
   rowToCanonical,
@@ -1312,6 +1313,8 @@ export async function updateProjectTopicPack(
  * Delete a canonical project. Only deletes from studio_projects.
  * Does NOT delete from the legacy projects table.
  * Returns false if the project doesn't exist or doesn't belong to the user.
+ * Also returns false for the protected home project (see
+ * protected-project.ts): the home project can never be deleted.
  *
  * The delete is ownership-scoped: the WHERE clause requires both the
  * project ID and the authenticated user ID to match. If no owned row is
@@ -1322,6 +1325,28 @@ export async function deleteProject(
   projectId: string,
   userId: string,
 ): Promise<boolean> {
+  // Protected home project backstop: every canonical delete flows
+  // through this function, so the refusal lives here too — no caller
+  // (route, action, or future code) can delete the home project even
+  // if it forgets to check first. The DELETE route checks before
+  // calling and answers with the plain-words refusal; this guard is
+  // the last line of defense behind it. Identity is the row's stored
+  // GitHub repository full name (see protected-project.ts).
+  const { data: identityRow } = await supabaseAdmin
+    .from(TABLE)
+    .select("github_full_name")
+    .eq("id", projectId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (
+    identityRow &&
+    isProtectedHomeProjectRepoFullName(
+      (identityRow as { github_full_name: string | null }).github_full_name,
+    )
+  ) {
+    return false;
+  }
+
   const { data, error } = await supabaseAdmin
     .from(TABLE)
     .delete()

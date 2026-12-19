@@ -4,6 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import { useTheme } from "@/context/ThemeContext";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import {
+  isProtectedHomeProjectRepoFullName,
+  PROTECTED_HOME_PROJECT_LABEL,
+} from "@/lib/projects/protected-project";
+import {
   AlertCircle,
   Check,
   ChevronDown,
@@ -347,14 +351,28 @@ export default function GitHubProjectConnection() {
                   </div>
                 </div>
               </div>
-              <button
-                onClick={() => deleteProject(p)}
-                className="rounded-lg p-1.5 text-xs opacity-60 transition hover:opacity-100"
-                style={{ color: tokens.textMuted }}
-                title="Remove project"
-              >
-                <X size={14} />
-              </button>
+              {isProtectedHomeProjectRepoFullName(
+                p.repositoryFullName || `${p.owner}/${p.repository}`,
+              ) ? (
+                // The protected home project has no remove affordance —
+                // the server refuses its deletion for every account.
+                <span
+                  className="shrink-0 px-1.5 text-[11px] font-bold"
+                  style={{ color: tokens.textMuted }}
+                  title={PROTECTED_HOME_PROJECT_LABEL}
+                >
+                  {PROTECTED_HOME_PROJECT_LABEL}
+                </span>
+              ) : (
+                <button
+                  onClick={() => deleteProject(p)}
+                  className="rounded-lg p-1.5 text-xs opacity-60 transition hover:opacity-100"
+                  style={{ color: tokens.textMuted }}
+                  title="Remove project"
+                >
+                  <X size={14} />
+                </button>
+              )}
             </div>
           ))}
         </div>

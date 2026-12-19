@@ -20,6 +20,9 @@
  * in which case the stored refusal is stale and the card reads as a
  * retryable setup failure, matching Studio), and the per-card Delete
  * button keeps its exact affordance and aria-label (test-pinned).
+ * Exception: the protected home project renders the "Home project ·
+ * Protected" label instead of the Delete button — the server refuses
+ * its deletion for every account (see lib/projects/protected-project).
  */
 
 import Link from "next/link";
@@ -29,6 +32,10 @@ import {
   describeProjectState,
   type ProjectStateDescription,
 } from "@/lib/projects/project-state";
+import {
+  isProtectedHomeProject,
+  PROTECTED_HOME_PROJECT_LABEL,
+} from "@/lib/projects/protected-project";
 import ProjectStatusBadge from "./ProjectStatusBadge";
 
 export type ProjectCardData = {
@@ -210,9 +217,20 @@ export default function ProjectCard({
           {created && created !== updated ? ` · Created ${created}` : ""}
         </span>
         {selectMode ? (
-          <span className="inline-flex shrink-0 items-center gap-1 font-bold" style={{ color: T.accentColor }}>
-            {isSelected ? "Selected" : "Tap to select"}
-          </span>
+          isProtectedHomeProject(project) ? (
+            // Not selectable for deletion — see the note above.
+            <span
+              className="inline-flex shrink-0 items-center gap-1 font-bold"
+              style={{ color: T.textMuted }}
+              title={PROTECTED_HOME_PROJECT_LABEL}
+            >
+              {PROTECTED_HOME_PROJECT_LABEL}
+            </span>
+          ) : (
+            <span className="inline-flex shrink-0 items-center gap-1 font-bold" style={{ color: T.accentColor }}>
+              {isSelected ? "Selected" : "Tap to select"}
+            </span>
+          )
         ) : (
           <span className="inline-flex shrink-0 items-center gap-2">
             {state.canRetry && (
@@ -233,19 +251,31 @@ export default function ProjectCard({
                 {retrying ? "Retrying…" : "Retry setup"}
               </button>
             )}
-            <button
-              type="button"
-              aria-label={`Delete ${name}`}
-              title="Delete project"
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onDelete(project);
-              }}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-red-400/30 text-red-500/80 opacity-70 transition-opacity hover:opacity-100"
-            >
-              <Trash2 size={14} />
-            </button>
+            {isProtectedHomeProject(project) ? (
+              // The protected home project has no delete affordance —
+              // the server refuses its deletion for every account.
+              <span
+                className="inline-flex h-9 shrink-0 items-center px-1 text-[11px] font-bold"
+                style={{ color: T.textMuted }}
+                title={PROTECTED_HOME_PROJECT_LABEL}
+              >
+                {PROTECTED_HOME_PROJECT_LABEL}
+              </span>
+            ) : (
+              <button
+                type="button"
+                aria-label={`Delete ${name}`}
+                title="Delete project"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onDelete(project);
+                }}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-red-400/30 text-red-500/80 opacity-70 transition-opacity hover:opacity-100"
+              >
+                <Trash2 size={14} />
+              </button>
+            )}
             <span className="inline-flex items-center gap-1 font-bold" style={{ color: T.accentColor }}>
               {isResumable ? "Resume" : "Open"} <ArrowRight size={12} />
             </span>

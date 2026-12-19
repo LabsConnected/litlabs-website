@@ -5,6 +5,10 @@ import { createPortal } from "react-dom";
 import { ChevronDown, Folder, Pencil, Plus, Trash2 } from "lucide-react";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { isManagedSourceType } from "@/lib/projects/project-source";
+import {
+  isProtectedHomeProject,
+  PROTECTED_HOME_PROJECT_LABEL,
+} from "@/lib/projects/protected-project";
 import ProjectNameDialog from "./ProjectNameDialog";
 
 interface ProjectOption {
@@ -12,6 +16,8 @@ interface ProjectOption {
   name: string;
   sourceType?: string;
   githubBranch?: string | null;
+  /** Stored GitHub identity — identifies the protected home project. */
+  githubFullName?: string | null;
   /**
    * Legacy-table projects merge into the same list, but the DELETE endpoint
    * only removes canonical studio_projects rows — the trash affordance is
@@ -513,18 +519,29 @@ function ProjectPickerMenu({
                   <Pencil size={13} />
                 </button>
               )}
-              {!project.legacy && (
-                <button
-                  type="button"
-                  onClick={() => onRequestDelete(project)}
-                  aria-label={`Delete project ${project.name}`}
-                  title={`Delete project ${project.name}`}
-                  className="mr-1 shrink-0 rounded-md p-1.5 opacity-60 transition hover:bg-black/5 hover:opacity-100 focus-visible:opacity-100"
-                  style={{ color: "#fca5a5" }}
-                >
-                  <Trash2 size={13} />
-                </button>
-              )}
+              {!project.legacy &&
+                (isProtectedHomeProject(project) ? (
+                  // The protected home project has no delete affordance —
+                  // the server refuses its deletion for every account.
+                  <span
+                    className="mr-1 shrink-0 px-1.5 text-[11px] font-bold"
+                    style={{ color: "var(--text-muted)" }}
+                    title={PROTECTED_HOME_PROJECT_LABEL}
+                  >
+                    {PROTECTED_HOME_PROJECT_LABEL}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onRequestDelete(project)}
+                    aria-label={`Delete project ${project.name}`}
+                    title={`Delete project ${project.name}`}
+                    className="mr-1 shrink-0 rounded-md p-1.5 opacity-60 transition hover:bg-black/5 hover:opacity-100 focus-visible:opacity-100"
+                    style={{ color: "#fca5a5" }}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                ))}
             </div>
           )
         ))
