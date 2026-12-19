@@ -337,6 +337,13 @@ export interface StudioInspectorData {
   workspaceRevision: number;
   /** Incremented to trigger a run-all health check from outside the panel */
   healthRunTrigger?: number;
+  /**
+   * The server's execution-gate verdict for the capabilities'
+   * project (walk2 D5b, 2026-12-19) — forwarded to the Files tab so
+   * its header and banner agree with the header chip even when the
+   * stored workspace status reads "ready".
+   */
+  executionGate?: "host-execution-unavailable" | null;
   onFilesSaved?: () => void;
   onWorkspacePrepared?: () => void;
 }
@@ -386,6 +393,7 @@ function InspectorContent({ tab, data }: { tab: InspectorTab; data: StudioInspec
         branch={capabilities.activeBranch ?? capabilities.defaultBranch}
         workspaceStatus={capabilities.workspaceStatus}
         writeAccess={capabilities.writeAccess}
+        executionGate={data.executionGate ?? null}
         onSaved={data.onFilesSaved}
         onMutation={data.onFilesSaved}
         onWorkspacePrepared={data.onWorkspacePrepared}

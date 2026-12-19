@@ -93,7 +93,7 @@ import {
   type ActionRun,
 } from "@/lib/action-runtime";
 import { failureReasonByMessageId } from "@/lib/studio/message-failure-reason";
-import { isCapabilityQuestion, isSimpleChatEligible, isSimpleChatMessage, littCapabilityAnswer, namedFreeLaneFailure, simpleChatPrompt } from "@/lib/studio/simple-chat";
+import { isCapabilityQuestion, isSimpleChatEligible, isSimpleChatMessage, isTargetlessRemark, littCapabilityAnswer, namedFreeLaneFailure, simpleChatPrompt } from "@/lib/studio/simple-chat";
 import { isIncompleteQuestionFragment } from "@/features/voice/lib/turn-detection";
 import {
   turnDeadlineMs,
@@ -1384,11 +1384,21 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // thought for ~7s, and failed like a job. The fast path answers
   // these turns first; this guard covers sends that skip it
   // (duplicates, attachment turns) and pinned-model sends.
+  // Targetless remarks join the conversational family (walk2 D6,
+  // 2026-12-19): "what's needed to get you fixed up properly" — a
+  // remark about the assistant with no concrete target — rode the
+  // V1 inspection sweep into a four-step execution and a failed
+  // work log. Folded in here, the veto also covers the
+  // deterministic-codegen pin below: a pin means "answer by
+  // generating files" for work requests, and a targetless remark
+  // is not one.
   const conversationalTurn =
     isSimpleChatMessage(message) ||
     isCapabilityQuestion(message) ||
+    isTargetlessRemark(message) ||
     isSimpleChatMessage(resolvedMessage) ||
     isCapabilityQuestion(resolvedMessage) ||
+    isTargetlessRemark(resolvedMessage) ||
     // Truncated spoken questions (Larry, 2026-12-19): a voice
     // fragment that still reached the route ("who made the") is a
     // conversational turn, never a job — the client session holds
@@ -1618,7 +1628,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     // failed" work log Larry hit on a capability question
     // (2026-12-18). A later explicit workspace-tool reroute may still
     // connect the already verified project.
-    const inspectionTransport = messageNeedsAutoInspection(resolvedMessage)
+    // The veto gates the sweep-in too (walk2 D6): a targetless
+    // remark never connects a transport, so runAgentLoop has no
+    // tools to run and the turn records no work-log steps.
+    const inspectionTransport = !isTargetlessRemark(resolvedMessage) && messageNeedsAutoInspection(resolvedMessage)
       ? await connectWorkspaceForExecution()
       : null;
     v1Result = await runAgentLoop(resolvedMessage, runProjectId ?? "", prompt, inspectionTransport ?? undefined);

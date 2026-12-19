@@ -92,24 +92,45 @@ function mountSession() {
 }
 
 describe("speakText — free browser speech, no cloud path", () => {
-  it("speaks by default (spoken replies default ON)", async () => {
+  it("does NOT speak by default — spoken replies default OFF when the pref was never set (walk2 D4)", async () => {
+    // Larry's 2026-12-19 walk verdict supersedes the 2026-12-13
+    // default-on: a typed turn with no stored preference stays
+    // silent. (The voice-turn carve-out and the explicit speak
+    // button keep their own paths — see the tests below.)
     const fetchMock = vi.fn(async () => {
       throw new Error("no network voice calls allowed");
     });
     vi.stubGlobal("fetch", fetchMock);
 
     const getSession = mountSession();
-    expect(getSession().ttsEnabled).toBe(true);
-    // The preset route resolves when speech ends, so start the turn
-    // and flush — the utterance is in flight (the old Woman-default
-    // path queued synchronously and resolved immediately).
+    expect(getSession().ttsEnabled).toBe(false);
     await act(async () => {
       void getSession().speakText("Hello there");
     });
 
-    expect(vi.mocked(window.speechSynthesis.speak)).toHaveBeenCalled();
+    expect(vi.mocked(window.speechSynthesis.speak)).not.toHaveBeenCalled();
     expect(mocks.inworld.speakText).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("the explicit speak button speaks even with the pref off — and writes nothing (walk2 D4)", async () => {
+    const getSession = mountSession();
+    expect(getSession().ttsEnabled).toBe(false);
+    await act(async () => {
+      void getSession().speakText("Read this one aloud", { userInitiated: true });
+    });
+    expect(vi.mocked(window.speechSynthesis.speak)).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem("litt:voice:ttsEnabled")).toBeNull();
+
+    // Also with an explicit stored "0": the deliberate tap wins for
+    // that one message.
+    localStorage.setItem("litt:voice:ttsEnabled", "0");
+    const getSession2 = mountSession();
+    await act(async () => {
+      void getSession2().speakText("And this one", { userInitiated: true });
+    });
+    expect(vi.mocked(window.speechSynthesis.speak)).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem("litt:voice:ttsEnabled")).toBe("0");
   });
 
   it("voice-in speaks back when the pref was never set — and writes NOTHING to the pref (2026-12-19)", async () => {
@@ -117,7 +138,7 @@ describe("speakText — free browser speech, no cloud path", () => {
     // persist it, so every later TYPED reply was read aloud too. The
     // preference now changes only through the toggle / Settings.
     const getSession = mountSession();
-    expect(getSession().ttsEnabled).toBe(true);
+    expect(getSession().ttsEnabled).toBe(false);
     await act(async () => {
       void getSession().speakText("Hey Larry, I hear you.", { voiceTurn: true });
     });
@@ -170,19 +191,19 @@ describe("speakText — free browser speech, no cloud path", () => {
 
   it("toggleTts persists the choice in the shared pref key", async () => {
     const getSession = mountSession();
-    expect(getSession().ttsEnabled).toBe(true);
-
-    act(() => {
-      getSession().toggleTts();
-    });
     expect(getSession().ttsEnabled).toBe(false);
-    expect(localStorage.getItem("litt:voice:ttsEnabled")).toBe("0");
 
     act(() => {
       getSession().toggleTts();
     });
     expect(getSession().ttsEnabled).toBe(true);
     expect(localStorage.getItem("litt:voice:ttsEnabled")).toBe("1");
+
+    act(() => {
+      getSession().toggleTts();
+    });
+    expect(getSession().ttsEnabled).toBe(false);
+    expect(localStorage.getItem("litt:voice:ttsEnabled")).toBe("0");
   });
 
   it("stopSpeaking cancels browser speech immediately", async () => {

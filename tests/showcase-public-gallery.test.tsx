@@ -52,7 +52,11 @@ describe("LayoutShell hybrid-public chrome for /showcase", () => {
       </LayoutShell>,
     );
 
-    const header = screen.getByRole("banner");
+    // Walk2 D5c: the shell verifies the client signed-out verdict
+    // against the server session before committing to chrome, so
+    // the header lands a beat after render — findBy waits for the
+    // same header this contract has always asserted.
+    const header = await screen.findByRole("banner");
     expect(within(header).getByRole("link", { name: /LiTTree LabStudios home/i })).toBeTruthy();
     expect(screen.getByRole("navigation", { name: /primary navigation/i })).toBeTruthy();
     expect(screen.getByTestId("showcase-content")).toBeTruthy();

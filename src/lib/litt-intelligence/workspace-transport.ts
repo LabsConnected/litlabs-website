@@ -20,6 +20,7 @@ import { verifyProjectWorkspace } from "@/lib/projects/project-repository";
 import { isManagedSourceType, isStaticTemplateId } from "@/lib/projects/project-source";
 import { createWorkspaceCheckpoint } from "@/lib/missions/workspace-checkpoint";
 import { requireTerminalBaseUrl } from "@/lib/terminal-config";
+import { filterSecretEntries } from "@/lib/studio/secret-files";
 import { unquoteGitPath } from "./workspace-change-producer";
 import { applyPatchesToContent } from "./apply-patch-content";
 import {
@@ -540,7 +541,11 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
       const err = await resp.text().catch(() => "");
       throw new Error(`listFiles failed (${resp.status}): ${err}`);
     }
-    return resp.json();
+    // Defense in depth (walk2 D3, 2026-12-19): the terminal server
+    // is a separate process whose listing is not covered by the
+    // www-static filter — strip secret-pattern file names here so
+    // no transport can hand one to the Files UI or the model.
+    return filterSecretEntries(await resp.json());
   }
 
   async readFile(path: string): Promise<{ content: string; size: number }> {
@@ -1055,7 +1060,10 @@ class WwwStaticWorkspaceTransport implements WorkspaceTransport {
   async listFiles(path: string): Promise<{ entries: Array<{ name: string; type: string }> }> {
     try {
       const { entries } = await listWwwStaticFiles(this.projectId, path || ".");
-      return { entries };
+      // Defense in depth (walk2 D3, 2026-12-19): listWwwStaticFiles
+      // already filters secret-pattern names; run the shared filter
+      // anyway so both transports guarantee the same contract.
+      return filterSecretEntries({ entries });
     } catch (err) {
       return this.rethrow(err, "listFiles");
     }

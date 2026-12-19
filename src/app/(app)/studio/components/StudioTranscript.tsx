@@ -20,6 +20,7 @@ import {
   type AgentId,
 } from "../stores/useStudioAgentStore";
 import type { StudioTool } from "../lib/studio-destinations";
+import { safeRefusalText } from "../lib/safe-refusals";
 import type { MutationSummary, ExecutionEvent, ExecutionPhase } from "../stores/useExecutionStore";
 import { customerToolLabel, useExecutionStore } from "../stores/useExecutionStore";
 import {
@@ -157,6 +158,12 @@ function deriveWorkLog(
 
 const FREE_LANE_NAMES = ["Gemini", "Groq", "OpenRouter", "Mistral", "Cloudflare", "Ollama"] as const;
 export function plainFailureLanes(reason: string | null | undefined): string {
+  // A reason carrying an approved plain explanation renders it
+  // verbatim (walk2 D2, 2026-12-19): the host-execution message is
+  // guidance the user is meant to read, not a provider failure, and
+  // flattening it into the snag line hid the one fact they needed.
+  const safe = safeRefusalText(reason);
+  if (safe) return safe;
   const tried = FREE_LANE_NAMES.filter((n) => new RegExp(`\\b${n}\\b`, "i").test(reason ?? ""));
   return tried.length
     ? `We hit a snag. Free lanes tried: ${tried.map((n) => `${n} free`).join(", ")} — limits or unusable replies. Change the model above or tap Retry. No paid lane was used.`
@@ -1381,7 +1388,7 @@ export default function StudioTranscript({
                     copiedKind={copiedKind}
                     onCopyText={() => void handleCopyText(message)}
                     onCopyMarkdown={() => void handleCopyMarkdown(message)}
-                    onSpeak={() => speakText(message.content)}
+                    onSpeak={() => speakText(message.content, { userInitiated: true })}
                     onRegenerate={onRegenerateAction}
                     onReply={() => handleReply(message)}
                     onPin={() => handlePin(message)}

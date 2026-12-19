@@ -49,8 +49,8 @@ describe("voice-prefs — shared keys with VoiceSessionContext", () => {
     expect(readAutoSendEnabled()).toBe(false);
   });
 
-  it("tts defaults to enabled when nothing is stored (Larry 2026-12-13)", () => {
-    expect(readTtsEnabled()).toBe(true);
+  it("tts defaults to DISABLED when nothing is stored (Larry 2026-12-19 walk verdict: typed = silent unless opted in)", () => {
+    expect(readTtsEnabled()).toBe(false);
   });
 
   it("writeTtsEnabled round-trips in the session context's format", () => {

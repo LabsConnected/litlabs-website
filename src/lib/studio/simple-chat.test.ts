@@ -3,6 +3,7 @@ import {
   isCapabilityQuestion,
   isSimpleChatEligible,
   isSimpleChatMessage,
+  isTargetlessRemark,
   littCapabilityAnswer,
   namedFreeLaneFailure,
   simpleChatPrompt,
@@ -281,5 +282,43 @@ describe("namedFreeLaneFailure — structured lanes", () => {
     expect(text).toContain("gemini 503: unavailable");
     expect(text).toContain("openrouter-free 429: free cap");
     expect(text).toContain("no paid lane used");
+  });
+});
+
+describe("isTargetlessRemark — walk2 D6 (2026-12-19)", () => {
+  it("catches Larry's two sentences from the walk, clean and garbled", () => {
+    expect(isTargetlessRemark("what's needed to get you fixed up properly")).toBe(true);
+    expect(isTargetlessRemark("I was all needed to get you fixed up properly")).toBe(true);
+  });
+
+  it("catches the remark family: assistant-directed, no concrete target", () => {
+    expect(isTargetlessRemark("where do things stand")).toBe(true);
+    expect(isTargetlessRemark("what do you need from me")).toBe(true);
+    expect(isTargetlessRemark("get you fixed up")).toBe(true);
+  });
+
+  it("never vetoes real work — the mandatory counter-battery", () => {
+    // Clear edit intent still executes.
+    expect(isTargetlessRemark("make the heading bigger")).toBe(false);
+    // A build request still executes.
+    expect(isTargetlessRemark("build me a website")).toBe(false);
+    // A project-content question still inspects.
+    expect(isTargetlessRemark("what files are in this project?")).toBe(false);
+    // The capability path is untouched.
+    expect(isTargetlessRemark("can you see everything in my project yet")).toBe(false);
+    // Project-directed status questions still inspect.
+    expect(isTargetlessRemark("what's needed for the project")).toBe(false);
+    expect(isTargetlessRemark("where do things stand with the deploy")).toBe(false);
+    // Ordinary engineering questions keep their path.
+    expect(isTargetlessRemark("what framework are we using?")).toBe(false);
+    expect(isTargetlessRemark("how does the auth work?")).toBe(false);
+    // A named file is a target.
+    expect(isTargetlessRemark("what needs fixing in package.json?")).toBe(false);
+  });
+
+  it("leaves plain conversation to the existing lanes (no double-claim)", () => {
+    expect(isTargetlessRemark("hello, how are you today")).toBe(false);
+    expect(isTargetlessRemark("thanks, that looks great")).toBe(false);
+    expect(isTargetlessRemark("")).toBe(false);
   });
 });

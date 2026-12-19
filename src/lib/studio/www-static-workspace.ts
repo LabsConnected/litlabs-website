@@ -6,6 +6,7 @@ import {
   isStaticTemplateId,
 } from "@/lib/projects/project-source";
 import type { CanonicalProject } from "@/lib/projects/types";
+import { isSecretFileName } from "./secret-files";
 
 /**
  * www-hosted static workspaces (Option B, 2026-12-17).
@@ -230,6 +231,12 @@ export async function listWwwStaticFiles(
     } else if (row.file_type === DIRECTORY_FILE_TYPE) {
       entries.set(head, { name: head, type: "folder" });
     } else {
+      // Secret files never appear in a listing (walk2 D3,
+      // 2026-12-19): #1332 hid them from the Files UI, but this
+      // listing also feeds the agent loop's model context, where
+      // the bare name leaks into answers. The .env.example family
+      // is not secret (isSecretFileName excludes it) and stays.
+      if (isSecretFileName(head)) continue;
       entries.set(head, { name: head, type: "file" });
     }
   }

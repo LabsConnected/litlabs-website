@@ -15,6 +15,9 @@
  * free lane is alive and can never silently spend.
  */
 
+import { detectClearEditIntent } from "@/lib/litt-intelligence/edit-intent";
+import { classifyIntent } from "@/lib/litt-kernel";
+
 /**
  * Words that turn a greeting-shaped opener into a task. A greeting with
  * a short tail ("hi Larry this is lit", "hello there") is conversation;
@@ -144,6 +147,61 @@ export function isCapabilityQuestion(message: string): boolean {
   const trimmed = message.trim();
   if (!trimmed || trimmed.length > 64) return false;
   return CAPABILITY_QUESTION_PATTERNS.some((p) => p.test(trimmed));
+}
+
+/**
+ * Targetless remarks (walk2 D6, 2026-12-19).
+ *
+ * A remark or question ABOUT THE ASSISTANT or the session — "what's
+ * needed to get you fixed up properly", "where do things stand",
+ * and Larry's garbled spoken form "I was all needed to get you
+ * fixed up properly" — is conversation, never a job. The kernel
+ * classifier already defaults these to think/requiresExecution:
+ * false, and the clear-edit signal does not fire. What turned them
+ * into executions was the V1 auto-inspection keyword sweep in the
+ * agent loop ("what's needed", "see what", "where do things stand"
+ * are engineering keywords there): one hit connected a workspace
+ * transport and ran four read-only tools, and the resulting work
+ * log recorded the turn as a failed job.
+ *
+ * This veto is the route's defense: a message that is remark- or
+ * question-shaped (or assistant-directed) AND names no concrete
+ * target can never be inspection or execution, whatever any single
+ * keyword sweep or model pin says. A concrete target — a page part,
+ * a filename, a project-content noun — always defeats the veto, as
+ * do a clear edit intent and a kernel execution classification, so
+ * real work ("make the heading bigger", "build me a website",
+ * "what files are in this project?") is untouched.
+ */
+const REMARK_TARGET_WORDS =
+  /\b(website|web\s?site|web\s?page|homepage|home\s?page|landing\s?page|page|site|app|header|footer|nav|navigation|menu|section|hero|banner|heading|headline|title|tagline|background|theme|palette|font|layout|sidebar|logo|button|cta|copy|text|paragraph|image|images|photo|photos|picture|pictures|gallery|form|project|files?|code|codebase|repo|repository|branch|commit|diff|workspace|folder|directory|dependencies|structure|tests?|build|deploy|deployment|preview|terminal|settings?|colors?|colours?)\b/i;
+
+/** A filename-shaped token (package.json, index.html, styles.css). */
+const REMARK_FILENAME_SHAPE = /\b[\w-]+\.[\w]{2,5}\b/;
+
+const TARGETLESS_REMARK_SHAPES: RegExp[] = [
+  // "what's needed…", "what needs…", "what do you need…"
+  /^\s*(?:please\s+)?(?:what|what's|whats|wat)\b[^.!?]{0,80}?\b(?:needed|needs|need|required|left|missing|remains?)\b/i,
+  // "where do things stand", "where does everything stand"
+  /\bwhere\s+(?:do|does)\b[^.!?]{0,40}?\bstand\b/i,
+  // "get you fixed up", "have you working again", "keep you ready"
+  /\b(?:get|getting|got|have|having|keep|keeping)\s+you\b[^.!?]{0,40}?\b(?:fix|fixed|repair|sorted|working|ready|set\s*up|back)\b/i,
+  // "you need fixing", "you're broken", "get you fixed" tails
+  /\byou\b[^.!?]{0,30}?\b(?:fixed\s+up|fix\s+you|be\s+fixed|get\s+fixed|needs?\s+(?:fixing|repair)|broken|fixed)\b/i,
+];
+
+export function isTargetlessRemark(message: string): boolean {
+  const trimmed = message.trim();
+  if (!trimmed || trimmed.length > 240) return false;
+  // A concrete target defeats the veto — the message is about the
+  // project or a page, not about the assistant.
+  if (REMARK_TARGET_WORDS.test(trimmed) || REMARK_FILENAME_SHAPE.test(trimmed)) {
+    return false;
+  }
+  // Real work defeats the veto on either established signal.
+  if (detectClearEditIntent(trimmed)) return false;
+  if (classifyIntent(trimmed, { hasProject: true }).requiresExecution) return false;
+  return TARGETLESS_REMARK_SHAPES.some((p) => p.test(trimmed));
 }
 
 /** The one identity answer. Plain, LiTT-specific, honest about taps. */
