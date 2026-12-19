@@ -75,6 +75,7 @@ import CommandComposer, { type ComposerContextLine } from "./CommandComposer";
 import UnifiedSelectorPopover, { type SelectorAnchorRect } from "./UnifiedSelector";
 import LiTEmptyState from "./LiTEmptyState";
 import StudioTranscript from "./StudioTranscript";
+import StudioWelcome from "./StudioWelcome";
 import RunChangesPanel from "./RunChangesPanel";
 import StudioBrowserStatusChip from "./StudioBrowserStatusChip";
 import { ChatBrowserLiveView } from "./ChatBrowserLiveView";
@@ -3990,6 +3991,10 @@ function CommandStudioContent() {
         }}
         launchpadState={launchpadState}
         onFirstMissionAction={handleFirstMissionAction}
+        // Welcome gate (layout order §4): only a brand-new account —
+        // no conversation history beyond the fresh first one — ever
+        // sees the welcome screen. Returning users resume (§2).
+        brandNewAccount={conversation.conversations.length <= 1}
         completion={completion}
         onDismissCompletion={() => setCompletion(null)}
         onUndoCompletion={handleUndoCompletion}
@@ -4206,8 +4211,10 @@ function CommandStudioContent() {
       onClearChat={() => { void conversation.deleteConversation(); }}
       terminalStatus={terminalHealthOf(capabilities).label}
       modelLabel={modelLabel}
-      lastRunFailed={lastRunFailed}
-      lastRunFailedAt={lastRunFailedAt}
+      // No lastRunFailed props (C+, 2026-12-19): the utility bar no
+      // longer renders a status/failure line — the composer's C+
+      // header is the one live status. The header keeps its own
+      // settled-failure record via its separate props below.
     />
   );
 
@@ -4266,7 +4273,7 @@ function CommandStudioContent() {
   // the app bar's phone row also leaves out.
   const phoneNavItems = getVisibleMainNav().flatMap((item) =>
     item.label !== "Studio" && item.href
-      ? [{ label: item.label, href: item.href }]
+      ? [{ label: item.label, href: item.href, icon: item.icon }]
       : [],
   );
 
@@ -6684,6 +6691,7 @@ function StudioWorkSurface({
   onPublishCompletion,
   ptyUsable = false,
   suppressEmptyState = false,
+  brandNewAccount = false,
 }: {
   messages: import("../stores/useStudioAgentStore").ChatMessage[];
   conversationId: string | null;
@@ -6707,8 +6715,19 @@ function StudioWorkSurface({
   /** Canonical runtime truth: is the interactive PTY usable right now. */
   ptyUsable?: boolean;
   suppressEmptyState?: boolean;
+  /** Layout order §4 gate: the account has no conversation history
+   *  (brand-new). Only then may the welcome screen show, and only
+   *  while no conversation is active. */
+  brandNewAccount?: boolean;
 }) {
   const isEmpty = messages.length === 0 && !loading && !suppressEmptyState;
+  // "Just Chat" dismisses the welcome for this conversation only;
+  // a different conversation re-evaluates the gate.
+  const [welcomeDismissed, setWelcomeDismissed] = useState(false);
+  useEffect(() => {
+    setWelcomeDismissed(false);
+  }, [conversationId]);
+  const showWelcome = isEmpty && brandNewAccount && !welcomeDismissed;
   return (
     <div
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
@@ -6740,10 +6759,17 @@ function StudioWorkSurface({
       {conversationId && <ChatBrowserLiveView conversationId={conversationId} />}
       {isEmpty ? (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <LiTEmptyState
-            launchpadState={launchpadState}
-            onPrimaryAction={onFirstMissionAction}
-          />
+          {showWelcome ? (
+            <StudioWelcome
+              onQuickAction={onFirstMissionAction}
+              onJustChat={() => setWelcomeDismissed(true)}
+            />
+          ) : (
+            <LiTEmptyState
+              launchpadState={launchpadState}
+              onPrimaryAction={onFirstMissionAction}
+            />
+          )}
         </div>
       ) : loading && messages.length === 0 ? (
         <div className="flex min-h-0 flex-1 items-center justify-center">
@@ -6769,6 +6795,8 @@ function StudioWorkSurface({
           // Canonical runtime truth — the ONLY consumer path for PTY
           // usability outside useProjectRuntime itself.
           ptyUsable={ptyUsable}
+          // Scroll-position restore key (layout order §2).
+          conversationId={conversationId}
         />
       )}
     </div>

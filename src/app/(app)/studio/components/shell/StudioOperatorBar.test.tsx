@@ -3,7 +3,6 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import StudioOperatorBar from "./StudioOperatorBar";
 import { useExecutionStore } from "../../stores/useExecutionStore";
 import { useConversationStore } from "../../stores/useConversationStore";
-import { formatRunTimestamp } from "../../lib/last-run-outcome";
 import type { Conversation } from "@/lib/studio/types";
 
 // StudioOperatorBar is theme-token driven (useTheme) — provide fixed
@@ -29,54 +28,35 @@ vi.mock("@/context/ThemeContext", () => ({
   }),
 }));
 
-describe("StudioOperatorBar — settled run outcome", () => {
+describe("StudioOperatorBar — no live status line (C+, Larry 2026-12-19)", () => {
   beforeEach(() => {
     useExecutionStore.getState().reset();
   });
 
-  it("shows Idle when no run has settled", () => {
+  it("renders NO status readout at idle — no Operator line, no phase label", () => {
     render(<StudioOperatorBar terminalStatus="Terminal ready" modelLabel="LiTT Auto" />);
-    expect(screen.getByText("Idle")).toBeTruthy();
-  });
-
-  it("shows Last run failed instead of Idle after a failed run (post-reload)", () => {
-    render(
-      <StudioOperatorBar
-        terminalStatus="Terminal error"
-        modelLabel="LiTT Auto"
-        lastRunFailed={true}
-      />,
-    );
-    expect(screen.getByText("Last run failed")).toBeTruthy();
+    const bar = screen.getByTestId("studio-operator-bar");
+    expect(bar.textContent).not.toContain("Operator");
     expect(screen.queryByText("Idle")).toBeNull();
+    // The settled record stays: terminal status + model still read.
+    expect(bar.textContent).toContain("Terminal ready");
+    expect(bar.textContent).toContain("LiTT Auto");
   });
 
-  it("FR-076: dates the settled failure so it reads as that run's record, not the current status", () => {
-    const failedAt = new Date(2026, 11, 5, 14, 41).getTime();
-    render(
-      <StudioOperatorBar
-        terminalStatus="Terminal ready"
-        modelLabel="LiTT Auto"
-        lastRunFailed={true}
-        lastRunFailedAt={failedAt}
-      />,
-    );
-    expect(screen.getByText("Last run failed")).toBeTruthy();
-    // The bar carries WHEN the run failed beside the label.
-    expect(screen.getByTestId("studio-operator-bar").textContent).toContain(formatRunTimestamp(failedAt));
+  it("renders NO failure line and NO running pulse while a run is live or failed — the C+ composer header owns live status", () => {
+    useExecutionStore.setState({ isRunning: true, phase: "editing" });
+    render(<StudioOperatorBar terminalStatus="Terminal ready" modelLabel="LiTT Auto" />);
+    expect(screen.queryByText("Last run failed")).toBeNull();
+    expect(screen.queryByText("Editing")).toBeNull();
+    expect(screen.queryByText("Running")).toBeNull();
+    expect(screen.queryByLabelText("Run in progress")).toBeNull();
   });
 
-  it("FR-076: no date is shown for a run whose record carries no timestamp", () => {
-    render(
-      <StudioOperatorBar
-        terminalStatus="Terminal ready"
-        modelLabel="LiTT Auto"
-        lastRunFailed={true}
-        lastRunFailedAt={null}
-      />,
-    );
-    expect(screen.getByText("Last run failed")).toBeTruthy();
-    expect(screen.getByTestId("studio-operator-bar").textContent).not.toContain("Dec");
+  it("a failed phase in the store still produces no status text in the bar", () => {
+    useExecutionStore.setState({ isRunning: false, phase: "failed" });
+    render(<StudioOperatorBar terminalStatus="Terminal ready" modelLabel="LiTT Auto" />);
+    expect(screen.queryByText("Last run failed")).toBeNull();
+    expect(screen.queryByText("Needs verification")).toBeNull();
   });
 });
 

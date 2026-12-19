@@ -21,17 +21,18 @@
  * <1024px); the desktop CommandStudioHeader takes over at lg and up.
  */
 
-import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
-import { ChevronLeft, Menu } from "lucide-react";
+import { useState } from "react";
+import { ChevronLeft, Menu, type LucideIcon } from "lucide-react";
 import StudioProjectPicker from "./StudioProjectPicker";
-import { BOARD_ACCENT_VIOLET } from "./board/board-types";
+import StudioMenuSheet from "./StudioMenuSheet";
 
 export type MobilePanelTab = "chat" | "jobs";
 
 export interface MobileNavItem {
   label: string;
   href: string;
+  /** Tile icon for the menu bottom sheet (Option B, 2026-12-19). */
+  icon?: LucideIcon;
 }
 
 export interface MobileStudioTopBarProps {
@@ -63,15 +64,15 @@ export interface MobileStudioTopBarProps {
   panelTab?: MobilePanelTab;
   onPanelTabChange?: (tab: MobilePanelTab) => void;
   /**
-   * Site destinations for the hamburger drop-down (phone top-bar
-   * slimming, Larry 2026-12-18): when provided, the menu button opens
-   * a real drop-down panel listing these links instead of firing
-   * onOpenMenu directly. onOpenMenu, when also provided, stays
-   * reachable as the panel's "Board" entry, so the board sheet keeps
-   * its menu path up. The drop-down leads with the Chat entry above
-   * these links; New Chat is not in this menu and not in the row
-   * either (Larry, 2026-12-18 23:07 — it lives in the utility bar
-   * above the composer), and neither is Clear.
+   * Site destinations for the hamburger menu (phone top-bar
+   * slimming, Larry 2026-12-18; presentation became Bottom Sheet B
+   * on 2026-12-19): when provided, the menu button opens
+   * StudioMenuSheet with these destinations as tiles instead of
+   * firing onOpenMenu directly. onOpenMenu, when also provided,
+   * stays reachable as the sheet's Open Board button, so the board
+   * sheet keeps its menu path up. New Chat is not in this menu and
+   * not in the row either (Larry, 2026-12-18 23:07 — it lives in
+   * the utility bar above the composer), and neither is Clear.
    */
   navItems?: MobileNavItem[];
 }
@@ -98,31 +99,9 @@ export default function MobileStudioTopBar({
   navItems,
 }: MobileStudioTopBarProps) {
   const [navOpen, setNavOpen] = useState(false);
-  const headerRef = useRef<HTMLElement | null>(null);
-
-  // The hamburger panel is a real drop-down: it closes on an outside
-  // pointer-down and on Escape, like the header's other popovers.
-  useEffect(() => {
-    if (!navOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (headerRef.current && !headerRef.current.contains(event.target as Node)) {
-        setNavOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setNavOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [navOpen]);
 
   return (
     <header
-      ref={headerRef}
       // One-header architecture (Larry, 2026-12-10): this bar renders
       // only while a tool surface is open. While chat is open the
       // LiTTMobileSheet owns the single phone header (project picker,
@@ -197,7 +176,7 @@ export default function MobileStudioTopBar({
           style={{ color: "var(--text-secondary)" }}
           aria-label="Menu"
           title="Menu"
-          aria-haspopup={navItems ? "menu" : undefined}
+          aria-haspopup={navItems ? "dialog" : undefined}
           aria-expanded={navItems ? navOpen : undefined}
           data-testid="mobile-studio-menu"
         >
@@ -213,105 +192,28 @@ export default function MobileStudioTopBar({
         </button>
       )}
 
-      {/* Hamburger drop-down (phone top-bar slimming, Larry
-          2026-12-18): the site destinations that used to stack as
-          the app bar's own scrollable row live here now, as a real
-          panel — the Board contract's drop-down requirement. The
-          Board entry keeps the menu's previous job (pull the board
-          sheet up) reachable from the same button. Amendment 2
-          (Larry, 2026-12-18) led the panel with Chat / Jobs
-          entries; the Jobs entry was the interim route to the Jobs
-          view, and Larry's later 2026-12-18 ruling retired it —
-          Jobs is its own Board window now, not a hamburger entry —
-          so the panel leads with Chat alone. New Chat is NOT in
-          this menu and NOT in the row (Larry, 2026-12-18 23:07 —
-          the utility bar holds the one phone New Chat), and
-          neither is Clear. */}
-      {navItems && navOpen && (
-        <div
-          role="menu"
-          aria-label="Site menu"
-          data-testid="mobile-studio-nav-menu"
-          className="absolute inset-x-2 top-full z-50 mt-1 overflow-hidden rounded-xl border shadow-2xl"
-          style={{
-            backgroundColor: "var(--studio-surface)",
-            borderColor: "var(--studio-border)",
-          }}
-        >
-          {chatOpen && panelTab && onPanelTabChange && (
-            <>
-              {/* Chat only (Larry, 2026-12-18): the Jobs entry that
-                  Amendment 2 put in this menu was the interim route
-                  to the Jobs view — Jobs is now its own Board
-                  window, summoned from the Board, "not in
-                  hamburger". The Chat entry stays: it returns the
-                  chat panel to its Chat tab. The panelTab state
-                  itself is untouched (the Board and the desktop
-                  chat column still drive it). */}
-              {(["chat"] as const).map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  role="menuitem"
-                  aria-selected={panelTab === t}
-                  data-testid={`mobile-studio-nav-tab-${t}`}
-                  className="flex min-h-11 w-full items-center px-3 text-left text-[13px] font-bold transition hover:bg-black/5"
-                  style={{
-                    color: panelTab === t ? BOARD_ACCENT_VIOLET : "var(--text-primary)",
-                  }}
-                  onClick={() => {
-                    setNavOpen(false);
-                    onPanelTabChange(t);
-                  }}
-                >
-                  Chat
-                </button>
-              ))}
-            </>
-          )}
-          {chatOpen && panelTab && onPanelTabChange && (
-            <div
-              className="h-px"
-              style={{ backgroundColor: "var(--studio-border)" }}
-              aria-hidden
-            />
-          )}
-          {navItems.map((item) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              role="menuitem"
-              data-testid={`mobile-studio-nav-item-${item.label.toLowerCase()}`}
-              className="flex min-h-11 items-center px-3 text-[13px] font-bold transition hover:bg-black/5"
-              style={{ color: "var(--text-primary)" }}
-              onClick={() => setNavOpen(false)}
-            >
-              {item.label}
-            </Link>
-          ))}
-          {onOpenMenu && (
-            <>
-              <div
-                className="h-px"
-                style={{ backgroundColor: "var(--studio-border)" }}
-                aria-hidden
-              />
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="mobile-studio-nav-board"
-                className="flex min-h-11 w-full items-center px-3 text-left text-[13px] font-bold transition hover:bg-black/5"
-                style={{ color: "var(--litt-primary)" }}
-                onClick={() => {
-                  setNavOpen(false);
-                  onOpenMenu();
-                }}
-              >
-                Board
-              </button>
-            </>
-          )}
-        </div>
+      {/* Menu = Bottom Sheet B, pro finish (Larry, 2026-12-18
+          22:05 pick, built 2026-12-19): the hamburger opens
+          StudioMenuSheet — account row, nine "Go to" tiles, wide
+          Open Board button — over a dimmed Studio. Jobs is NOT a
+          tile (Larry, 2026-12-18: Jobs is its own Board window,
+          "not in hamburger"); New Chat is NOT here either (the
+          utility bar above the composer holds the one phone New
+          Chat), and neither is Clear. The Chat tile keeps the old
+          panel's one job: return the chat panel to its Chat tab. */}
+      {navItems && (
+        <StudioMenuSheet
+          open={navOpen}
+          onClose={() => setNavOpen(false)}
+          navItems={navItems}
+          chatCurrent={chatOpen}
+          onShowChat={
+            panelTab && onPanelTabChange
+              ? () => onPanelTabChange("chat")
+              : undefined
+          }
+          onOpenBoard={onOpenMenu}
+        />
       )}
     </header>
   );

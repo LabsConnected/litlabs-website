@@ -5,7 +5,7 @@
  * Larry 2026-12-18).
  *
  * One unified voice session: the composer orb button, this full orb,
- * and the floating mini orb all reflect the same VoiceSessionContext
+ * and the in-flow mini orb all reflect the same VoiceSessionContext
  * state. Orb states are wired to REAL session events only:
  *   requesting_permission / connecting → Connecting ring (session UI
  *     state around the element; the element itself has no such state)
@@ -29,7 +29,7 @@
  * at all.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { EyeOff, Mic, MicOff, RotateCcw, Volume2, VolumeX, X } from "lucide-react";
 import { useVoiceSession } from "@/app/(app)/studio/context/VoiceSessionContext";
 import { LittVoiceOrb, type LittOrbState } from "@/features/voice/components/LittVoiceOrb";
@@ -39,7 +39,7 @@ import { VOICE_PRESETS, type VoicePresetId } from "@/features/voice/lib/browser-
 interface VoiceOrbPanelProps {
   voicePreset: VoicePresetId;
   onSelectVoicePreset: (presetId: VoicePresetId) => void;
-  /** Collapse to the floating mini orb (session keeps running). */
+  /** Collapse to the in-flow mini orb (session keeps running). */
   onHide: () => void;
   /** End the session and close the panel. */
   onClose: () => void;
@@ -242,11 +242,15 @@ export function VoiceOrbPanel({ voicePreset, onSelectVoicePreset, onHide, onClos
 }
 
 // ---------------------------------------------------------------------------
-// Floating mini orb — shown while the full panel is hidden and the
-// session is still live. Drag to reposition; tap restores the panel.
+// Mini orb — shown while the full panel is hidden and the session
+// is still live. IN-FLOW since the layout finish (Larry, 2026-12-19:
+// "no float" — the floating, draggable orb covered his messages;
+// the orb steps out of the composer and shrinks back into it, it
+// never floats over the chat). It renders in the composer column
+// directly above the composer, centered; tap restores the panel.
 // Ending the session (panel End, or the composer's stop controls)
-// unmounts it. The orb element inside is the same component at phone
-// size, reflecting the same session state.
+// unmounts it. The orb element inside is the same component at
+// phone size, reflecting the same session state.
 // ---------------------------------------------------------------------------
 
 export function VoiceMiniOrb({
@@ -256,61 +260,19 @@ export function VoiceMiniOrb({
   state: LittOrbState;
   onRestore: () => void;
 }) {
-  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
-  const dragRef = useRef<{ startX: number; startY: number; baseX: number; baseY: number; moved: boolean } | null>(null);
-  const wrapRef = useRef<HTMLDivElement>(null);
-
-  const onPointerDown = (e: React.PointerEvent) => {
-    const rect = wrapRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    dragRef.current = {
-      startX: e.clientX,
-      startY: e.clientY,
-      baseX: rect.left,
-      baseY: rect.top,
-      moved: false,
-    };
-    (e.target as Element).setPointerCapture?.(e.pointerId);
-  };
-  const onPointerMove = (e: React.PointerEvent) => {
-    const drag = dragRef.current;
-    if (!drag) return;
-    const dx = e.clientX - drag.startX;
-    const dy = e.clientY - drag.startY;
-    if (Math.abs(dx) + Math.abs(dy) > 6) drag.moved = true;
-    if (drag.moved) {
-      const maxX = window.innerWidth - 72;
-      const maxY = window.innerHeight - 72;
-      setPos({
-        x: Math.max(4, Math.min(maxX, drag.baseX + dx)),
-        y: Math.max(4, Math.min(maxY, drag.baseY + dy)),
-      });
-    }
-  };
-  const onPointerUp = () => {
-    const drag = dragRef.current;
-    dragRef.current = null;
-    if (drag && !drag.moved) onRestore();
-  };
-
   return (
-    <div
-      ref={wrapRef}
-      className="fixed z-[10015] cursor-pointer"
-      style={
-        pos
-          ? { left: pos.x, top: pos.y, touchAction: "none" }
-          : { right: 14, bottom: 132, touchAction: "none" }
-      }
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      role="button"
-      aria-label="Show voice orb"
-      title="Voice conversation is on — tap to show the orb, drag to move"
-      data-testid="voice-mini-orb"
-    >
-      <LittVoiceOrb state={state} size={64} />
+    <div className="relative z-30 flex justify-center py-1">
+      <button
+        type="button"
+        onClick={onRestore}
+        className="grid cursor-pointer place-items-center rounded-full transition active:scale-95"
+        style={{ filter: "drop-shadow(0 10px 24px rgba(76,29,149,0.45))" }}
+        aria-label="Show voice orb"
+        title="Voice conversation is on — tap to show the orb"
+        data-testid="voice-mini-orb"
+      >
+        <LittVoiceOrb state={state} size={64} />
+      </button>
     </div>
   );
 }
