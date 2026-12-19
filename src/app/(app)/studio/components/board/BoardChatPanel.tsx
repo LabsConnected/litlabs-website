@@ -1,45 +1,39 @@
 "use client";
 
 /**
- * BoardChatPanel — the LiTT Command Center as a movable board panel
- * (board-only rebuild, 2026-11-14, Larry's mockup).
+ * BoardChatPanel — the LiTT Command Center as the hybrid shell's
+ * fixed chat column (board-only rebuild, 2026-11-14, Larry's mockup;
+ * hybrid column since 2026-12-17).
  *
- * The panel owns the chat chrome only: Chat / Jobs tabs, a New Chat
- * button that lives inside this panel and nowhere else, and the
- * "Site ready!" result card with Preview / Review changes / Undo
- * actions and "Try next" suggestion rows. The transcript and composer
- * themselves are CommandStudio's real conversation pieces, passed in
- * unchanged — landing straight in the conversation, with no
- * create-type chips, no prompt-starter chips and no resume list (the
- * rejected elements do not carry over; the empty state keeps only its
- * honest status notice).
+ * The panel owns the chat chrome only: the first-action line, the
+ * live progress line, and the "Site ready!" result card with Preview
+ * / Review changes / Undo actions and "Try next" suggestion rows.
+ * The transcript and composer themselves are CommandStudio's real
+ * conversation pieces, passed in unchanged — landing straight in
+ * the conversation, with no create-type chips, no prompt-starter
+ * chips and no resume list (the rejected elements do not carry
+ * over; the empty state keeps only its honest status notice).
  *
- * Jobs tab (spec Amendments 1 + 3, Larry 2026-11-16): the Files tab is
- * GONE — Files keeps its own standalone board panel and its place
- * inside the Code box. The Jobs tab is the settlement home for the
- * run machinery that used to clutter the conversation: the plan
- * steps, the live task steps, the work log / execution details, the
- * approvals queue and the run's changes. Jobs is fed by REAL state
- * only (mapping §9.3): the execution store, the action-run
- * projection (ActionRunStatusPanel), StudioHealthPanel in approvals
- * mode, and RunChangesPanel. Where a feed has not been wired by the
- * parent yet (projectId / conversationId not passed), the section
- * shows an honest empty state instead of invented data. The Jobs body
- * itself is the shared ChatJobsView (../ChatJobsView) — the Regular
- * layout's LiTTPanel Jobs tab renders the same component, so the two
- * layouts can never drift apart.
+ * NO Chat / Jobs tab row (Larry, 2026-12-18 23:54): the row that
+ * used to head this panel is gone at every width. It duplicated
+ * navigation — Chat is the surface the user is already on, and
+ * Jobs is its own Board window (#1325, BoardPanelBindings' "jobs"
+ * binding), which renders the same shared ChatJobsView (plan steps,
+ * live task steps, work log, approvals queue, run changes) with the
+ * same project / conversation feeds. The panel is the conversation,
+ * full stop; nothing here switches views anymore.
  *
  * Single-home doctrine (mapping §9.4): Checks keeps ONE board home.
- * The Checks step inside Jobs is a SUMMARY of the check results the
- * current run recorded in the execution store, plus a summon of the
- * board Checks panel (onOpenChecks) — never a second mounted
+ * The Checks step inside the Board Jobs window is a SUMMARY of the
+ * check results the current run recorded in the execution store,
+ * plus a summon of the board Checks panel — never a second mounted
  * StudioHealthPanel mode="checks" instance.
  *
  * Styling binds to the ThemeContext skin tokens; violet is the board
  * accent (mockup), green is reserved for status signals. No pink.
  */
 
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   CheckCircle2,
   Eye,
@@ -52,7 +46,6 @@ import { useExecutionStore } from "../../stores/useExecutionStore";
 import { phaseHeadline } from "../StudioTranscript";
 import { BOARD_ACCENT_VIOLET } from "./board-types";
 import { LITT_WELCOME_LINE } from "../LiTEmptyState";
-import ChatJobsView from "../ChatJobsView";
 
 const TRY_NEXT_SUGGESTIONS = [
   "Refine the hero copy",
@@ -102,46 +95,13 @@ export interface BoardChatPanelProps {
   /** Open the Changes view for the last run (what changed, with diffs). */
   onReviewChanges?: () => void;
   /**
-   * Project in scope, for the Jobs tab's real feeds (approvals queue
-   * and run changes). Optional: until the parent wires it, those Jobs
-   * sections render honest empty states rather than mounting panels
-   * against a null project.
+   * Retired with the tab row (Larry, 2026-12-18 23:54): the Jobs
+   * feeds (projectId / conversationId / jobsBusy / jobsRefreshKey),
+   * the Jobs Checks summon (onOpenChecks) and the tab control props
+   * (tab / onTabChange / hideTopBar) are gone from this panel — the
+   * Board Jobs window takes the same feeds through
+   * BoardPanelBindings. Nothing renders a Jobs body here anymore.
    */
-  projectId?: string | null;
-  /**
-   * Conversation in scope, for the Jobs tab's live task steps
-   * (ActionRunStatusPanel) and the run's approval gates. Optional —
-   * same honest-empty rule as projectId.
-   */
-  conversationId?: string | null;
-  /** Busy flag forwarded to RunChangesPanel; defaults to the execution store's isRunning. */
-  jobsBusy?: boolean;
-  /** Refresh key forwarded to RunChangesPanel / approvals (e.g. workspace revision). */
-  jobsRefreshKey?: unknown;
-  /**
-   * Summon the ONE board Checks panel. The Jobs Checks section is a
-   * summary + this summon only — it never mounts a second checks
-   * instance (single-home doctrine, mapping §9.4).
-   */
-  onOpenChecks?: () => void;
-  /**
-   * Controlled Chat / Jobs tab (phone top-bar slimming, Larry
-   * 2026-12-18): when provided, the tab is owned by the parent so
-   * the phone hamburger drop-down can carry the switching
-   * (Amendment 2 — the toggle row itself is gone). Omitted, the
-   * panel keeps its own internal tab state, exactly as before.
-   */
-  tab?: "chat" | "jobs";
-  /** Change notification paired with the controlled `tab` prop. */
-  onTabChange?: (tab: "chat" | "jobs") => void;
-  /**
-   * Hide this panel's own top bar (Chat / Jobs tabs + New Chat).
-   * On the phone the Chat / Jobs switching lives in the slim top
-   * bar's hamburger drop-down and New Chat in the slim row itself
-   * (Amendments 2 + 4), so the phone never stacks them as a second
-   * full row. Desktop never sets it.
-   */
-  hideTopBar?: boolean;
 }
 
 export default function BoardChatPanel({
@@ -153,38 +113,13 @@ export default function BoardChatPanel({
   onOpenPreview,
   onUndo,
   onReviewChanges,
-  projectId = null,
-  conversationId = null,
-  jobsBusy,
-  jobsRefreshKey,
-  onOpenChecks,
-  tab: controlledTab,
-  onTabChange,
-  hideTopBar = false,
 }: BoardChatPanelProps) {
   const { tokens } = useTheme();
-  const [internalTab, setInternalTab] = useState<"chat" | "jobs">("chat");
-  // Controlled when the parent passes `tab` (the phone slim row owns
-  // the toggle there); internal state otherwise — same default, same
-  // ask-litt behavior either way.
-  const tab = controlledTab ?? internalTab;
-  const setTab = (next: "chat" | "jobs") => {
-    setInternalTab(next);
-    onTabChange?.(next);
-  };
-
-  // ACC-01 F8b: an ask-litt request (the Deploy surface's deploy
-  // request is the proven case) pre-fills this panel's composer — but
-  // the composer only renders on the Chat tab. When a request arrives
-  // while the user is on the Jobs tab, the pre-filled prompt was
-  // invisible and the originating click read as a dead button. Any
-  // ask-litt event lands the user on the Chat tab, where the request
-  // actually is.
-  useEffect(() => {
-    const handler = () => setTab("chat");
-    window.addEventListener("studio:ask-litt", handler);
-    return () => window.removeEventListener("studio:ask-litt", handler);
-  }, []);
+  // ACC-01 F8b note: an ask-litt request (the Deploy surface's deploy
+  // request is the proven case) pre-fills this panel's composer. The
+  // listener that used to force the Chat tab on such an event is
+  // retired with the tab row — the composer is always in view now,
+  // so a pre-filled prompt can never land on a hidden tab again.
   const phase = useExecutionStore((s) => s.phase);
   const isRunning = useExecutionStore((s) => s.isRunning);
   const events = useExecutionStore((s) => s.events);
@@ -192,19 +127,15 @@ export default function BoardChatPanel({
 
   // The plan as a green-check list: the run's own recorded steps (the
   // same execution events the transcript's live progress reads) — real
-  // work, checked off as it lands. The Chat tab reads it for the
+  // work, checked off as it lands. The panel reads it for the
   // welcome line, the live progress line and the result card; the full
-  // list renders in the Jobs tab (ChatJobsView derives its own copy).
+  // list renders in the Board Jobs window (ChatJobsView derives its
+  // own copy there).
   const planSteps = events
     .filter((e) => !e.lowLevel && e.summary?.trim())
     .slice(-6);
   const runFinished = phase === "done" && !isRunning;
   const showResultCard = runFinished && (planSteps.length > 0 || checkpoint !== null);
-
-  const tabButton = (active: boolean) =>
-    active
-      ? { backgroundColor: BOARD_ACCENT_VIOLET, color: "#FFFFFF" }
-      : { color: tokens.textMuted };
 
   return (
     <div
@@ -212,68 +143,12 @@ export default function BoardChatPanel({
       data-testid="board-chat-panel"
       style={{ backgroundColor: tokens.surface, color: tokens.text }}
     >
-      {/* Top bar of the fixed chat column (hybrid, 2026-12-17): the
-          chat is no longer a draggable board panel, so this bar is
-          plain chrome — no grab cursor, no drag handle. On the phone
-          slim arrangement (hideTopBar) this whole row steps aside:
-          the slim top bar's hamburger drop-down carries the Chat /
-          Jobs switching and the slim row carries the one New Chat
-          (Amendments 2 + 4), so the phone never stacks them twice. */}
-      {!hideTopBar && (
-      <div
-        className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5"
-        style={{ borderColor: tokens.border }}
-      >
-        <div
-          className="flex items-center gap-0.5 rounded-full border p-0.5"
-          style={{ borderColor: tokens.border }}
-          role="tablist"
-          aria-label="Chat panel tabs"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "chat"}
-            data-testid="board-chat-tab-chat"
-            className="rounded-full px-3 py-1 text-[11px] font-semibold"
-            style={tabButton(tab === "chat")}
-            onClick={() => setTab("chat")}
-          >
-            Chat
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "jobs"}
-            data-testid="board-chat-tab-jobs"
-            className="rounded-full px-3 py-1 text-[11px] font-semibold"
-            style={tabButton(tab === "jobs")}
-            onClick={() => setTab("jobs")}
-          >
-            Jobs
-          </button>
-        </div>
-        <div className="flex-1" />
-        {/* New Chat button REMOVED (Larry, 2026-12-18, Option A):
-            New Chat now lives in the fixed utility bar above the
-            composer (purple chat-plus, after Terminal) and in its
-            three-dot menu — one home, not a button above the
-            conversation as well. The phone slim row keeps its own
-            New Chat (a different surface, PR #1322). */}
-      </div>
-      )}
-
-      {tab === "jobs" ? (
-        <ChatJobsView
-          projectId={projectId}
-          conversationId={conversationId}
-          jobsBusy={jobsBusy}
-          jobsRefreshKey={jobsRefreshKey}
-          siteTitle={projectName}
-          onOpenChecks={onOpenChecks}
-        />
-      ) : (
-        <>
+      {/* No top bar (Larry, 2026-12-18 23:54): the Chat / Jobs tab
+          row that headed this panel is removed at every width —
+          duplicate navigation that took a row of room over the
+          conversation. Chat is this surface; Jobs is its own Board
+          window. The conversation starts immediately. */}
+      <>
           {/* First action, obvious (Studio Finish Spec): before the
               first run, one plain line over the composer says what to
               do. It disappears the moment a run exists. The wording is
@@ -299,7 +174,7 @@ export default function BoardChatPanel({
 
           {/* Useful progress during generation (Finish Spec): the
               current step, named, while the run is live — the plan
-              list in the Jobs tab carries the completed steps. */}
+              list in the Board Jobs window carries the completed steps. */}
           {isRunning && (
             <div
               data-testid="board-chat-progress"
@@ -407,8 +282,7 @@ export default function BoardChatPanel({
 
           {operatorBar}
           {composer}
-        </>
-      )}
+      </>
     </div>
   );
 }

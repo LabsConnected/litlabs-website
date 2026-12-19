@@ -618,7 +618,7 @@ describe("Hybrid shell — chat column left, board right", () => {
     // The Inspector board panel is retired (Studio layout build,
     // 2026-11-17): the board offers no Inspector summon at all and no
     // binding ever renders — its keepers (approvals / changes / plans)
-    // live in the chat panel's Jobs tab and inside the Code box.
+    // live in the Board Jobs window and inside the Code box.
     expect(screen.queryByTestId("board-summon-inspector")).toBeNull();
     expect(screen.queryByTestId("board-binding-inspector")).toBeNull();
     expect(screen.queryByTestId("studio-context-inspector")).toBeNull();
@@ -636,23 +636,25 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(screen.getAllByTestId("mission-cards")).toHaveLength(1);
   });
 
-  it("the chat panel's second tab is Jobs, not Files — Files keeps its single board home", async () => {
+  it("the chat panel carries NO Chat / Jobs tab row — Jobs is its own board window (walk follow-up, Larry 2026-12-18)", async () => {
     const { user } = await renderStudioShell();
     await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
-    // Spec Amendments 1/3 (2026-11-16): the Files tab was removed from
-    // the chat panel and replaced by the Jobs tab (plan, live steps,
-    // checks summary, approvals, changes). Files lives in the board
-    // Files panel and inside the Code box — still exactly one
-    // StudioProjectFiles instance on the board.
+    // The desktop chat column carried the identical Chat / Jobs tab
+    // row as the phone (one shared panel), so the row is gone here
+    // too — Chat is the surface itself, and Jobs lives in the Board
+    // Jobs window. Files keeps its single board home.
+    expect(screen.queryByTestId("board-chat-tab-chat")).toBeNull();
+    expect(screen.queryByTestId("board-chat-tab-jobs")).toBeNull();
     expect(screen.queryByTestId("board-chat-tab-files")).toBeNull();
+    expect(screen.queryByTestId("board-chat-jobs")).toBeNull();
     expect(screen.getAllByTestId("studio-project-files")).toHaveLength(1);
-    await user.click(screen.getByTestId("board-chat-tab-jobs"));
-    expect(screen.getByTestId("board-chat-jobs")).toBeTruthy();
-    expect(screen.queryByTestId("board-chat-jobs-plan")).toBeNull();
-    expect(screen.queryByTestId("board-chat-jobs-checks")).toBeNull();
-    // The Open Checks action renders only when CommandStudio wires
-    // onOpenChecks (Jobs props wiring) — it summons the ONE board
-    // Checks (health) panel, never a second checks instance.
+    // Jobs still opens — as the Board window, from the Layout menu,
+    // rendering the shared Jobs view (its body carries the jobs
+    // chrome, not the chat panel's old tab body).
+    await user.click(screen.getByTestId("board-layout-menu"));
+    await user.click(screen.getByTestId("board-summon-jobs"));
+    await waitFor(() => expect(screen.getByTestId("board-binding-jobs")).toBeTruthy());
+    expect(screen.getByTestId("board-binding-jobs").querySelector('[data-testid="board-chat-jobs"]')).not.toBeNull();
     expect(screen.getAllByTestId("studio-project-files")).toHaveLength(1);
   });
 });
@@ -927,17 +929,19 @@ describe("Hybrid shell — phone width (390px)", () => {
     expect(screen.queryByTestId("litt-mobile-sheet-mount")).toBeNull();
     expect(screen.queryByTestId("litt-mobile-sheet")).toBeNull();
     // The slim phone top bar renders in its chat state as ONE row:
-    // compact project picker, the one New Chat, and the hamburger.
-    // UPDATED (Amendments 2 + 4, Larry 2026-12-18): the Chat / Jobs
-    // toggle row is OUT — from the panel and from this row alike;
-    // switching lives in the hamburger drop-down (see the hamburger
-    // test below). New Chat stays in this row (Amendment 4; its
-    // utility-bar move is a separate queued package). The invariant
-    // the 2026-12-17 fix protected is unchanged: exactly ONE New
-    // Chat on the screen.
+    // compact project picker and the hamburger — nothing else.
+    // UPDATED (walk follow-up, Larry 2026-12-18 23:07 + 23:54):
+    // the Chat / Jobs toggle row is OUT (from the panel and from
+    // this row alike), and the slim row's "+ New Chat" pill is
+    // REMOVED ("the new chat top needs to go") — the phone's one
+    // New Chat is the utility bar's above the composer. The
+    // utility bar is stubbed in this suite (an empty div), so no
+    // "New Chat" text renders here at all; the real bar's button
+    // is pinned by StudioOperatorBar.test.tsx, and the top bar's
+    // own no-pill state by MobileStudioTopBar.test.tsx.
     expect(screen.getByTestId("mobile-studio-topbar")).toBeTruthy();
-    expect(screen.getByTestId("mobile-new-chat")).toBeTruthy();
-    expect(screen.getAllByText("New Chat")).toHaveLength(1);
+    expect(screen.queryByTestId("mobile-new-chat")).toBeNull();
+    expect(screen.queryAllByText("New Chat")).toHaveLength(0);
     expect(screen.queryByTestId("mobile-panel-tab-chat")).toBeNull();
     expect(screen.queryByTestId("mobile-panel-tab-jobs")).toBeNull();
     expect(screen.queryByTestId("board-chat-new-chat")).toBeNull();
@@ -985,14 +989,15 @@ describe("Hybrid shell — phone width (390px)", () => {
     // the Chat entry above the site destinations. The Jobs entry
     // Amendment 2 added is retired (Larry, 2026-12-18: Jobs is its
     // own Board window, "not in hamburger"). New Chat is NOT in
-    // the menu (it stays in the slim row — the one "New Chat" on
-    // screen is that row button) and Clear is not in the menu
-    // either.
+    // the menu either — since the walk follow-up it lives only in
+    // the utility bar above the composer (stubbed in this suite,
+    // so no "New Chat" text renders in this shell at all) — and
+    // Clear is not in the menu.
     expect(within(menu).queryByTestId("mobile-studio-nav-new-chat")).toBeNull();
     expect(within(menu).queryByTestId("mobile-studio-nav-clear")).toBeNull();
     expect(within(menu).getByTestId("mobile-studio-nav-tab-chat")).toBeTruthy();
     expect(within(menu).queryByTestId("mobile-studio-nav-tab-jobs")).toBeNull();
-    expect(screen.getAllByText("New Chat")).toHaveLength(1);
+    expect(screen.queryAllByText("New Chat")).toHaveLength(0);
     for (const label of ["Discover", "Projects", "Marketplace", "Games", "CLI", "Deployments", "Docs"]) {
       expect(within(menu).getByText(label)).toBeTruthy();
     }
