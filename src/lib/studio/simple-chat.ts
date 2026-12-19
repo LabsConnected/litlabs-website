@@ -158,15 +158,25 @@ export function littCapabilityAnswer(): string {
  * Compact prompt for the fast lane. Deliberately tiny: it must fit the
  * Groq free-tier per-minute token ceiling with room to spare, and it
  * must not claim more than this reply proves.
+ *
+ * `contextBlock` is the server-verified identity + resolved-project
+ * block (identity-context.ts, assembled by the route from the Clerk
+ * session and the conversation's bound project). Casual turns carry
+ * the same facts as build turns (Larry, 2026-12-18): who is speaking
+ * and what project they are inside. Empty when nothing was verified —
+ * the prompt is then exactly the original compact shape.
  */
-export function simpleChatPrompt(message: string): string {
+export function simpleChatPrompt(message: string, contextBlock?: string): string {
   return [
     "You are LiTT, Larry's AI in LiTTree LabStudios Studio.",
+    contextBlock?.trim() ? contextBlock.trim() : null,
     "Reply naturally in one or two short sentences. No tools, no lists, no build talk unless asked.",
     "If asked whether you are working, say you are here and this chat reply came through; do not claim builds, previews, or providers beyond this reply are proven.",
     "",
     `User: ${message.trim()}`,
-  ].join("\n");
+  ]
+    .filter((line) => line !== null)
+    .join("\n");
 }
 
 /**

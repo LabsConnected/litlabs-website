@@ -232,6 +232,7 @@ export function buildPrompt(
 
   const systemPrompt = [
     identityBlock,
+    ctx.identityContext || null,
     projectBlock,
     ctx.conversationId ? `CURRENT CONVERSATION: ${ctx.conversationId}` : null,
     translated.contextBlock,
