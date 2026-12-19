@@ -2333,6 +2333,12 @@ describe("POST /api/studio/conversations/[conversationId]/messages — project r
     if (res.status === 409) {
       const body = await res.json().catch(() => null);
       expect(body?.code).not.toBe("PROJECT_MISMATCH");
+    } else {
+      // Drain the stream to completion: the route awaits billing
+      // finalization inside the stream producer, so an unread stream
+      // leaves that async work running into later tests, where a stray
+      // settleRun call poisons their billing assertions.
+      await res.text();
     }
   });
 
@@ -2343,6 +2349,12 @@ describe("POST /api/studio/conversations/[conversationId]/messages — project r
     if (res.status === 409) {
       const body = await res.json().catch(() => null);
       expect(body?.code).not.toBe("PROJECT_MISMATCH");
+    } else {
+      // Drain the stream to completion: the route awaits billing
+      // finalization inside the stream producer, so an unread stream
+      // leaves that async work running into later tests, where a stray
+      // settleRun call poisons their billing assertions.
+      await res.text();
     }
   });
 });
@@ -2410,6 +2422,9 @@ describe("POST /api/studio/conversations/[conversationId]/messages — never-bou
     // at all, the outcome is the honest 404, never a 500.
     expect(resolveCurrentProject).toHaveBeenCalled();
     expect(res.status).not.toBe(500);
+    // Drain the response so no async finalization from this request can
+    // outlive the test and land in a later test's assertions.
+    await res.text();
   });
 });
 
