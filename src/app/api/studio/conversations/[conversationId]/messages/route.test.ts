@@ -136,6 +136,14 @@ const actionRuntimeMocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/action-runtime", () => actionRuntimeMocks);
 
+const lastActiveMocks = vi.hoisted(() => ({
+  readLastActive: vi.fn(),
+  writeLastActive: vi.fn(),
+  listOwnedProjects: vi.fn(async () => [] as unknown[]),
+}));
+
+vi.mock("@/lib/projects/last-active-context", () => lastActiveMocks);
+
 vi.mock("@/lib/litt-intelligence/agent-loop", () => ({
   runAgentLoop: vi.fn(),
   // The route only calls this to decide whether the V1 inspection is
@@ -4716,5 +4724,229 @@ describe("POST /api/studio/conversations/[conversationId]/messages — walk2 D6 
     expect(done[0].assistantMessage.status).toBe("completed");
     expect(runLaunchFlow).not.toHaveBeenCalled();
     expect(createWorkspaceTransport).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/studio/conversations/[conversationId]/messages — remembered active context (landing restore, 2026-12-19)", () => {
+  // Larry's re-walk failure (Dec 19): he worked in the home project
+  // most recently — questions only, plus one build ask the gate
+  // refused — then left and returned, and Studio restored the Sudsy
+  // pair from an earlier build. The remembered record only moved on
+  // execution turns, so conversational work never updated it. These
+  // tests pin the fix: ANY accepted send in a bound conversation
+  // records that conversation as the most recent work.
+  const routeParams = { params: Promise.resolve({ conversationId: "conv-123" }) };
+  let conversationProjectId: string | null;
+  let stored: {
+    projectId: string | null;
+    conversationId: string | null;
+    workspaceTool: string | null;
+    deviceId: string | null;
+    updatedAt: string | null;
+  } | null;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetExecutionRegistryForTests();
+    conversationProjectId = "proj-b";
+    stored = {
+      projectId: "proj-a",
+      conversationId: "conv-a",
+      workspaceTool: "preview",
+      deviceId: "device-1",
+      updatedAt: "2026-12-19T17:00:00.000Z",
+    };
+
+    lastActiveMocks.readLastActive.mockImplementation(async () => stored);
+    lastActiveMocks.writeLastActive.mockImplementation(
+      async (
+        _userId: string,
+        ctx: {
+          projectId: string | null;
+          conversationId: string | null;
+          workspaceTool: string | null;
+          deviceId: string | null;
+        },
+      ) => {
+        stored = { ...ctx, updatedAt: "2026-12-19T18:00:00.000Z" };
+        return true;
+      },
+    );
+
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+    vi.mocked(getConversation).mockImplementation(async () => ({
+      id: "conv-123",
+      projectId: conversationProjectId,
+      revision: 1,
+      activeAgentSlug: "litt",
+      ownerId: "user_123",
+    }) as any);
+    vi.mocked(buildStudioContext).mockImplementation(
+      async (_uid: string, _cid: string, pid: string) =>
+        (pid ? { projectId: pid, projectName: `Project ${pid}` } : null) as any,
+    );
+    vi.mocked(resolveCurrentProject).mockResolvedValue({ projectId: "proj-a" } as any);
+    vi.mocked(insertMessage).mockImplementation(async (args: any) => ({
+      message: { id: `msg-${args.role}`, ...args },
+      duplicate: false,
+      error: null,
+    }) as any);
+    vi.mocked(listMessages).mockResolvedValue([] as any);
+    vi.mocked(updateMessageStatus).mockResolvedValue(true as any);
+    actionRuntimeMocks.createActionRun.mockResolvedValue({
+      id: "action-run-123",
+      userId: "user_123",
+      projectId: "proj-b",
+      conversationId: "conv-123",
+      kind: "composite",
+      status: "queued",
+    } as any);
+    actionRuntimeMocks.transitionActionRunEventActivity.mockResolvedValue({} as any);
+    actionRuntimeMocks.transitionActionRun.mockResolvedValue({} as any);
+    actionRuntimeMocks.requestActionRunCancellation.mockResolvedValue({} as any);
+  });
+
+  function mockConversationalLane() {
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: false,
+      executionMode: "auto",
+    } as any);
+    vi.mocked(buildPrompt).mockReturnValue({
+      fullPrompt: "test prompt",
+      systemPrompt: "system",
+      agentDisplayName: "LiTT",
+      kernelResult: { decision: { routing: { requiresExecution: false, mode: "think" } } },
+    } as any);
+    vi.mocked(runAgentLoop).mockResolvedValue({
+      enrichedPrompt: "enriched",
+      ranTools: false,
+      toolExecutions: [],
+    } as any);
+    vi.mocked(streamText).mockImplementation(async (_p: any, onChunk: any) => {
+      onChunk("Here is the answer.");
+      return { provider: "groq", model: "m", latencyMs: 5, failover: [], finishReason: "stop" } as any;
+    });
+  }
+
+  it("a conversational send in project B moves the remembered pair from A to B", async () => {
+    mockConversationalLane();
+    const res = await POST(makeRequest({ message: "hello there" }), routeParams);
+    expect(res.status).toBe(200);
+    await readSSE(res);
+
+    expect(lastActiveMocks.writeLastActive).toHaveBeenCalledWith("user_123", {
+      projectId: "proj-b",
+      conversationId: "conv-123",
+      workspaceTool: "preview",
+      deviceId: "device-1",
+    });
+    expect(stored?.projectId).toBe("proj-b");
+    expect(stored?.conversationId).toBe("conv-123");
+  });
+
+  it("work in A, then work in B: the record a plain landing restores is B", async () => {
+    mockConversationalLane();
+    conversationProjectId = "proj-a";
+    vi.mocked(getConversation).mockImplementation(async () => ({
+      id: "conv-123",
+      projectId: conversationProjectId,
+      revision: 1,
+      activeAgentSlug: "litt",
+      ownerId: "user_123",
+    }) as any);
+    const first = await POST(makeRequest({ message: "hello there" }), routeParams);
+    expect(first.status).toBe(200);
+    await readSSE(first);
+    expect(stored?.projectId).toBe("proj-a");
+
+    conversationProjectId = "proj-b";
+    const second = await POST(makeRequest({ message: "hello there" }), routeParams);
+    expect(second.status).toBe(200);
+    await readSSE(second);
+
+    // What GET /api/project/resolve would hand the landing restore.
+    const restored = await lastActiveMocks.readLastActive("user_123");
+    expect(restored?.projectId).toBe("proj-b");
+    expect(restored?.conversationId).toBe("conv-123");
+  });
+
+  it("an execution send still records the pair (rerun #4 attach behavior preserved)", async () => {
+    // Pin the kernel decision explicitly — mockReturnValue set by the
+    // conversational tests persists across clearAllMocks.
+    vi.mocked(buildPrompt).mockReturnValue({
+      fullPrompt: "test prompt",
+      systemPrompt: "system",
+      agentDisplayName: "LiTT",
+      kernelResult: { decision: { routing: { requiresExecution: true, mode: "build" } } },
+    } as any);
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: true,
+      workspaceId: "ws-123",
+      executionMode: "auto",
+    } as any);
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      projectId: "proj-b",
+      userId: "user_123",
+      workspaceId: "ws-123",
+    } as any);
+    vi.mocked(runLaunchFlow).mockResolvedValue({
+      success: true,
+      status: "preview_ready",
+      previewUrl: "https://preview.example.com",
+      productionUrl: null,
+      finalText: "Done.",
+      agentLoopResult: {
+        stepsUsed: 1,
+        toolCalls: [
+          { toolId: "files.write", toolCallId: "tc1", inputs: { path: "index.html" }, success: true, mutating: true, summary: "saved", paths: ["index.html"] },
+        ],
+        workspaceChange: { status: "changed", files: ["index.html"], checkpointSha: "abc1234", rollbackAvailable: true },
+        cancelled: false,
+        pendingApproval: null,
+      },
+      cancelled: false,
+      totalDurationMs: 10,
+    } as any);
+
+    const res = await POST(makeRequest({}), routeParams);
+    expect(res.status).toBe(200);
+    await readSSE(res);
+    expect(lastActiveMocks.writeLastActive).toHaveBeenCalledWith(
+      "user_123",
+      expect.objectContaining({ projectId: "proj-b", conversationId: "conv-123" }),
+    );
+  });
+
+  it("a send in an unbound (project-less) conversation leaves the record untouched", async () => {
+    mockConversationalLane();
+    conversationProjectId = null;
+    const res = await POST(makeRequest({ message: "hello there" }), routeParams);
+    // An unbound chat with no viewed project stop-and-asks (409) in
+    // current behavior; either way it must not record a pair — a
+    // project-less chat never clobbers the remembered project context.
+    if (res.headers.get("Content-Type")?.includes("text/event-stream")) {
+      await readSSE(res);
+    } else {
+      await res.text();
+    }
+    expect(lastActiveMocks.writeLastActive).not.toHaveBeenCalled();
+    expect(stored?.projectId).toBe("proj-a");
+  });
+
+  it("a PROJECT_MISMATCH refusal never records the viewed (wrong) project", async () => {
+    mockConversationalLane();
+    conversationProjectId = "proj-old";
+    vi.mocked(buildStudioContext).mockImplementation(
+      async (_uid: string, _cid: string, pid: string) =>
+        (pid === "proj-old" || pid === "proj-new"
+          ? { projectId: pid, projectName: `Project ${pid}` }
+          : null) as any,
+    );
+    const res = await POST(makeRequest({ projectId: "proj-new", message: "build a landing page" }), routeParams);
+    expect(res.status).toBe(409);
+    await res.text();
+    for (const call of lastActiveMocks.writeLastActive.mock.calls) {
+      expect((call[1] as { projectId: string }).projectId).not.toBe("proj-new");
+    }
   });
 });
