@@ -94,6 +94,7 @@ import {
 } from "@/lib/action-runtime";
 import { failureReasonByMessageId } from "@/lib/studio/message-failure-reason";
 import { isCapabilityQuestion, isSimpleChatEligible, isSimpleChatMessage, isTargetlessRemark, littCapabilityAnswer, namedFreeLaneFailure, simpleChatPrompt } from "@/lib/studio/simple-chat";
+import { isIncompleteQuestionFragment } from "@/features/voice/lib/turn-detection";
 import {
   turnDeadlineMs,
   hardTimeoutError,
@@ -1397,7 +1398,15 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     isTargetlessRemark(message) ||
     isSimpleChatMessage(resolvedMessage) ||
     isCapabilityQuestion(resolvedMessage) ||
-    isTargetlessRemark(resolvedMessage);
+    isTargetlessRemark(resolvedMessage) ||
+    // Truncated spoken questions (Larry, 2026-12-19): a voice
+    // fragment that still reached the route ("who made the") is a
+    // conversational turn, never a job — the client session holds
+    // fragments back, and this is the belt-and-braces for any that
+    // slip through. Question-shaped fragments only; imperative work
+    // requests can never match (see turn-detection.ts).
+    isIncompleteQuestionFragment(message) ||
+    isIncompleteQuestionFragment(resolvedMessage);
   const executionRequired = !visionConversation && !conversationalTurn &&
     (!!built.kernelResult.decision.routing.requiresExecution || detcodegenPinned || editIntentHit !== null);
   // Read-only workspace inspection, per the kernel's classification

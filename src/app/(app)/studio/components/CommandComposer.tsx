@@ -21,6 +21,7 @@ import {
 } from "@/app/(app)/studio/context/VoiceSessionContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
 import { persistVoicePresetSelection, storedVoicePreset, voicePresetById, VOICE_PRESET_CHANGED_EVENT, type VoicePresetId } from "@/features/voice/lib/browser-voice";
+import { normalizeTranscriptForDedup } from "@/features/voice/lib/turn-detection";
 import { speakVoicePreset, stopEdgeVoice } from "@/features/voice/lib/edge-voice-client";
 import { VoiceSettingsPanel } from "@/features/voice/components/VoiceSettingsPanel";
 import { VoiceOrbPanel, VoiceMiniOrb } from "./VoiceOrbPanel";
@@ -306,6 +307,23 @@ export default function CommandComposer({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const pendingVoiceReplyRef = useRef(false);
+  // Voice-delivery dedup (Larry, 2026-12-19): the same spoken turn was
+  // arriving twice and sending twice — two identical user messages in
+  // the thread. Both voice handlers claim a delivery here first; an
+  // identical text re-delivered inside the window is the same turn
+  // arriving by a second path and is ignored. Draft landings (words
+  // written into the box for review) do NOT claim — only actual sends
+  // do, so the draft's own Send button can never be blocked by it.
+  const lastVoiceDeliveryRef = useRef<{ text: string; at: number } | null>(null);
+  const claimVoiceDelivery = (raw: string): boolean => {
+    const normalized = normalizeTranscriptForDedup(raw);
+    if (!normalized) return false;
+    const now = Date.now();
+    const last = lastVoiceDeliveryRef.current;
+    if (last && last.text === normalized && now - last.at < 2_000) return false;
+    lastVoiceDeliveryRef.current = { text: normalized, at: now };
+    return true;
+  };
   const attachTriggerRef = useRef<HTMLButtonElement>(null);
 
   // F1 selection context chips (SLICE B). The structured payload prop wins
@@ -415,8 +433,16 @@ export default function CommandComposer({
   // speakText early-return can no longer wedge the mic — and a rejection
   // surfaces there instead of being swallowed here.
   useEffect(() => {
-    setOnTurn((text) =>
-      onSend(text).then((result) => {
+    setOnTurn((text) => {
+      // Duplicate delivery of the same spoken turn: swallow it with a
+      // RESOLVED promise so the session still releases its "sending"
+      // state — but nothing sends twice.
+      if (!claimVoiceDelivery(text)) return Promise.resolve();
+      return onSend(text).then((result) => {
+        // A successful turn clears any earlier failure banner — it
+        // must not sit pinned over the conversation (Larry,
+        // 2026-12-19: the red provider banner never cleared).
+        if (result?.accepted) setSendError(null);
         if (result?.reply) {
           void speakText(result.reply, { voiceTurn: true });
         } else if (
@@ -429,8 +455,8 @@ export default function CommandComposer({
           // it ends, so the conversation survives a failed turn.
           void speakText(VOICE_TURN_FAILURE_LINE, { voiceTurn: true });
         }
-      }),
-    );
+      });
+    });
   }, [onSend, setOnTurn, speakText]);
 
   // Unified dictation (Larry, 2026-12-11): silence-stop finalizes the
@@ -455,6 +481,14 @@ export default function CommandComposer({
         );
         return;
       }
+      // One spoken turn sends once (2026-12-19): the same words
+      // delivered again inside the window are the same turn arriving
+      // by a second path — the first delivery already sent them.
+      if (!claimVoiceDelivery(dictated)) {
+        pendingVoiceReplyRef.current = false;
+        onChange("");
+        return;
+      }
       onChange("");
       void (async () => {
         try {
@@ -466,6 +500,10 @@ export default function CommandComposer({
           }
           if (result?.accepted) {
             onChange("");
+            // A successful turn clears any earlier failure banner —
+            // it must not sit pinned over the conversation (Larry,
+            // 2026-12-19: the red provider banner never cleared).
+            setSendError(null);
             const stillInConversation = conversationModeRef.current;
             // Voice in = voice out for one-shot dictation too; typing
             // during the send clears this and suppresses the reply.
