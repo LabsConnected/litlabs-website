@@ -1,3 +1,4 @@
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment -- verbatim third-party component, see below
 // @ts-nocheck — Larry's component below is plain JavaScript by
 // design (a dependency-free custom element he supplied as a single
 // HTML file). It is integrated verbatim; the typed surface for the
@@ -199,20 +200,20 @@ export function registerLittVoiceOrb(): void {
       const lime=muted?'#777b79':'#B6FF00';
       const purple=muted?'#665878':'#B48AFF';
       // Transparent radial halo only; there is no filled canvas rectangle.
-      let halo=ctx.createRadialGradient(0,0,304,0,0,475);
+      const halo=ctx.createRadialGradient(0,0,304,0,0,475);
       halo.addColorStop(0,'rgba(79,22,155,0)');halo.addColorStop(.37,'rgba(142,50,244,'+(.065+pulse*.07)+')');
       halo.addColorStop(1,'rgba(139,43,245,0)');ctx.fillStyle=halo;
       ctx.beginPath();ctx.arc(0,0,475,0,TAU);ctx.fill();
       // Dim, glassy optical core with a softly illuminated center.
-      let g=ctx.createRadialGradient(-126,-120,17,15,30,390);
+      const g=ctx.createRadialGradient(-126,-120,17,15,30,390);
       g.addColorStop(0,'#382063');g.addColorStop(.53,'#1E123A');g.addColorStop(1,'#0C0816');
       ctx.fillStyle=g;ctx.beginPath();ctx.arc(0,0,340,0,TAU);ctx.fill();
       ctx.save();ctx.clip();
-      let inner=ctx.createRadialGradient(0,0,10,0,0,260);
+      const inner=ctx.createRadialGradient(0,0,10,0,0,260);
       inner.addColorStop(0,'rgba(123,58,225,'+(.14+pulse*.14)+')');
       inner.addColorStop(.6,'rgba(103,45,200,0.065)');inner.addColorStop(1,'rgba(103,45,200,0)');
       ctx.fillStyle=inner;ctx.fillRect(-340,-340,680,680);
-      let shine=ctx.createRadialGradient(-180,-230,4,-180,-230,275);
+      const shine=ctx.createRadialGradient(-180,-230,4,-180,-230,275);
       shine.addColorStop(0,'rgba(204,163,255,0.11)');shine.addColorStop(1,'rgba(204,163,255,0)');
       ctx.fillStyle=shine;ctx.fillRect(-340,-340,680,680);
       ctx.restore();
@@ -239,12 +240,12 @@ export function registerLittVoiceOrb(): void {
         line(radius,width,color,angle+len*.92,angle+len);
         ctx.beginPath();ctx.arc(radius*Math.cos(angle+len),radius*Math.sin(angle+len),width*.72,0,TAU);ctx.fillStyle=color;ctx.fill();
       };
-      let width=small?11:5.2;
-      for(let offset of [0,Math.PI]){
+      const width=small?11:5.2;
+      for(const offset of [0,Math.PI]){
         packet(397,rot*1.7+offset,1.12,purple,width,'#A855F7');
         packet(430,-rot*2.2+offset+.66,.55,lime,small?8:3,'#84C800');
       }
-      for(let off of [0,TAU/3,TAU*2/3]){
+      for(const off of [0,TAU/3,TAU*2/3]){
         packet(366,-rot*.8+off+.3,.45,'#D3B5FF',small?7:3.5,'#8650DA');
       }
       if(thinking){
@@ -267,7 +268,7 @@ export function registerLittVoiceOrb(): void {
       for(let j=0;j<count;j++){
         const m=j-half, normal=m/half;
         const idx=Math.round(j*(18/(count-1)));
-        let shape=Math.exp(-Math.pow(normal*1.7,2));
+        const shape=Math.exp(-Math.pow(normal*1.7,2));
         let height=muted?12:thinking?16+shape*12:active?15+shape*(10+e*(90+170*this._bands[idx])):17+shape*(14+beat*9);
         if(active&&this.state==='listening'&&e<.015)height=17+shape*5;
         const target=height;

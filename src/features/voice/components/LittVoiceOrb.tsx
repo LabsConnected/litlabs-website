@@ -17,9 +17,13 @@
  *   3. Mounts/unmounts with the panel: unmounting stops the element's
  *      frame loop (its disconnectedCallback), which is the battery
  *      pass — the orb only exists while a voice session is on screen.
+ *
+ * The element node is held in state via a callback ref (the pattern
+ * the react-hooks refs rule accepts), so the effects below always
+ * run against the mounted node.
  */
 
-import { createElement, useEffect, useRef } from "react";
+import { createElement, useEffect, useState } from "react";
 import {
   registerLittVoiceOrb,
   type LittVoiceOrbElement,
@@ -36,14 +40,13 @@ interface LittVoiceOrbProps {
 }
 
 export function LittVoiceOrb({ state, analyser = null, size = 180, className }: LittVoiceOrbProps) {
-  const ref = useRef<LittVoiceOrbElement | null>(null);
+  const [el, setEl] = useState<LittVoiceOrbElement | null>(null);
 
   useEffect(() => {
     registerLittVoiceOrb();
   }, []);
 
   useEffect(() => {
-    const el = ref.current;
     if (!el) return;
     try {
       el.setState(state);
@@ -51,10 +54,9 @@ export function LittVoiceOrb({ state, analyser = null, size = 180, className }: 
       // Element not yet upgraded (registration lands in the effect
       // above on first mount); the state attribute below carries it.
     }
-  }, [state]);
+  }, [el, state]);
 
   useEffect(() => {
-    const el = ref.current;
     if (!el) return;
     try {
       el.setAnalyser(analyser);
@@ -66,10 +68,10 @@ export function LittVoiceOrb({ state, analyser = null, size = 180, className }: 
         el.setAnalyser(null);
       } catch { /* element already gone */ }
     };
-  }, [analyser]);
+  }, [el, analyser]);
 
   return createElement("litt-voice-orb", {
-    ref,
+    ref: setEl,
     className,
     // The element observes its `state` attribute, so first paint is
     // correct even before the setState effect runs.
