@@ -224,6 +224,66 @@ describe("useConversationStore", () => {
     });
   });
 
+  describe("per-conversation revision (walk2 D5a)", () => {
+    const conv = (id: string, revision: number) =>
+      ({
+        id, ownerId: "user-1", projectId: "project-A", title: id,
+        activeAgentSlug: "litt", activeAgentMode: "standard", agentInstanceId: null,
+        revision, archivedAt: null, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+      }) as const;
+
+    it("A→B→A: re-selecting a conversation restores ITS revision, not the other conversation's", () => {
+      const store = useConversationStore.getState();
+      store.resetForProject();
+      // Both conversations in one list (same project, two chats):
+      // the list snapshot says A is at revision 3, B at revision 7.
+      store.setConversations([conv("conv-A", 3), conv("conv-B", 7)]);
+      store.selectConversation("conv-A");
+      expect(useConversationStore.getState().revision).toBe(3);
+
+      // A send lands on A: the server is now at revision 5 for A.
+      useConversationStore.getState().setRevision(5);
+
+      store.selectConversation("conv-B");
+      expect(useConversationStore.getState().revision).toBe(7);
+
+      // Back to A: the global must be A's own 5 — before the
+      // per-conversation record, re-selection re-seeded from the
+      // stale list snapshot (3) or kept B's 7, and the next send
+      // 409'd as a false "changed elsewhere".
+      store.selectConversation("conv-A");
+      expect(useConversationStore.getState().revision).toBe(5);
+      store.resetForProject();
+    });
+
+    it("setRevisionForConversation records for an unselected conversation without moving the global", () => {
+      const store = useConversationStore.getState();
+      store.resetForProject();
+      store.setConversations([conv("conv-A", 3), conv("conv-B", 7)]);
+      store.selectConversation("conv-A");
+
+      store.setRevisionForConversation("conv-B", 9);
+      // The selected conversation's global is untouched…
+      expect(useConversationStore.getState().revision).toBe(3);
+      // …but selecting B now restores the observed 9, not the
+      // list's stale 7.
+      store.selectConversation("conv-B");
+      expect(useConversationStore.getState().revision).toBe(9);
+      store.resetForProject();
+    });
+
+    it("resetForProject clears the per-conversation record", () => {
+      const store = useConversationStore.getState();
+      store.resetForProject();
+      store.setConversations([conv("conv-A", 3)]);
+      store.selectConversation("conv-A");
+      store.setRevision(11);
+      expect(useConversationStore.getState().revisionByConversationId["conv-A"]).toBe(11);
+      store.resetForProject();
+      expect(useConversationStore.getState().revisionByConversationId).toEqual({});
+    });
+  });
+
   // ─── Cross-project isolation ───────────────────────────────────────
   // useCanonicalConversation calls resetForProject() whenever the
   // resolved project id changes (see loadedProjectIdRef in that hook).

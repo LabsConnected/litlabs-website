@@ -9,6 +9,7 @@ import AnimatedBackgroundWrapper from "@/components/AnimatedBackgroundWrapper";
 import ServiceWorkerRegistration from "@/components/ServiceWorkerRegistration";
 import { YouTubePlayerShell } from "@/components/youtube/YouTubePlayerShell";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
+import { useServerSessionCheck } from "@/hooks/useServerSessionCheck";
 import MarketingHeader from "@/components/marketing/MarketingHeader";
 import MarketingFooter from "@/components/marketing/MarketingFooter";
 
@@ -62,6 +63,30 @@ export default function LayoutShell({
   const isStudio = pathname.startsWith("/studio");
   const ownChrome = hasOwnChrome(pathname);
 
+  // Walk2 D5c (2026-12-19): on hybrid paths a client signed-out
+  // verdict is verified against the server session before any
+  // chrome is committed — the client context can present a
+  // signed-out default while a valid server session exists (the
+  // Discover defect). The pages make the same check through the
+  // same hook, so page and chrome cannot disagree.
+  const sessionCheck = useServerSessionCheck(hybridPublic && !isSignedIn);
+
+  // Still verifying: render the page with no committed chrome
+  // rather than flashing the signed-out marketing frame at a
+  // signed-in user (or the app frame at a signed-out one).
+  if (hybridPublic && !isSignedIn && sessionCheck === "checking") {
+    return (
+      <>
+        <AnimatedBackgroundWrapper />
+        {process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY ? <UserSync /> : null}
+        <main id="main-content" className="relative z-10 min-h-dvh">
+          {children}
+        </main>
+        <ServiceWorkerRegistration />
+      </>
+    );
+  }
+
   // Hybrid pages: bare public for signed-out, AppShell for signed-in.
   // Signed-out visitors previously got zero site chrome here — no logo,
   // no way back to "/", pricing, or sign-in short of the browser back
@@ -70,7 +95,7 @@ export default function LayoutShell({
   // other public page uses, same as the /docs fix. pt-[68px] clears the
   // header's fixed h-[68px] (MarketingHeader.tsx) exactly; the pages'
   // own internal top padding supplies the visual breathing room below it.
-  if (hybridPublic && !isSignedIn) {
+  if (hybridPublic && !isSignedIn && sessionCheck !== "signed-in") {
     return (
       <>
         <AnimatedBackgroundWrapper />

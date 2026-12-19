@@ -59,10 +59,12 @@ vi.mock("@/components/chat/MessageAvatar", () => ({
 
 import StudioTranscript, {
   parseQualityChecklist,
+  plainFailureLanes,
   progressSuffixFor,
   BUILD_PROGRESS_SUFFIXES,
   NEUTRAL_PROGRESS_SUFFIXES,
 } from "./StudioTranscript";
+import { HOST_EXECUTION_UNAVAILABLE_MESSAGE } from "@/lib/projects/runtime-state";
 import { formatRunTimestamp } from "../lib/last-run-outcome";
 import type { ChatMessage, AgentId } from "../stores/useStudioAgentStore";
 import { useExecutionStore, type ExecutionPhase } from "../stores/useExecutionStore";
@@ -1627,5 +1629,22 @@ describe("StudioTranscript — live progress suffix gating (2026-12-18)", () => 
       expect(NEUTRAL_PROGRESS_SUFFIXES).toContain(progressSuffixFor("answering", 7));
       expect(NEUTRAL_PROGRESS_SUFFIXES).toContain(progressSuffixFor("researching", 11));
     });
+  });
+});
+
+describe("StudioTranscript — plainFailureLanes (walk2 D2)", () => {
+  it("renders the host-execution explanation verbatim when the reason carries it", () => {
+    const reason = `Run failed — ${HOST_EXECUTION_UNAVAILABLE_MESSAGE}`;
+    expect(plainFailureLanes(reason)).toBe(HOST_EXECUTION_UNAVAILABLE_MESSAGE);
+  });
+
+  it("keeps the generic snag copy for ordinary provider failures", () => {
+    expect(plainFailureLanes("Groq 429: rate limited")).toContain("Free lanes tried: Groq free");
+    expect(plainFailureLanes("socket hang up")).toBe(
+      "We hit a snag, try again. Change the model above or tap Retry.",
+    );
+    expect(plainFailureLanes(null)).toBe(
+      "We hit a snag, try again. Change the model above or tap Retry.",
+    );
   });
 });

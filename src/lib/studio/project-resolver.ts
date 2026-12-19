@@ -1,5 +1,23 @@
 import { supabaseAdmin } from "@/lib/supabase";
+import { isSecretFileName, isSecretFilePath } from "./secret-files";
 import type { StudioCapabilities, ResolvedStudioContext, AgentSlug, AgentMode } from "./types";
+
+/**
+ * Replace secret-pattern file names in free text with "secret file"
+ * (walk2 D3, 2026-12-19). The project scanner's risk findings name
+ * the files they flag ("`.env` file present"), and the scan summary
+ * is injected into the model prompt verbatim — so the model learned
+ * the name and repeated it in answers even after every listing hid
+ * it. The risk signal stays; the name goes. Committable templates
+ * (.env.example and friends) are not secret and survive, as does
+ * ordinary prose ("environment", "monkey") — only whole filename
+ * tokens that the shared secret-file definition matches are hit.
+ */
+export function scrubSecretFileNames(text: string): string {
+  return text.replace(/[A-Za-z0-9._/-]+/g, (token) =>
+    isSecretFilePath(token) || isSecretFileName(token) ? "secret file" : token,
+  );
+}
 
 interface ProjectRecord {
   id: string;
@@ -185,7 +203,7 @@ export function buildProjectContextBlock(ctx: ResolvedStudioContext): string {
     lines.push(`  Scan Status: ${ctx.scanStatus}`);
   }
   if (ctx.scanSummary) {
-    lines.push(`  Scan Summary: ${JSON.stringify(ctx.scanSummary).slice(0, 2000)}`);
+    lines.push(`  Scan Summary: ${scrubSecretFileNames(JSON.stringify(ctx.scanSummary).slice(0, 2000))}`);
   }
   if (ctx.projectDescription) {
     lines.push(`  Description: ${ctx.projectDescription}`);

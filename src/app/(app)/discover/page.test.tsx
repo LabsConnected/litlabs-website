@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import "@testing-library/jest-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   authState: { isLoaded: true, isSignedIn: true },
@@ -72,6 +72,7 @@ vi.mock("@/components/SocialPageContent", () => ({
 }));
 
 import DiscoverPage from "./page";
+import { resetServerSessionProbeCache } from "@/hooks/useServerSessionCheck";
 
 describe("DiscoverPage", () => {
   beforeEach(() => {
@@ -80,6 +81,21 @@ describe("DiscoverPage", () => {
     mocks.composerOnPosted = null;
     mocks.prependSpy.mockReset();
     vi.useRealTimers();
+    // Walk2 D5c: the page verifies a client signed-out verdict
+    // against the server session before rendering the public page.
+    // Default the probe to "no server session" (the genuine
+    // signed-out case); the server-signed-in case stubs its own.
+    resetServerSessionProbeCache();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ signedIn: false }), { status: 401 }),
+      ),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it("renders the composer and feed for signed-in users", () => {
@@ -107,14 +123,40 @@ describe("DiscoverPage", () => {
     expect(mocks.prependSpy).toHaveBeenCalledWith(post);
   });
 
-  it("shows a slim sign-in CTA instead of the composer when signed out", () => {
+  it("shows a slim sign-in CTA instead of the composer when signed out", async () => {
     mocks.authState.isSignedIn = false;
     render(<DiscoverPage />);
-    expect(screen.queryByTestId("composer")).not.toBeInTheDocument();
-    const cta = screen.getByRole("link", { name: /sign in/i });
+    // The public page renders once the server check confirms the
+    // signed-out verdict (walk2 D5c) — same page as before, reached
+    // through the verification.
+    const cta = await screen.findByRole("link", { name: /sign in/i });
     expect(cta).toHaveAttribute("href", "/sign-in?redirect_url=/discover");
+    expect(screen.queryByTestId("composer")).not.toBeInTheDocument();
     // The feed itself stays visible to signed-out visitors.
     expect(screen.getByTestId("feed")).toBeInTheDocument();
+  });
+
+  it("walk2 D5c: client signed-out + server session valid renders the signed-in view", async () => {
+    mocks.authState.isSignedIn = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ signedIn: true, userId: "user_123" }), {
+          status: 200,
+        }),
+      ),
+    );
+    render(<DiscoverPage />);
+    // Larry's defect: the client hook said signed out while his
+    // server session was valid, and the public page stuck. The
+    // signed-in experience must win once the server answers.
+    expect(await screen.findByTestId("composer")).toBeInTheDocument();
+    // The signed-out CTA copy is gone (the app shell's own sidebar
+    // also carries a sign-in link, so assert on the CTA text, not
+    // on links in general).
+    expect(
+      screen.queryByText(/Sign in to share your own posts/i),
+    ).not.toBeInTheDocument();
   });
 
   it("offers a retry after the auth load timeout", () => {

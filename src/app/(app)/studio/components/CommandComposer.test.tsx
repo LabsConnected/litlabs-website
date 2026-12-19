@@ -263,6 +263,17 @@ describe("CommandComposer — Phase 1.1 functional tests", () => {
       expect(sendErrorMessage(undefined)).toBeTruthy();
       expect(sendErrorMessage("some-future-kind")).toBeTruthy();
     });
+
+    it("walk2 D5a: only a true conflict gets the changed-elsewhere line", () => {
+      expect(sendErrorMessage("conflict")).toBe(
+        "This conversation changed elsewhere — refresh and try again.",
+      );
+      // A project stop-and-ask decision surfaces through its own
+      // prompt, and a coded refusal through the Studio banner —
+      // neither may borrow the changed-elsewhere copy.
+      expect(sendErrorMessage("project_decision")).toBeNull();
+      expect(sendErrorMessage("refusal")).toBeNull();
+    });
   });
 
   it("accepted local command clears text without restoring", async () => {
