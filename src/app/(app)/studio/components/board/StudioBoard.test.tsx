@@ -1,730 +1,453 @@
 import "@testing-library/jest-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThemeProvider } from "@/context/ThemeContext";
 import StudioBoard from "./StudioBoard";
-import { panelsBoundingBox } from "./board-layout";
+import { boardScopeKey, type BoardPanelId } from "./board-types";
 import { useBoardLayoutStore } from "../../stores/useBoardLayoutStore";
-import { useBoardSettingsStore } from "../../stores/useBoardSettingsStore";
-import { BOARD_NO_PROJECT_ID, boardScopeKey } from "./board-types";
-import { defaultBoardLayout } from "./board-layout";
 
-// jsdom has no PointerEvent constructor; fireEvent falls back to a
-// generic Event that drops clientX/pointerId, which the panel drag
-// sessions read. A MouseEvent-based stub carries both (test
-// scaffolding only — same stub as BoardPanel.test.tsx).
-class PointerEventStub extends MouseEvent {
-  pointerId: number;
-  constructor(type: string, params: PointerEventInit & MouseEventInit = {}) {
-    super(type, params);
-    this.pointerId = params.pointerId ?? 0;
-  }
-}
-globalThis.PointerEvent = PointerEventStub as typeof PointerEvent;
+/**
+ * The Deck (Larry, 2026-12-18, Option A of the Studio Board
+ * Mockups, approved with conditions):
+ *
+ * - Desktop: two resizable tool windows in slots under one pill
+ *   toolbar carrying exactly the seven tools; every other open
+ *   window stays mounted, parked hidden — state preserved.
+ * - Phone: exactly ONE window, switched by the bottom strip (Chat
+ *   + the seven tools, each exactly once, no sideways scroll); the
+ *   remaining windows live in the More sheet.
+ * - A saved layout with eight windows open collapses into the Deck
+ *   with nothing lost and nothing piled up.
+ * - Windows are named by the Board contract: Preview, Images,
+ *   Files, Code, Browser, Terminal, Deploy (Static View and Media
+ *   are gone as names).
+ *
+ * This suite replaces the free-canvas board tests: pan/zoom, drag
+ * geometry, tidy and the overview were the old presentation's
+ * contract and are retired with it. Panel chrome, honest states,
+ * the tray, presets and the background menu keep their coverage
+ * here in Deck form.
+ */
 
-const USER = "user_1";
-const PROJECT = "project_1";
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/studio",
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+const USER = "deck-board-user";
+const PROJECT = "deck-board-project";
 const SCOPE = boardScopeKey(USER, PROJECT);
 const store = useBoardLayoutStore;
+const deckOf = () => store.getState().scopes[SCOPE].deck!;
 
-function renderBoard() {
+function renderBoard(extra: Partial<Parameters<typeof StudioBoard>[0]> = {}) {
   return render(
     <ThemeProvider>
-      <StudioBoard userId={USER} projectId={PROJECT} projectType="website" />
+      <StudioBoard userId={USER} projectId={PROJECT} {...extra} />
     </ThemeProvider>,
   );
 }
 
-function openLayoutMenu() {
-  fireEvent.click(screen.getByTestId("board-layout-menu"));
+function stubPhone(matches: boolean) {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches,
+    media: query,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+}
+
+/** Every rendered window section for a panel (must be ≤ 1). */
+function sectionsOf(id: BoardPanelId) {
+  return document.querySelectorAll(`[data-panel-id="${id}"]`);
+}
+
+/** Whether the panel's window is parked / switched away (hidden). */
+function isHidden(id: BoardPanelId) {
+  const section = sectionsOf(id)[0];
+  if (!section) return null;
+  return section.parentElement?.classList.contains("hidden") ?? false;
 }
 
 beforeEach(() => {
-  localStorage.clear();
-  store.setState({ enabledByUser: {}, scopes: {} });
-  useBoardSettingsStore.getState().resetBoardSettings();
+  window.localStorage.clear();
+  store.setState({ scopes: {}, enabledByUser: {} });
 });
 
-describe("StudioBoard surface (board-only)", () => {
-  it("renders the mockup default panels: Preview, Files, Media — Terminal closed until requested, and NO chat panel (hybrid)", () => {
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("StudioBoard — the Deck on desktop", () => {
+  it("renders two slots: the front windows visible, the rest parked mounted and hidden", () => {
     renderBoard();
-    expect(screen.getByTestId("studio-board")).toBeInTheDocument();
-    // Hybrid (Larry, 2026-12-17): chat is the fixed left column in
-    // CommandStudio, never a board panel — even though the default
-    // layout still seeds chat open in the store, the board ignores it.
-    expect(screen.queryByTestId("board-panel-chat")).toBeNull();
-    expect(document.querySelector('[data-panel-id="chat"]')).toBeNull();
-    expect(screen.getByTestId("board-panel-preview")).toBeInTheDocument();
-    expect(screen.getByTestId("board-panel-files")).toBeInTheDocument();
-    expect(screen.getByTestId("board-panel-media")).toBeInTheDocument();
-    // Terminal is closed until requested (Studio Finish Spec,
-    // Larry 2026-11-14) — one click away in the pill toolbar.
-    expect(screen.queryByTestId("board-panel-terminal")).toBeNull();
-    // Everything else starts closed, one click away in the pill toolbar.
-    expect(screen.queryByTestId("board-panel-code")).toBeNull();
-    expect(screen.queryByTestId("board-panel-health")).toBeNull();
-    expect(screen.queryByTestId("board-panel-inspector")).toBeNull();
-    expect(screen.queryByTestId("board-panel-deploy")).toBeNull();
-    expect(screen.queryByTestId("board-panel-browser")).toBeNull();
-    expect(screen.queryByTestId("board-panel-world")).toBeNull();
-    // Slots state what binds — no fake system is rendered.
-    expect(screen.getByTestId("board-panel-slot-preview")).toHaveTextContent("StudioPreviewPanel");
+    // website defaults open preview (z 2), files (z 5), media (z 8):
+    // the Deck shows media + files, preview parked.
+    expect(screen.getByTestId("board-deck-slot-0")).toBeTruthy();
+    expect(screen.getByTestId("board-deck-slot-1")).toBeTruthy();
+    expect(screen.getByTestId("board-panel-title-media")).toHaveTextContent("Images");
+    expect(screen.getByTestId("board-panel-title-files")).toHaveTextContent("Files");
+    expect(isHidden("media")).toBe(false);
+    expect(isHidden("files")).toBe(false);
+    expect(isHidden("preview")).toBe(true);
+    // Every open window exists exactly once — Preview is a
+    // singleton even while parked.
+    expect(sectionsOf("preview")).toHaveLength(1);
+    expect(sectionsOf("media")).toHaveLength(1);
+    expect(sectionsOf("files")).toHaveLength(1);
   });
 
-  it("the pill toolbar holds exactly the eight panel toggles plus Layout, Board settings and zoom — no Inspector, no Chat summon (hybrid)", () => {
+  it("the toolbar carries exactly the seven tools, correctly named, each once", () => {
     renderBoard();
-    for (const id of [
-      "preview",
-      "code",
-      "terminal",
-      "files",
-      "health",
-      "deploy",
-      "media",
-      "browser",
-    ]) {
-      expect(screen.getByTestId(`board-summon-${id}`)).toBeInTheDocument();
+    const tools = within(screen.getByTestId("board-toolbar-tools"));
+    for (const [id, title] of [
+      ["preview", "Preview"],
+      ["media", "Images"],
+      ["files", "Files"],
+      ["code", "Code"],
+      ["browser", "Browser"],
+      ["terminal", "Terminal"],
+      ["deploy", "Deploy"],
+    ] as const) {
+      expect(tools.getByTestId(`board-summon-${id}`)).toHaveTextContent(title);
     }
-    // Chat has no summon button in the hybrid — it is the fixed
-    // left column, always visible beside the board.
-    expect(screen.queryByTestId("board-summon-chat")).toBeNull();
-    // Inspector is retired as a toolbar entry (Amendments 2–3): its
-    // keepers live in the chat panel's Jobs tab.
-    expect(screen.queryByTestId("board-summon-inspector")).toBeNull();
-    expect(screen.getByTestId("board-layout-menu")).toBeInTheDocument();
-    expect(screen.getByTestId("board-settings-button")).toBeInTheDocument();
-    expect(screen.getByTestId("board-zoom-control")).toBeInTheDocument();
-    // The select is the only zoom readout — the old separate label
-    // span printed the same percent a second time ("100% ∨ 100%").
-    expect(screen.getByTestId("board-zoom-select")).toHaveValue("100");
-    expect(screen.queryByTestId("board-zoom-label")).toBeNull();
+    // No eighth summon in the strip row — Checks/Activity/Jobs/
+    // World live in the Layout menu only.
+    expect(tools.queryByTestId("board-summon-health")).toBeNull();
+    expect(tools.queryByTestId("board-summon-jobs")).toBeNull();
+    expect(tools.queryByTestId("board-summon-activity")).toBeNull();
   });
 
-  it("the pill toolbar is centered in the board's top bar area, not docked to an edge", () => {
-    renderBoard();
-    const toolbar = screen.getByTestId("board-toolbar");
-    // Horizontally centered: positioned at the container's midpoint
-    // and translated back by half its own width.
-    expect(toolbar.className).toContain("left-1/2");
-    expect(toolbar.className).toContain("-translate-x-1/2");
-    expect(toolbar.className).not.toContain("left-3");
-    expect(toolbar.className).not.toContain("right-3");
-  });
-
-  it("the toolbar menus live outside its scroll region, so no scroll container clips them into the pill (2026-11-17 strip defect)", () => {
-    renderBoard();
-    const toolbar = screen.getByTestId("board-toolbar");
-    const scrollRegion = screen.getByTestId("board-toolbar-scroll");
-    // The pill itself is NOT a scroll container. overflow-x:auto on
-    // it forces overflow-y to compute to auto too, which clipped the
-    // menus into a ~35px strip inside the pill on the live board.
-    expect(toolbar.className).not.toContain("overflow-x-auto");
-    expect(toolbar.className).not.toContain("overflow-y-auto");
-    // Only the summon row scrolls horizontally, and it can shrink.
-    expect(scrollRegion.className).toContain("overflow-x-auto");
-    expect(scrollRegion.className).toContain("min-w-0");
-    expect(scrollRegion).toContainElement(screen.getByTestId("board-summon-preview"));
-    // Neither menu trigger is inside the scroll region.
-    expect(scrollRegion).not.toContainElement(screen.getByTestId("board-layout-menu"));
-    expect(scrollRegion).not.toContainElement(screen.getByTestId("board-settings-button"));
-    // Open both popovers: each renders inside the toolbar but NOT
-    // inside the scroll region, and no ancestor between a popover
-    // and the toolbar is a scroll container — a scroll container on
-    // that chain is exactly what clips an absolutely-positioned
-    // popover to the pill's box.
-    fireEvent.click(screen.getByTestId("board-layout-menu"));
-    fireEvent.click(screen.getByTestId("board-settings-button"));
-    const popovers = [
-      screen.getByTestId("board-layout-menu-popover"),
-      screen.getByTestId("board-settings-menu"),
-    ];
-    for (const popover of popovers) {
-      expect(toolbar).toContainElement(popover);
-      expect(scrollRegion).not.toContainElement(popover);
-      let node = popover.parentElement;
-      while (node && node !== toolbar) {
-        expect(node.className).not.toContain("overflow-x-auto");
-        expect(node.className).not.toContain("overflow-y-auto");
-        node = node.parentElement;
-      }
-    }
-  });
-
-  it("the toolbar summons a closed panel — user action only", () => {
+  it("summoning a parked tool puts it in the active slot; the evicted window parks, state intact", () => {
     renderBoard();
     fireEvent.click(screen.getByTestId("board-summon-code"));
-    expect(screen.getByTestId("board-panel-code")).toBeInTheDocument();
-    expect(store.getState().scopes[SCOPE].panels.code.open).toBe(true);
+    expect(deckOf().slots).toEqual(["code", "files"]);
+    expect(isHidden("code")).toBe(false);
+    expect(isHidden("media")).toBe(true);
+    expect(store.getState().scopes[SCOPE].panels.media.open).toBe(true);
   });
 
-  it("the Layout menu holds Activity, Jobs and World — Plan and Canvas left with the scroll strip (Amendment 4)", () => {
+  it("clicking a slot makes it the active slot the toolbar assigns to", () => {
     renderBoard();
-    openLayoutMenu();
-    // Plan / Canvas & Design moved inside the Code box; they are gone
-    // from the menu so nothing a user needs hides in a scrollable strip.
-    expect(screen.queryByTestId("board-summon-plan")).toBeNull();
-    expect(screen.queryByTestId("board-summon-canvas")).toBeNull();
-    fireEvent.click(screen.getByTestId("board-summon-activity"));
-    expect(store.getState().scopes[SCOPE].panels.activity.open).toBe(true);
-    openLayoutMenu();
-    fireEvent.click(screen.getByTestId("board-summon-world"));
-    expect(store.getState().scopes[SCOPE].panels.world.open).toBe(true);
+    fireEvent.pointerDown(screen.getByTestId("board-deck-slot-1"));
+    fireEvent.click(screen.getByTestId("board-summon-browser"));
+    expect(deckOf().slots).toEqual(["media", "browser"]);
   });
 
-  it("Jobs is its own Board window (Larry, 2026-12-18): closed by default, summoned from the Layout menu with full window chrome", () => {
+  it("summoning the tool in the other slot swaps the slots instead of duplicating it", () => {
     renderBoard();
-    // Closed until requested — no Jobs window on the board yet.
-    expect(screen.queryByTestId("board-panel-jobs")).toBeNull();
-    expect(store.getState().scopes[SCOPE].panels.jobs.open).toBe(false);
-    openLayoutMenu();
-    fireEvent.click(screen.getByTestId("board-summon-jobs"));
-    expect(store.getState().scopes[SCOPE].panels.jobs.open).toBe(true);
-    const panel = screen.getByTestId("board-panel-jobs");
-    expect(panel).toBeInTheDocument();
-    // The standard name bar: the window is titled Jobs and carries
-    // the minimize / fullscreen / close controls like every window.
-    expect(within(panel).getByText("Jobs")).toBeInTheDocument();
-    expect(within(panel).getByTestId("board-panel-minimize-jobs")).toBeInTheDocument();
-    expect(within(panel).getByTestId("board-panel-maximize-jobs")).toBeInTheDocument();
-    expect(within(panel).getByTestId("board-panel-close-jobs")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("board-summon-files"));
+    expect(deckOf().slots).toEqual(["files", "media"]);
+    expect(sectionsOf("files")).toHaveLength(1);
+    expect(sectionsOf("media")).toHaveLength(1);
   });
 
-  it("maximize receives the visible REGION in board coordinates — origin follows pan and scale, top inset by the toolbar clearance", () => {
-    const toggleMaximize = vi.fn();
-    store.setState({ toggleMaximize });
-    renderBoard();
-    // Pan the board and zoom to 200%: the visible top-left in board
-    // coordinates is (-panX/scale, -panY/scale) = (100, 40), and the
-    // visible size is the container divided by scale (jsdom measures
-    // 0×0, floored to 1×1 by the board, so 1/2 rounds to 1).
-    // Walk fix (2026-12-18): the maximize region's top is inset by
-    // the floating toolbar's clearance — 56 screen px ÷ scale 2 =
-    // 28 board px — so a maximized panel's title bar never lands
-    // under the pill: y = 40 + 28 = 68, height floored at 1.
-    act(() => {
-      store.getState().setViewport(SCOPE, { panX: -200, panY: -80, scale: 2 });
-    });
-    fireEvent.click(screen.getByTestId("board-panel-maximize-preview"));
-    expect(toggleMaximize).toHaveBeenCalledWith(SCOPE, "preview", {
-      x: 100,
-      y: 68,
-      width: 1,
-      height: 1,
-    });
-  });
-
-  it("closing a panel removes it; minimizing parks it in the tray and restore returns it", () => {
-    renderBoard();
-    fireEvent.click(screen.getByTestId("board-panel-close-files"));
-    expect(screen.queryByTestId("board-panel-files")).toBeNull();
-
-    fireEvent.click(screen.getByTestId("board-panel-minimize-preview"));
-    expect(screen.queryByTestId("board-panel-preview")).toBeNull();
-    expect(screen.getByTestId("board-tray")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("board-tray-restore-preview"));
-    expect(screen.getByTestId("board-panel-preview")).toBeInTheDocument();
-    expect(screen.queryByTestId("board-tray")).toBeNull();
-  });
-
-  it("Tidy snaps panels into the visible area", () => {
-    renderBoard();
-    store.getState().setPanelRect(SCOPE, "preview", { x: 900, y: 700, width: 700, height: 500 });
-    openLayoutMenu();
-    fireEvent.click(screen.getByTestId("board-tidy"));
-    const panels = store.getState().scopes[SCOPE].panels;
-    // jsdom containers measure 0×0, so the grid is clamped to minimum
-    // panel sizes at the padding origin instead of the scattered rect:
-    // the first panel in reading order (Chat) takes the origin cell and
-    // the scattered Preview lands inside the grid, not at 900,700.
-    expect(panels.chat.rect.x).toBe(16);
-    expect(panels.chat.rect.y).toBe(16);
-    expect(panels.preview.rect.x).toBeLessThan(900);
-    expect(panels.preview.rect.y).toBeLessThan(700);
-  });
-
-  it("Overview zooms the world layer out and back", () => {
-    renderBoard();
-    openLayoutMenu();
-    fireEvent.click(screen.getByTestId("board-overview"));
-    expect(store.getState().scopes[SCOPE].viewport.scale).toBeLessThan(1);
-    expect(screen.getByTestId("board-overview")).toHaveTextContent("Exit overview");
-    fireEvent.click(screen.getByTestId("board-overview"));
-    expect(store.getState().scopes[SCOPE].viewport).toEqual({ panX: 0, panY: 0, scale: 1 });
-  });
-
-  it("saves and applies a named preset from the Layout menu", () => {
-    renderBoard();
-    openLayoutMenu();
-    fireEvent.change(screen.getByTestId("board-preset-name"), { target: { value: "Design" } });
-    fireEvent.click(screen.getByTestId("board-preset-save"));
-    expect(store.getState().scopes[SCOPE].presets.Design).toBeDefined();
-
-    store.getState().closePanel(SCOPE, "preview");
-    fireEvent.click(screen.getByTestId("board-preset-apply-Design"));
-    expect(store.getState().scopes[SCOPE].panels.preview.open).toBe(true);
-  });
-
-  it("Reset returns the default arrangement", () => {
-    renderBoard();
-    fireEvent.click(screen.getByTestId("board-panel-close-preview"));
-    expect(screen.queryByTestId("board-panel-preview")).toBeNull();
-    openLayoutMenu();
-    fireEvent.click(screen.getByTestId("board-reset"));
-    expect(screen.getByTestId("board-panel-preview")).toBeInTheDocument();
-  });
-
-  it("Ctrl + mouse wheel zooms the board; a plain wheel does not", () => {
-    renderBoard();
-    const board = screen.getByTestId("studio-board");
-    fireEvent.wheel(board, { deltaY: -120 });
-    expect(store.getState().scopes[SCOPE].viewport.scale).toBe(1);
-    fireEvent.wheel(board, { deltaY: -120, ctrlKey: true });
-    expect(store.getState().scopes[SCOPE].viewport.scale).toBeGreaterThan(1);
-    fireEvent.wheel(board, { deltaY: 240, ctrlKey: true });
-    expect(store.getState().scopes[SCOPE].viewport.scale).toBeLessThan(1.2);
-  });
-
-  it("the zoom control steps the scale and reports the percentage", () => {
-    renderBoard();
-    fireEvent.click(screen.getByTestId("board-zoom-in"));
-    expect(store.getState().scopes[SCOPE].viewport.scale).toBeCloseTo(1.1);
-    expect(screen.getByTestId("board-zoom-select")).toHaveValue("110");
-    fireEvent.click(screen.getByTestId("board-zoom-out"));
-    fireEvent.click(screen.getByTestId("board-zoom-out"));
-    expect(store.getState().scopes[SCOPE].viewport.scale).toBeCloseTo(0.9);
-    expect(screen.getByTestId("board-zoom-select")).toHaveValue("90");
-  });
-});
-
-describe("StudioBoard hybrid — chat is not a board panel (Larry, 2026-12-17)", () => {
-  it("a saved layout's chat panel state is kept in the store but never rendered or tray-listed", () => {
-    store.getState().ensureScope(USER, PROJECT, "website");
-    store.getState().minimizePanel(SCOPE, "chat");
-    store.getState().minimizePanel(SCOPE, "preview");
-    renderBoard();
-    // No chat panel, and the minimize tray offers Preview back but
-    // never Chat — the chat column beside the board is the chat.
-    expect(screen.queryByTestId("board-panel-chat")).toBeNull();
-    expect(screen.getByTestId("board-tray-restore-preview")).toBeInTheDocument();
-    expect(screen.queryByTestId("board-tray-restore-chat")).toBeNull();
-    // The saved chat state itself is NOT migrated or deleted.
-    const chat = store.getState().scopes[SCOPE].panels.chat;
-    expect(chat.open).toBe(true);
-    expect(chat.minimized).toBe(true);
-  });
-
-  it("the background context menu's open list excludes chat", () => {
-    store.getState().ensureScope(USER, PROJECT, "website");
-    for (const id of [
-      "chat",
-      "preview",
-      "code",
-      "terminal",
-      "files",
-      "health",
-      "deploy",
-      "media",
-      "browser",
-      "activity",
-      "world",
-    ] as const) {
-      store.getState().closePanel(SCOPE, id);
-    }
-    renderBoard();
-    fireEvent.contextMenu(screen.getByTestId("studio-board"));
-    expect(screen.getByTestId("board-context-menu")).toBeInTheDocument();
-    expect(screen.getByTestId("board-context-open-preview")).toBeInTheDocument();
-    expect(screen.queryByTestId("board-context-open-chat")).toBeNull();
-  });
-});
-
-describe("StudioBoard Board Settings wiring (Amendment 5)", () => {
-  function openSettingsMenu() {
-    fireEvent.click(screen.getByTestId("board-settings-button"));
-  }
-
-  it("the Board settings trigger stays in the board toolbar, in the board (Larry, 2026-11-17)", () => {
-    renderBoard();
-    // Larry reversed an earlier placement: Board settings does NOT go
-    // up in the site header by the project name — it stays in the
-    // board, in the board's own pill toolbar.
-    const button = screen.getByTestId("board-settings-button");
-    expect(screen.getByTestId("board-toolbar")).toContainElement(button);
-    expect(screen.getByTestId("studio-board")).toContainElement(button);
-  });
-
-  it("the settings menu explains that a maximized panel is restored before it can be dragged", () => {
-    renderBoard();
-    openSettingsMenu();
-    expect(screen.getByTestId("board-settings-menu")).toBeInTheDocument();
-    expect(screen.getByTestId("board-settings-maximized-note")).toHaveTextContent(
-      /maximized panel.*cannot be dragged/i,
-    );
-  });
-
-  it("toolbar visibility checkboxes in Board Settings show and hide toolbar buttons", () => {
-    renderBoard();
-    expect(screen.getByTestId("board-summon-media")).toBeInTheDocument();
-    openSettingsMenu();
-    fireEvent.click(screen.getByTestId("board-settings-toolbar-media"));
-    expect(useBoardSettingsStore.getState().toolbarPanels.media).toBe(false);
-    expect(screen.queryByTestId("board-summon-media")).toBeNull();
-    // Other toolbar buttons are untouched.
-    expect(screen.getByTestId("board-summon-preview")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("board-settings-toolbar-media"));
-    expect(screen.getByTestId("board-summon-media")).toBeInTheDocument();
-  });
-
-  it("the Ctrl+scroll toggle in Board Settings enables and disables wheel zoom", () => {
-    renderBoard();
-    const board = screen.getByTestId("studio-board");
-    openSettingsMenu();
-    fireEvent.click(screen.getByTestId("board-settings-ctrl-scroll"));
-    expect(useBoardSettingsStore.getState().ctrlScrollZoom).toBe(false);
-    fireEvent.wheel(board, { deltaY: -120, ctrlKey: true });
-    expect(store.getState().scopes[SCOPE].viewport.scale).toBe(1);
-    fireEvent.click(screen.getByTestId("board-settings-ctrl-scroll"));
-    expect(useBoardSettingsStore.getState().ctrlScrollZoom).toBe(true);
-    fireEvent.wheel(board, { deltaY: -120, ctrlKey: true });
-    expect(store.getState().scopes[SCOPE].viewport.scale).toBeGreaterThan(1);
-  });
-
-  it("the Board Settings default zoom applies on board mount", () => {
-    useBoardSettingsStore.getState().setDefaultZoomPercent(150);
-    renderBoard();
-    expect(store.getState().scopes[SCOPE].viewport.scale).toBe(1.5);
-    expect(screen.getByTestId("board-zoom-select")).toHaveValue("150");
-  });
-
-  it("the default zoom never overrides a viewport the user already arranged", () => {
-    store.getState().ensureScope(USER, PROJECT, "website");
-    store.getState().setViewport(SCOPE, { panX: 24, panY: 12, scale: 1 });
-    useBoardSettingsStore.getState().setDefaultZoomPercent(150);
-    renderBoard();
-    expect(store.getState().scopes[SCOPE].viewport).toEqual({ panX: 24, panY: 12, scale: 1 });
-  });
-});
-
-describe("StudioBoard fit on open (2026-11-22)", () => {
-  const CONTAINER = { width: 1920, height: 999 };
-
-  // jsdom measures every element 0×0; give the board a real measured
-  // container (clientWidth/clientHeight live on Element.prototype in
-  // jsdom) and hand the original descriptors back afterwards.
-  function mockMeasuredContainer() {
-    const widthDesc = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
-    const heightDesc = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight");
-    Object.defineProperty(Element.prototype, "clientWidth", {
-      configurable: true,
-      get: () => CONTAINER.width,
-    });
-    Object.defineProperty(Element.prototype, "clientHeight", {
-      configurable: true,
-      get: () => CONTAINER.height,
-    });
-    return () => {
-      if (widthDesc) Object.defineProperty(Element.prototype, "clientWidth", widthDesc);
-      if (heightDesc) Object.defineProperty(Element.prototype, "clientHeight", heightDesc);
-    };
-  }
-
-  it("a project switch to an untouched scope whose seeded default zoom overflows still gets fitted", () => {
-    const restoreSize = mockMeasuredContainer();
-    try {
-      // Board Settings default zoom: an untouched scope's seed
-      // viewport (100%) is seeded up to 150% when the board opens it.
-      useBoardSettingsStore.getState().setDefaultZoomPercent(150);
-      const view = (projectId: string) => (
-        <ThemeProvider>
-          <StudioBoard userId={USER} projectId={projectId} projectType="website" />
-        </ThemeProvider>
+  it("a tool's state survives being parked and re-summoned — same mounted node, same content state", () => {
+    const Stateful = ({ id }: { id: BoardPanelId }) => {
+      const [count, setCount] = useState(0);
+      return (
+        <button
+          type="button"
+          data-testid={`stateful-${id}`}
+          onClick={() => setCount((c) => c + 1)}
+        >
+          {id}:{count}
+        </button>
       );
-      const { rerender } = render(view(PROJECT));
-      // A project switch keeps StudioBoard mounted — only the prop
-      // changes, and the container size is already measured.
-      const PROJECT2 = "project_2";
-      const SCOPE2 = boardScopeKey(USER, PROJECT2);
-      rerender(view(PROJECT2));
+    };
+    renderBoard({ renderPanel: (id) => <Stateful id={id} /> });
+    const mediaButton = screen.getByTestId("stateful-media");
+    fireEvent.click(mediaButton);
+    fireEvent.click(mediaButton);
+    expect(mediaButton).toHaveTextContent("media:2");
+    // Park Images behind two other summons, then bring it back.
+    fireEvent.click(screen.getByTestId("board-summon-code"));
+    fireEvent.click(screen.getByTestId("board-summon-preview"));
+    expect(isHidden("media")).toBe(true);
+    fireEvent.click(screen.getByTestId("board-summon-media"));
+    expect(isHidden("media")).toBe(false);
+    // Same DOM node, same local state — mounted and hidden, never
+    // unmounted and rebuilt.
+    expect(screen.getByTestId("stateful-media")).toBe(mediaButton);
+    expect(screen.getByTestId("stateful-media")).toHaveTextContent("media:2");
+  });
 
-      const layout2 = store.getState().scopes[SCOPE2];
-      // The default panels fit the measured container at 100% but
-      // overflow at the seeded 150%. The framing must judge the
-      // POST-SEED camera (the store's current scope, after the zoom
-      // seed ran), not the stale pre-seed render — judging the stale
-      // camera used to mark this scope as fitted and leave panels
-      // off-screen.
-      // UPDATED (Duet, 2026-12-17): the framing rule is now
-      // readable-open. This assertion used to pin the Fit framing
-      // (overviewViewport over ALL panels, chat included) — the
-      // behavior that reopened boards at 62%/28% and framed for the
-      // chat panel the hybrid never renders on the board. At 100%
-      // the rendered panels fit this container, so the board opens
-      // at exactly 100%, framed on the rendered panels only.
-      const framable = {
-        ...layout2.panels,
-        chat: { ...layout2.panels.chat, open: false },
-      };
-      const bbox = panelsBoundingBox(framable)!;
-      const { panX, panY, scale } = layout2.viewport;
-      expect(scale).toBeLessThan(1.5);
-      expect(layout2.viewport).toEqual({ panX: -52, panY: 72, scale: 1 });
-      expect(bbox.x * scale + panX).toBeGreaterThanOrEqual(0);
-      expect(bbox.y * scale + panY).toBeGreaterThanOrEqual(0);
-      expect((bbox.x + bbox.width) * scale + panX).toBeLessThanOrEqual(CONTAINER.width + 1);
-      expect((bbox.y + bbox.height) * scale + panY).toBeLessThanOrEqual(CONTAINER.height + 1);
-      // Camera only: the switched-to scope's saved rects are still the
-      // untouched defaults, exactly like the first project's.
-      const rectsOf = (s: string) =>
-        Object.fromEntries(
-          Object.entries(store.getState().scopes[s].panels).map(([id, p]) => [id, p.rect]),
-        );
-      expect(rectsOf(SCOPE2)).toEqual(rectsOf(SCOPE));
-    } finally {
-      restoreSize();
+  it("the divider resizes the slots (keyboard) and the store clamps the split", () => {
+    renderBoard();
+    const divider = screen.getByTestId("board-deck-divider");
+    fireEvent.keyDown(divider, { key: "ArrowRight" });
+    expect(deckOf().slotRatio).toBeCloseTo(0.52);
+    for (let i = 0; i < 40; i += 1) fireEvent.keyDown(divider, { key: "ArrowRight" });
+    expect(deckOf().slotRatio).toBe(0.75);
+  });
+
+  it("maximize expands a slot across the board; the other window stays mounted underneath", () => {
+    renderBoard();
+    fireEvent.click(screen.getByTestId("board-panel-maximize-files"));
+    expect(screen.getByTestId("board-deck-slot-expanded")).toBeTruthy();
+    expect(isHidden("files")).toBe(false);
+    expect(isHidden("media")).toBe(true); // mounted, parked
+    expect(sectionsOf("media")).toHaveLength(1);
+    fireEvent.click(screen.getByTestId("board-panel-maximize-files"));
+    expect(screen.queryByTestId("board-deck-slot-expanded")).toBeNull();
+    expect(isHidden("media")).toBe(false);
+  });
+
+  it("closing both slotted windows refills the slots; closing everything leaves honest empty slots", () => {
+    renderBoard();
+    fireEvent.click(screen.getByTestId("board-panel-close-media"));
+    // Preview refills from parked.
+    expect(deckOf().slots).toEqual(["preview", "files"]);
+    fireEvent.click(screen.getByTestId("board-panel-close-preview"));
+    fireEvent.click(screen.getByTestId("board-panel-close-files"));
+    expect(screen.getByTestId("board-deck-empty-0")).toBeTruthy();
+    expect(screen.getByTestId("board-deck-empty-1")).toBeTruthy();
+    expect(screen.getByTestId("board-empty-state")).toBeTruthy();
+    // The empty slot is a working door, not a dead end.
+    fireEvent.click(screen.getByTestId("board-deck-pick-1-terminal"));
+    expect(deckOf().slots).toEqual([null, "terminal"]);
+    expect(isHidden("terminal")).toBe(false);
+  });
+
+  it("minimize parks a window in the tray and restore surfaces it back into a slot", () => {
+    renderBoard();
+    fireEvent.click(screen.getByTestId("board-panel-minimize-media"));
+    expect(screen.getByTestId("board-tray-restore-media")).toBeTruthy();
+    expect(deckOf().slots).toEqual(["preview", "files"]);
+    fireEvent.click(screen.getByTestId("board-tray-restore-media"));
+    expect(deckOf().slots[0]).toBe("media");
+    expect(isHidden("media")).toBe(false);
+  });
+
+  it("Jobs is a Board window from the Layout menu — standard chrome, contract name", () => {
+    renderBoard();
+    fireEvent.click(screen.getByTestId("board-layout-menu"));
+    fireEvent.click(screen.getByTestId("board-summon-jobs"));
+    expect(screen.getByTestId("board-panel-title-jobs")).toHaveTextContent("Jobs");
+    expect(isHidden("jobs")).toBe(false);
+    expect(screen.getByTestId("board-panel-close-jobs")).toBeTruthy();
+  });
+
+  it("a restored layout with eight windows open shows exactly two — the rest parked, nothing lost", () => {
+    store.getState().ensureScope(USER, PROJECT, "website");
+    const layout = store.getState().scopes[SCOPE];
+    const panels = { ...layout.panels };
+    (Object.keys(panels) as BoardPanelId[]).forEach((id, i) => {
+      if (id === "chat") return;
+      panels[id] = { ...panels[id], open: true, minimized: false, z: 10 + i };
+    });
+    // No deck field: exactly what an old saved layout looks like —
+    // the board derives the Deck from the saved front windows.
+    store.setState({
+      scopes: { [SCOPE]: { ...layout, panels, deck: undefined } },
+    });
+    renderBoard();
+    const visible = (Object.keys(panels) as BoardPanelId[]).filter(
+      (id) => id !== "chat" && isHidden(id) === false,
+    );
+    expect(visible).toHaveLength(2);
+    for (const id of Object.keys(panels) as BoardPanelId[]) {
+      if (id === "chat") continue;
+      expect(sectionsOf(id)).toHaveLength(1);
+      // Nothing was closed or moved by presenting the layout.
+      expect(store.getState().scopes[SCOPE].panels[id].open).toBe(true);
+      expect(store.getState().scopes[SCOPE].panels[id].rect).toEqual(panels[id].rect);
     }
+  });
+
+  it("presets still save and apply from the Layout menu, and the Deck follows the preset", () => {
+    renderBoard();
+    fireEvent.click(screen.getByTestId("board-summon-code"));
+    fireEvent.click(screen.getByTestId("board-layout-menu"));
+    fireEvent.change(screen.getByTestId("board-preset-name"), {
+      target: { value: "Coder" },
+    });
+    fireEvent.click(screen.getByTestId("board-preset-save"));
+    fireEvent.click(screen.getByTestId("board-panel-close-code"));
+    expect(store.getState().scopes[SCOPE].panels.code.open).toBe(false);
+    fireEvent.click(screen.getByTestId("board-preset-apply-Coder"));
+    expect(store.getState().scopes[SCOPE].panels.code.open).toBe(true);
+    expect(deckOf().mobileActive).toBe("code");
+  });
+
+  it("right-clicking the bare board still summons closed panels and resets", () => {
+    renderBoard();
+    fireEvent.contextMenu(screen.getByTestId("studio-board"), {
+      clientX: 60,
+      clientY: 60,
+    });
+    expect(screen.getByTestId("board-context-menu")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("board-context-open-terminal"));
+    expect(store.getState().scopes[SCOPE].panels.terminal.open).toBe(true);
+    expect(isHidden("terminal")).toBe(false);
+  });
+
+  it("hybrid: the board never renders or lists a chat panel", () => {
+    renderBoard();
+    expect(screen.queryByTestId("board-panel-title-chat")).toBeNull();
+    expect(screen.queryByTestId("board-summon-chat")).toBeNull();
+    expect(sectionsOf("chat")).toHaveLength(0);
+  });
+
+  it("every window keeps its name bar and honest slot state without bindings", () => {
+    renderBoard();
+    expect(screen.getByTestId("board-panel-slot-media")).toHaveTextContent(
+      "One panel for images, video and music",
+    );
+    expect(screen.getByTestId("board-panel-minimize-media")).toBeTruthy();
+    expect(screen.getByTestId("board-panel-close-media")).toBeTruthy();
   });
 });
 
-describe("StudioBoard phone layout (Finish Spec)", () => {
-  function mockPhoneViewport() {
-    const listeners = new Set<(e: MediaQueryListEvent) => void>();
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query.includes("max-width: 1023px"),
-      media: query,
-      addEventListener: (_: string, fn: (e: MediaQueryListEvent) => void) => listeners.add(fn),
-      removeEventListener: (_: string, fn: (e: MediaQueryListEvent) => void) => listeners.delete(fn),
-      addListener: () => {},
-      removeListener: () => {},
-      onchange: null,
-      dispatchEvent: () => false,
-    }));
-    // jsdom has no scrollIntoView — the nav jump uses it.
-    Element.prototype.scrollIntoView = vi.fn();
-  }
+describe("StudioBoard — the Deck on the phone", () => {
+  beforeEach(() => stubPhone(true));
 
-  it("renders the Chat · Preview · Files · More bottom nav and stacked panels", () => {
-    mockPhoneViewport();
+  it("the strip is Chat plus exactly the seven tools, each once, contract names, no More inside", () => {
     renderBoard();
-    expect(screen.getByTestId("board-mobile-nav")).toBeInTheDocument();
-    for (const id of ["chat", "preview", "files", "more"]) {
-      expect(screen.getByTestId(`board-mobile-nav-${id}`)).toBeInTheDocument();
+    const nav = within(screen.getByTestId("board-mobile-nav"));
+    expect(nav.getByTestId("board-mobile-nav-chat")).toHaveTextContent("Chat");
+    for (const [id, title] of [
+      ["preview", "Preview"],
+      ["media", "Images"],
+      ["files", "Files"],
+      ["code", "Code"],
+      ["browser", "Browser"],
+      ["terminal", "Terminal"],
+      ["deploy", "Deploy"],
+    ] as const) {
+      expect(nav.getAllByTestId(`board-mobile-nav-${id}`)).toHaveLength(1);
+      expect(nav.getByTestId(`board-mobile-nav-${id}`)).toHaveTextContent(title);
     }
-    // Panels render stacked (relative flow), not absolute board
-    // geometry — and there is no chat panel in the stack (hybrid):
-    // the nav's Chat entry is the return-to-chat control.
-    const preview = screen.getByTestId("board-panel-preview");
-    expect(preview.className).toContain("relative");
-    expect(screen.queryByTestId("board-panel-chat")).toBeNull();
-    // The desktop pill toolbar is not the phone's navigation — it is
-    // hidden (display:none via the hidden class) in this layout.
-    expect(screen.getByTestId("board-summon-preview").closest("[data-board-chrome]")?.className).toContain("hidden");
-    vi.unstubAllGlobals();
+    // No duplicates of any tool anywhere in the strip, and the
+    // non-strip windows are NOT in it (the QA walk found tools
+    // listed twice on the phone — the strip is the one list).
+    expect(nav.queryByTestId("board-mobile-nav-more")).toBeNull();
+    expect(nav.queryByTestId("board-mobile-nav-jobs")).toBeNull();
+    expect(nav.queryByTestId("board-mobile-nav-health")).toBeNull();
+    // Eight equal cells at flex-1: at 360px each is ~45px — the
+    // strip fits without any sideways scrolling by construction.
+    for (const el of nav.getAllByRole("button")) {
+      expect(el.className).toContain("flex-1");
+    }
   });
 
-  it("no-project phone stack shows ONE placeholder, not a tower of empty boxes (walk fix, 2026-12-18)", () => {
-    mockPhoneViewport();
-    render(
-      <ThemeProvider>
-        <StudioBoard
-          userId={USER}
-          projectId={BOARD_NO_PROJECT_ID}
-          projectType="website"
-          noProject
-          renderPanel={() => <div data-testid="bound-system-must-not-render" />}
-        />
-      </ThemeProvider>,
-    );
-    // Three panels are open by default (preview, files, media) and
-    // each would render the "Select or start a project" placeholder —
-    // on the phone only the front one renders.
-    const placeholders = screen.getAllByText("Select or start a project");
-    expect(placeholders).toHaveLength(1);
-    vi.unstubAllGlobals();
-  });
-
-  it("More opens a sheet with every panel and Settings, and a jump summons a closed panel", () => {
-    mockPhoneViewport();
+  it("shows exactly ONE window — the others mounted and hidden", () => {
     renderBoard();
-    fireEvent.click(screen.getByTestId("board-mobile-nav-more"));
-    expect(screen.getByTestId("board-mobile-more-sheet")).toBeInTheDocument();
-    expect(screen.getByTestId("board-mobile-more-settings")).toHaveAttribute("href", "/settings");
-    fireEvent.click(screen.getByTestId("board-mobile-more-terminal"));
-    expect(store.getState().scopes[SCOPE].panels.terminal.open).toBe(true);
-    expect(screen.getByTestId("board-panel-terminal")).toBeInTheDocument();
-    vi.unstubAllGlobals();
+    expect(isHidden("media")).toBe(false);
+    expect(isHidden("files")).toBe(true);
+    expect(isHidden("preview")).toBe(true);
+    expect(sectionsOf("preview")).toHaveLength(1);
   });
 
-  it("the offline banner appears only while offline", () => {
-    mockPhoneViewport();
-    renderBoard();
-    expect(screen.queryByTestId("board-offline-banner")).toBeNull();
-    fireEvent(window, new Event("offline"));
-    expect(screen.getByTestId("board-offline-banner")).toBeInTheDocument();
-    fireEvent(window, new Event("online"));
-    expect(screen.queryByTestId("board-offline-banner")).toBeNull();
-    vi.unstubAllGlobals();
+  it("the strip switches the one window and preserves the switched-away window's state", () => {
+    const Stateful = ({ id }: { id: BoardPanelId }) => {
+      const [count, setCount] = useState(0);
+      return (
+        <button
+          type="button"
+          data-testid={`phone-stateful-${id}`}
+          onClick={() => setCount((c) => c + 1)}
+        >
+          {id}:{count}
+        </button>
+      );
+    };
+    renderBoard({ renderPanel: (id) => <Stateful id={id} /> });
+    const mediaButton = screen.getByTestId("phone-stateful-media");
+    fireEvent.click(mediaButton);
+    expect(mediaButton).toHaveTextContent("media:1");
+    fireEvent.click(screen.getByTestId("board-mobile-nav-files"));
+    expect(isHidden("files")).toBe(false);
+    expect(isHidden("media")).toBe(true);
+    fireEvent.click(screen.getByTestId("board-mobile-nav-media"));
+    expect(isHidden("media")).toBe(false);
+    expect(screen.getByTestId("phone-stateful-media")).toBe(mediaButton);
+    expect(screen.getByTestId("phone-stateful-media")).toHaveTextContent("media:1");
   });
 
-  it("hybrid: the More sheet lists no chat entry — chat is not a panel", () => {
-    mockPhoneViewport();
-    renderBoard();
-    fireEvent.click(screen.getByTestId("board-mobile-nav-more"));
-    expect(screen.getByTestId("board-mobile-more-sheet")).toBeInTheDocument();
-    expect(screen.queryByTestId("board-mobile-more-chat")).toBeNull();
-    expect(screen.getByTestId("board-mobile-more-terminal")).toBeInTheDocument();
-    vi.unstubAllGlobals();
-  });
-
-  it("hybrid: the nav Chat entry returns to the chat column and opens no panel", () => {
-    mockPhoneViewport();
-    const onReturnToChat = vi.fn();
+  it("a restored eight-window layout collapses to exactly one visible window", () => {
     store.getState().ensureScope(USER, PROJECT, "website");
-    store.getState().closePanel(SCOPE, "chat");
-    render(
-      <ThemeProvider>
-        <StudioBoard
-          userId={USER}
-          projectId={PROJECT}
-          projectType="website"
-          onReturnToChat={onReturnToChat}
-        />
-      </ThemeProvider>,
+    const layout = store.getState().scopes[SCOPE];
+    const panels = { ...layout.panels };
+    (Object.keys(panels) as BoardPanelId[]).forEach((id, i) => {
+      if (id === "chat") return;
+      panels[id] = { ...panels[id], open: true, minimized: false, z: 10 + i };
+    });
+    store.setState({
+      scopes: { [SCOPE]: { ...layout, panels, deck: undefined } },
+    });
+    renderBoard();
+    const visible = (Object.keys(panels) as BoardPanelId[]).filter(
+      (id) => id !== "chat" && isHidden(id) === false,
     );
+    expect(visible).toHaveLength(1);
+    // Every window is still there, once, reachable from the strip.
+    for (const id of ["preview", "media", "files", "code", "browser", "terminal", "deploy"] as const) {
+      expect(sectionsOf(id)).toHaveLength(1);
+      expect(store.getState().scopes[SCOPE].panels[id].open).toBe(true);
+    }
+    fireEvent.click(screen.getByTestId("board-mobile-nav-terminal"));
+    expect(isHidden("terminal")).toBe(false);
+  });
+
+  it("the More sheet holds the non-strip windows and Settings — and no strip tool twice", () => {
+    renderBoard();
+    fireEvent.click(screen.getByTestId("board-mobile-nav-more"));
+    const sheet = within(screen.getByTestId("board-mobile-more-sheet"));
+    for (const id of ["health", "activity", "jobs", "world"] as const) {
+      expect(sheet.getByTestId(`board-mobile-more-${id}`)).toBeTruthy();
+    }
+    expect(sheet.getByTestId("board-mobile-more-settings")).toBeTruthy();
+    for (const id of ["preview", "media", "files", "code", "browser", "terminal", "deploy"] as const) {
+      expect(sheet.queryByTestId(`board-mobile-more-${id}`)).toBeNull();
+    }
+    // Jobs from the sheet becomes the one window.
+    fireEvent.click(screen.getByTestId("board-mobile-more-jobs"));
+    expect(isHidden("jobs")).toBe(false);
+    expect(screen.getByTestId("board-panel-title-jobs")).toHaveTextContent("Jobs");
+  });
+
+  it("the strip's Chat entry returns to the chat column and opens nothing", () => {
+    const onReturnToChat = vi.fn();
+    renderBoard({ onReturnToChat });
     fireEvent.click(screen.getByTestId("board-mobile-nav-chat"));
     expect(onReturnToChat).toHaveBeenCalledTimes(1);
-    // The summon opened nothing: the stored chat panel stays closed
-    // and no chat panel mounts.
-    expect(store.getState().scopes[SCOPE].panels.chat.open).toBe(false);
-    expect(screen.queryByTestId("board-panel-chat")).toBeNull();
-    vi.unstubAllGlobals();
+    expect(sectionsOf("chat")).toHaveLength(0);
+  });
+
+  it("the desktop toolbar is hidden on the phone — one navigation only", () => {
+    renderBoard();
+    expect(screen.getByTestId("board-toolbar").className).toContain("hidden");
+  });
+
+  it("with no project, exactly one honest placeholder shows — never a stack of empty boxes", () => {
+    renderBoard({ noProject: true, projectId: "__none__" });
+    expect(screen.getAllByText("Select or start a project")).toHaveLength(1);
+    fireEvent.click(screen.getByTestId("board-mobile-nav-files"));
+    expect(screen.getAllByText("Select or start a project")).toHaveLength(1);
   });
 });
 
-describe("StudioBoard — no project selected (live defect, Larry 2026-12-17)", () => {
-  const NP_SCOPE = boardScopeKey(USER, BOARD_NO_PROJECT_ID);
-
-  function renderNoProjectBoard() {
-    return render(
-      <ThemeProvider>
-        <StudioBoard
-          userId={USER}
-          projectId={BOARD_NO_PROJECT_ID}
-          projectType="website"
-          noProject
-          renderPanel={() => <div data-testid="bound-system-must-not-render" />}
-        />
-      </ThemeProvider>,
-    );
-  }
-
-  it("panels render real chrome: a title bar with the panel name plus minimize and close controls", () => {
-    renderNoProjectBoard();
-    for (const [id, title] of [
-      ["preview", "Static View"],
-      ["files", "Files"],
-      ["media", "Media"],
-    ] as const) {
-      expect(screen.getByTestId(`board-panel-${id}`)).toBeInTheDocument();
-      expect(screen.getByTestId(`board-panel-title-${id}`)).toHaveTextContent(title);
-      expect(screen.getByTestId(`board-panel-minimize-${id}`)).toBeInTheDocument();
-      expect(screen.getByTestId(`board-panel-close-${id}`)).toBeInTheDocument();
-    }
-  });
-
-  it("panel content is the plain 'Select or start a project' empty state — no bound system runs on an empty project", () => {
-    renderNoProjectBoard();
-    for (const id of ["preview", "files", "media"]) {
-      expect(screen.getByTestId(`board-panel-no-project-${id}`)).toHaveTextContent(
-        "Select or start a project",
-      );
-    }
-    expect(screen.queryByTestId("bound-system-must-not-render")).toBeNull();
-    expect(screen.queryByTestId("board-panel-slot-preview")).toBeNull();
-  });
-
-  it("no-project panels offer working Pick / Start buttons when the host provides the actions (contract: no dead ends)", () => {
+describe("StudioBoard — no project on desktop", () => {
+  it("windows keep chrome and honest states in their slots; Pick and Start work", () => {
     const onPickProject = vi.fn();
     const onStartProject = vi.fn();
-    render(
-      <ThemeProvider>
-        <StudioBoard
-          userId={USER}
-          projectId={BOARD_NO_PROJECT_ID}
-          projectType="website"
-          noProject
-          onPickProject={onPickProject}
-          onStartProject={onStartProject}
-          renderPanel={() => <div data-testid="bound-system-must-not-render" />}
-        />
-      </ThemeProvider>,
-    );
-    for (const id of ["preview", "files", "media"]) {
-      expect(screen.getByTestId(`board-panel-pick-project-${id}`)).toHaveTextContent("Pick a project");
-      expect(screen.getByTestId(`board-panel-start-project-${id}`)).toHaveTextContent("Start a project");
-    }
-    fireEvent.click(screen.getByTestId("board-panel-pick-project-files"));
+    renderBoard({
+      noProject: true,
+      projectId: "__none__",
+      onPickProject,
+      onStartProject,
+    });
+    expect(screen.getByTestId("board-panel-title-media")).toHaveTextContent("Images");
+    expect(screen.getByTestId("board-panel-no-project-media")).toBeTruthy();
+    expect(screen.getByTestId("board-panel-no-project-files")).toBeTruthy();
+    // The parked placeholder is mounted too — honest everywhere.
+    expect(screen.getByTestId("board-panel-no-project-preview")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("board-panel-pick-project-media"));
     expect(onPickProject).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByTestId("board-panel-start-project-preview"));
+    fireEvent.click(screen.getByTestId("board-panel-start-project-files"));
     expect(onStartProject).toHaveBeenCalledTimes(1);
-  });
-
-  it("without host actions the no-project state stays the plain explanation (no fake buttons)", () => {
-    renderNoProjectBoard();
-    expect(screen.queryByTestId("board-panel-pick-project-preview")).toBeNull();
-    expect(screen.queryByTestId("board-panel-start-project-preview")).toBeNull();
-  });
-
-  it("a panel drags by its title bar in the no-project state", () => {
-    renderNoProjectBoard();
-    const before = store.getState().scopes[NP_SCOPE].panels.preview.rect;
-    const header = screen.getByTestId("board-panel-header-preview");
-    fireEvent.pointerDown(header, { pointerId: 7, clientX: 150, clientY: 90 });
-    fireEvent.pointerMove(window, { pointerId: 7, clientX: 190, clientY: 125 });
-    fireEvent.pointerUp(window, { pointerId: 7, clientX: 190, clientY: 125 });
-    const after = store.getState().scopes[NP_SCOPE].panels.preview.rect;
-    expect(after.x).toBe(before.x + 40);
-    expect(after.y).toBe(before.y + 35);
-  });
-
-  it("close and minimize controls work in the no-project state", () => {
-    renderNoProjectBoard();
-    fireEvent.click(screen.getByTestId("board-panel-close-files"));
-    expect(screen.queryByTestId("board-panel-files")).toBeNull();
-    expect(store.getState().scopes[NP_SCOPE].panels.files.open).toBe(false);
-    fireEvent.click(screen.getByTestId("board-panel-minimize-media"));
-    expect(screen.queryByTestId("board-panel-media")).toBeNull();
-    expect(screen.getByTestId("board-tray-restore-media")).toBeInTheDocument();
-  });
-
-  it("a saved layout in the no-project scope restores as real titled panels, never blank shells", () => {
-    // A layout saved while no project was selected — with panels
-    // deliberately stacked on one rect, the worst restore case.
-    const layout = defaultBoardLayout("website");
-    for (const id of ["preview", "files", "media"] as const) {
-      layout.panels[id] = {
-        ...layout.panels[id],
-        open: true,
-        minimized: false,
-        rect: { x: 24, y: 72, width: 500, height: 400 },
-      };
-    }
-    store.setState({ scopes: { [NP_SCOPE]: layout } });
-    renderNoProjectBoard();
-    for (const id of ["preview", "files", "media"]) {
-      expect(screen.getByTestId(`board-panel-title-${id}`)).not.toHaveTextContent("");
-      expect(screen.getByTestId(`board-panel-close-${id}`)).toBeInTheDocument();
-      expect(screen.getByTestId(`board-panel-no-project-${id}`)).toHaveTextContent(
-        "Select or start a project",
-      );
-    }
-  });
-});
-
-describe("board toggle (legacy compat)", () => {
-  it("useBoardEnabled still round-trips for surfaces that reference it", () => {
-    expect(store.getState().enabledByUser[USER]).toBeUndefined();
-    store.getState().setBoardEnabled(USER, true);
-    expect(store.getState().enabledByUser[USER]).toBe(true);
   });
 });

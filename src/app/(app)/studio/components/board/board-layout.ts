@@ -12,6 +12,7 @@ import {
   BOARD_PANEL_IDS,
   BOARD_PANEL_INVENTORY,
   boardDefinition,
+  type BoardDeckState,
   type BoardLayoutState,
   type BoardPanelId,
   type BoardPanelState,
@@ -229,7 +230,148 @@ export function defaultBoardLayout(projectType: BoardProjectType): BoardLayoutSt
     activePresetName: null,
     viewport: { ...DEFAULT_BOARD_VIEWPORT },
     overviewReturnViewport: null,
+    deck: deriveBoardDeck(panels),
   };
+}
+
+/**
+ * The Deck (Larry, 2026-12-18) — pure presentation derivation.
+ *
+ * A panels record says what exists and what state it is in; the Deck
+ * says what is ON SCREEN. Derivation reads the panels exactly as
+ * saved: the front-most open, non-minimized, non-chat panel (highest
+ * z) is what the phone shows and what fills desktop slot 1; the
+ * next one fills slot 2. Everything else stays open and mounted,
+ * parked behind the strip — nothing is closed, moved or resized by
+ * deriving, so an old saved layout with eight windows open lands in
+ * the Deck with every window's state intact and exactly one (phone)
+ * or two (desktop) windows visible. Pure; never mutates its input.
+ */
+export function deriveBoardDeck(
+  panels: Record<BoardPanelId, BoardPanelState>,
+): BoardDeckState {
+  const frontFirst = Object.values(panels)
+    .filter((p) => p.id !== "chat" && p.open && !p.minimized)
+    .sort((a, b) => b.z - a.z);
+  return {
+    slots: [frontFirst[0]?.id ?? null, frontFirst[1]?.id ?? null],
+    activeSlot: 0,
+    slotRatio: 0.5,
+    mobileActive: frontFirst[0]?.id ?? "preview",
+    expandedSlot: null,
+  };
+}
+
+/** The Deck state a layout actually presents with: its stored Deck
+ *  when it has one, derived from its panels when it does not (a
+ *  layout object built before the Deck existed, or assembled by a
+ *  caller that only knows panels). Pure. */
+export function boardDeckOf(layout: BoardLayoutState): BoardDeckState {
+  return layout.deck ?? deriveBoardDeck(layout.panels);
+}
+
+/** Divider bounds: neither slot may be squeezed past a quarter of
+ *  the board — below that a window stops being usable. */
+export const BOARD_DECK_MIN_SLOT_RATIO = 0.25;
+export const BOARD_DECK_MAX_SLOT_RATIO = 0.75;
+
+export function clampDeckSlotRatio(ratio: number): number {
+  if (!Number.isFinite(ratio)) return 0.5;
+  return Math.min(
+    BOARD_DECK_MAX_SLOT_RATIO,
+    Math.max(BOARD_DECK_MIN_SLOT_RATIO, ratio),
+  );
+}
+
+/**
+ * Assign a panel to a desktop slot. A panel lives in at most one
+ * slot: assigning one that already sits in the other slot SWAPS the
+ * two slots' panels — a tool can never appear twice (no duplicate
+ * previews, Larry's Deck condition). The assigned slot becomes the
+ * active slot. Pure; returns the input unchanged when the panel
+ * already sits in the target slot (it still becomes active — see
+ * the store action, which patches activeSlot itself in that case).
+ */
+export function deckWithSlotPanel(
+  deck: BoardDeckState,
+  slot: 0 | 1,
+  id: BoardPanelId,
+): BoardDeckState {
+  const other = (1 - slot) as 0 | 1;
+  if (deck.slots[slot] === id) {
+    return deck.activeSlot === slot ? deck : { ...deck, activeSlot: slot };
+  }
+  const slots: BoardDeckState["slots"] = [...deck.slots] as BoardDeckState["slots"];
+  if (deck.slots[other] === id) {
+    slots[other] = deck.slots[slot];
+  }
+  slots[slot] = id;
+  return { ...deck, slots, activeSlot: slot };
+}
+
+/**
+ * Repair a Deck after a panel leaves the screen (closed or
+ * minimized): a slot that held a panel no longer on screen refills
+ * with the front-most open panel not already slotted — parked state
+ * is preserved, the slot just shows the next window — or honestly
+ * empties when no open panel remains. The phone's one window moves
+ * the same way. When every slot still shows a live panel, nothing
+ * changes. Pure.
+ */
+export function deckAfterPanelHidden(
+  deck: BoardDeckState,
+  panels: Record<BoardPanelId, BoardPanelState>,
+  hiddenId: BoardPanelId,
+): BoardDeckState {
+  const onScreen = (id: BoardPanelId | null) => {
+    if (id === null) return true;
+    const p = panels[id];
+    return Boolean(p && p.open && !p.minimized);
+  };
+  const panel = panels[hiddenId];
+  if (
+    panel &&
+    panel.open &&
+    !panel.minimized &&
+    deck.slots.every(onScreen) &&
+    onScreen(deck.mobileActive)
+  ) {
+    return deck;
+  }
+  const evicted = new Set(
+    deck.slots.filter((s) => s !== null && !onScreen(s)),
+  );
+  const slotted = new Set(
+    deck.slots.filter((s) => s !== null && !evicted.has(s)),
+  );
+  const refill = () =>
+    Object.values(panels)
+      .filter((p) => p.id !== "chat" && p.open && !p.minimized && !slotted.has(p.id))
+      .sort((a, b) => b.z - a.z)[0]?.id ?? null;
+  let changed = false;
+  const slots = deck.slots.map((s) => {
+    if (s === null || !evicted.has(s)) return s;
+    changed = true;
+    const next = refill();
+    if (next) slotted.add(next);
+    return next;
+  }) as BoardDeckState["slots"];
+  let { mobileActive, expandedSlot } = deck;
+  if (!onScreen(mobileActive)) {
+    changed = true;
+    mobileActive =
+      slots.find((s) => s !== null) ??
+      Object.values(panels)
+        .filter((p) => p.id !== "chat" && p.open && !p.minimized)
+        .sort((a, b) => b.z - a.z)[0]?.id ??
+      "preview";
+  }
+  if (expandedSlot !== null && slots[expandedSlot] === null) {
+    changed = true;
+    expandedSlot = null;
+  }
+  if (!changed) return deck;
+  return { ...deck, slots, mobileActive, expandedSlot };
 }
 
 /**

@@ -67,6 +67,65 @@ export interface BoardLayoutState {
   viewport: BoardViewport;
   /** Viewport captured when the zoom-out overview engaged, for return. */
   overviewReturnViewport: BoardViewport | null;
+  /**
+   * The Deck (Larry, 2026-12-18, Option A of the Studio Board
+   * Mockups): how the panels record above is PRESENTED. Desktop
+   * shows two tool windows side by side (the slots); the phone
+   * shows exactly one (mobileActive). The panels record itself is
+   * never rewritten by the Deck — a saved layout with eight windows
+   * open keeps all eight panels, their rects and their state; the
+   * Deck only decides which of them are on screen, so nothing a
+   * user arranged is ever lost to the presentation.
+   *
+   * Optional because a layout object can predate the Deck — every
+   * reader goes through `boardDeckOf`, which derives the Deck from
+   * the panels when it is absent (the store's v7 migration does
+   * the same for persisted state).
+   */
+  deck?: BoardDeckState;
+}
+
+/**
+ * The seven Board tools, in the frozen order of the Board Tools
+ * Contract (Larry, 2026-12-17) and Larry's Deck conditions
+ * (2026-12-18): Preview, Images, Files, Code, Browser, Terminal,
+ * Deploy. These ids — and only these — appear in the phone tool
+ * strip and the desktop Deck toolbar, each exactly once. Jobs,
+ * Activity, Checks and World stay Board windows, summoned from the
+ * Layout menu / phone More sheet as before; they are not strip
+ * tools.
+ */
+export const BOARD_DECK_TOOL_IDS: BoardPanelId[] = [
+  "preview",
+  "media",
+  "files",
+  "code",
+  "browser",
+  "terminal",
+  "deploy",
+];
+
+/**
+ * Deck presentation state for one scope (see BoardLayoutState.deck).
+ *
+ * Desktop: `slots` holds the tool shown in each of the two side-by-
+ * side windows (null = an honestly empty slot); a tool can sit in
+ * at most one slot, so a tool — Preview above all — can never
+ * appear twice. `activeSlot` is the slot the toolbar targets.
+ * `expandedSlot` is the Deck's maximize: that slot fills the whole
+ * board area while the other stays mounted, hidden, state intact.
+ *
+ * Phone: `mobileActive` is the ONE window the phone shows. Every
+ * open panel stays mounted (hidden, never unmounted) so switching
+ * tools loses nothing.
+ */
+export interface BoardDeckState {
+  slots: [BoardPanelId | null, BoardPanelId | null];
+  activeSlot: 0 | 1;
+  /** Slot 1's share of the board width (the divider position). */
+  slotRatio: number;
+  mobileActive: BoardPanelId;
+  expandedSlot: 0 | 1 | null;
 }
 
 export interface BoardPanelDefinition {
@@ -136,7 +195,10 @@ export const BOARD_PANEL_INVENTORY: BoardPanelDefinition[] = [
   },
   {
     id: "preview",
-    title: "Static View",
+    // Contract rename (Board Tools Contract, Larry 2026-12-17;
+    // Deck condition, 2026-12-18): the window is named "Preview" —
+    // "Static View" is retired everywhere the Board names windows.
+    title: "Preview",
     defaultRect: { x: 436, y: 72, width: 700, height: 532 },
     defaultOpenFor: ["website", "game"],
     bindingNote: "Binds to StudioPreviewPanel — the real active project, live.",
@@ -161,7 +223,9 @@ export const BOARD_PANEL_INVENTORY: BoardPanelDefinition[] = [
   },
   {
     id: "terminal",
-    title: "Terminal / Logs",
+    // One of the seven Deck tool names (Larry, 2026-12-18):
+    // "Terminal", not "Terminal / Logs".
+    title: "Terminal",
     defaultRect: { x: 436, y: 620, width: 700, height: 164 },
     // Closed until requested (Studio Finish Spec, Larry 2026-11-14):
     // the terminal never opens on its own in the default layout — the
@@ -193,7 +257,10 @@ export const BOARD_PANEL_INVENTORY: BoardPanelDefinition[] = [
   },
   {
     id: "media",
-    title: "Media",
+    // Contract rename (Board Tools Contract, Larry 2026-12-17;
+    // Deck condition, 2026-12-18): the window is named "Images" —
+    // "Media" is retired everywhere the Board names windows.
+    title: "Images",
     defaultRect: { x: 1152, y: 384, width: 436, height: 400 },
     defaultOpenFor: ["website", "game"],
     bindingNote:

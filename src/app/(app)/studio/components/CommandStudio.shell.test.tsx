@@ -623,6 +623,9 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(screen.queryByTestId("board-binding-inspector")).toBeNull();
     expect(screen.queryByTestId("studio-context-inspector")).toBeNull();
 
+    // Checks summons from the Layout menu (the Deck, Larry
+    // 2026-12-18: the toolbar strip is exactly the seven tools).
+    await user.click(screen.getByTestId("board-layout-menu"));
     await user.click(screen.getByTestId("board-summon-health"));
     await waitFor(() => expect(screen.getByTestId("board-binding-health")).toBeTruthy());
 
@@ -694,9 +697,9 @@ describe("Board entry — no project selected (live defect fix, Larry 2026-12-17
     // …and the default panels carry their real title bars, with
     // names and working window controls.
     for (const [id, title] of [
-      ["preview", "Static View"],
+      ["preview", "Preview"],
       ["files", "Files"],
-      ["media", "Media"],
+      ["media", "Images"],
     ] as const) {
       expect(screen.getByTestId(`board-panel-title-${id}`)).toHaveTextContent(title);
       expect(screen.getByTestId(`board-panel-minimize-${id}`)).toBeTruthy();
@@ -725,7 +728,7 @@ describe("Board entry — no project selected (live defect fix, Larry 2026-12-17
     expect(screen.queryByTestId("board-binding-media")).toBeNull();
   });
 
-  it("a no-project panel drags by its title bar and its close control works", async () => {
+  it("a no-project panel does not drag (the Deck owns geometry) and its close control works", async () => {
     const { user } = await renderStudioShell();
     await waitFor(() => expect(screen.getByTestId("studio-board")).toBeTruthy());
     const scope = boardScopeKey("test-user-id", BOARD_NO_PROJECT_ID);
@@ -735,8 +738,10 @@ describe("Board entry — no project selected (live defect fix, Larry 2026-12-17
     fireEvent.pointerMove(window, { pointerId: 7, clientX: 190, clientY: 125 });
     fireEvent.pointerUp(window, { pointerId: 7, clientX: 190, clientY: 125 });
     const after = useBoardLayoutStore.getState().scopes[scope].panels.preview.rect;
-    expect(after.x).toBe(before.x + 40);
-    expect(after.y).toBe(before.y + 35);
+    // The Deck (Larry, 2026-12-18): windows fill slots — there is
+    // no free-floating drag to move them, on the board or in the
+    // no-project state. The saved rect is untouched by the gesture.
+    expect(after).toEqual(before);
     // Close is a real control in this state too, not decoration.
     await user.click(screen.getByTestId("board-panel-close-files"));
     expect(screen.queryByTestId("board-panel-files")).toBeNull();
