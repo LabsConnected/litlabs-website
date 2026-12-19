@@ -849,6 +849,16 @@ function CommandStudioContent() {
   // board-only successor to landing on a stage surface. Runs once per
   // project + tool pair; following the link is the user's gesture.
   const handledToolLinkRef = useRef<string | null>(null);
+  // Leave-and-return (Larry, 2026-12-19): the URL keeps ?tool=<surface>
+  // from his last Board visit, so a returning load replayed it as a
+  // deep link and pulled the Board sheet up over the chat — "leaving
+  // the page and coming back opens the Board instead of Studio chat".
+  // The FIRST ?tool= application after mount is a returning load: it
+  // readies the named panel (state restored, one tap away) but on the
+  // phone stack the sheet stays DOWN — chat is the landing surface.
+  // Later in-session ?tool= navigations are Larry's own action and
+  // reveal as before. Desktop never consults this (no sheet there).
+  const initialToolLinkRef = useRef(true);
   // ACC-05 item 4: the ask-litt listener (registered before
   // handleComposerSend exists in this component) sends through this
   // ref when an event carries autoSend.
@@ -864,7 +874,9 @@ function CommandStudioContent() {
       const key = `${boardProjectId}::${tool}`;
       if (handledToolLinkRef.current === key) return;
       handledToolLinkRef.current = key;
-      summonBoardPanel("health");
+      const isInitialToolLink = initialToolLinkRef.current;
+      initialToolLinkRef.current = false;
+      summonBoardPanel("health", { revealOnNarrow: !isInitialToolLink });
       return;
     }
     const surface = toolParamToStation(tool);
@@ -872,6 +884,8 @@ function CommandStudioContent() {
     const key = `${boardProjectId}::${tool}`;
     if (handledToolLinkRef.current === key) return;
     handledToolLinkRef.current = key;
+    const isInitialToolLink = initialToolLinkRef.current;
+    initialToolLinkRef.current = false;
     // NOTE on "browser": this entry maps the stage *surface* to the
     // standalone Browser BOARD panel — it is not, and never was, the
     // retired Inspector "browser" tab (InspectorTab). The browser-jobs
@@ -899,7 +913,8 @@ function CommandStudioContent() {
     // that names a real surface (?tool=preview, ?tool=code, …) pulls
     // the sheet up with that surface on it.
     summonBoardPanel(panelBySurface[surface], {
-      revealOnNarrow: tool !== "chat" && tool !== "home",
+      revealOnNarrow:
+        !isInitialToolLink && tool !== "chat" && tool !== "home",
     });
   }, [studioShellActive, userId, boardProjectId, searchParams, summonBoardPanel]);
 

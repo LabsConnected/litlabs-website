@@ -471,6 +471,22 @@ describe("MobileStudioTopBar — the phone lands on the Board", () => {
     });
   });
 
+  it("a returning load whose URL still names a Board tool lands on CHAT — the sheet stays down (Larry, 2026-12-19)", async () => {
+    // Larry used the Board, so the URL he left with still says
+    // ?tool=preview. Leaving and coming back must land on the same
+    // project and the same CHAT — the Board opens only when he asks
+    // for it, never by replaying the leftover URL at him.
+    searchParamsHolder.value = new URLSearchParams("tool=preview&project=project-1");
+    await renderMobileCommandStudio();
+    expect(screen.getByTestId("studio-board-shell")).toBeTruthy();
+    expect(screen.getByTestId("board-chat-panel")).toBeTruthy();
+    // The Board is mounted and one tap away (the pull-up tab is its
+    // standing footprint), but the sheet itself is DOWN.
+    const region = screen.getByTestId("studio-hybrid-board-region");
+    expect(region.classList.contains("hidden")).toBe(true);
+    expect(screen.getByTestId("studio-hybrid-board-pullup")).toBeTruthy();
+  });
+
   it("renders the Board shell with the slim top bar — no classic mobile sheet, even with a saved Regular choice", async () => {
     // A saved Regular choice from before the toggle was removed
     // must land on the Board, not the classic phone body.
