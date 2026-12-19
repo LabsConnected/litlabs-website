@@ -14,7 +14,7 @@ import { useClerkAuth } from "@/hooks/useClerkAuth";
  * while he was signed in, and the shell wrapped it in signed-out
  * chrome). On hybrid paths (/discover, /marketplace, /hire,
  * /showcase) a client signed-out verdict is therefore verified
- * against the server session (GET /api/auth/session) before the
+ * against the server session (GET /api/user/session) before the
  * public page or chrome is committed to:
  *
  *   client signed-in            → "signed-in" (no probe, unchanged)
@@ -44,7 +44,7 @@ async function probeServerSession(): Promise<ProbeVerdict> {
   if (!inflightProbe) {
     inflightProbe = (async (): Promise<ProbeVerdict> => {
       try {
-        const res = await fetch("/api/auth/session", {
+        const res = await fetch("/api/user/session", {
           credentials: "same-origin",
           cache: "no-store",
           signal: AbortSignal.timeout(5000),

@@ -51,8 +51,11 @@ describe("LayoutShell hybrid-public chrome (signed-out /marketplace, /discover)"
     );
 
     // Header: brand link home + primary nav landmark — the way back to
-    // "/" that was previously missing entirely.
-    const header = screen.getByRole("banner");
+    // "/" that was previously missing entirely. (Walk2 D5c: the shell
+    // first verifies the client signed-out verdict against the server
+    // session, so the chrome lands a beat after render — findBy waits
+    // for the same header this contract has always asserted.)
+    const header = await screen.findByRole("banner");
     expect(within(header).getByRole("link", { name: /LiTTree LabStudios home/i })).toBeTruthy();
     expect(screen.getByRole("navigation", { name: /primary navigation/i })).toBeTruthy();
 

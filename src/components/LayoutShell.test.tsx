@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * hook alone; the client context can present a signed-out default
  * while a valid server session exists, so a signed-in user got the
  * signed-out frame (Larry's Discover walk). The shell now verifies
- * a client signed-out verdict against GET /api/auth/session —
+ * a client signed-out verdict against GET /api/user/session —
  * the same hook the pages use — before committing to chrome:
  * client-out + server-in renders the app shell; both out renders
  * today's marketing chrome; client-in is unchanged.

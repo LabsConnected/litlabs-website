@@ -11,6 +11,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, act, fireEvent, cleanup } from "@testing-library/react";
 import * as React from "react";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
+import { resetServerSessionProbeCache } from "@/hooks/useServerSessionCheck";
 import DiscoverPage from "@/app/(app)/discover/page";
 
 const mockUseClerkAuth = vi.mocked(useClerkAuth);
@@ -65,14 +66,29 @@ describe("Discover auth-loading bound", () => {
     expect(screen.getByTestId("discover-composer")).toBeTruthy();
   });
 
-  it("renders the discover feed when signed out", () => {
+  it("renders the discover feed when signed out", async () => {
     setAuth({ isLoaded: true, isSignedIn: false });
+    // Walk2 D5c (2026-12-19): a client signed-out verdict on this
+    // hybrid path is verified against the server session before the
+    // public page renders. Stub the probe to "no server session"
+    // (the genuine signed-out case this test contracts) and flush
+    // the probe's microtasks; the feed + sign-in CTA contract below
+    // is unchanged.
+    resetServerSessionProbeCache();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ signedIn: false }), { status: 401 }),
+      ),
+    );
     render(<DiscoverPage />);
+    await act(async () => {});
     expect(screen.getByTestId("discover-feed")).toBeTruthy();
     expect(screen.queryByTestId("discover-composer")).toBeNull();
     expect(
       screen.getByRole("link", { name: /sign in/i }),
     ).toBeTruthy();
+    vi.unstubAllGlobals();
   });
 
   it("shows the loading UI while auth is initializing", () => {
