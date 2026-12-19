@@ -32,6 +32,7 @@ import {
 import {
   BOARD_CHAT_UNTOUCHED_DEFAULT_RECT,
   BOARD_DESIGN_AREA,
+  BOARD_PANEL_IDS,
   REMOVED_BOARD_PANEL_IDS,
   boardDefinition,
   boardScopeKey,
@@ -151,12 +152,54 @@ function migrateLayoutV4ToV5(layout: BoardLayoutState): BoardLayoutState {
   return { ...layout, panels, presets };
 }
 
+/**
+ * v5 → v6 (Jobs Board window, Larry 2026-12-18): panels added to the
+ * inventory after a layout was saved (Jobs is the first) are missing
+ * from the saved record, and every board reader assumes a total
+ * panels record. Fill each missing inventory panel from the project
+ * type's default layout — Jobs arrives closed at its default rect,
+ * exactly as a fresh scope seeds it — in the live layout and in
+ * every preset. Nothing already saved is touched: a scope needing
+ * no fill keeps its exact object identity.
+ */
+function fillMissingInventoryPanels(layout: BoardLayoutState): BoardLayoutState {
+  if (!layout || !layout.panels) return layout;
+  const defaults = defaultBoardLayout(layout.projectType ?? "website").panels;
+  let panels = layout.panels;
+  for (const id of BOARD_PANEL_IDS) {
+    if (!panels[id]) {
+      if (panels === layout.panels) panels = { ...layout.panels };
+      panels[id] = defaults[id];
+    }
+  }
+  let presets = layout.presets;
+  if (presets) {
+    let presetsChanged = false;
+    const nextPresets: typeof presets = {};
+    for (const [name, preset] of Object.entries(presets)) {
+      if (preset?.panels && BOARD_PANEL_IDS.some((id) => !preset.panels[id])) {
+        const filled = { ...preset.panels };
+        for (const id of BOARD_PANEL_IDS) {
+          if (!filled[id]) filled[id] = defaults[id];
+        }
+        presetsChanged = true;
+        nextPresets[name] = { ...preset, panels: filled };
+      } else {
+        nextPresets[name] = preset;
+      }
+    }
+    if (presetsChanged) presets = nextPresets;
+  }
+  if (panels === layout.panels && presets === layout.presets) return layout;
+  return { ...layout, panels, presets };
+}
+
 export function migrateBoardLayoutPersistedState(
   persistedState: unknown,
   version: number,
 ): BoardLayoutPersistedState {
   if (
-    version >= 5 ||
+    version >= 6 ||
     !persistedState ||
     typeof persistedState !== "object" ||
     !("scopes" in persistedState) ||
@@ -164,6 +207,20 @@ export function migrateBoardLayoutPersistedState(
     typeof persistedState.scopes !== "object"
   ) {
     return persistedState as BoardLayoutPersistedState;
+  }
+  if (version === 5) {
+    const state = persistedState as BoardLayoutPersistedState;
+    let changed = false;
+    const scopes: Record<string, BoardLayoutState> = {};
+    for (const [key, layout] of Object.entries(state.scopes)) {
+      const filled = fillMissingInventoryPanels(layout);
+      if (filled !== layout) changed = true;
+      scopes[key] = filled;
+    }
+    // Nothing missing (a save written by a build that already knew
+    // every panel): the state passes through untouched.
+    if (!changed) return state;
+    return { ...state, scopes };
   }
   const state = persistedState as BoardLayoutPersistedState;
   // v3 → v4 (Studio Finish Spec, Larry 2026-11-14): the Terminal panel
@@ -188,15 +245,16 @@ export function migrateBoardLayoutPersistedState(
       const nextLayout = untouched
         ? { ...layout, panels: { ...layout.panels, terminal: { ...terminal, open: false } } }
         : layout;
-      // Chain into the v4 → v5 step so a v3 save lands fully current.
-      scopes[key] = migrateLayoutV4ToV5(nextLayout);
+      // Chain into the v4 → v5 step, then the v5 → v6 fill, so a
+      // v3 save lands fully current.
+      scopes[key] = fillMissingInventoryPanels(migrateLayoutV4ToV5(nextLayout));
     }
     return { ...state, scopes };
   }
   if (version === 4) {
     const scopes: Record<string, BoardLayoutState> = {};
     for (const [key, layout] of Object.entries(state.scopes)) {
-      scopes[key] = migrateLayoutV4ToV5(layout);
+      scopes[key] = fillMissingInventoryPanels(migrateLayoutV4ToV5(layout));
     }
     return { ...state, scopes };
   }
@@ -214,10 +272,12 @@ export function migrateBoardLayoutPersistedState(
         if (panel && !panel.open) panels[id] = { ...panel, open: true };
       }
     }
-    scopes[key] = migrateLayoutV4ToV5({
-      ...layout,
-      panels: defaultBoardLayout(layout.projectType ?? "website").panels,
-    });
+    scopes[key] = fillMissingInventoryPanels(
+      migrateLayoutV4ToV5({
+        ...layout,
+        panels: defaultBoardLayout(layout.projectType ?? "website").panels,
+      }),
+    );
   }
   return { ...state, scopes };
 }
@@ -553,7 +613,7 @@ export const useBoardLayoutStore = create<BoardLayoutStore>()(
     }),
     {
       name: BOARD_LAYOUT_STORAGE_KEY,
-      version: 5,
+      version: 6,
       migrate: migrateBoardLayoutPersistedState,
       partialize: (s) => ({ enabledByUser: s.enabledByUser, scopes: s.scopes }),
     },

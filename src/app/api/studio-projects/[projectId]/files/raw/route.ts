@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import { verifyProjectWorkspace } from "@/lib/projects/project-repository";
+import { getProject, verifyProjectWorkspace } from "@/lib/projects/project-repository";
+import type { CanonicalProject } from "@/lib/projects/types";
+import {
+  isWwwStaticProject,
+  isWwwStaticWorkspaceId,
+  readWwwStaticFile,
+  WwwStaticFileError,
+} from "@/lib/studio/www-static-workspace";
 import { createTerminalToken } from "@/lib/terminal-auth";
 import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
 
@@ -50,14 +57,37 @@ function isSafeRelativePath(value: string): boolean {
     !normalized.split("/").some((segment) => segment === ".." || segment.includes("\u0000"));
 }
 
+/**
+ * The www-static twin of the files route's gate (walk fix,
+ * 2026-12-18): a managed static project's files live in the www file
+ * store, not on the terminal volume. Returns the project when it
+ * belongs on the www-static path, null when the terminal path
+ * applies. getProject enforces ownership (null for anyone else's
+ * project).
+ */
+async function wwwStaticProject(
+  projectId: string,
+  userId: string,
+): Promise<CanonicalProject | null> {
+  let project: CanonicalProject | null = null;
+  try {
+    project = await getProject(projectId, userId);
+  } catch {
+    project = null;
+  }
+  if (!project || !isWwwStaticProject(project)) return null;
+  if (project.workspaceId && !isWwwStaticWorkspaceId(project.workspaceId)) {
+    return null;
+  }
+  return project;
+}
+
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ projectId: string }> },
 ) {
   const { userId } = await auth(request);
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const terminalUnavailable = terminalNotConfiguredResponse();
-  if (terminalUnavailable) return terminalUnavailable;
 
   const { projectId } = await params;
   const filePath = request.nextUrl.searchParams.get("path");
@@ -66,14 +96,73 @@ export async function GET(
     return NextResponse.json({ error: "Invalid or missing path" }, { status: 400 });
   }
 
+  const mime = getMimeType(filePath);
+  const binaryMime = mime !== "application/octet-stream" &&
+    !mime.startsWith("text/") && mime !== "image/svg+xml" &&
+    !mime.includes("charset");
+
+  // www-static branch (walk fix, 2026-12-18): this route was
+  // terminal-only — it bailed on an unconfigured terminal and then
+  // verifyProjectWorkspace threw for www-static projects, whose
+  // files live in the www file store (Option B). The Media/Images
+  // window's thumbnails resolve project images through THIS route
+  // (workspaceRawFileUrl), so every image of a www-static project —
+  // the dog grooming project's gallery and hero included — rendered
+  // as a broken picture while the preview route (which has the
+  // branch) showed the same images fine. Serve from the www store
+  // with the same response contract as the terminal path below.
+  const wwwProject = await wwwStaticProject(projectId, userId);
+  if (wwwProject) {
+    try {
+      const file = await readWwwStaticFile(
+        projectId,
+        filePath,
+        binaryMime ? "base64" : "utf-8",
+      );
+      if (binaryMime) {
+        const bytes = new Uint8Array(Buffer.from(file.content, "base64"));
+        const fileName = filePath.split("/").pop() ?? filePath;
+        return new NextResponse(bytes, {
+          status: 200,
+          headers: {
+            "Content-Type": mime,
+            "Cache-Control": "no-store",
+            "Content-Disposition": `inline; filename="${fileName}"`,
+            "X-File-Size": String(file.size),
+          },
+        });
+      }
+      if (mime === "image/svg+xml" || mime === "text/html") {
+        return new NextResponse(file.content, {
+          status: 200,
+          headers: {
+            "Content-Type": mime,
+            "Cache-Control": "no-store",
+            "X-File-Size": String(file.size),
+          },
+        });
+      }
+      return NextResponse.json({
+        path: filePath,
+        content: file.content,
+        size: file.size,
+        mimeType: mime,
+      });
+    } catch (err) {
+      if (err instanceof WwwStaticFileError) {
+        return NextResponse.json({ error: err.message }, { status: err.status });
+      }
+      const msg = err instanceof Error ? err.message : "Failed to read file";
+      return NextResponse.json({ error: msg }, { status: 500 });
+    }
+  }
+
+  const terminalUnavailable = terminalNotConfiguredResponse();
+  if (terminalUnavailable) return terminalUnavailable;
+
   try {
     const { workspaceId } = await verifyProjectWorkspace(projectId, userId);
     const { token } = createTerminalToken(userId);
-
-    const mime = getMimeType(filePath);
-    const binaryMime = mime !== "application/octet-stream" &&
-      !mime.startsWith("text/") && mime !== "image/svg+xml" &&
-      !mime.includes("charset");
 
     // Fetch the raw file from the terminal server's ws-files endpoint.
     // Binary types are requested as base64 — a utf-8 decode corrupts them.

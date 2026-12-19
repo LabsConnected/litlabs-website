@@ -887,7 +887,14 @@ export default function CommandComposer({
             the speaker's Voice Settings sheet — two doors to one panel.
             The speaker/orb is now the only voice door; the gear's live-
             feed status dot rides on the orb button below. */}
-        {compact && modelLabel && onOpenSelector && (
+        {/* Model chip on EVERY form factor (walk fix, 2026-12-18):
+            PR #1316 gated this chip on `compact`, which only the
+            phone layout passes, so desktop Studio showed no model
+            name in or near the composer — only "LiTT Auto" in the
+            Operator status line. The label comes from the same
+            useStudioModelStore object that drives sends, so the
+            chip and the sent model can never drift apart. */}
+        {modelLabel && onOpenSelector && (
           <button type="button" onClick={onOpenSelector} className="flex h-11 min-w-0 shrink items-center rounded-xl border px-2 text-[11px] font-bold transition active:scale-95" style={{ borderColor: "color-mix(in srgb, var(--litt-primary) 40%, transparent)", color: "var(--litt-primary)" }} aria-label={`Change model, current ${modelLabel}`} data-testid="composer-model-chip">
             <span className="max-w-[110px] truncate">{modelLabel}</span>
           </button>

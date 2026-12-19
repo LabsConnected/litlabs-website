@@ -189,7 +189,7 @@ const capState = vi.hoisted(() => ({
 // The canonical runtime slot of the useConnectionSummary mock.
 // Undefined by default — exactly what every pre-existing suite in
 // this file observed (the launchpad then sits at "checking"). The
-// entry-hug suite below installs a resolved no-project runtime so
+// phone-entry suite below installs a resolved no-project runtime so
 // the launchpad can reach "no_project" and cleanEntry can engage.
 const runtimeMock = vi.hoisted(() => ({
   current: undefined as unknown,
@@ -197,7 +197,7 @@ const runtimeMock = vi.hoisted(() => ({
 
 // The provider-health map served by the useStudioModelStore mock.
 // Empty by default (health unverified — again what every other suite
-// observed). The entry-hug suite records an "Auto" verdict so the
+// observed). The phone-entry suite records an "Auto" verdict so the
 // launchpad's health gate opens alongside the resolved runtime.
 const modelHealthMock = vi.hoisted(() => ({
   current: {} as Record<string, string>,
@@ -953,21 +953,24 @@ describe("Hybrid shell — phone width (390px)", () => {
     expect(screen.queryByTestId("board-panel-chat")).toBeNull();
   });
 
-  it("the hamburger menu's Chat / Jobs entries switch the panel — Jobs stays reachable", async () => {
+  it("the hamburger menu carries Chat only — Jobs is NOT in the hamburger; Jobs stays reachable as its own Board window (Larry, 2026-12-18)", async () => {
     const { user } = await renderStudioShell();
     await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
-    // Amendment 2 (Larry, 2026-12-18): Chat / Jobs switching moved
-    // into the hamburger drop-down. The Jobs entry swaps the panel
-    // body to the Jobs view (the panel's own tab row is not
-    // rendered at this width), and the Chat entry swaps it back.
+    // Amendment 2 (Larry, 2026-12-18) put Chat / Jobs entries in the
+    // hamburger drop-down; Larry's later 2026-12-18 ruling retired
+    // the Jobs entry — "Job is supposed to be it's own window not
+    // in hamburger". The menu keeps the Chat entry alone.
     await user.click(screen.getByTestId("mobile-studio-menu"));
     expect(screen.getByTestId("mobile-studio-nav-tab-chat")).toHaveAttribute("aria-selected", "true");
-    await user.click(screen.getByTestId("mobile-studio-nav-tab-jobs"));
-    expect(screen.getByTestId("board-chat-jobs")).toBeTruthy();
-    await user.click(screen.getByTestId("mobile-studio-menu"));
-    expect(screen.getByTestId("mobile-studio-nav-tab-jobs")).toHaveAttribute("aria-selected", "true");
-    await user.click(screen.getByTestId("mobile-studio-nav-tab-chat"));
-    expect(screen.queryByTestId("board-chat-jobs")).toBeNull();
+    expect(screen.queryByTestId("mobile-studio-nav-tab-jobs")).toBeNull();
+    // Jobs is reached through the Board instead: the menu's Board
+    // entry pulls the sheet up, and the board's More sheet summons
+    // the Jobs window.
+    await user.click(screen.getByTestId("mobile-studio-nav-board"));
+    await user.click(screen.getByTestId("board-mobile-nav-more"));
+    expect(screen.getByTestId("board-mobile-more-sheet")).toBeTruthy();
+    await user.click(screen.getByTestId("board-mobile-more-jobs"));
+    expect(screen.getByTestId("board-panel-jobs")).toBeTruthy();
   });
 
   it("the hamburger opens a drop-down with the site destinations; its Board entry pulls the sheet up", async () => {
@@ -979,14 +982,16 @@ describe("Hybrid shell — phone width (390px)", () => {
     await user.click(screen.getByTestId("mobile-studio-menu"));
     const menu = screen.getByTestId("mobile-studio-nav-menu");
     // Amendments 2 + 4 (Larry, 2026-12-18): the menu leads with
-    // the Chat / Jobs entries above the site destinations. New
-    // Chat is NOT in the menu (it stays in the slim row — the one
-    // "New Chat" on screen is that row button) and Clear is not
-    // in the menu either.
+    // the Chat entry above the site destinations. The Jobs entry
+    // Amendment 2 added is retired (Larry, 2026-12-18: Jobs is its
+    // own Board window, "not in hamburger"). New Chat is NOT in
+    // the menu (it stays in the slim row — the one "New Chat" on
+    // screen is that row button) and Clear is not in the menu
+    // either.
     expect(within(menu).queryByTestId("mobile-studio-nav-new-chat")).toBeNull();
     expect(within(menu).queryByTestId("mobile-studio-nav-clear")).toBeNull();
     expect(within(menu).getByTestId("mobile-studio-nav-tab-chat")).toBeTruthy();
-    expect(within(menu).getByTestId("mobile-studio-nav-tab-jobs")).toBeTruthy();
+    expect(within(menu).queryByTestId("mobile-studio-nav-tab-jobs")).toBeNull();
     expect(screen.getAllByText("New Chat")).toHaveLength(1);
     for (const label of ["Discover", "Projects", "Marketplace", "Games", "CLI", "Deployments", "Docs"]) {
       expect(within(menu).getByText(label)).toBeTruthy();
@@ -1134,17 +1139,16 @@ describe("Hybrid shell — phone width (390px)", () => {
   });
 });
 
-// ── Entry hug (Larry, 2026-12-18): on the phone the clean-entry chat
-// column stretched to the full screen height — entry card at the top,
-// composer docked at the bottom, and a huge empty black region in the
-// stretched scroll area under the options. In the entry state on the
-// narrow stack the whole flex chain from the shell column down to the
-// entry scroll region stops growing, so the column hugs the card.
-// Desktop keeps the full-height column (pinned by the control test).
-// The same describe also pins the bottom anchor from Larry's phone
-// walk later that day: the hugged group packs to the bottom of the
-// screen (justify-end on the column), never on desktop.
-describe("Entry hug — phone width, no project (390px)", () => {
+// ── Phone entry layout (Larry, 2026-12-18 18:03): the same-day
+// entry hug + bottom anchor packed the entry card, composer and
+// Board pull-up tab into one group at the bottom of the screen,
+// leaving a large dead black stretch above the card under the slim
+// top bar. Larry's ruling from that proof: the card sits up under
+// the slim top bar and the composer + pull-up tab stay put at the
+// bottom — the ordinary full-height column, exactly like desktop.
+// This describe pins that geometry at phone width; the desktop
+// control below pins the same state on a wide viewport.
+describe("Phone entry layout — phone width, no project (390px)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sendMock.mockResolvedValue({ accepted: true });
@@ -1206,7 +1210,7 @@ describe("Entry hug — phone width, no project (390px)", () => {
     ) as HTMLElement | undefined;
   }
 
-  it("the entry column hugs the card: no flex-1 stretch anywhere in the chat chain", async () => {
+  it("the entry card rides at the top of a full-height column — no bottom anchor, no hug", async () => {
     await renderStudioShell();
     await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
     // The clean-entry card itself is what renders in this state.
@@ -1215,30 +1219,28 @@ describe("Entry hug — phone width, no project (390px)", () => {
     const surfaces = document.querySelectorAll("[data-studio-surface]");
     expect(surfaces).toHaveLength(1);
     const surface = surfaces[0] as HTMLElement;
-    // (b) The work surface root does not grow.
-    expect(surface.classList.contains("flex-1")).toBe(false);
-    // (a) The entry scroll region does not grow, but keeps scrolling.
+    // The work surface root grows to the full column height, so the
+    // entry card inside it sits at the top, under the slim top bar.
+    expect(surface.classList.contains("flex-1")).toBe(true);
+    // The entry scroll region grows with it and keeps scrolling.
     const scrollRegion = entryScrollRegion(surface);
     expect(scrollRegion).toBeTruthy();
-    expect(scrollRegion!.classList.contains("flex-1")).toBe(false);
+    expect(scrollRegion!.classList.contains("flex-1")).toBe(true);
     expect(scrollRegion!.classList.contains("overflow-y-auto")).toBe(true);
-    // (c) The board chat panel sizes to content: no h-full root, and
-    // its transcript wrapper does not grow.
+    // The board chat panel fills the column (h-full root).
     const panel = screen.getByTestId("board-chat-panel");
-    expect(panel.classList.contains("h-full")).toBe(false);
-    expect(surface.parentElement?.classList.contains("flex-1")).toBe(false);
-    // The shell column's content wrapper does not grow either, so the
-    // pull-up tab rises directly under the composer.
+    expect(panel.classList.contains("h-full")).toBe(true);
+    expect(surface.parentElement?.classList.contains("flex-1")).toBe(true);
+    // The shell column's content wrapper grows too, so the composer
+    // and the pull-up tab stay docked at the column's end (bottom).
     const column = screen.getByTestId("studio-hybrid-chat-column");
-    expect(column.firstElementChild?.classList.contains("flex-1")).toBe(false);
+    expect(column.firstElementChild?.classList.contains("flex-1")).toBe(true);
     expect(screen.getByTestId("studio-hybrid-board-pullup")).toBeTruthy();
     expect(screen.getByTestId("studio-command-composer")).toBeTruthy();
-    // Bottom anchor (Larry, 2026-12-18 phone walk): the hug alone
-    // left the void BELOW the Board pull-up tab. The column packs
-    // the hugged group to the bottom of the screen, so the card,
-    // composer and Board tab sit at the bottom and any empty space
-    // collects above the card instead.
-    expect(column.classList.contains("justify-end")).toBe(true);
+    // No bottom anchor (retired by Larry's 2026-12-18 18:03 proof):
+    // nothing packs the column's children to the bottom, so no dead
+    // stretch can collect above the entry card.
+    expect(column.classList.contains("justify-end")).toBe(false);
   });
 
   it("desktop control: the same entry state keeps the full-height stretch", async () => {

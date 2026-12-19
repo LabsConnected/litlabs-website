@@ -885,7 +885,69 @@ export function useCanonicalConversation({
           if (isCurrent() && getStore().selectedConversationId === conversationId) {
             await recoverInterruptedRuns(conversationId);
           }
-        } // history listed only; explicit conversation ID restores transcript
+        } else if (!conversationId) {
+          // Project-open restore (walk fix, 2026-12-18): landing on
+          // /studio?project=<id> with no conversation named — the
+          // /projects Open/Resume path — used to show an empty
+          // "Conversation start" even though the project HAS a
+          // conversation (the one that built it): the transcript only
+          // ever restored from an explicit conversation ID, so the
+          // history Larry needed to read what LiTT did never came
+          // with the project. When the URL explicitly names THIS
+          // project, surface its conversation: the remembered one
+          // when the validated last-active record (PR #1290's
+          // user_active_project.conversation_id) points at this
+          // project AND names a conversation in this project's own
+          // list, otherwise the project's most recent conversation
+          // (the list is owner-scoped, project-filtered and
+          // newest-first, so the fallback can never reach another
+          // user or project). Selection + message load only —
+          // nothing executes. An explicit conversation in the URL
+          // still wins (handled above); a bare landing keeps the
+          // remembered-restore effect's path and its dismissal rule.
+          const urlProjectId = searchParamsRef.current?.get("project") ?? null;
+          if (urlProjectId === projectId && conversations.length > 0) {
+            let restoredId: string | null = null;
+            try {
+              const resolveRes = await fetch("/api/project/resolve", {
+                credentials: "same-origin",
+                cache: "no-store",
+              });
+              if (resolveRes.ok) {
+                const resolveData = (await resolveRes
+                  .json()
+                  .catch(() => null)) as {
+                  restore?: {
+                    projectId: string;
+                    conversationId: string | null;
+                  } | null;
+                } | null;
+                const restore = resolveData?.restore;
+                if (
+                  restore?.projectId === projectId &&
+                  restore.conversationId &&
+                  conversations.some((c) => c.id === restore.conversationId)
+                ) {
+                  restoredId = restore.conversationId;
+                }
+              }
+            } catch {
+              // Best-effort — fall through to the most recent conversation.
+            }
+            restoredId ??= conversations[0].id;
+            if (
+              isCurrent() &&
+              !creatingNewChatRef.current &&
+              getStore().selectedConversationId === null
+            ) {
+              s.selectConversation(restoredId);
+              await loadMessages(restoredId);
+              if (isCurrent() && getStore().selectedConversationId === restoredId) {
+                await recoverInterruptedRuns(restoredId);
+              }
+            }
+          }
+        }
       }
       if (isCurrent()) conversationsHydratedRef.current = true;
     } catch {

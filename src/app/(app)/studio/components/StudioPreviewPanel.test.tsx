@@ -81,6 +81,24 @@ describe("StudioPreviewPanel", () => {
     });
   });
 
+  it("maximize fills the container in Board scope and the viewport by default (walk fix, 2026-12-18)", async () => {
+    mockFetch(() => jsonResponse({ runtimeStatus: "ready", previewUrl: "/api/studio-projects/project-1/preview/proxy", runtimeError: null }));
+    const board = render(<StudioPreviewPanel projectId="project-1" projectName="Demo" repositoryName={null} branch="main" workspaceStatus="ready" maximizeScope="container" />);
+    await waitFor(() => expect(screen.getByTitle("Demo preview")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /maximize preview/i }));
+    const boardRoot = board.container.querySelector('[data-testid="studio-preview-panel"]');
+    expect(boardRoot?.className).toContain("absolute inset-0");
+    expect(boardRoot?.className).not.toContain("fixed inset-0");
+    board.unmount();
+
+    mockFetch(() => jsonResponse({ runtimeStatus: "ready", previewUrl: "/api/studio-projects/project-1/preview/proxy", runtimeError: null }));
+    const pip = render(<StudioPreviewPanel projectId="project-1" projectName="Demo" repositoryName={null} branch="main" workspaceStatus="ready" />);
+    await waitFor(() => expect(screen.getByTitle("Demo preview")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /maximize preview/i }));
+    const pipRoot = pip.container.querySelector('[data-testid="studio-preview-panel"]');
+    expect(pipRoot?.className).toContain("fixed inset-0");
+  });
+
   it("keeps the selected project's preview when the previous status body arrives late", async () => {
     const aBody = deferred<unknown>();
     const aJson = vi.fn(() => aBody.promise);

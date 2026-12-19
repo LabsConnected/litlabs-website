@@ -34,6 +34,9 @@
  *               transcript + composer, built by CommandStudio)
  *   activity  → StudioActivityPanel + MissionCards — Activity's own
  *               board panel, never a chat tab
+ *   jobs      → ChatJobsView — Jobs as its own board window (Larry,
+ *               2026-12-18), the same shared body the chat panel's
+ *               Jobs tab renders
  *   media     → BoardMediaPanel (Asset Lake: images / video / music)
  *   browser   → BoardBrowserPanel (embedded web view)
  *
@@ -56,6 +59,7 @@ import type { InspectorTab } from "../../lib/studio-destinations";
 import type { PreviewSelection } from "../StudioPreviewPanel";
 import type { StudioSelectionPayload } from "../studioSelectionPayload";
 import StudioHealthPanel from "../StudioHealthPanel";
+import ChatJobsView from "../ChatJobsView";
 import { StudioActivityPanel, type StudioInspectorData } from "../StudioWorkspaceFrame";
 import StudioDeploySurface from "../shell/StudioDeploySurface";
 import MissionCards from "../MissionCards";
@@ -266,6 +270,28 @@ export default function BoardPanelBindings(props: BoardPanelBindingsProps) {
             projectName={capabilities.projectName}
             terminalStatus={props.activityTerminalStatus}
             missionContent={missionCards}
+          />
+        </div>
+      );
+    case "jobs":
+      // Jobs as its own Board window (Larry, 2026-12-18: "Job is
+      // supposed to be it's own window not in hamburger"). The body
+      // is the shared ChatJobsView — real run state only (plan steps,
+      // live task steps, checks summary, approvals, changes), fed by
+      // the execution store and the persisted checks read, with its
+      // own honest empty states. The chat panel's Jobs tab renders
+      // the same body; the window is the Board home Larry ruled.
+      // Checks keeps its one board home: the summary's summon goes
+      // to the Checks panel, same as the chat tab's wiring.
+      return (
+        <div className="h-full min-h-0 overflow-y-auto" data-testid="board-binding-jobs">
+          <ChatJobsView
+            projectId={projectId}
+            conversationId={props.conversationId ?? null}
+            jobsBusy={props.activityBusy}
+            jobsRefreshKey={props.workspaceRevision}
+            siteTitle={capabilities.projectName}
+            onOpenChecks={() => summon("health")}
           />
         </div>
       );

@@ -99,10 +99,14 @@ function isStale(updatedAt: string, nowMs: number): boolean {
  * Retry setup action is the next step.
  */
 const INTERNAL_ERROR_PATTERNS: RegExp[] = [
-  /^workspace not provisioned\b/i,
-  /^workspace not ready\b/i,
-  /^workspace root missing\b/i,
-  /^workspace provisioning\b/i,
+  // Unanchored on purpose (walk fix, 2026-12-18): these phrases are
+  // internal state names wherever they appear in a stored error —
+  // "Preview start failed: Workspace not provisioned" must fall back
+  // to the plain sentence exactly like the bare phrase does.
+  /workspace not provisioned/i,
+  /workspace not ready/i,
+  /workspace root missing/i,
+  /workspace provisioning/i,
   /no valid source for workspace provisioning/i,
   /^project not found$/i,
   /^forbidden$/i,
@@ -113,6 +117,23 @@ function userFacingErrorDetail(error: string): string | null {
   // Stored provider payloads are diagnostics, not card copy. In
   // particular, request ids must never reach the Projects page.
   if (trimmed.startsWith("{") || /"request_id"\s*:/.test(trimmed)) return null;
+  // Walk fix (2026-12-18): the litlabs-website card printed
+  // `Preview failed: Preview start failed (503): {"error":"Host
+  // execution is disabled in production (preview.start); a verified
+  // sandbox is required","code":"HOST_EXECUTION_DISABLED"}` verbatim.
+  // The old check only rejected payloads that START with "{" — this
+  // one embeds its JSON mid-string, behind a human-looking prefix, so
+  // it sailed through. A stored error is card-safe only when it is
+  // plain words end to end: no braces or JSON keys anywhere, no
+  // embedded machine code (HOST_EXECUTION_DISABLED and friends), and
+  // no HTTP status diagnostics ("(503)", "status 503", "HTTP 500").
+  // Anything else falls back to the plain honest sentence.
+  if (/[{}]/.test(trimmed)) return null;
+  if (/"(?:error|code|request_id)"\s*:/.test(trimmed)) return null;
+  if (extractEmbeddedErrorCode(trimmed) !== null) return null;
+  if (/\b[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+\b/.test(trimmed)) return null;
+  if (/\(\d{3}\)/.test(trimmed)) return null;
+  if (/\b(?:status|HTTP)\s*\d{3}\b/i.test(trimmed)) return null;
   if (INTERNAL_ERROR_PATTERNS.some((pattern) => pattern.test(trimmed))) return null;
   return trimmed;
 }
@@ -177,6 +198,30 @@ export function describeProjectState(
   }
 
   if (rt === "failed") {
+    // The same HOST_EXECUTION_DISABLED refusal can land on the
+    // runtime side (a preview start refused by the fail-closed host
+    // policy) — the workspace branch above already reads it as the
+    // honest unavailable state; the runtime side must too, instead of
+    // printing the serialized refusal (walk fix, 2026-12-18). When
+    // the sandbox IS available the stored verdict is stale, exactly
+    // as in the workspace branch, and the plain preview-failed copy
+    // applies.
+    if (extractEmbeddedErrorCode(project.runtimeError) === HOST_EXECUTION_DISABLED_CODE) {
+      if (project.sandboxAvailable === true) {
+        return {
+          label: "Preview failed",
+          color: RED,
+          detail: "The preview failed to start. Your files are safe — open the project to try again.",
+          canRetry: false,
+        };
+      }
+      return {
+        label: HOST_EXECUTION_UNAVAILABLE_SHORT,
+        color: AMBER,
+        detail: HOST_EXECUTION_UNAVAILABLE_MESSAGE,
+        canRetry: false,
+      };
+    }
     return {
       label: "Preview failed",
       color: RED,

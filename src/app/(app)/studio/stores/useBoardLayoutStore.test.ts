@@ -372,3 +372,49 @@ describe("persist migration → v5 (centered chat + retired panels)", () => {
     expect(migrated.scopes[SCOPE].panels.world).toBeDefined();
   });
 });
+
+describe("persist migration → v6 (Jobs Board window)", () => {
+  /** A real v5 save: every panel the pre-Jobs build knew, with the
+   *  jobs entry deleted past the type system — the shape an actual
+   *  browser localStorage record from before the Jobs window has. */
+  function v5StateWithoutJobs(): BoardLayoutPersistedState {
+    const layout = defaultBoardLayout("website");
+    const panels = layout.panels as unknown as Record<string, unknown>;
+    delete panels.jobs;
+    layout.presets.Keep = {
+      name: "Keep",
+      savedAt: 1,
+      panels: structuredClone(layout.panels),
+    };
+    return { enabledByUser: { [USER]: true }, scopes: { [SCOPE]: layout } };
+  }
+
+  it("fills the missing Jobs panel, closed at its default rect, and touches nothing else", () => {
+    const state = v5StateWithoutJobs();
+    const filesBefore = state.scopes[SCOPE].panels.files;
+    const migrated = migrateBoardLayoutPersistedState(state, 5);
+    const jobs = migrated.scopes[SCOPE].panels.jobs;
+    expect(jobs).toBeDefined();
+    expect(jobs.open).toBe(false);
+    expect(jobs.rect).toEqual(boardDefinition("jobs").defaultRect);
+    // Existing panels keep their exact objects — the fill only adds.
+    expect(migrated.scopes[SCOPE].panels.files).toBe(filesBefore);
+    // Presets get the same fill.
+    expect(migrated.scopes[SCOPE].presets.Keep.panels.jobs).toBeDefined();
+    expect(migrated.scopes[SCOPE].presets.Keep.panels.jobs.open).toBe(false);
+    expect(migrated.enabledByUser[USER]).toBe(true);
+  });
+
+  it("a v5 save that already knows every panel passes through untouched", () => {
+    const state: BoardLayoutPersistedState = {
+      enabledByUser: { [USER]: true },
+      scopes: { [SCOPE]: defaultBoardLayout("website") },
+    };
+    expect(migrateBoardLayoutPersistedState(state, 5)).toBe(state);
+  });
+
+  it("a v6 save is never re-migrated", () => {
+    const state = v5StateWithoutJobs();
+    expect(migrateBoardLayoutPersistedState(state, 6)).toBe(state);
+  });
+});
