@@ -21,10 +21,17 @@ import {
   Terminal,
   RotateCcw,
   X,
+  MessageSquarePlus,
+  MoreVertical,
+  History,
+  Trash2,
 } from "lucide-react";
 import type { ComponentType, CSSProperties } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTheme } from "@/context/ThemeContext";
 import { useExecutionStore, type ExecutionPhase } from "../../stores/useExecutionStore";
+import { useConversationStore } from "../../stores/useConversationStore";
 import { formatRunTimestamp } from "../../lib/last-run-outcome";
 
 const PHASE_META: Record<ExecutionPhase, { label: string; icon: ComponentType<{ size?: number; strokeWidth?: number; className?: string; style?: CSSProperties }>; color: string }> = {
@@ -55,6 +62,15 @@ export interface StudioOperatorBarProps {
   onRollback?: () => void;
   onStop?: () => void;
   onResolveApproval?: (decision: "approved" | "rejected") => void;
+  /** Utility-bar New Chat (Larry, 2026-12-18, Option A): starts a
+   *  fresh conversation; history is kept. */
+  onNewChat?: () => void;
+  /** Utility-bar Chat History: open a past conversation by id. */
+  onOpenChatHistory?: (conversationId: string) => void;
+  /** Utility-bar Clear Chat: DELETES the current conversation after
+   *  confirmation (the bar confirms before calling). Project files,
+   *  Brain memory, and Board state are untouched. */
+  onClearChat?: () => void;
   terminalStatus?: string;
   modelLabel?: string;
   /**
@@ -78,11 +94,46 @@ export default function StudioOperatorBar({
   onRollback,
   onStop,
   onResolveApproval,
+  onNewChat,
+  onOpenChatHistory,
+  onClearChat,
   terminalStatus,
   modelLabel,
   lastRunFailed = false,
   lastRunFailedAt = null,
 }: StudioOperatorBarProps) {
+  // Utility-bar menu (Option A): three-dot menu with New Chat, Chat
+  // History, Clear Chat. Rendered through a portal with fixed
+  // positioning — the bar itself scrolls horizontally and would clip
+  // an in-flow dropdown. One menu, two views (actions, then history).
+  const [menuView, setMenuView] = useState<"closed" | "actions" | "history">("closed");
+  const [menuRect, setMenuRect] = useState<DOMRect | null>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const conversations = useConversationStore((s) => s.conversations);
+  const selectedConversationId = useConversationStore((s) => s.selectedConversationId);
+  useEffect(() => {
+    if (menuView === "closed") return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Element;
+      if (menuButtonRef.current?.contains(target)) return;
+      if (menuRef.current?.contains(target)) return;
+      setMenuView("closed");
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuView("closed");
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuView]);
+  const recentConversations = [...conversations]
+    .filter((c) => !c.archivedAt)
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+    .slice(0, 12);
   const { tokens } = useTheme();
   const phase = useExecutionStore((s) => s.phase);
   const isRunning = useExecutionStore((s) => s.isRunning);
@@ -277,6 +328,48 @@ export default function StudioOperatorBar({
             <Terminal size={11} className="pointer-events-none" />
           </button>
         )}
+        {/* New Chat — immediately after Terminal (Larry, 2026-12-18,
+            Option A utility bar): purple chat-plus with its label.
+            Starts a fresh conversation; history is kept. This is the
+            ONE New Chat in the chat column now — the button that used
+            to sit above the conversation is gone. */}
+        {onNewChat && (
+          <button
+            type="button"
+            onClick={onNewChat}
+            className="flex min-h-6 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-black transition hover:bg-white/10"
+            style={{ color: "#A855F7" }}
+            aria-label="New Chat"
+            title="New Chat — start a fresh conversation (history is kept)"
+            data-testid="operator-new-chat"
+          >
+            <MessageSquarePlus size={12} className="pointer-events-none" />
+            New Chat
+          </button>
+        )}
+        {/* Three-dot menu: New Chat · Chat History · Clear Chat. */}
+        {(onNewChat || onOpenChatHistory || onClearChat) && (
+          <button
+            ref={menuButtonRef}
+            type="button"
+            onClick={() => {
+              if (menuView === "closed") {
+                setMenuRect(menuButtonRef.current?.getBoundingClientRect() ?? null);
+                setMenuView("actions");
+              } else {
+                setMenuView("closed");
+              }
+            }}
+            className="grid min-h-6 min-w-6 place-items-center rounded transition hover:bg-white/10"
+            style={{ color: "var(--text-muted)" }}
+            aria-label="Chat menu"
+            aria-expanded={menuView !== "closed"}
+            title="Chat menu"
+            data-testid="operator-chat-menu"
+          >
+            <MoreVertical size={12} className="pointer-events-none" />
+          </button>
+        )}
         {checkpoint?.gitSha && onRollback && !isRunning && (
           <button
             type="button"
@@ -290,6 +383,103 @@ export default function StudioOperatorBar({
           </button>
         )}
       </div>
+
+      {/* Three-dot menu panel — portaled out of the scrolling bar.
+          Clear Chat here DELETES the current conversation after a
+          confirmation (utility-bar spec wording, kept distinct from
+          the header menu's classic clear). Neither action touches
+          project files, Brain memory, or Board state. */}
+      {menuView !== "closed" && menuRect && typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            aria-label="Chat menu"
+            className="fixed z-[210] w-56 overflow-hidden rounded-xl border shadow-2xl"
+            style={{
+              bottom: window.innerHeight - menuRect.top + 6,
+              right: Math.max(8, window.innerWidth - menuRect.right),
+              backgroundColor: "var(--box-bg, var(--studio-elevated))",
+              borderColor: "var(--border-color, var(--studio-border-strong))",
+              color: "var(--text-primary)",
+            }}
+            data-testid="operator-chat-menu-panel"
+          >
+            {menuView === "actions" ? (
+              <div className="py-1">
+                {onNewChat && (
+                  <button
+                    type="button"
+                    onClick={() => { setMenuView("closed"); onNewChat(); }}
+                    className="flex min-h-10 w-full items-center gap-2.5 px-3 py-2 text-left text-[12px] font-bold transition-colors hover:bg-black/5"
+                    data-testid="operator-menu-new-chat"
+                  >
+                    <MessageSquarePlus size={13} className="pointer-events-none" style={{ color: "#A855F7" }} />
+                    New Chat
+                  </button>
+                )}
+                {onOpenChatHistory && (
+                  <button
+                    type="button"
+                    onClick={() => setMenuView("history")}
+                    className="flex min-h-10 w-full items-center gap-2.5 px-3 py-2 text-left text-[12px] font-bold transition-colors hover:bg-black/5"
+                    data-testid="operator-menu-history"
+                  >
+                    <History size={13} className="pointer-events-none" style={{ color: "var(--text-muted)" }} />
+                    Chat History
+                  </button>
+                )}
+                {onClearChat && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuView("closed");
+                      if (window.confirm("Delete this conversation? It will be removed from your chat history. Project files, Brain memory, and the Board stay untouched.")) {
+                        onClearChat();
+                      }
+                    }}
+                    className="flex min-h-10 w-full items-center gap-2.5 px-3 py-2 text-left text-[12px] font-bold transition-colors hover:bg-black/5"
+                    style={{ color: "#f87171" }}
+                    data-testid="operator-menu-clear-chat"
+                  >
+                    <Trash2 size={13} className="pointer-events-none" />
+                    Clear Chat
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="py-1" data-testid="operator-chat-history">
+                <div className="px-3 pb-1 pt-2 text-[10px] font-black uppercase tracking-[0.14em]" style={{ color: "var(--text-muted)" }}>
+                  Chat History
+                </div>
+                {recentConversations.length === 0 ? (
+                  <p className="px-3 py-2 text-[12px]" style={{ color: "var(--text-muted)" }}>
+                    No past chats yet.
+                  </p>
+                ) : (
+                  <div className="max-h-64 overflow-y-auto">
+                    {recentConversations.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => { setMenuView("closed"); onOpenChatHistory?.(c.id); }}
+                        className="flex min-h-10 w-full items-center gap-2 px-3 py-2 text-left text-[12px] font-semibold transition-colors hover:bg-black/5"
+                        style={{ color: c.id === selectedConversationId ? "#177a36" : "var(--text-primary)" }}
+                        data-testid="operator-history-item"
+                      >
+                        <span className="min-w-0 flex-1 truncate">{c.title?.trim() || "Untitled chat"}</span>
+                        {c.id === selectedConversationId && (
+                          <span className="shrink-0 text-[9px] font-black uppercase">Open</span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

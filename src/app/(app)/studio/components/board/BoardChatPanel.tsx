@@ -45,7 +45,6 @@ import {
   Eye,
   GitCompareArrows,
   LoaderCircle,
-  Plus,
   Undo2,
 } from "lucide-react";
 import { useTheme } from "@/context/ThemeContext";
@@ -82,7 +81,13 @@ export interface BoardChatPanelProps {
   composer: ReactNode;
   /** The run-state strip (StudioOperatorBar), when a run context exists. */
   operatorBar?: ReactNode;
-  onNewChat: () => void;
+  /**
+   * Still accepted for parent compatibility (CommandStudio passes
+   * it), but the panel no longer renders a New Chat button: New Chat
+   * lives in the utility bar above the composer now (Larry,
+   * 2026-12-18, Option A).
+   */
+  onNewChat?: () => void;
   onOpenPreview: () => void;
   /**
    * Still accepted for parent compatibility (CommandStudio passes it),
@@ -145,7 +150,6 @@ export default function BoardChatPanel({
   transcript,
   composer,
   operatorBar,
-  onNewChat,
   onOpenPreview,
   onUndo,
   onReviewChanges,
@@ -250,16 +254,12 @@ export default function BoardChatPanel({
           </button>
         </div>
         <div className="flex-1" />
-        <button
-          type="button"
-          data-testid="board-chat-new-chat"
-          className="flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold"
-          style={{ borderColor: tokens.border, color: tokens.text }}
-          onClick={onNewChat}
-        >
-          <Plus size={12} aria-hidden />
-          New Chat
-        </button>
+        {/* New Chat button REMOVED (Larry, 2026-12-18, Option A):
+            New Chat now lives in the fixed utility bar above the
+            composer (purple chat-plus, after Terminal) and in its
+            three-dot menu — one home, not a button above the
+            conversation as well. The phone slim row keeps its own
+            New Chat (a different surface, PR #1322). */}
       </div>
       )}
 

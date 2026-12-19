@@ -17,6 +17,7 @@ import {
   voiceGender,
   voicePitchFor,
   VOICE_PRESETS,
+  defaultVoicePreset,
   dedupeBrowserVoices,
   resolveVoicePreset,
   spokenForm,
@@ -136,14 +137,20 @@ describe("pickBrowserVoice", () => {
     expect(pickBrowserVoice([], "litt")).toBeNull();
   });
 
-  it("prefers an English voice over the first loaded voice", () => {
+  it("never substitutes a woman's browser voice for LiTT's Andrew default — Edge speaks instead", () => {
+    // Larry, 2026-12-18: the old "Woman" default is removed; LiTT's
+    // default preset is Andrew (men's column). With only a woman's
+    // browser voice installed, the picker returns null and the Edge
+    // neural route speaks Andrew — no cross-gender substitution.
     const voices = [voice("Deutsch", "de-DE"), voice("Google US English", "en-US")];
-    expect(pickBrowserVoice(voices, "litt")?.name).toBe("Google US English");
+    expect(pickBrowserVoice(voices, "litt")).toBeNull();
+    expect(pickBrowserVoice(voices, "spark")?.name).toBe("Google US English");
   });
 
-  it("keeps Woman/Google US as default, no generic Man default", () => {
+  it("keeps Andrew as LiTT's default, no generic Woman default", () => {
     const voices = [voice("Microsoft David", "en-US"), voice("Google US English", "en-US")];
-    expect(pickBrowserVoice(voices, "litt")?.name).toBe("Google US English");
+    expect(defaultVoicePreset().id).toBe("andrew");
+    expect(pickBrowserVoice(voices, "litt")).toBeNull();
     expect(pickBrowserVoice(voices, "spark")?.name).toBe("Google US English");
   });
 });
@@ -152,30 +159,34 @@ describe("voice selection — chosen, never arbitrary default", () => {
   const voice = (name: string, lang: string, isDefault = false) =>
     ({ name, lang, default: isDefault }) as SpeechSynthesisVoice;
 
-  it("Woman Google US English beats generic en-US default", () => {
+  it("with only women's voices installed, LiTT's picker stays silent (Edge speaks Andrew)", () => {
     const voices = [voice("English United States", "en-US", true), voice("Google US English", "en-US")];
-    expect(pickBrowserVoice(voices, "litt")?.name).toBe("Google US English");
+    expect(pickBrowserVoice(voices, "litt")).toBeNull();
   });
 
   it("named presets resolve exact real voices", () => {
-    const voices = [voice("Google US English", "en-US"), voice("Microsoft Guy Online (Natural)", "en-US"), voice("Microsoft Aria Online (Natural)", "en-US"), voice("Microsoft Jenny Online (Natural)", "en-US"), voice("Microsoft Sonia Online (Natural)", "en-GB"), voice("Microsoft Natasha Online (Natural)", "en-AU")];
-    expect(resolveVoicePreset(voices, "guy")).toMatchObject({ exact: true, voice: { name: "Microsoft Guy Online (Natural)" } });
+    const voices = [voice("Google US English", "en-US"), voice("Microsoft Andrew Online (Natural)", "en-US"), voice("Microsoft Christopher Online (Natural)", "en-US"), voice("Microsoft Aria Online (Natural)", "en-US"), voice("Microsoft Sonia Online (Natural)", "en-GB"), voice("Microsoft Natasha Online (Natural)", "en-AU")];
+    expect(resolveVoicePreset(voices, "andrew")).toMatchObject({ exact: true, voice: { name: "Microsoft Andrew Online (Natural)" } });
+    expect(resolveVoicePreset(voices, "christopher").voice?.name).toContain("Christopher");
     expect(resolveVoicePreset(voices, "aria").voice?.name).toContain("Aria");
-    expect(resolveVoicePreset(voices, "jenny").voice?.name).toContain("Jenny");
     expect(resolveVoicePreset(voices, "sonia").voice?.name).toContain("Sonia");
     expect(resolveVoicePreset(voices, "natasha").voice?.name).toContain("Natasha");
+    // Removed ids resolve to the Andrew default, never to a stale pick.
+    expect(resolveVoicePreset(voices, "guy").preset.id).toBe("andrew");
+    expect(resolveVoicePreset(voices, "woman").preset.id).toBe("andrew");
+    expect(resolveVoicePreset(voices, "jenny").preset.id).toBe("andrew");
   });
 
-  it("Guy never falls back to a woman's voice; Edge neural speaks instead", () => {
+  it("Andrew never falls back to a woman's voice; Edge neural speaks instead", () => {
     const voices = [voice("Google US English", "en-US"), voice("Microsoft David - English (United States)", "en-US")];
-    const guy = resolveVoicePreset(voices, "guy");
-    expect(guy.voice).toBeNull();
-    expect(guy.source).toBe("edge");
-    expect(guy.preset.edgeVoice).toBe("en-US-GuyNeural");
+    const andrew = resolveVoicePreset(voices, "andrew");
+    expect(andrew.voice).toBeNull();
+    expect(andrew.source).toBe("edge");
+    expect(andrew.preset.edgeVoice).toBe("en-US-AndrewNeural");
     const aria = resolveVoicePreset(voices, "aria");
     expect(aria.voice).toBeNull(); expect(aria.source).toBe("edge");
-    expect(VOICE_PRESETS.map((p) => p.label)).toEqual(["Woman", "Aria", "Jenny", "Guy", "Sonia", "Natasha"]);
-    expect(VOICE_PRESETS[0].edgeVoice).toBeNull();
+    expect(VOICE_PRESETS.map((p) => p.label)).toEqual(["Aria", "Sonia", "Natasha", "Andrew", "Christopher", "Ryan"]);
+    expect(defaultVoicePreset().edgeVoice).toBe("en-US-AndrewNeural");
   });
 
   it("Microsoft David is deleted from picker and selection entirely", () => {
@@ -191,7 +202,7 @@ describe("voice selection — chosen, never arbitrary default", () => {
       "Microsoft Guy Online (Natural)",
     ]);
     expect(pickBrowserVoice(voices, "litt", "Microsoft David - English (United States)")?.name)
-      .toBe("Google US English");
+      .toBe("Microsoft Guy Online (Natural)");
   });
 
   it("Sonia is en-GB and Natasha en-AU; missing named voice uses its own-locale Edge voice, never English Australia generic", () => {
@@ -245,10 +256,9 @@ describe("voice selection — chosen, never arbitrary default", () => {
       .toBe("Microsoft Aria Online (Natural)");
   });
 
-  it("stale persisted pick falls back to best natural", () => {
+  it("stale persisted pick does not fall back to a woman's voice — Edge speaks Andrew", () => {
     const voices = [voice("Google US English", "en-US")];
-    expect(pickBrowserVoice(voices, "litt", "Gone Voice")?.name)
-      .toBe("Google US English");
+    expect(pickBrowserVoice(voices, "litt", "Gone Voice")).toBeNull();
   });
 
   it("picker list is English, best first, bounded", () => {

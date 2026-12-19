@@ -202,6 +202,12 @@ export function translateCapabilities(caps: RawCapabilities): CapabilityTranslat
   } else {
     voiceMicState = "Microphone is off.";
   }
+  // NOTE (2026-12-18): the voice state lines above are reference data
+  // for explicit status questions only. The RULES below forbid narrating
+  // them in conversation — the old scripted mic lines here ("say: I
+  // received your voice transcript…", "push-to-talk only, tap the
+  // microphone") taught the model the canned mic lecture Larry kept
+  // getting after his spoken words had already arrived.
 
   const voiceActivityState =
     voiceState === "assistant_speaking" || voiceOutputState === "speaking"
@@ -218,7 +224,7 @@ export function translateCapabilities(caps: RawCapabilities): CapabilityTranslat
   if (voiceHealth?.available && voiceTransport && micOn) {
     voiceFullState = "Voice is fully operational — configured, transport connected, microphone on.";
   } else if (voiceHealth?.available && voiceTransport) {
-    voiceFullState = "Voice is available and transport is connected, but the microphone is off. The user can tap the microphone to start listening.";
+    voiceFullState = "Voice is available and transport is connected, but the microphone is off.";
   } else if (voiceHealth?.available) {
     voiceFullState = "Voice is configured and available, but the transport is not connected yet. The user can start voice to connect.";
   } else if (voiceHealth?.configured) {
@@ -316,10 +322,8 @@ export function translateCapabilities(caps: RawCapabilities): CapabilityTranslat
   parts.push("- If the user asks you to run a command and workspace execution is available, USE the workspace tools to execute the command. Do NOT say the terminal is not available. Only say the terminal is not available if workspace execution is also not available.");
   parts.push("- If voice is configured and the token service is healthy, voice is AVAILABLE even if the transport is not connected yet. Say \"voice is available\" not \"voice is disconnected\".");
   parts.push("- If voice configuration is unknown, say: Voice status is still being checked. Do not claim voice is working or unavailable.");
-  parts.push("- NEVER say \"Yes, I can hear you\" or \"I can hear you\" merely because a text transcript arrived. Hearing is a real-time microphone state, not a transcript event.");
-  parts.push("- You may only report: microphone permission granted, microphone actively listening, speech detected, transcript received, microphone stopped, or voice output available.");
-  parts.push("- If live microphone state is unavailable, say: \"I received your voice transcript. The microphone is no longer listening.\" Do not pretend you can hear in real-time.");
-  parts.push("- Voice is push-to-talk only. Do not tell the user you are continuously listening or that they can just speak freely. They must tap the microphone to talk.");
+  parts.push("- If a message arrived — typed or spoken — it arrived: answer the message itself. Never narrate microphone, listening, or voice-system state in conversation, and never tell the user to check or tap the microphone after their words have arrived.");
+  parts.push("- Voice conversation is one tap: the user talks, a pause sends, you answer aloud, and the microphone reopens by itself for the next turn. Report microphone or voice state ONLY when the user explicitly asks about it, and then only what the state above actually says.");
   parts.push("- If a transcript was rejected (filler, noise, duplicate, too short), do not respond to it. Only respond to transcripts the user explicitly sent or approved.");
   parts.push("- Camera is a SEPARATE capability from voice. Camera being off does NOT mean voice is off. Voice being off does NOT mean camera is off.");
   parts.push("- You CAN see camera frames when the user explicitly shares them via the Camera tool. Do NOT claim you cannot see the camera — say 'I can see frames you share from the Camera tool' instead.");

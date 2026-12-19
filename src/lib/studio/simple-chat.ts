@@ -15,6 +15,15 @@
  * free lane is alive and can never silently spend.
  */
 
+/**
+ * Words that turn a greeting-shaped opener into a task. A greeting with
+ * a short tail ("hi Larry this is lit", "hello there") is conversation;
+ * the moment a task word appears it is a request and takes the normal
+ * path. Checked against the whole message, lower-cased.
+ */
+const GREETING_TAIL_TASK_WORDS =
+  /\b(build|make|making|change|changing|edit|editing|add|remove|fix|create|update|delete|website|site|page|header|button|color|colour|image|photo|file|code|deploy|publish|write|design|set|turn|move|open|show|list|find|search|help|please|can|could|would|what|why|how|when|where)\b/i;
+
 const SIMPLE_CHAT_PATTERNS: RegExp[] = [
   /^(hi|hii+|hello|hey|yo|sup|howdy)[!. ]*$/i,
   /^what'?s up[?!. ]*$/i,
@@ -24,8 +33,9 @@ const SIMPLE_CHAT_PATTERNS: RegExp[] = [
   // Voice attention / transport checks (2026-12-18): a bare mic check is
   // a status check, not a task. Whole-message anchored like every shape
   // above, so a check-in with a command attached ("can you hear me? now
-  // make the header blue") still misses and takes the normal path.
-  /^(can|could) you (hear|see) me( now)?[?!. ]*$/i,
+  // make the header blue") still misses and takes the normal path. A
+  // greeting in front ("hey can you hear me") is still just a check-in.
+  /^(hey|hi|hello|yo)?[,.! ]*(can|could) you (hear|see) me( now)?[?!. ]*$/i,
   /^are you (listening|hearing me)[?!. ]*$/i,
   /^(mic|mike) check[?!. ]*$/i,
   /^is this thing on[?!. ]*$/i,
@@ -33,6 +43,9 @@ const SIMPLE_CHAT_PATTERNS: RegExp[] = [
   /^how are you( doing)?[?!. ]*$/i,
   /^(thanks|thank you|thx)[!. ]*$/i,
   /^(ok|okay|cool|nice|great|perfect|sounds good)[!. ]*$/i,
+  // Bare apologies and acknowledgements (Larry's "sorry", 2026-12-18):
+  // a one-word social repair is conversation, never a job.
+  /^(sorry|so sorry|my bad|oops|apologies)( about that)?[!. ]*$/i,
 ];
 
 /**
@@ -58,7 +71,62 @@ export function isSimpleChatEligible(
 export function isSimpleChatMessage(message: string): boolean {
   const trimmed = message.trim();
   if (!trimmed || trimmed.length > 48) return false;
-  return SIMPLE_CHAT_PATTERNS.some((p) => p.test(trimmed));
+  if (SIMPLE_CHAT_PATTERNS.some((p) => p.test(trimmed))) return true;
+  // Greeting + self-introduction: "hi Larry this is lit". Larry's typed
+  // greeting (2026-12-18) missed every anchored pattern above, rode the
+  // heavy agent path for ~7s, and failed like a job. The shape is
+  // deliberately narrow — a greeting plus a name or a "this is …"
+  // introduction, with no task word anywhere in the tail (see
+  // GREETING_TAIL_TASK_WORDS). A bare greeting with a common-word tail
+  // ("hello there") is NOT this shape: the messages-route suite treats
+  // it as a normal-path conversational turn, and that contract stands.
+  const greetingTail = trimmed.match(
+    /^(hi|hii+|hello|hey|howdy|yo)\b[\s,!.]+(.+)$/i,
+  );
+  if (greetingTail) {
+    const tail = greetingTail[2].trim();
+    const selfIntro = /\bthis is\b/i.test(tail);
+    const namedPerson = /\b[A-Z][a-z]+\b/.test(tail);
+    if (
+      tail.length > 0 &&
+      tail.length <= 32 &&
+      (selfIntro || namedPerson) &&
+      !GREETING_TAIL_TASK_WORDS.test(tail)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Capability / identity questions ("what can you do", "who are you").
+ * Larry, 2026-12-18: the answer must name what LiTT actually does —
+ * Studio, the Board, the Brain, AI building — never a generic chatbot
+ * capability list. These take a deterministic answer in the route's
+ * fast path: instant, free, and identical every time, so the model
+ * can never substitute boilerplate.
+ */
+const CAPABILITY_QUESTION_PATTERNS: RegExp[] = [
+  /^(ok|okay|so|hey|hi|hello)?[,.! ]*what (all )?(can|could) you do( right now| for me| here| in (the )?studio)?[?!. ]*$/i,
+  /^what (do|can) you (do|help( me)? with)[?!. ]*$/i,
+  /^what are you( able to do)?[?!. ]*$/i,
+  /^who are you[?!. ]*$/i,
+  /^what can litt do[?!. ]*$/i,
+];
+
+export function isCapabilityQuestion(message: string): boolean {
+  const trimmed = message.trim();
+  if (!trimmed || trimmed.length > 64) return false;
+  return CAPABILITY_QUESTION_PATTERNS.some((p) => p.test(trimmed));
+}
+
+/** The one identity answer. Plain, LiTT-specific, honest about taps. */
+export function littCapabilityAnswer(): string {
+  return [
+    "I'm LiTT, the AI in LiTTree LabStudios Studio. Describe a website or app and I build it right here with you — the work shows on the Board next to this chat (Preview, Images, Files, Code, Browser, Terminal, Deploy), and I answer from the LiTT Brain, so I work from your project's real details instead of guessing.",
+    "You can also just talk with me: ask questions, think something through, or use your voice — tap the orb and we talk while I work. Publishing a site and anything destructive always waits for your tap.",
+  ].join("\n\n");
 }
 
 /**

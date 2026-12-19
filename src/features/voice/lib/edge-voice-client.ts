@@ -15,11 +15,62 @@ export function stopEdgeVoice(): void {
   currentUrl = null;
 }
 
+// ---------------------------------------------------------------------------
+// Speaking analyser — the Studio voice orb's speaking feed.
+//
+// The edge audio element is routed through a Web Audio AnalyserNode so
+// the orb's waveform follows LiTT's actual voice (Larry's orb
+// integration note, 2026-12-18). Defensive by design: the context is
+// only used when it is actually running — a suspended context would
+// silence the element — and any failure falls back to plain element
+// playback with no analyser. speechSynthesis speech has no element to
+// tap, so the analyser only ever carries Edge-route audio.
+// ---------------------------------------------------------------------------
+
+let speakingContext: AudioContext | null = null;
+let speakingAnalyser: AnalyserNode | null = null;
+let speakingSource: MediaElementAudioSourceNode | null = null;
+
+/** The analyser carrying LiTT's Edge-route speech, or null. */
+export function getSpeakingAnalyser(): AnalyserNode | null {
+  return speakingAnalyser;
+}
+
+async function routeThroughAnalyser(audio: HTMLAudioElement): Promise<boolean> {
+  try {
+    if (typeof window === "undefined") return false;
+    const Ctor =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return false;
+    if (!speakingContext) {
+      speakingContext = new Ctor();
+      speakingAnalyser = speakingContext.createAnalyser();
+      speakingAnalyser.fftSize = 1024;
+      speakingAnalyser.smoothingTimeConstant = 0.65;
+      speakingAnalyser.connect(speakingContext.destination);
+    }
+    if (speakingContext.state !== "running") {
+      await speakingContext.resume().catch(() => undefined);
+    }
+    if (speakingContext.state !== "running" || !speakingAnalyser) return false;
+    try {
+      speakingSource?.disconnect();
+    } catch { /* already disconnected */ }
+    speakingSource = speakingContext.createMediaElementSource(audio);
+    speakingSource.connect(speakingAnalyser);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Speak one chunk in a named preset. Woman and exact installed quality
- * voices use the browser; Aria/Jenny/Guy/Sonia/Natasha without an exact
- * installed voice use the free Edge neural server route. There is no
- * wrong-gender fallback: failure throws so the UI can say so plainly.
+ * Speak one chunk in a named preset. Exact installed quality voices
+ * use the browser; presets without one (Aria / Sonia / Natasha /
+ * Andrew / Christopher / Ryan) use the free Edge neural server route.
+ * There is no wrong-gender fallback: failure throws so the UI can say
+ * so plainly.
  */
 export async function speakVoicePreset(
   text: string,
@@ -62,10 +113,14 @@ export async function speakVoicePreset(
   stopEdgeVoice();
   currentUrl = URL.createObjectURL(blob);
   currentAudio = new Audio(currentUrl);
+  const audio = currentAudio;
+  // Route through the speaking analyser when Web Audio is live, so
+  // the Studio orb dances to the real voice. Playback never depends
+  // on it: a false return means the element plays directly.
+  await routeThroughAnalyser(audio);
   await new Promise<void>((resolve, reject) => {
-    if (!currentAudio) return resolve();
-    currentAudio.onended = () => resolve();
-    currentAudio.onerror = () => reject(new Error(`${preset.label} audio playback failed`));
-    void currentAudio.play().catch(reject);
+    audio.onended = () => resolve();
+    audio.onerror = () => reject(new Error(`${preset.label} audio playback failed`));
+    void audio.play().catch(reject);
   });
 }

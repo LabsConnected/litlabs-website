@@ -97,7 +97,7 @@ describe("BoardChatPanel (Command Center)", () => {
     expect(screen.queryByTestId("transcript-stub")).toBeNull();
   });
 
-  it("lands straight in the conversation with Chat / Jobs tabs and New Chat inside the panel", () => {
+  it("lands straight in the conversation with Chat / Jobs tabs inside the panel", () => {
     wrap(<BoardChatPanel {...chatProps} />);
     expect(screen.getByTestId("board-chat-panel")).toBeInTheDocument();
     expect(screen.getByTestId("board-chat-tab-chat")).toHaveAttribute("aria-selected", "true");
@@ -110,11 +110,13 @@ describe("BoardChatPanel (Command Center)", () => {
     expect(screen.queryByRole("tab", { name: /activity/i })).toBeNull();
     expect(screen.getByTestId("transcript-stub")).toBeInTheDocument();
     expect(screen.getByTestId("composer-stub")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("board-chat-new-chat"));
-    expect(chatProps.onNewChat).toHaveBeenCalled();
+    // New Chat is NOT in this panel anymore (Larry, 2026-12-18,
+    // Option A): it lives in the fixed utility bar above the
+    // composer. The panel keeps only the Chat / Jobs tabs.
+    expect(screen.queryByTestId("board-chat-new-chat")).toBeNull();
   });
 
-  it("the tab bar is NOT a drag handle anymore (hybrid: the chat is the fixed column); tabs and New Chat still work", () => {
+  it("the tab bar is NOT a drag handle anymore (hybrid: the chat is the fixed column); tabs still work", () => {
     // Larry, 2026-12-17 (Duet walk finding): the chat column's top
     // bar still showed the grab cursor — a leftover from when the
     // chat was a floating board panel. In the hybrid the chat is
@@ -139,8 +141,13 @@ describe("BoardChatPanel (Command Center)", () => {
         <BoardChatPanel {...chatProps} onNewChat={onNewChat} />
       </BoardPanel>,
     );
-    const newChatButton = screen.getByTestId("board-chat-new-chat");
-    const spacer = newChatButton.previousElementSibling as HTMLElement;
+    // New Chat no longer sits in this bar (utility bar above the
+    // composer now, Larry 2026-12-18); the empty space after the
+    // tabs is the flex spacer.
+    expect(screen.queryByTestId("board-chat-new-chat")).toBeNull();
+    const spacer = screen
+      .getByTestId("board-chat-tab-jobs")
+      .closest("[role='tablist']")?.nextElementSibling as HTMLElement;
     expect(spacer).not.toBeNull();
     expect(spacer.closest("[data-board-drag-handle]")).toBeNull();
     fireEvent.pointerDown(spacer, { pointerId: 31, clientX: 300, clientY: 100 });
@@ -150,8 +157,7 @@ describe("BoardChatPanel (Command Center)", () => {
     // The tabs inside the same strip keep their own behavior.
     fireEvent.click(screen.getByTestId("board-chat-tab-jobs"));
     expect(screen.getByTestId("board-chat-jobs")).toBeInTheDocument();
-    fireEvent.click(newChatButton);
-    expect(onNewChat).toHaveBeenCalledTimes(1);
+    expect(onNewChat).not.toHaveBeenCalled();
   });
 
   it("the Jobs tab holds the plan, work log and checks summary from real store state — the Chat tab stays conversation-only", () => {
@@ -188,9 +194,9 @@ describe("BoardChatPanel (Command Center)", () => {
     const checks = screen.getByTestId("board-chat-jobs-checks");
     expect(checks).toHaveTextContent("typecheck");
     expect(checks).toHaveTextContent("2 errors");
-    // New Chat stays visible and reachable from the Jobs tab chrome too.
-    fireEvent.click(screen.getByTestId("board-chat-new-chat"));
-    expect(chatProps.onNewChat).toHaveBeenCalled();
+    // New Chat is not part of the Jobs chrome either — it lives in
+    // the utility bar above the composer (Larry, 2026-12-18).
+    expect(screen.queryByTestId("board-chat-new-chat")).toBeNull();
   });
 
   it("Jobs shows honest empty states when no run, project or conversation is in scope", () => {

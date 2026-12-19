@@ -741,9 +741,12 @@ describe("CommandComposer — one Reply Speech sheet (Larry 2026-12-16)", () => 
     vi.unstubAllGlobals();
   });
 
-  it("gear opens the Reply Speech sheet, not the old clutter panel", () => {
+  it("speaker opens the Reply Speech sheet, not the old clutter panel — and there is no settings gear", () => {
     render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
-    fireEvent.click(screen.getByTestId("composer-settings-button"));
+    // Larry, 2026-12-18: the composer settings GEAR is removed; the
+    // speaker is the only voice door in the composer.
+    expect(screen.queryByTestId("composer-settings-button")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Voice reply settings" }));
     expect(screen.getByTestId("tts-popover")).toBeInTheDocument();
     expect(screen.queryByTestId("composer-settings-sheet")).toBeNull();
     expect(screen.queryByTestId("voice-picker-list")).toBeNull();
@@ -752,36 +755,38 @@ describe("CommandComposer — one Reply Speech sheet (Larry 2026-12-16)", () => 
     expect(screen.getByRole("switch", { name: /Auto-send voice/ })).toHaveAttribute("aria-checked", "true");
   });
 
-  it("shows exactly the six named presets with Woman selected by default", () => {
+  it("shows exactly the six named presets with Andrew selected by default", () => {
     render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
     fireEvent.click(screen.getByRole("button", { name: "Voice reply settings" }));
     const options = screen.getAllByTestId("voice-preset-option");
+    // Two columns of three (Larry, 2026-12-18): women Aria, Sonia,
+    // Natasha; men Andrew, Christopher, Ryan. Woman and Guy are gone.
     expect(options.map((o) => o.getAttribute("data-preset"))).toEqual([
-      "woman", "aria", "jenny", "guy", "sonia", "natasha",
+      "aria", "sonia", "natasha", "andrew", "christopher", "ryan",
     ]);
-    for (const label of ["Woman", "Aria", "Jenny", "Guy", "Sonia", "Natasha"]) {
+    for (const label of ["Aria", "Sonia", "Natasha", "Andrew", "Christopher", "Ryan"]) {
       expect(screen.getByRole("button", { name: new RegExp(label) })).toBeInTheDocument();
     }
-    expect(screen.getByRole("button", { name: /Woman/ })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("voice-preset-selected-label")).toHaveTextContent("Woman");
+    expect(screen.getByRole("button", { name: /Andrew/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("voice-preset-selected-label")).toHaveTextContent("Andrew");
     expect(screen.getByRole("button", { name: /Sonia/ })).toHaveTextContent("en-GB");
     expect(screen.getByRole("button", { name: /Natasha/ })).toHaveTextContent("en-AU");
   });
 
-  it("tapping Guy selects him, clears any raw voice pick, and previews by ear", () => {
+  it("tapping Christopher selects him, clears any raw voice pick, and previews by ear", () => {
     window.localStorage.setItem("litt:voice:voiceName", "Google UK English Male");
     render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
-    fireEvent.click(screen.getByTestId("composer-settings-button"));
-    fireEvent.click(screen.getByRole("button", { name: /Guy/ }));
-    expect(screen.getByRole("button", { name: /Guy/ })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: /Woman/ })).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByTestId("voice-preset-selected-label")).toHaveTextContent("Guy");
+    fireEvent.click(screen.getByRole("button", { name: "Voice reply settings" }));
+    fireEvent.click(screen.getByRole("button", { name: /Christopher/ }));
+    expect(screen.getByRole("button", { name: /Christopher/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /Andrew/ })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("voice-preset-selected-label")).toHaveTextContent("Christopher");
     expect(clearVoiceSelection).toHaveBeenCalledTimes(1);
-    expect(window.localStorage.getItem("litt:voice:preset")).toBe("guy");
+    expect(window.localStorage.getItem("litt:voice:preset")).toBe("christopher");
     expect(window.localStorage.getItem("litt:voice:gender")).toBe("man");
     expect(window.localStorage.getItem("litt:voice:voiceName")).toBeNull();
     expect(stopEdgeVoice).toHaveBeenCalled();
-    expect(speakVoicePreset).toHaveBeenCalledWith("Hi Larry, this is LiTT, Guy voice.", "guy");
+    expect(speakVoicePreset).toHaveBeenCalledWith("Hi Larry, this is LiTT, Christopher voice.", "christopher");
   });
 
   it("keeps the compact status and Live Site switch in the same sheet", () => {
@@ -796,7 +801,7 @@ describe("CommandComposer — one Reply Speech sheet (Larry 2026-12-16)", () => 
         onOpenLiveSite={onOpenLiveSite}
       />,
     );
-    fireEvent.click(screen.getByTestId("composer-settings-button"));
+    fireEvent.click(screen.getByRole("button", { name: "Voice reply settings" }));
     expect(screen.getByTestId("settings-status-row")).toHaveTextContent("Live feed connected");
     fireEvent.click(screen.getByTestId("settings-live-site-toggle"));
     expect(onOpenLiveSite).toHaveBeenCalledTimes(1);
@@ -811,11 +816,11 @@ describe("CommandComposer — one Reply Speech sheet (Larry 2026-12-16)", () => 
     for (const option of screen.getAllByTestId("voice-preset-option")) {
       expect(option.className).toContain("flex-col");
     }
-    const woman = screen.getByRole("button", { name: /Woman/ });
-    expect(within(woman).getByText("Woman")).toBeInTheDocument();
-    const locale = within(woman).getByText("en-US");
+    const andrew = screen.getByRole("button", { name: /Andrew/ });
+    expect(within(andrew).getByText("Andrew")).toBeInTheDocument();
+    const locale = within(andrew).getByText("en-US");
     expect(locale.className).toContain("whitespace-nowrap");
-    expect(within(woman).getByText("Selected")).toBeInTheDocument();
+    expect(within(andrew).getByText("Selected")).toBeInTheDocument();
     // The footer status shows in full next to the Live Site switch
     // instead of ellipsizing to "Live feed conne…".
     expect(screen.getByText("Live feed connected").className).not.toContain("truncate");

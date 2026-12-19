@@ -11,21 +11,29 @@ import {
 } from "./edge-tts-server";
 
 describe("Edge neural voice route helpers", () => {
-  it("maps Guy to a real male neural voice and keeps Woman off Edge", () => {
-    expect(edgeVoiceForPreset("guy")).toBe("en-US-GuyNeural");
+  it("maps the current presets to their neural voices and keeps removed voices off Edge", () => {
+    // Preset set per Larry's 2026-12-18 ruling: Woman and Guy are
+    // removed; the men's column is Andrew, Christopher, Ryan.
+    expect(edgeVoiceForPreset("andrew")).toBe("en-US-AndrewNeural");
+    expect(edgeVoiceForPreset("christopher")).toBe("en-US-ChristopherNeural");
+    expect(edgeVoiceForPreset("ryan")).toBe("en-GB-RyanNeural");
     expect(edgeVoiceForPreset("aria")).toBe("en-US-AriaNeural");
+    expect(edgeVoiceForPreset("sonia")).toBe("en-GB-SoniaNeural");
+    expect(edgeVoiceForPreset("natasha")).toBe("en-AU-NatashaNeural");
     expect(edgeVoiceForPreset("woman")).toBeNull();
-    expect(isEdgePresetId("guy")).toBe(true);
+    expect(edgeVoiceForPreset("guy")).toBeNull();
+    expect(isEdgePresetId("andrew")).toBe(true);
     expect(isEdgePresetId("woman")).toBe(false);
+    expect(isEdgePresetId("guy")).toBe(false);
     expect(isEdgePresetId("david")).toBe(false);
   });
 
-  it("escapes SSML and builds the exact Guy voice element", () => {
+  it("escapes SSML and builds the exact Andrew voice element", () => {
     expect(escapeSsml(`a<b>&"'`)).toBe("a&lt;b&gt;&amp;&quot;&apos;");
-    expect(buildEdgeSsml("Hi <Larry>", "en-US-GuyNeural")).toContain(
-      "<voice name='en-US-GuyNeural'>",
+    expect(buildEdgeSsml("Hi <Larry>", "en-US-AndrewNeural")).toContain(
+      "<voice name='en-US-AndrewNeural'>",
     );
-    expect(buildEdgeSsml("Hi <Larry>", "en-US-GuyNeural")).toContain("Hi &lt;Larry&gt;");
+    expect(buildEdgeSsml("Hi <Larry>", "en-US-AndrewNeural")).toContain("Hi &lt;Larry&gt;");
   });
 
   it("generates a stable 5-minute Sec-MS-GEC token", () => {
@@ -68,7 +76,7 @@ describe("Edge neural voice route helpers", () => {
       },
       close: () => {},
     };
-    const audio = await synthesizeEdgeNeural("Hi Larry", "guy", (url, headers) => {
+    const audio = await synthesizeEdgeNeural("Hi Larry", "andrew", (url, headers) => {
       expect(url).toContain("api.msedgeservices.com");
       expect(url).toContain("Sec-MS-GEC=");
       expect(headers["User-Agent"]).toContain("Edg/");
@@ -76,6 +84,6 @@ describe("Edge neural voice route helpers", () => {
       return socket;
     });
     expect(audio.toString()).toBe("mp3-bytes");
-    expect(sent.join("\n")).toContain("en-US-GuyNeural");
+    expect(sent.join("\n")).toContain("en-US-AndrewNeural");
   });
 });

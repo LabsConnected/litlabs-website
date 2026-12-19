@@ -214,7 +214,12 @@ describe("conversation loop — talk, silence sends, LiTT speaks, mic reopens", 
     vi.stubGlobal("speechSynthesis", {
       cancel: vi.fn(),
       resume: vi.fn(),
-      getVoices: () => [],
+      // Larry, 2026-12-18: LiTT's default preset is Andrew — an
+      // installed Andrew voice is what takes the browser path now
+      // (previously the Woman default spoke through any voice).
+      getVoices: () => [
+        { name: "Microsoft Andrew Online (Natural)", lang: "en-US" },
+      ],
       speak: vi.fn((u: MockUtterance) => utterances.push(u)),
     });
     try {
@@ -241,8 +246,12 @@ describe("conversation loop — talk, silence sends, LiTT speaks, mic reopens", 
       expect(getSession().voiceState).toBe("processing");
       expect(getSession().micStatus).toMatch(/working on it/);
 
+      // speakText now resolves when speech ENDS (the preset route is
+      // awaited), so start it and flush: the utterance is in flight,
+      // and the test fires its onend below — the old Woman-default
+      // path queued synchronously and resolved immediately.
       await act(async () => {
-        await getSession().speakText("Blue it is.", { voiceTurn: true });
+        void getSession().speakText("Blue it is.", { voiceTurn: true });
       });
       expect(getSession().voiceState).toBe("assistant_speaking");
       expect(utterances).toHaveLength(1);
@@ -263,7 +272,7 @@ describe("conversation loop — talk, silence sends, LiTT speaks, mic reopens", 
       });
       expect(composer).toHaveBeenCalledWith("now add a booking button");
       await act(async () => {
-        await getSession().speakText("Added.", { voiceTurn: true });
+        void getSession().speakText("Added.", { voiceTurn: true });
       });
       await act(async () => {
         utterances[1].onend?.();

@@ -52,7 +52,13 @@ beforeEach(() => {
   vi.stubGlobal("speechSynthesis", {
     cancel: vi.fn(),
     speak: vi.fn(),
-    getVoices: vi.fn(() => []),
+    // Larry, 2026-12-18: LiTT's default preset is Andrew (the Woman
+    // default is removed). An installed Andrew voice is what resolves
+    // the preset in-browser; with no matching voice the preset route
+    // would take the free Edge route instead.
+    getVoices: vi.fn(() => [
+      { name: "Microsoft Andrew Online (Natural)", lang: "en-US" },
+    ]),
   });
   vi.stubGlobal(
     "SpeechSynthesisUtterance",
@@ -94,8 +100,11 @@ describe("speakText — free browser speech, no cloud path", () => {
 
     const getSession = mountSession();
     expect(getSession().ttsEnabled).toBe(true);
+    // The preset route resolves when speech ends, so start the turn
+    // and flush — the utterance is in flight (the old Woman-default
+    // path queued synchronously and resolved immediately).
     await act(async () => {
-      await getSession().speakText("Hello there");
+      void getSession().speakText("Hello there");
     });
 
     expect(vi.mocked(window.speechSynthesis.speak)).toHaveBeenCalled();
@@ -107,7 +116,7 @@ describe("speakText — free browser speech, no cloud path", () => {
     const getSession = mountSession();
     expect(getSession().ttsEnabled).toBe(true);
     await act(async () => {
-      await getSession().speakText("Hey Larry, I hear you.", { voiceTurn: true });
+      void getSession().speakText("Hey Larry, I hear you.", { voiceTurn: true });
     });
     expect(vi.mocked(window.speechSynthesis.speak)).toHaveBeenCalledTimes(1);
     expect(getSession().ttsEnabled).toBe(true);
@@ -134,7 +143,7 @@ describe("speakText — free browser speech, no cloud path", () => {
     const getSession = mountSession();
     expect(getSession().ttsEnabled).toBe(true);
     await act(async () => {
-      await getSession().speakText("Hello there");
+      void getSession().speakText("Hello there");
     });
 
     expect(mocks.inworld.speakText).not.toHaveBeenCalled();
@@ -167,7 +176,7 @@ describe("speakText — free browser speech, no cloud path", () => {
     localStorage.setItem("litt:voice:ttsEnabled", "1");
     const getSession = mountSession();
     await act(async () => {
-      await getSession().speakText("Hello there");
+      void getSession().speakText("Hello there");
     });
     expect(getSession().voiceOutputState).toBe("speaking");
 
