@@ -1,0 +1,157 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
+import "@testing-library/jest-dom";
+
+/**
+ * Single-orb guarantee (double-orb defect, Larry 2026-12-18, live on
+ * 22c74aa5: TWO orb elements on screen at once — one orange, one
+ * green — "there's double somehow").
+ *
+ * Root cause: the orb's visibility lived in useState flags local to
+ * each CommandComposer instance (orbUiOpen / orbHidden), and the
+ * composer tree is threaded through several host surfaces (hybrid
+ * shell chat column, entry skeleton, classic LiTTPanel, mobile
+ * sheet). Nothing page-wide enforced "exactly one orb surface": two
+ * mounted composer instances could each show an orb surface — the
+ * full panel in one, the floating mini orb in the other — in
+ * different session states and colors.
+ *
+ * The fix moves the surface into the shared orb-surface store: one
+ * page-wide value (closed | panel | mini) plus render ownership —
+ * only the first mounted composer renders the orb. This test mounts
+ * the relevant surfaces TOGETHER (two composer instances, the exact
+ * configuration the defect needs) and asserts a single
+ * <litt-voice-orb> element at every step: open, hide to mini,
+ * toggle from the OTHER composer, and close.
+ */
+
+// jsdom has no ResizeObserver; the orb element constructs one.
+class ResizeObserverStub {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+(globalThis as Record<string, unknown>).ResizeObserver = ResizeObserverStub;
+
+const voice = vi.hoisted(() => ({
+  voiceState: "idle" as string,
+  conversationMode: false,
+}));
+
+vi.mock("@/app/(app)/studio/context/VoiceSessionContext", () => ({
+  useVoiceSession: () => ({
+    voiceState: voice.voiceState,
+    voiceOutputState: "idle",
+    isMuted: false,
+    startVoice: vi.fn(),
+    stopVoice: vi.fn(),
+    interrupt: vi.fn(),
+    toggleMute: vi.fn(),
+    setOnTurn: vi.fn(),
+    speakText: vi.fn(),
+    stopSpeaking: vi.fn(),
+    ttsEnabled: true,
+    toggleTts: vi.fn(),
+    autoSendEnabled: false,
+    toggleAutoSend: vi.fn(),
+    cancelRecording: vi.fn(),
+    micLevel: 0,
+    transcript: "",
+    recordingSeconds: 0,
+    errorMessage: null,
+    voiceAvailable: true,
+    conversationMode: voice.conversationMode,
+    micStatus: null,
+    exitConversation: vi.fn(),
+    resumeConversation: vi.fn(),
+    pauseConversation: vi.fn(),
+    clearVoiceSelection: vi.fn(),
+    setOnTranscriptComplete: vi.fn(),
+  }),
+  VoiceSessionProvider: ({ children }: { children: React.ReactNode }) => children,
+}));
+
+vi.mock("@/context/ThemeContext", () => ({
+  useTheme: () => ({
+    theme: "dark",
+    resolvedColors: { accentColor: "#a8ff2f", textColor: "#fff", textMuted: "#888" },
+    layoutStyle: "compact",
+  }),
+}));
+
+vi.mock("@/features/voice/store/useVoiceStore", () => ({
+  useVoiceStore: () => ({ setActiveAgent: vi.fn() }),
+}));
+
+import CommandComposer from "./CommandComposer";
+import { resetOrbSurface } from "@/features/voice/lib/orb-surface-store";
+
+function renderTwoComposers() {
+  return render(
+    <>
+      <CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />
+      <CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />
+    </>,
+  );
+}
+
+const orbElements = () => document.querySelectorAll("litt-voice-orb");
+
+describe("CommandComposer — exactly one voice orb, ever", () => {
+  beforeEach(() => {
+    voice.voiceState = "idle";
+    voice.conversationMode = false;
+    resetOrbSurface();
+  });
+
+  it("two mounted composers render ONE panel and ONE orb element when the orb opens", () => {
+    renderTwoComposers();
+    expect(orbElements()).toHaveLength(0);
+
+    // Open the orb from the first composer.
+    fireEvent.click(screen.getAllByTestId("composer-voice-orb")[0]);
+
+    expect(screen.getAllByTestId("voice-orb-panel")).toHaveLength(1);
+    expect(screen.queryByTestId("voice-mini-orb")).not.toBeInTheDocument();
+    expect(orbElements()).toHaveLength(1);
+  });
+
+  it("hide collapses to ONE mini orb — the panel and mini never coexist", () => {
+    renderTwoComposers();
+    fireEvent.click(screen.getAllByTestId("composer-voice-orb")[0]);
+    expect(orbElements()).toHaveLength(1);
+
+    fireEvent.click(screen.getByTestId("voice-orb-hide"));
+
+    expect(screen.queryByTestId("voice-orb-panel")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("voice-mini-orb")).toHaveLength(1);
+    expect(orbElements()).toHaveLength(1);
+  });
+
+  it("toggling from the SECOND composer still yields one surface (shared store, single owner)", () => {
+    renderTwoComposers();
+    fireEvent.click(screen.getAllByTestId("composer-voice-orb")[0]);
+    fireEvent.click(screen.getByTestId("voice-orb-hide"));
+    expect(screen.getAllByTestId("voice-mini-orb")).toHaveLength(1);
+
+    // The other composer's orb button restores the panel — through
+    // the shared surface, rendered by the one owner.
+    fireEvent.click(screen.getAllByTestId("composer-voice-orb")[1]);
+
+    expect(screen.queryByTestId("voice-mini-orb")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("voice-orb-panel")).toHaveLength(1);
+    expect(orbElements()).toHaveLength(1);
+  });
+
+  it("ending the session removes the orb entirely", () => {
+    renderTwoComposers();
+    fireEvent.click(screen.getAllByTestId("composer-voice-orb")[0]);
+    expect(orbElements()).toHaveLength(1);
+
+    fireEvent.click(screen.getByTestId("voice-orb-end"));
+
+    expect(screen.queryByTestId("voice-orb-panel")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("voice-mini-orb")).not.toBeInTheDocument();
+    expect(orbElements()).toHaveLength(0);
+  });
+});
