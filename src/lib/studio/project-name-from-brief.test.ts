@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect } from "vitest";
-import { deriveProjectNameFromBrief } from "./project-name-from-brief";
+import { deriveProjectNameFromBrief, shouldAutoNameProjectFromBrief } from "./project-name-from-brief";
 
 describe("deriveProjectNameFromBrief", () => {
   it("names the project from the business in a build brief", () => {
@@ -34,5 +34,32 @@ describe("deriveProjectNameFromBrief", () => {
     expect(deriveProjectNameFromBrief("")).toBeNull();
     expect(deriveProjectNameFromBrief(null)).toBeNull();
     expect(deriveProjectNameFromBrief(undefined)).toBeNull();
+  });
+});
+
+// Auto-naming gate (Larry, 2026-12-19): a headline EDIT in the
+// still-unnamed dog grooming project renamed the project to "Gentle
+// Grooming for Spring Lake Dogs" instead of changing the headline.
+// The derivation reads edit text as a naming brief (proven below) —
+// so the gate, not the derivation, is what protects edits.
+describe("shouldAutoNameProjectFromBrief", () => {
+  it("allows the first build brief on a still-unnamed project", () => {
+    expect(shouldAutoNameProjectFromBrief({ projectName: "New Project", isEditTurn: false })).toBe(true);
+  });
+
+  it("never renames on an edit turn, even when the project is still unnamed", () => {
+    expect(shouldAutoNameProjectFromBrief({ projectName: "New Project", isEditTurn: true })).toBe(false);
+  });
+
+  it("never renames a project that already has a real name", () => {
+    expect(shouldAutoNameProjectFromBrief({ projectName: "Dog Grooming", isEditTurn: false })).toBe(false);
+    expect(shouldAutoNameProjectFromBrief({ projectName: null, isEditTurn: false })).toBe(false);
+  });
+
+  it("edit text CAN derive a business name — which is why the gate must stop it", () => {
+    const derived = deriveProjectNameFromBrief(
+      "Change the headline to Gentle Grooming for Spring Lake Dogs",
+    );
+    expect(derived).not.toBeNull();
   });
 });

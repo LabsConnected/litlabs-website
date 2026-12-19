@@ -62,6 +62,7 @@ function makeCtx(overrides: Partial<CanonicalRuntimeContext> = {}): CanonicalRun
     workspaceId: "ws-test",
     workspaceReady: true,
     workspaceExecutionAvailable: true,
+    executionGate: null,
     workspaceRoot: "/workspace/test",
     terminalConnected: false,
     terminalStatus: "disconnected",

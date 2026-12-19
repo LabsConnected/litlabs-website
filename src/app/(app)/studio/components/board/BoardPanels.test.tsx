@@ -178,6 +178,45 @@ describe("BoardChatPanel (Command Center)", () => {
     expect(screen.queryByTestId("board-chat-result-files")).toBeNull();
   });
 
+  it("no Site ready card in a DIFFERENT conversation than the one whose run finished (2026-12-19 stray card)", () => {
+    // Live defect: the card appeared in a conversation/project where
+    // no run was visible — the panel read the store's GLOBAL phase
+    // and events. The finished run belongs to conversation-1's task;
+    // conversation-2's panel must stay quiet.
+    useExecutionStore.setState({
+      phase: "done",
+      isRunning: false,
+      events: [
+        { ...executionEvent("e1", "Design landing page"), taskId: "task-1" },
+        { ...executionEvent("e2", "Build hero section"), taskId: "task-1" },
+      ],
+      checkpoint: { label: "Landing page build", gitSha: "abc123" },
+      taskConversationIndex: { "conversation-1": "task-1" },
+      taskPhases: { "task-1": "done" },
+    });
+    wrap(<BoardChatPanel {...chatProps} conversationId="conversation-2" />);
+    expect(screen.queryByTestId("board-chat-result-card")).toBeNull();
+    useExecutionStore.setState({ taskConversationIndex: {}, taskPhases: {} });
+  });
+
+  it("the owning conversation still gets its Site ready card (2026-12-19 scoping)", () => {
+    useExecutionStore.setState({
+      phase: "done",
+      isRunning: false,
+      events: [
+        { ...executionEvent("e1", "Design landing page"), taskId: "task-1" },
+        { ...executionEvent("e2", "Build hero section"), taskId: "task-1" },
+      ],
+      checkpoint: { label: "Landing page build", gitSha: "abc123" },
+      taskConversationIndex: { "conversation-1": "task-1" },
+      taskPhases: { "task-1": "done" },
+    });
+    wrap(<BoardChatPanel {...chatProps} conversationId="conversation-1" />);
+    const card = screen.getByTestId("board-chat-result-card");
+    expect(card).toHaveTextContent("Test Project — Site ready!");
+    useExecutionStore.setState({ taskConversationIndex: {}, taskPhases: {} });
+  });
+
   it("Try next rows prime the composer through studio:ask-litt — nothing sends itself", () => {
     useExecutionStore.setState({
       phase: "done",

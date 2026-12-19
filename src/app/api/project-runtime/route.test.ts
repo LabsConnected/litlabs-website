@@ -184,7 +184,37 @@ describe("project-runtime repo gate (B2)", () => {
     expect(body.sourceStatus).not.toBe("unavailable");
   });
 
-  it("leaves a ready repo workspace fully ready (gate applies only when not ready)", async () => {
+  it("ready repo workspace on the hosted service reports the gate — execution unavailable, reads open (2026-12-19 reversal)", async () => {
+    // This test previously asserted the opposite ("gate applies only
+    // when not ready") — that was the header lie Larry caught live on
+    // 2026-12-19: the home project's stored status reads "ready", the
+    // header showed "Workspace ready, Verified", and every build step
+    // failed "Host execution is disabled". The gate is a fact about
+    // the project type + environment, not about the stored status:
+    // a ready repo workspace reports the coded gate and
+    // executionAvailable=false, while phase stays "ready" and reads
+    // stay open (an already-provisioned project is never re-locked).
+    // (Sandbox pinned closed explicitly: clearAllMocks does not undo
+    // the previous test's mockResolvedValue(true).)
+    mockSandboxAvailable.mockResolvedValue(false);
+    mockDescribeSource.mockReturnValue({ ...githubSource, status: "ready", versionControl: "git" } as never);
+    mockGetProject.mockResolvedValue(repoProject({
+      workspaceStatus: "ready",
+      workspaceId: "ws-1",
+      workspaceRoot: "/data/ws-1",
+    }));
+    const body = await (await get()).json();
+    expect(body.phase).toBe("ready");
+    expect(body.error.code).toBe("HOST_EXECUTION_DISABLED");
+    expect(body.error.message).toBe(HOST_EXECUTION_UNAVAILABLE_MESSAGE);
+    expect(body.executionAvailable).toBe(false);
+    expect(body.readAccess).toBe(true);
+    expect(body.workspaceProvisioned).toBe(true);
+    expect(body.sourceStatus).toBe("ready");
+  });
+
+  it("ready repo workspace with the sandbox open: no gate, execution available", async () => {
+    mockSandboxAvailable.mockResolvedValue(true);
     mockDescribeSource.mockReturnValue({ ...githubSource, status: "ready", versionControl: "git" } as never);
     mockGetProject.mockResolvedValue(repoProject({
       workspaceStatus: "ready",
@@ -194,7 +224,7 @@ describe("project-runtime repo gate (B2)", () => {
     const body = await (await get()).json();
     expect(body.phase).toBe("ready");
     expect(body.error).toBeUndefined();
-    expect(body.sourceStatus).toBe("ready");
+    expect(body.executionAvailable).toBe(true);
   });
 });
 
