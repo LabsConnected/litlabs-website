@@ -469,7 +469,7 @@ function CommandStudioContent() {
   // ONE element-edit write path for the whole Studio tree: the inspector
   // panel and the Design canvas gestures share file cache + undo history
   // through ElementEditsContext (provided below).
-  const elementEdits = useElementEdits(capabilities.projectId ?? null);
+  const elementEdits = useElementEdits(activeProjectId ?? capabilities.projectId ?? null);
   const [completion, setCompletion] = useState<{ changes: MutationSummary; previewUpdated: boolean; repaired: boolean; siteName?: string | null; awaitingPublishApproval?: boolean } | null>(null);
 
   // Safety: clear any stuck body styles from resize handles that didn't
@@ -635,6 +635,17 @@ function CommandStudioContent() {
   // fixed left column, the board canvas beside it, and every other
   // surface lives on the board as a panel.
   const boardProjectId = activeProjectId ?? capabilities.projectId;
+  // Project coherence (Larry, 2026-12-19 — projects mixing defect):
+  // EVERY Board surface — Preview, Files, Jobs, the chat column's live
+  // preview, the pickers — binds to boardProjectId, the same project
+  // the chat sends against (URL project first, capabilities as the
+  // fallback). The Board's content elements used to bind to
+  // capabilities.projectId alone, so opening project A could show
+  // project B's preview and files beside A's chat while a build went
+  // to A. Capability-derived labels (repo name, branch, source kind)
+  // describe the RESOLVED project, so they are only passed through
+  // when capabilities actually describe the board's project.
+  const boardCapabilitiesAligned = capabilities.projectId === boardProjectId;
   // The board's scope id: the real project when one is bound, the
   // no-project sentinel when none is selected. "No project selected"
   // is a steady state (Larry's live defect, 2026-12-17): the board
@@ -2027,7 +2038,7 @@ function CommandStudioContent() {
     capabilities,
   });
 
-  const studioTasks = useStudioTasks(capabilities.projectId);
+  const studioTasks = useStudioTasks(boardProjectId);
 
   // Two-stage pop-outs for LiTT's work itself (Larry, 2026-11-25;
   // repair 2026-12-05): while a run is active, the pop-up area shows
@@ -2063,7 +2074,7 @@ function CommandStudioContent() {
   // from the built page itself; project name is only a fallback.
   const [liveSiteTitle, setLiveSiteTitle] = useState<string | null>(null);
   useEffect(() => {
-    const pid = capabilities.projectId;
+    const pid = boardProjectId;
     if (!pid) { setLiveSiteTitle(null); return; }
     let cancelled = false;
     fetch(`/api/preview/${encodeURIComponent(pid)}/index.html`, { credentials: "include" })
@@ -2076,11 +2087,11 @@ function CommandStudioContent() {
       })
       .catch(() => { if (!cancelled) setLiveSiteTitle(null); });
     return () => { cancelled = true; };
-  }, [capabilities.projectId, workspaceRevision]);
+  }, [boardProjectId, workspaceRevision]);
   const [livePreviewDismissed, setLivePreviewDismissed] = useState(false);
   // Larry 2026-12-13: no permanent bottom windows. Live View opens
   // only on his tap; approval and browsing pop up when needed.
-  const livePreviewVisible = Boolean(capabilities.projectId) && livePreviewOpen && !livePreviewDismissed;
+  const livePreviewVisible = Boolean(boardProjectId) && livePreviewOpen && !livePreviewDismissed;
   // Browsing always on (Larry, 2026-12-13); no toggle in chat.
   useEffect(() => { setWebBrowsingEnabled(true); }, []);
   const executionEvents = useExecutionStore((s) => s.events);
@@ -2164,7 +2175,7 @@ function CommandStudioContent() {
   // while giving pre-Worktab projects a real task immediately.
   useEffect(() => {
     const conversationId = conversation.selectedConversationId;
-    if (!capabilities.projectId || !conversationId || studioTasks.loading) return;
+    if (!boardProjectId || !conversationId || studioTasks.loading) return;
     // Optimistic send placeholders ("pending_<req>") are client-only ids —
     // the server has no conversation row to bind yet, so adopting here is a
     // guaranteed 403. The canonical id replaces the selection when the
@@ -2184,7 +2195,7 @@ function CommandStudioContent() {
       taskType: "general",
       conversationId,
     });
-  }, [capabilities.projectId, conversation.selectedConversationId, conversation, studioTasks]);
+  }, [boardProjectId, conversation.selectedConversationId, conversation, studioTasks]);
 
   const activateStudioTask = useCallback(async (task: StudioTask) => {
     const activated = await studioTasks.activateTask(task.id, "studio");
@@ -2450,9 +2461,9 @@ function CommandStudioContent() {
         const hadToolExecution = execution.events.some(
           (event) => event.type === "tool_start" || event.type === "tool_result",
         );
-        if ((filesChanged > 0 || previewReady || hadToolExecution) && capabilities.projectId) {
+        if ((filesChanged > 0 || previewReady || hadToolExecution) && boardProjectId) {
           setWorkspaceRevision((revision) => revision + 1);
-          window.dispatchEvent(new CustomEvent("studio:files-changed", { detail: { projectId: capabilities.projectId, source: "assistant" } }));
+          window.dispatchEvent(new CustomEvent("studio:files-changed", { detail: { projectId: boardProjectId, source: "assistant" } }));
         }
         if (result.pendingApproval) {
           // The run paused at an approval gate — it is NOT done. Keep the
@@ -2657,8 +2668,8 @@ function CommandStudioContent() {
     // tree and preview like a normal completed send would.
     if (opts.runResult?.toolCalls.some((c) => c.mutating && c.success)) {
       setWorkspaceRevision((revision) => revision + 1);
-      if (capabilities.projectId) {
-        window.dispatchEvent(new CustomEvent("studio:files-changed", { detail: { projectId: capabilities.projectId, source: "assistant" } }));
+      if (boardProjectId) {
+        window.dispatchEvent(new CustomEvent("studio:files-changed", { detail: { projectId: boardProjectId, source: "assistant" } }));
       }
     }
     if (opts.runResult?.pendingApproval?.pausedRunId) {
@@ -3059,7 +3070,7 @@ function CommandStudioContent() {
   // Falls back to opening Terminal if no checkpoint or API call fails.
   const handleRollback = useCallback(async () => {
     const ckpt = useExecutionStore.getState().checkpoint;
-    if (!ckpt?.gitSha || !capabilities.projectId) {
+    if (!ckpt?.gitSha || !boardProjectId) {
       handleOpenTerminal();
       return;
     }
@@ -3067,7 +3078,7 @@ function CommandStudioContent() {
       const res = await fetch("/api/studio/rollback", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId: capabilities.projectId, sha: ckpt.gitSha }),
+        body: JSON.stringify({ projectId: boardProjectId, sha: ckpt.gitSha }),
       });
       if (res.ok) {
         void refreshCapabilities();
@@ -3077,16 +3088,16 @@ function CommandStudioContent() {
     } catch {
       handleOpenTerminal();
     }
-  }, [capabilities.projectId, handleOpenTerminal, refreshCapabilities]);
+  }, [boardProjectId, handleOpenTerminal, refreshCapabilities]);
 
   const handleUndoCompletion = useCallback(async () => {
     await handleRollback();
     setCompletion(null);
-    if (capabilities.projectId) {
+    if (boardProjectId) {
       setWorkspaceRevision((revision) => revision + 1);
-      window.dispatchEvent(new CustomEvent("studio:files-changed", { detail: { projectId: capabilities.projectId, source: "rollback" } }));
+      window.dispatchEvent(new CustomEvent("studio:files-changed", { detail: { projectId: boardProjectId, source: "rollback" } }));
     }
-  }, [capabilities.projectId, handleRollback]);
+  }, [boardProjectId, handleRollback]);
 
   // Context line for the composer.
   const contextLine: ComposerContextLine = useMemo(() => ({
@@ -3331,7 +3342,7 @@ function CommandStudioContent() {
   // switch/close/reopen handlers above, so this never yanks the tab.
   const initialBindProjectRef = useRef<string | null>(null);
   useEffect(() => {
-    const projectId = capabilities.projectId;
+    const projectId = boardProjectId;
     if (!projectId || studioTasks.loading) return;
     if (initialBindProjectRef.current === projectId) return;
     initialBindProjectRef.current = projectId;
@@ -3341,7 +3352,7 @@ function CommandStudioContent() {
     if (serverActiveTaskId !== tab.id) studioTasks.setActiveTaskId(tab.id);
     useExecutionStore.getState().setActiveTaskId(tab.id);
     bindWorktab(tab);
-  }, [capabilities.projectId, studioTasks, worktabTabs, serverActiveTaskId, bindWorktab]);
+  }, [boardProjectId, studioTasks, worktabTabs, serverActiveTaskId, bindWorktab]);
 
   // (Deleted — Phase 3: the old "track the active tab's surface" writer.
   //  It raced the surface→task effect below with a different vocabulary
@@ -3422,7 +3433,7 @@ function CommandStudioContent() {
   // surface loops are possible by construction.
   useEffect(() => {
     const id = serverActiveTaskId;
-    if (!capabilities.projectId || !id || studioTasks.loading) return;
+    if (!boardProjectId || !id || studioTasks.loading) return;
     const task = serverTasks.find((t) => t.id === id);
     if (!task) return;
     const toPersist = canonicalSurfaceToPersist({
@@ -3433,7 +3444,7 @@ function CommandStudioContent() {
     });
     if (toPersist === null) return;
     void studioTasks.persistSurface(id, toPersist);
-  }, [studioShellActive, stageSurface, currentSurface, serverActiveTaskId, serverTasks, capabilities.projectId, studioTasks]);
+  }, [studioShellActive, stageSurface, currentSurface, serverActiveTaskId, serverTasks, boardProjectId, studioTasks]);
 
   // An approval gate must never strand hidden: a paused run expands the
   // left LiTT panel so the approve/reject decision stays reachable.
@@ -3448,7 +3459,7 @@ function CommandStudioContent() {
   const liveContext = useMemo<LiTTLiveSessionContext>(() => ({
     userId: userId ?? "unknown",
     userName: profile?.displayName ?? appUser?.username ?? undefined,
-    projectId: capabilities.projectId || undefined,
+    projectId: boardProjectId || undefined,
     projectName: capabilities.projectName || undefined,
     repository: capabilities.repositoryName || undefined,
     branch: capabilities.activeBranch || contextLine.branch,
@@ -3949,8 +3960,8 @@ function CommandStudioContent() {
           // post-run preview refresh when it settles.
           void Promise.resolve(conversation.regenerate(assistantMessageId)).finally(() => {
             setWorkspaceRevision((revision) => revision + 1);
-            if (capabilities.projectId) {
-              window.dispatchEvent(new CustomEvent("studio:files-changed", { detail: { projectId: capabilities.projectId, source: "assistant" } }));
+            if (boardProjectId) {
+              window.dispatchEvent(new CustomEvent("studio:files-changed", { detail: { projectId: boardProjectId, source: "assistant" } }));
             }
           });
         }}
@@ -4023,14 +4034,14 @@ function CommandStudioContent() {
           onClose={() => { setLivePreviewOpen(false); setLivePreviewDismissed(true); }}
         >
           <StudioPreviewPanel
-            projectId={capabilities.projectId}
+            projectId={boardProjectId}
             projectName={displayProjectName}
-            repositoryName={capabilities.repositoryName}
-            branch={capabilities.activeBranch}
-            sourceKind={capabilities.sourceKind}
-            sourceStatus={capabilities.sourceStatus}
-            versionControl={capabilities.versionControl}
-            workspaceStatus={capabilities.workspaceStatus ?? null}
+            repositoryName={boardCapabilitiesAligned ? capabilities.repositoryName : null}
+            branch={boardCapabilitiesAligned ? capabilities.activeBranch : null}
+            sourceKind={boardCapabilitiesAligned ? capabilities.sourceKind : null}
+            sourceStatus={boardCapabilitiesAligned ? capabilities.sourceStatus : null}
+            versionControl={boardCapabilitiesAligned ? capabilities.versionControl : undefined}
+            workspaceStatus={boardCapabilitiesAligned ? capabilities.workspaceStatus ?? null : null}
             lastRunFailureNote={lastRunFailureNote}
             onSelectionChange={setPreviewSelection}
             refreshKey={previewRefreshKey + workspaceRevision}
@@ -4208,7 +4219,7 @@ function CommandStudioContent() {
   // Checks home after the rail consolidation (2026-11-25).
   const littJobsContent = (
     <ChatJobsView
-      projectId={capabilities.projectId}
+      projectId={boardProjectId}
       conversationId={conversation.selectedConversationId}
       jobsBusy={conversation.busy}
       jobsRefreshKey={workspaceRevision}
@@ -4251,6 +4262,7 @@ function CommandStudioContent() {
         </div>
       }
       operatorBar={operatorBar}
+      conversationId={conversation.selectedConversationId}
       onOpenPreview={() => summonBoardPanel("preview")}
       onOpenFiles={() => summonBoardPanel("files")}
       onUndo={() => { void handleUndoCompletion(); }}
@@ -4358,11 +4370,11 @@ function CommandStudioContent() {
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto studio-scroll">
         <StudioProjectFiles
-          projectId={capabilities.projectId}
-          repositoryName={capabilities.repositoryName}
-          branch={capabilities.activeBranch ?? capabilities.defaultBranch}
-          workspaceStatus={capabilities.workspaceStatus}
-          writeAccess={capabilities.writeAccess}
+          projectId={boardProjectId}
+          repositoryName={boardCapabilitiesAligned ? capabilities.repositoryName : null}
+          branch={boardCapabilitiesAligned ? capabilities.activeBranch ?? capabilities.defaultBranch : null}
+          workspaceStatus={boardCapabilitiesAligned ? capabilities.workspaceStatus : null}
+          writeAccess={boardCapabilitiesAligned ? capabilities.writeAccess : false}
           onSaved={handleFileSaved}
           onMutation={handleWorkspaceRevision}
           onWorkspacePrepared={handleWorkspacePrepared}
@@ -4396,14 +4408,14 @@ function CommandStudioContent() {
     </div>
   ) : (
     <StudioPreviewPanel
-      projectId={capabilities.projectId}
+      projectId={boardProjectId}
       projectName={displayProjectName}
-      repositoryName={capabilities.repositoryName}
-      branch={capabilities.activeBranch}
-      sourceKind={capabilities.sourceKind}
-      sourceStatus={capabilities.sourceStatus}
-      versionControl={capabilities.versionControl}
-      workspaceStatus={capabilities.workspaceStatus ?? null}
+      repositoryName={boardCapabilitiesAligned ? capabilities.repositoryName : null}
+      branch={boardCapabilitiesAligned ? capabilities.activeBranch : null}
+      sourceKind={boardCapabilitiesAligned ? capabilities.sourceKind : null}
+      sourceStatus={boardCapabilitiesAligned ? capabilities.sourceStatus : null}
+      versionControl={boardCapabilitiesAligned ? capabilities.versionControl : undefined}
+      workspaceStatus={boardCapabilitiesAligned ? capabilities.workspaceStatus ?? null : null}
       lastRunFailureNote={lastRunFailureNote}
       onSelectionChange={setPreviewSelection}
       refreshKey={previewRefreshKey + workspaceRevision}
@@ -4429,7 +4441,7 @@ function CommandStudioContent() {
   // retirement.
   const browserJobsContent = (
     <StudioBrowserJobsPanel
-      projectId={capabilities.projectId}
+      projectId={boardProjectId}
       conversationId={conversation.selectedConversationId}
     />
   );
@@ -4459,14 +4471,14 @@ function CommandStudioContent() {
   // with the board Inspector panel (B3) so both ask identically.
   const handleAskAboutPreviewSelection = useCallback(() => {
     const sel: StudioSelectionPayload | null = activeWorktab?.selection
-      ?? (previewSelection && capabilities.projectId
+      ?? (previewSelection && boardProjectId
         ? {
             kind: "preview-element",
             label: previewSelection.label,
             selector: previewSelection.selector,
             tagName: previewSelection.tagName,
             sourceFile: previewSelection.attrs?.["data-source"],
-            projectId: capabilities.projectId,
+            projectId: boardProjectId,
             timestamp: Date.now(),
           }
         : null);
@@ -4475,7 +4487,7 @@ function CommandStudioContent() {
     } else {
       setLittCollapsed(false);
     }
-  }, [activeWorktab, previewSelection, capabilities.projectId]);
+  }, [activeWorktab, previewSelection, boardProjectId]);
 
   // B3 board bindings: StudioBoard's renderPanel hook. Every panel is
   // the real system with the same props/handlers as its fixed-layout
@@ -4732,7 +4744,7 @@ function CommandStudioContent() {
   // server's real outcome (filename / error), never a fake success.
   const [exportJob, setExportJob] = useState<{ status: "idle" | "working" | "done" | "error"; text?: string }>({ status: "idle" });
   const handleExportProject = useCallback(async () => {
-    const pid = capabilities.projectId;
+    const pid = boardProjectId;
     if (!pid || exportJob.status === "working") return;
     setExportJob({ status: "working" });
     const result = await downloadProjectExport(pid, getToken);
@@ -4742,7 +4754,7 @@ function CommandStudioContent() {
     } else {
       setExportJob({ status: "error", text: result.error });
     }
-  }, [capabilities.projectId, getToken, exportJob.status]);
+  }, [boardProjectId, getToken, exportJob.status]);
 
   // ── Phase D.1: canonical StudioContext (controlled props) ─────────
   // The four authoritative values are controlled props — the provider
@@ -4786,7 +4798,7 @@ function CommandStudioContent() {
 
   return (
     <StudioContextProvider
-      projectId={capabilities.projectId ?? null}
+      projectId={boardProjectId ?? null}
       sessionId={studioSessionId}
       workspaceMode={studioWorkspaceMode}
       creator={studioCreator}
@@ -4876,7 +4888,7 @@ function CommandStudioContent() {
             // hamburger's Chat entry alone.
             boardNarrow && boardNarrowOpen ? null : (
             <MobileStudioTopBar
-              projectId={capabilities.projectId}
+              projectId={boardProjectId}
               projectName={displayProjectName}
               onProjectSelect={handleSelectProject}
               onCreateProject={openProjectNameDialog}
@@ -4903,7 +4915,7 @@ function CommandStudioContent() {
           // only over tool surfaces, leading with Back to chat.
           mobileLittOpen ? null : (
           <MobileStudioTopBar
-            projectId={capabilities.projectId}
+            projectId={boardProjectId}
             projectName={displayProjectName}
             onProjectSelect={handleSelectProject}
             onCreateProject={openProjectNameDialog}
@@ -4946,7 +4958,7 @@ function CommandStudioContent() {
             if (title) void conversation.renameConversation(title);
           }}
           onExportChatAction={() => conversation.exportConversation()}
-          onExportProjectAction={capabilities.projectId ? () => { void handleExportProject(); } : undefined}
+          onExportProjectAction={boardProjectId ? () => { void handleExportProject(); } : undefined}
           exportBusy={exportJob.status === "working"}
           hasConversation={Boolean(conversation.selectedConversationId)}
           runtime={runtimeState}
@@ -5991,7 +6003,7 @@ function CommandStudioContent() {
               onNewChat={startNewMobileChat}
               projectPicker={
                 <StudioProjectPicker
-                  projectId={capabilities.projectId}
+                  projectId={boardProjectId}
                   projectName={displayProjectName}
                   onSelect={(id) => handleSelectProject(id)}
                   onCreateProject={openProjectNameDialog}

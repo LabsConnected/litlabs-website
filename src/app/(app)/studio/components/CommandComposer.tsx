@@ -648,6 +648,13 @@ export default function CommandComposer({
     onChange("");
     setSnapshots([]);
     clearAll();
+    // Capture and clear the voice-turn flag BEFORE the send settles
+    // (Larry, 2026-12-19): it used to be read after the await and only
+    // cleared on acceptance, so a detached or rejected send left it
+    // set — and the NEXT typed send inherited voiceTurn:true and its
+    // reply was read aloud even though that turn was typed.
+    const wasVoiceTurn = pendingVoiceReplyRef.current;
+    pendingVoiceReplyRef.current = false;
     try {
       const result = await onSend(textToSend, attachments.length ? attachments : undefined);
       if (result?.detached) return;
@@ -659,9 +666,8 @@ export default function CommandComposer({
         setSendError(sendErrorMessage(result?.errorKind));
       }
       if (result?.reply) {
-        void speakText(result.reply, { voiceTurn: pendingVoiceReplyRef.current });
+        void speakText(result.reply, { voiceTurn: wasVoiceTurn });
       }
-      if (result?.accepted) pendingVoiceReplyRef.current = false;
     } finally {
       submittingRef.current = false;
     }
@@ -1059,11 +1065,16 @@ export default function CommandComposer({
           value={value}
           onChange={(e) => {
             if (sendError) setSendError(null);
+            // Manual typing always cancels a pending voice reply
+            // (Larry, 2026-12-19): the flag used to clear only inside
+            // conversation mode or while speaking, so dictating a
+            // message and then editing it by hand still sent it as a
+            // voice turn — and the typed reply was read aloud.
+            pendingVoiceReplyRef.current = false;
             // Typing means the user is taking over — exit the voice
             // conversation and stop speaking immediately.
             if (conversationModeRef.current || voiceOutputState === "speaking") {
               conversationModeRef.current = false;
-              pendingVoiceReplyRef.current = false;
               exitConversation?.();
               stopSpeaking();
             }

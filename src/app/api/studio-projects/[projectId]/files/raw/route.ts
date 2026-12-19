@@ -10,6 +10,7 @@ import {
 } from "@/lib/studio/www-static-workspace";
 import { createTerminalToken } from "@/lib/terminal-auth";
 import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { isSecretFilePath } from "@/lib/studio/secret-files";
 
 /**
  * GET /api/studio-projects/[projectId]/files/raw?path=...
@@ -94,6 +95,15 @@ export async function GET(
 
   if (!filePath || !isSafeRelativePath(filePath)) {
     return NextResponse.json({ error: "Invalid or missing path" }, { status: 400 });
+  }
+
+  // Secret-pattern files (.env, private keys, credentials) are never
+  // served through the file surface — see lib/studio/secret-files.ts.
+  if (isSecretFilePath(filePath)) {
+    return NextResponse.json(
+      { error: "That file holds secrets and can't be opened from the Files window.", code: "SECRET_FILE_PROTECTED" },
+      { status: 403 },
+    );
   }
 
   const mime = getMimeType(filePath);

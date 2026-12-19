@@ -218,7 +218,20 @@ export interface BoardPanelBindingsProps {
 export default function BoardPanelBindings(props: BoardPanelBindingsProps) {
   const { tokens } = useTheme();
   const { id, capabilities } = props;
-  const projectId = capabilities.projectId;
+  // Project coherence (Larry, 2026-12-19 — projects mixing defect):
+  // the panels bind to the projectId PROP — the board's project, which
+  // CommandStudio derives as URL project ?? capabilities — never to
+  // capabilities.projectId directly. This component used to re-derive
+  // from capabilities, so its Terminal / Deploy / Checks / Code panels
+  // could show the resolved project while the chat and the Preview /
+  // Files elements showed the project named in the URL.
+  const projectId = props.projectId || capabilities.projectId;
+  // Capability-derived labels (project name, repo, branch, workspace
+  // status) describe the RESOLVED project — pass them to a panel only
+  // when capabilities describe the panel's project; otherwise the
+  // panel shows its honest no-label state instead of the wrong
+  // project's name and repo.
+  const capabilitiesAligned = projectId === capabilities.projectId;
   const previewHomeNow = useBoardPreviewHome();
 
   const summon = props.summonPanel;
@@ -267,7 +280,7 @@ export default function BoardPanelBindings(props: BoardPanelBindingsProps) {
             runId={props.activityRunId}
             busy={props.activityBusy}
             modelLabel={props.activityModelLabel}
-            projectName={capabilities.projectName}
+            projectName={capabilitiesAligned ? capabilities.projectName : null}
             terminalStatus={props.activityTerminalStatus}
             missionContent={missionCards}
           />
@@ -290,7 +303,7 @@ export default function BoardPanelBindings(props: BoardPanelBindingsProps) {
             conversationId={props.conversationId ?? null}
             jobsBusy={props.activityBusy}
             jobsRefreshKey={props.workspaceRevision}
-            siteTitle={capabilities.projectName}
+            siteTitle={capabilitiesAligned ? capabilities.projectName : null}
             onOpenChecks={() => summon("health")}
           />
         </div>
@@ -350,10 +363,10 @@ export default function BoardPanelBindings(props: BoardPanelBindingsProps) {
           <div className="flex min-h-0 flex-1 flex-col">
             <CodeWorkspace
               projectId={projectId}
-              repositoryName={capabilities.repositoryName}
-              branch={capabilities.activeBranch}
-              workspaceStatus={capabilities.workspaceStatus ?? null}
-              writeAccess={capabilities.writeAccess ?? true}
+              repositoryName={capabilitiesAligned ? capabilities.repositoryName : null}
+              branch={capabilitiesAligned ? capabilities.activeBranch : null}
+              workspaceStatus={capabilitiesAligned ? capabilities.workspaceStatus ?? null : null}
+              writeAccess={capabilitiesAligned ? capabilities.writeAccess ?? true : false}
               previewContent={inCode ? props.previewContent : undefined}
               previewPlaceholder={
                 inCode ? undefined : (
@@ -392,8 +405,8 @@ export default function BoardPanelBindings(props: BoardPanelBindingsProps) {
         <div className="flex h-full min-h-0 flex-col overflow-hidden" data-testid="board-binding-terminal">
           <StudioTerminalDrawer
             projectId={projectId}
-            repositoryName={capabilities.repositoryName}
-            branch={capabilities.activeBranch ?? capabilities.defaultBranch}
+            repositoryName={capabilitiesAligned ? capabilities.repositoryName : null}
+            branch={capabilitiesAligned ? capabilities.activeBranch ?? capabilities.defaultBranch : null}
             visible
           />
         </div>

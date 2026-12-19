@@ -1587,13 +1587,13 @@ export function VoiceSessionProvider({
         finishUnspokenTurn();
         return;
       }
-      if (options?.voiceTurn && !explicitlyOff) {
-        // Voice in = voice out. Persist the now-visible ON state so the
-        // composer pill and Settings agree; only an explicit OFF wins.
-        ttsEnabledRef.current = true;
-        setTtsEnabled(true);
-        try { localStorage.setItem(TTS_PREF_KEY, "1"); } catch {}
-      }
+      // Voice in = voice out — for THIS turn only (Larry, 2026-12-19).
+      // A voice turn used to flip the spoken-replies preference ON and
+      // persist it, so every later TYPED reply was read aloud too —
+      // the setting silently diverged from what the user chose in
+      // Settings → Voice, the single source of truth for this pref.
+      // The preference now changes only through toggleTts / Settings;
+      // a voice turn speaks its own reply and writes nothing.
 
       const sanitized = sanitizeSpeech(text);
       if (!sanitized) {

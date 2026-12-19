@@ -362,3 +362,54 @@ describe("BoardPanelBindings (B3)", () => {
   });
 
 });
+
+// Project coherence (Larry, 2026-12-19 — projects mixing defect): the
+// bindings used to re-derive the project from capabilities, ignoring
+// the projectId prop CommandStudio passes (URL project ?? capabilities).
+// Opening project A beside a capabilities resolution for project B put
+// B's Terminal / Code / Checks / Deploy panels beside A's chat. Every
+// panel now binds the PROP, and capability-derived labels are withheld
+// while capabilities describe a different project.
+describe("BoardPanelBindings project coherence (2026-12-19)", () => {
+  beforeEach(() => {
+    resetBoardPreviewHome();
+  });
+
+  const capabilitiesB = {
+    ...capabilities,
+    projectId: "project-b",
+    projectName: "Project B",
+  } as unknown as ConnectionCapabilities;
+
+  it("terminal binds the prop project, not the capabilities project", async () => {
+    renderBinding("terminal", { projectId: "project-a", capabilities: capabilitiesB });
+    const drawer = await screen.findByTestId("terminal-drawer");
+    expect(drawer).toHaveAttribute("data-project-id", "project-a");
+  });
+
+  it("code binds the prop project and withholds the other project's write access", async () => {
+    renderBinding("code", { projectId: "project-a", capabilities: capabilitiesB });
+    const ws = await screen.findByTestId("code-workspace");
+    expect(ws).toHaveAttribute("data-project-id", "project-a");
+    // capabilities describe project B — its write access must not leak
+    // into project A's Code box.
+    expect(ws).toHaveAttribute("data-write-access", "false");
+  });
+
+  it("checks and deploy bind the prop project", async () => {
+    renderBinding("health", { projectId: "project-a", capabilities: capabilitiesB });
+    expect(await screen.findByTestId("studio-health-panel")).toHaveAttribute("data-project-id", "project-a");
+  });
+
+  it("deploy binds the prop project", async () => {
+    renderBinding("deploy", { projectId: "project-a", capabilities: capabilitiesB });
+    expect(await screen.findByTestId("deploy-surface")).toHaveAttribute("data-project-id", "project-a");
+  });
+
+  it("aligned case unchanged: prop equals capabilities, panels keep full capability labels", async () => {
+    renderBinding("code", { projectId: "project-1" });
+    const ws = await screen.findByTestId("code-workspace");
+    expect(ws).toHaveAttribute("data-project-id", "project-1");
+    expect(ws).toHaveAttribute("data-write-access", "true");
+  });
+});

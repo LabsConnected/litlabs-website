@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase";
-import { toolRegistry } from "@/lib/litt-intelligence/tool-registry";
+import { isWorkspaceTool, toolRegistry } from "@/lib/litt-intelligence/tool-registry";
 import { requiresApproval } from "@/lib/litt-intelligence/types";
 import { createWorkspaceTransport } from "@/lib/litt-intelligence/workspace-transport";
 
@@ -101,6 +101,31 @@ export async function POST(request: NextRequest) {
   let transport: Awaited<ReturnType<typeof createWorkspaceTransport>> | null = null;
   if (body.projectId) {
     transport = await createWorkspaceTransport(body.projectId, userId).catch(() => null);
+  }
+
+  // Workspace-scoped tools execute ONLY through a verified transport
+  // (MCP capability audit F1, 2026-12-19). This route used to swallow a
+  // failed transport creation and dispatch anyway with no transport, so
+  // the caller got the registry's "This tool requires an active project
+  // workspace" throw surfaced as a step failure — and a calling loop
+  // could repeat that dead end step after step. Refuse ONCE, up front,
+  // with the same coded TOOL_EXECUTION_UNAVAILABLE the messages route
+  // returns for the same situation, and dispatch nothing. Transport-free
+  // tools are unaffected: they never needed a transport, with or without
+  // a projectId.
+  if (isWorkspaceTool(body.toolId) && !transport) {
+    return NextResponse.json(
+      {
+        error: "Tool execution unavailable for this tool",
+        code: "TOOL_EXECUTION_UNAVAILABLE",
+        detail: body.projectId
+          ? "No verified workspace execution path is available for this project, so the tool was not run."
+          : "This tool needs an active project workspace, and no project was supplied, so the tool was not run.",
+        toolId: body.toolId,
+        projectId: body.projectId ?? null,
+      },
+      { status: 409 },
+    );
   }
 
   // Execute the tool. The authenticated userId is injected into inputs —

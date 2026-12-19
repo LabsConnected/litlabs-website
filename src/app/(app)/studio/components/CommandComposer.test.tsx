@@ -677,6 +677,66 @@ describe("CommandComposer — Larry phone voice correction (2026-12-11)", () => 
     expect(speakText).toHaveBeenCalledWith("I hear you, Larry.", { voiceTurn: true });
   });
 
+  it("typing over a dictated draft cancels the voice reply — the typed send is NOT spoken as a voice turn (2026-12-19)", async () => {
+    // Live defect: a typed answer was read aloud. The dictation flag
+    // survived manual edits because the textarea only cleared it in
+    // conversation mode / while speaking.
+    voiceMock.autoSendEnabled = false;
+    const onChange = vi.fn();
+    const onSend = vi.fn().mockResolvedValue({ accepted: true, reply: "Typed answer." });
+    const { rerender } = render(
+      <CommandComposer value="" onChange={onChange} onSend={onSend} busy={false} />,
+    );
+    act(() => {
+      voiceMock.transcriptCallback?.("what can you do");
+    });
+    rerender(
+      <CommandComposer value="what can you do" onChange={onChange} onSend={onSend} busy={false} />,
+    );
+    // The user edits the dictated text by hand — a typed turn now.
+    fireEvent.change(screen.getByTestId("studio-command-input"), {
+      target: { value: "what can you do exactly" },
+    });
+    rerender(
+      <CommandComposer value="what can you do exactly" onChange={onChange} onSend={onSend} busy={false} />,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("studio-send-button"));
+    });
+    expect(onSend).toHaveBeenCalledWith("what can you do exactly", undefined);
+    expect(speakText).toHaveBeenCalledWith("Typed answer.", { voiceTurn: false });
+  });
+
+  it("a detached send consumes the voice flag — the next typed send is not spoken as a voice turn (2026-12-19)", async () => {
+    voiceMock.autoSendEnabled = false;
+    const onChange = vi.fn();
+    const onSend = vi
+      .fn()
+      .mockResolvedValueOnce({ detached: true })
+      .mockResolvedValue({ accepted: true, reply: "Second answer." });
+    const { rerender } = render(
+      <CommandComposer value="" onChange={onChange} onSend={onSend} busy={false} />,
+    );
+    act(() => {
+      voiceMock.transcriptCallback?.("build it");
+    });
+    rerender(
+      <CommandComposer value="build it" onChange={onChange} onSend={onSend} busy={false} />,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("studio-send-button"));
+    });
+    // Detached: no reply spoken at all, and the flag is gone.
+    expect(speakText).not.toHaveBeenCalled();
+    rerender(
+      <CommandComposer value="now a typed question" onChange={onChange} onSend={onSend} busy={false} />,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("studio-send-button"));
+    });
+    expect(speakText).toHaveBeenCalledWith("Second answer.", { voiceTurn: false });
+  });
+
   it("review mode lands dictation in the composer with a labeled Send button", () => {
     voiceMock.autoSendEnabled = false;
     const onChange = vi.fn();

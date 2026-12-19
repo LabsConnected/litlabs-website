@@ -82,6 +82,23 @@ function properNameRun(segment: string): string | null {
   return taken.length > 0 ? taken.join(" ") : null;
 }
 
+/**
+ * Whether the auto-naming block may run for a turn (Larry, 2026-12-19).
+ * Auto-naming exists for ONE moment: a still-unnamed project's first
+ * BUILD brief. An edit turn must never rename the project — a headline
+ * edit in the still-unnamed dog grooming project renamed the project
+ * to "Gentle Grooming for Spring Lake Dogs" because the derivation
+ * happily reads edit text ("…for Spring Lake Dogs") as a naming
+ * brief. Explicit rename requests are handled by the rename tools,
+ * never by this inference.
+ */
+export function shouldAutoNameProjectFromBrief(args: {
+  projectName: string | null | undefined;
+  isEditTurn: boolean;
+}): boolean {
+  return args.projectName === "New Project" && !args.isEditTurn;
+}
+
 export function deriveProjectNameFromBrief(brief: string | null | undefined): string | null {
   const text = (brief ?? "").replace(/\s+/g, " ").trim();
   if (!text) return null;

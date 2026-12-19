@@ -24,6 +24,7 @@ import { copyToClipboard } from "@/lib/studio/message-copy";
 import { useBoardPanelStatusStore } from "../stores/useBoardPanelStatusStore";
 import { attemptWorkspacePrepare, isHostExecSettled } from "@/lib/studio/host-exec-session";
 import { HOST_EXECUTION_UNAVAILABLE_MESSAGE } from "@/lib/projects/runtime-state";
+import { isSecretFileName } from "@/lib/studio/secret-files";
 import { downloadProjectExport } from "../lib/export-project";
 
 interface FileEntry {
@@ -86,6 +87,11 @@ function parseFileEntries(
       if (!entry || typeof entry !== "object") return [];
       const raw = entry as { name?: unknown; type?: unknown; size?: unknown; gitStatus?: unknown };
       if (typeof raw.name !== "string" || (raw.type !== "file" && raw.type !== "folder")) return [];
+      // Secret-pattern files (.env, private keys, credentials) are
+      // never rendered — the server filters its listings too, but no
+      // listing source may surface them here (they carried Delete /
+      // Rename buttons in the live defect, Larry 2026-12-19).
+      if (raw.type === "file" && isSecretFileName(raw.name)) return [];
       return [{
         name: raw.name,
         type: raw.type,

@@ -33,7 +33,7 @@
  * accent (mockup), green is reserved for status signals. No pink.
  */
 
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import {
   CheckCircle2,
   Eye,
@@ -95,9 +95,18 @@ export interface BoardChatPanelProps {
   /** Open the Changes view for the last run (what changed, with diffs). */
   onReviewChanges?: () => void;
   /**
+   * Conversation in scope. Kept after the tab-row retirement for one
+   * job: scoping this panel's run state (phase / events) to the
+   * visible conversation's bound task, so a run that finished in
+   * another conversation never surfaces its "Site ready!" card here
+   * (Larry, 2026-12-19). Optional — parent-compat mounts without it
+   * keep the store's global view.
+   */
+  conversationId?: string | null;
+  /**
    * Retired with the tab row (Larry, 2026-12-18 23:54): the Jobs
-   * feeds (projectId / conversationId / jobsBusy / jobsRefreshKey),
-   * the Jobs Checks summon (onOpenChecks) and the tab control props
+   * feeds (projectId / jobsBusy / jobsRefreshKey), the Jobs Checks
+   * summon (onOpenChecks) and the tab control props
    * (tab / onTabChange / hideTopBar) are gone from this panel — the
    * Board Jobs window takes the same feeds through
    * BoardPanelBindings. Nothing renders a Jobs body here anymore.
@@ -110,6 +119,7 @@ export default function BoardChatPanel({
   transcript,
   composer,
   operatorBar,
+  conversationId = null,
   onOpenPreview,
   onUndo,
   onReviewChanges,
@@ -120,10 +130,47 @@ export default function BoardChatPanel({
   // listener that used to force the Chat tab on such an event is
   // retired with the tab row — the composer is always in view now,
   // so a pre-filled prompt can never land on a hidden tab again.
-  const phase = useExecutionStore((s) => s.phase);
-  const isRunning = useExecutionStore((s) => s.isRunning);
-  const events = useExecutionStore((s) => s.events);
+  // Run state is scoped to THIS conversation's task (Larry, 2026-12-19
+  // — stray "Site ready!" card): the panel used to read the store's
+  // GLOBAL phase / events / checkpoint, so a run that finished in
+  // another conversation or project left the global phase sitting at
+  // "done", and this panel surfaced that run's result card here,
+  // detached from any visible run. The store already records per-task
+  // phases and tags events with their taskId — the visible
+  // conversation's task is the only run this panel may report. A
+  // conversation with no bound task has no run to report; only
+  // parent-compat mounts without a conversationId keep the global
+  // view.
+  const scopedToConversation = conversationId != null;
+  const conversationTaskId = useExecutionStore((s) =>
+    conversationId ? s.taskConversationIndex[conversationId] : undefined,
+  );
+  const globalPhase = useExecutionStore((s) => s.phase);
+  const taskPhases = useExecutionStore((s) => s.taskPhases);
+  const globalIsRunning = useExecutionStore((s) => s.isRunning);
+  const allEvents = useExecutionStore((s) => s.events);
   const checkpoint = useExecutionStore((s) => s.checkpoint);
+  // Scoped view: only the bound task's phase and events. A conversation
+  // with no bound task has no run to report — never the global one.
+  // Unscoped (no conversationId, parent-compat mounts): the global
+  // view, exactly as before.
+  const phase = scopedToConversation
+    ? conversationTaskId
+      ? (taskPhases[conversationTaskId] ?? "idle")
+      : "idle"
+    : globalPhase;
+  const events = useMemo(
+    () =>
+      scopedToConversation
+        ? conversationTaskId
+          ? allEvents.filter((e) => e.taskId === conversationTaskId)
+          : []
+        : allEvents,
+    [allEvents, conversationTaskId, scopedToConversation],
+  );
+  const isRunning = scopedToConversation
+    ? phase !== "idle" && phase !== "done" && phase !== "failed" && phase !== "cancelled"
+    : globalIsRunning;
 
   // The plan as a green-check list: the run's own recorded steps (the
   // same execution events the transcript's live progress reads) — real

@@ -26,6 +26,7 @@ import {
   renameWwwStaticPath,
   writeWwwStaticFile,
 } from "@/lib/studio/www-static-workspace";
+import { filterSecretEntries, isSecretFilePath } from "@/lib/studio/secret-files";
 import type { CanonicalProject } from "@/lib/projects/types";
 
 /**
@@ -123,7 +124,11 @@ function terminalUnavailableResponse(
 async function githubListFallback(projectId: string, userId: string, path: string) {
   const project = await getProject(projectId, userId).catch(() => null);
   if (!project) return null;
-  return Promise.resolve(listGitHubProjectFiles(project, userId, path)).catch(() => null);
+  // Secret-pattern files (.env and friends) never appear in a Files
+  // listing, whatever the source — see lib/studio/secret-files.ts.
+  return Promise.resolve(listGitHubProjectFiles(project, userId, path))
+    .then((listing) => filterSecretEntries(listing))
+    .catch(() => null);
 }
 
 async function githubReadFallback(
@@ -255,7 +260,7 @@ export async function GET(
   if (wwwProject) {
     try {
       await ensureWwwStaticProvisioned(wwwProject, userId);
-      const listing = await listWwwStaticFiles(projectId, path);
+      const listing = filterSecretEntries(await listWwwStaticFiles(projectId, path));
       return NextResponse.json(listing, {
         headers: { "x-correlation-id": correlationId },
       });
@@ -432,7 +437,7 @@ export async function GET(
       );
     }
 
-    const listing: unknown = await resp.json();
+    const listing: unknown = filterSecretEntries(await resp.json());
     // Honest recovery signal: when this request re-prepared a lost
     // workspace, say so on the listing — including whether the deployed
     // snapshot was restored over the re-seeded scaffold or the deployed
@@ -532,6 +537,22 @@ export async function POST(
 
   if (!isSafeRelativePath(path) || (action === "rename" && !isSafeRelativePath(newPath))) {
     return NextResponse.json({ error: "Invalid workspace path" }, { status: 400 });
+  }
+
+  // Secret-pattern files (.env, private keys, credentials) are refused
+  // on EVERY action through this surface — read, write, delete, rename,
+  // mkdir — even when requested directly. They are hidden from listings
+  // for the same reason; environment values belong to the project's
+  // Secrets surface, not the file browser. See lib/studio/secret-files.ts.
+  if (isSecretFilePath(path) || (action === "rename" && isSecretFilePath(newPath))) {
+    return NextResponse.json(
+      {
+        error: "That file holds secrets and can't be opened or changed from the Files window. Use the project's Secrets settings instead.",
+        code: "SECRET_FILE_PROTECTED",
+        correlationId,
+      },
+      { status: 403, headers: { "x-correlation-id": correlationId } },
+    );
   }
 
   // www-hosted static workspace: every action is served from the www
