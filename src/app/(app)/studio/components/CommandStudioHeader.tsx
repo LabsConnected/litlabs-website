@@ -32,6 +32,7 @@ import {
   Edit2,
   Download,
   Eraser,
+  Volume2,
 } from "lucide-react";
 import { copyToClipboard } from "@/lib/studio/message-copy";
 import { formatRunTimestamp } from "../lib/last-run-outcome";
@@ -921,6 +922,23 @@ function OverflowMenu({
           Assistant &amp; model
         </button>
       )}
+      {/* Voice Settings (Larry, 2026-12-18): opens the SAME panel the
+          composer's speaker door opens — Settings → Voice is the one
+          source of truth, this is only a door to it. The composer
+          listens for the event; there is no second panel here. */}
+      <button
+        type="button"
+        onClick={() => {
+          onClose();
+          window.dispatchEvent(new CustomEvent("studio:open-voice-settings"));
+        }}
+        className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[12px] font-bold transition-colors hover:bg-black/5"
+        style={{ color: "var(--text-primary)" }}
+        data-testid="header-voice-settings"
+      >
+        <Volume2 size={13} className="pointer-events-none" style={{ color: "var(--text-secondary)" }} />
+        Voice Settings
+      </button>
       <div className="h-px mx-3" style={{ backgroundColor: "var(--border-color)" }} />
       <button
         type="button"

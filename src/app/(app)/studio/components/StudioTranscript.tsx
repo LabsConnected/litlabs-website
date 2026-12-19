@@ -339,7 +339,9 @@ function StreamingProgress() {
   return (
     <div data-testid="studio-live-progress" className="mb-2 border-b pb-2" style={{ borderColor: "color-mix(in srgb, var(--color-accent) 18%, transparent)" }} aria-live="polite">
       <div className="flex items-center gap-2 text-[12px] font-bold" style={{ color: "var(--text-main)" }}>
-        <span className="flex gap-1" aria-hidden><span className="litt-loading-dot" /><span className="litt-loading-dot" style={{ animationDelay: "0.18s" }} /><span className="litt-loading-dot" style={{ animationDelay: "0.36s" }} /></span>
+        {/* One slim strip only (Larry, 2026-12-18): the step word plus
+            the moving line below. The bouncing dots that used to sit
+            here next to the bar are gone — two signals was too much. */}
         <span>{headline} — {rotating}…</span>
         <span className="ml-auto tabular-nums" data-testid="loading-timer">{elapsedS}s</span>
       </div>
@@ -1092,15 +1094,21 @@ export default function StudioTranscript({
                     <span className="select-text">{message.content}</span>
                   ) : showThinkingPlaceholder ? (
                     <div
-                      className="flex min-h-[2.25rem] items-center gap-2 text-[12px]"
+                      className="flex min-h-[2.25rem] w-full flex-col justify-center gap-1.5 text-[12px]"
                       style={{ color: "var(--text-muted)" }}
                     >
-                      <span className="flex gap-1" aria-hidden>
-                        <span className="litt-loading-dot" />
-                        <span className="litt-loading-dot" style={{ animationDelay: "0.18s" }} />
-                        <span className="litt-loading-dot" style={{ animationDelay: "0.36s" }} />
-                      </span>
+                      {/* The same one slim strip as the run progress
+                          above (Larry, 2026-12-18): step word + moving
+                          line, no bouncing dots. */}
                       <span>LiTT is working…</span>
+                      <span
+                        className="block h-1 w-full overflow-hidden rounded-full"
+                        style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 18%, transparent)" }}
+                        role="progressbar"
+                        aria-label="LiTT working"
+                      >
+                        <span className="litt-loading-bar block h-full rounded-full" style={{ backgroundColor: "var(--litt-primary)" }} />
+                      </span>
                     </div>
                   ) : isFailed ? (
                     // Plain lanes, never raw error text/codes: name the
@@ -1202,6 +1210,25 @@ export default function StudioTranscript({
                     data-testid={`retry-${message.id}`}
                   >
                     <IconRefresh /> Retry
+                  </button>
+                )}
+                {/* Copy button on every settled answer (Larry,
+                    2026-12-18): always visible, not hover-only — the
+                    hover toolbar's Copy is unreachable on touch. Same
+                    copy path (plain text from the stored markdown). */}
+                {!isUser && !isStreaming && hasContent && !isFailed && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyText(message)}
+                    className="mt-1.5 inline-flex min-h-8 shrink-0 items-center gap-1.5 self-start rounded-lg px-2 py-1 text-[11px] font-bold transition hover:opacity-80"
+                    style={{
+                      color: copiedId === message.id && copiedKind === "text" ? "#a3e635" : "var(--text-muted)",
+                    }}
+                    data-testid={`copy-answer-${message.id}`}
+                    aria-label="Copy answer"
+                  >
+                    {copiedId === message.id && copiedKind === "text" ? <IconCheck /> : <IconCopy />}
+                    {copiedId === message.id && copiedKind === "text" ? "Copied" : "Copy"}
                   </button>
                 )}
                 {message.actions && message.actions.length > 0 && (

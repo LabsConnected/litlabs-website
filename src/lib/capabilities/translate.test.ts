@@ -127,22 +127,29 @@ describe("translateCapabilities — workspace-aware status", () => {
 
   // ── Truthful voice response rules ──
 
-  it("includes rule: never say 'I can hear you' from transcript alone", () => {
+  // Updated 2026-12-18 (voice fix lane): the old scripted mic lines
+  // ("say: I received your voice transcript…", "push-to-talk only, tap
+  // the microphone") taught the model the canned mic lecture Larry kept
+  // getting after his spoken words had already arrived. Larry's rules
+  // now: if words arrived, the mic worked — answer the message, never
+  // narrate mic state, never lecture about the microphone.
+  it("includes rule: a received message is answered, mic state is not narrated", () => {
     const caps: RawCapabilities = {
       voiceHealth: { configured: true, tokenService: "healthy", available: true },
     };
     const result = translateCapabilities(caps);
-    expect(result.contextBlock).toContain("NEVER say \"Yes, I can hear you\"");
-    expect(result.contextBlock).toContain("merely because a text transcript arrived");
+    expect(result.contextBlock).toContain("answer the message itself");
+    expect(result.contextBlock).toContain("Never narrate microphone, listening, or voice-system state");
+    expect(result.contextBlock).not.toContain("push-to-talk only");
   });
 
-  it("includes rule: voice is push-to-talk only", () => {
+  it("includes rule: voice conversation is one tap and the mic reopens itself", () => {
     const caps: RawCapabilities = {
       voiceHealth: { configured: true, tokenService: "healthy", available: true },
     };
     const result = translateCapabilities(caps);
-    expect(result.contextBlock).toContain("push-to-talk only");
-    expect(result.contextBlock).toContain("Do not tell the user you are continuously listening");
+    expect(result.contextBlock).toContain("Voice conversation is one tap");
+    expect(result.contextBlock).toContain("the microphone reopens by itself");
   });
 
   it("includes rule: do not respond to rejected transcripts", () => {
@@ -153,11 +160,9 @@ describe("translateCapabilities — workspace-aware status", () => {
     expect(result.contextBlock).toContain("duplicate");
   });
 
-  it("includes rule: report only verified voice states", () => {
+  it("includes rule: voice state is reported only when explicitly asked", () => {
     const caps: RawCapabilities = {};
     const result = translateCapabilities(caps);
-    expect(result.contextBlock).toContain("microphone permission granted");
-    expect(result.contextBlock).toContain("microphone actively listening");
-    expect(result.contextBlock).toContain("transcript received");
+    expect(result.contextBlock).toContain("ONLY when the user explicitly asks about it");
   });
 });

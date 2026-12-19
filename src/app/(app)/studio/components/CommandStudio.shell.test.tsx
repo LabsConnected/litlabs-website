@@ -534,7 +534,7 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(region.className).toContain("flex-1");
   });
 
-  it("the default panels bind the real systems; the chat lives in the left column with New Chat inside it and exactly one composer", async () => {
+  it("the default panels bind the real systems; the chat lives in the left column, New Chat in the utility bar, and exactly one composer", async () => {
     await renderStudioShell();
     await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
     // The chat is the column's content — NOT a board panel: no
@@ -542,7 +542,12 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(screen.queryByTestId("board-panel-chat")).toBeNull();
     expect(screen.queryByTestId("board-binding-chat")).toBeNull();
     expect(document.querySelector('[data-panel-id="chat"]')).toBeNull();
-    expect(screen.getByTestId("board-chat-new-chat")).toBeTruthy();
+    // New Chat moved OUT of the panel's tab bar (Larry, 2026-12-18,
+    // Option A): its one home in this layout is the utility bar
+    // above the composer. That bar is stubbed in this suite (see the
+    // StudioOperatorBar mock above); its New Chat button and menu
+    // are covered by StudioOperatorBar.test.tsx.
+    expect(screen.queryByTestId("board-chat-new-chat")).toBeNull();
     // Exactly one chat surface in the whole Studio — one transcript
     // host, one composer — and both live in the left column.
     expect(screen.getAllByTestId("board-chat-panel")).toHaveLength(1);

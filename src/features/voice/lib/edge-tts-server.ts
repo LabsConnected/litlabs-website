@@ -5,10 +5,12 @@ import { VOICE_PRESETS, type VoicePresetId } from "./browser-voice";
 
 /**
  * Free Microsoft Edge neural TTS (Read Aloud), server-side only.
- * Larry, 2026-12-16: Guy must be a real man's voice. Browser fallback
- * gave him a woman's voice, so named neural presets synthesize here
- * (en-US-GuyNeural etc.) at $0 — no paid provider, no slept service.
- * Woman is unchanged (browser Google US English) and never routed here.
+ * Larry, 2026-12-16: the men's presets must be real men's voices.
+ * Browser fallback gave him a woman's voice, so named neural presets
+ * synthesize here (en-US-AndrewNeural etc.) at $0 — no paid provider,
+ * no slept service. Preset set per Larry's 2026-12-18 ruling (see
+ * browser-voice.ts): Aria / Sonia / Natasha / Andrew / Christopher /
+ * Ryan, every one routed here when no exact browser voice is installed.
  */
 const TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
 const CHROMIUM_FULL_VERSION = "155.0.4283.45";

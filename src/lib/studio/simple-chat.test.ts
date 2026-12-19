@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  isCapabilityQuestion,
   isSimpleChatEligible,
   isSimpleChatMessage,
+  littCapabilityAnswer,
   namedFreeLaneFailure,
   simpleChatPrompt,
 } from "./simple-chat";
@@ -77,6 +79,76 @@ describe("isSimpleChatMessage — voice attention / transport checks (2026-12-18
   it("stays eligible through isSimpleChatEligible on the Auto default", () => {
     expect(isSimpleChatEligible("can you hear me now", { category: "auto", model: "auto" })).toBe(true);
     expect(isSimpleChatEligible("can you hear me now", { category: "local" })).toBe(false);
+  });
+});
+
+describe("isSimpleChatMessage — greetings with tails and apologies (2026-12-18)", () => {
+  it("matches Larry's Dec 18 live failures: greeting + self-introduction, bare apology", () => {
+    for (const m of [
+      "hi Larry this is lit",
+      "hi larry this is lit",
+      "hey can you hear me",
+      "sorry",
+      "so sorry",
+      "my bad",
+    ]) {
+      expect(isSimpleChatMessage(m), m).toBe(true);
+    }
+  });
+
+  it("never lets a greeting smuggle a task into the fast lane", () => {
+    for (const m of [
+      "hi, can you make the header blue",
+      "hey build me a site",
+      "hello, please add a booking form",
+      "hi Larry, this is broken, fix it",
+    ]) {
+      expect(isSimpleChatMessage(m), m).toBe(false);
+    }
+  });
+
+  it("keeps a bare greeting with a common-word tail on the normal path", () => {
+    // "hello there" is the messages-route suite's canonical
+    // normal-path conversational message (V1 fallback, cancellation,
+    // and turnKind contracts are exercised through it) — the fast
+    // lane's greeting shape is the self-introduction only.
+    expect(isSimpleChatMessage("hello there")).toBe(false);
+    expect(isSimpleChatMessage("hey everyone")).toBe(false);
+  });
+});
+
+describe("capability questions (2026-12-18)", () => {
+  it("matches bare capability / identity questions, spoken style included", () => {
+    for (const m of [
+      "okay what all can you do right now",
+      "what can you do",
+      "what can you do for me",
+      "what do you do",
+      "what can you help with",
+      "who are you",
+      "what can litt do",
+    ]) {
+      expect(isCapabilityQuestion(m), m).toBe(true);
+    }
+  });
+
+  it("never steals a task phrased as a question", () => {
+    for (const m of [
+      "can you build me a website",
+      "what can you change on my homepage",
+      "who are you using for hosting",
+    ]) {
+      expect(isCapabilityQuestion(m), m).toBe(false);
+    }
+  });
+
+  it("answers with LiTT's real features, never a generic chatbot list", () => {
+    const answer = littCapabilityAnswer();
+    expect(answer).toContain("Studio");
+    expect(answer).toContain("Board");
+    expect(answer).toContain("Brain");
+    expect(answer.toLowerCase()).not.toContain("write essays");
+    expect(answer.toLowerCase()).not.toContain("answer trivia");
   });
 });
 
