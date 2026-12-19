@@ -252,6 +252,42 @@ describe("StudioProjectFiles", () => {
     }
   });
 
+  it("walk2 D5b: the server gate verdict outranks a stored 'ready' status — plain message, no Prepare", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ entries: [{ name: "index.html", type: "file", size: 12 }] }), { status: 200 }),
+    );
+    render(
+      <StudioProjectFiles
+        projectId="project-repo"
+        repositoryName="owner/repo"
+        branch="main"
+        workspaceStatus="ready"
+        writeAccess={false}
+        executionGate="host-execution-unavailable"
+      />,
+    );
+
+    // Header says the workspace is unavailable, never "ready".
+    expect(await screen.findByText(/Repo workspace unavailable/i)).toBeTruthy();
+    expect(screen.queryByText(/workspace ready/i)).toBeNull();
+    // The plain gate message shows; no Prepare affordance exists.
+    expect(screen.getAllByText(/secure sandbox/i)).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /^Prepare$/i })).toBeNull();
+    // The read-only note does not double up under the gate message.
+    expect(screen.queryByText(/read-only/i)).toBeNull();
+  });
+
+  it("walk2 D5b: ready with no gate is unchanged", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ entries: [{ name: "index.html", type: "file", size: 12 }] }), { status: 200 }),
+    );
+    render(<StudioProjectFiles projectId="project-1" repositoryName="owner/repo" branch="main" workspaceStatus="ready" writeAccess />);
+
+    expect(await screen.findByText("index.html")).toBeTruthy();
+    expect(screen.getByText(/workspace ready/i)).toBeTruthy();
+    expect(screen.queryByText(/secure sandbox/i)).toBeNull();
+  });
+
   it("panel linking (B3): an external studio:open-file event still selects the file", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch");
     fetchMock.mockImplementation(async (_input, init) => {

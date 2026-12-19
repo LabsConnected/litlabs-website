@@ -196,6 +196,26 @@ describe("listWwwStaticFiles", () => {
       status: 404,
     });
   });
+
+  it("never lists secret-pattern files, but keeps committable templates (walk2 D3)", async () => {
+    await writeWwwStaticFile("proj-1", "index.html", "<h1>Site</h1>");
+    await writeWwwStaticFile("proj-1", ".env", "SECRET=1");
+    await writeWwwStaticFile("proj-1", ".env.local", "SECRET=2");
+    await writeWwwStaticFile("proj-1", ".env.example", "KEY=");
+    await writeWwwStaticFile("proj-1", "deploy.pem", "key-material");
+    await writeWwwStaticFile("proj-1", "keys/id_rsa", "key-material");
+    const listing = await listWwwStaticFiles("proj-1", ".");
+    const names = listing.entries.map((e) => e.name);
+    expect(names).toContain("index.html");
+    expect(names).toContain(".env.example");
+    expect(names).not.toContain(".env");
+    expect(names).not.toContain(".env.local");
+    expect(names).not.toContain("deploy.pem");
+    // The folder holding a key still lists as a folder; its secret
+    // contents do not list when the folder itself is opened.
+    const keys = await listWwwStaticFiles("proj-1", "keys");
+    expect(keys.entries.map((e) => e.name)).not.toContain("id_rsa");
+  });
 });
 
 describe("writeWwwStaticFile", () => {

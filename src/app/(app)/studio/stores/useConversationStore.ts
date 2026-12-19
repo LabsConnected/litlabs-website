@@ -55,6 +55,18 @@ interface ConversationStore {
   /** Active agent mode — the operational profile within LiTT. */
   activeAgentMode: AgentMode;
   revision: number;
+  /**
+   * The last known server revision PER CONVERSATION (walk2 D5a,
+   * 2026-12-19). The single global `revision` above is re-seeded
+   * from whichever conversation was selected last, so A→B→A
+   * switching carried one conversation's revision into another's
+   * sends and the server answered with stale-revision 409s the UI
+   * misread as "this conversation changed elsewhere". The global
+   * stays as the SELECTED conversation's revision (every existing
+   * reader keeps working); this map is the memory that makes
+   * re-selection restore the right value.
+   */
+  revisionByConversationId: Record<string, number>;
   loading: boolean;
   streaming: boolean;
   sending: boolean;
@@ -70,6 +82,14 @@ interface ConversationStore {
   /** Set the active agent mode — only affects future messages. */
   setActiveAgentMode: (mode: AgentMode) => void;
   setRevision: (revision: number) => void;
+  /**
+   * Record a server-observed revision for a SPECIFIC conversation
+   * (walk2 D5a): the map always updates; the global `revision`
+   * follows only when that conversation is the selected one, so a
+   * background load for another conversation can no longer poison
+   * the selected conversation's next send.
+   */
+  setRevisionForConversation: (conversationId: string, revision: number) => void;
   setLoading: (loading: boolean) => void;
   setStreaming: (streaming: boolean) => void;
   setSending: (sending: boolean) => void;
@@ -88,6 +108,7 @@ export const useConversationStore = create<ConversationStore>((set, get) => ({
   activeAgentSlug: "litt",
   activeAgentMode: "standard",
   revision: 1,
+  revisionByConversationId: {},
   loading: false,
   streaming: false,
   sending: false,
@@ -103,7 +124,13 @@ export const useConversationStore = create<ConversationStore>((set, get) => ({
       selectedConversationId: id,
       activeAgentSlug: conversation?.activeAgentSlug ?? state.activeAgentSlug,
       activeAgentMode: conversation?.activeAgentMode ?? state.activeAgentMode,
-      revision: conversation?.revision ?? 1,
+      // The per-conversation record wins over the list snapshot
+      // (walk2 D5a): the list's revision field can be older than a
+      // revision this session already observed for the conversation.
+      revision:
+        (id ? state.revisionByConversationId[id] : undefined) ??
+        conversation?.revision ??
+        1,
     });
   },
 
@@ -146,7 +173,21 @@ export const useConversationStore = create<ConversationStore>((set, get) => ({
     // Sync slug with mode — spark mode → "spark", everything else → "litt"
     activeAgentSlug: mode === "spark" ? "spark" : "litt",
   }),
-  setRevision: (revision) => set({ revision }),
+  setRevision: (revision) =>
+    set((state) => ({
+      revision,
+      revisionByConversationId: state.selectedConversationId
+        ? { ...state.revisionByConversationId, [state.selectedConversationId]: revision }
+        : state.revisionByConversationId,
+    })),
+  setRevisionForConversation: (conversationId, revision) =>
+    set((state) => ({
+      revisionByConversationId: {
+        ...state.revisionByConversationId,
+        [conversationId]: revision,
+      },
+      ...(state.selectedConversationId === conversationId ? { revision } : {}),
+    })),
   setLoading: (loading) => set({ loading }),
   setStreaming: (streaming) => set({ streaming }),
   setSending: (sending) => set({ sending }),
@@ -156,6 +197,7 @@ export const useConversationStore = create<ConversationStore>((set, get) => ({
     selectedConversationId: null,
     messagesByConversationId: {},
     revision: 1,
+    revisionByConversationId: {},
     loading: false,
     streaming: false,
     sending: false,

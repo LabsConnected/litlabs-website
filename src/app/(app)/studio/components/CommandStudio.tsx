@@ -20,6 +20,7 @@ import { notifyAssetsChanged, useAssetsRefreshTrigger } from "../hooks/useAssets
 import type { StudioAsset } from "@/lib/assets/types";
 import { mediaThumbnailSrc } from "@/lib/assets/thumbnail";
 import { resolveSelectedModelHealth } from "../lib/model-health";
+import { isSafeRefusalCode } from "../lib/safe-refusals";
 import { useCanonicalConversation } from "../hooks/useCanonicalConversation";
 import { downloadProjectExport } from "../lib/export-project";
 import { isOptimisticConversationId } from "../lib/optimistic-conversation";
@@ -43,6 +44,7 @@ import type { LiTTLiveSessionContext } from "@/lib/litt/live/types";
 import type { ArtifactAction } from "@/lib/canvas/types";
 import { STUDIO_EVENT_OPEN_DOCK, STUDIO_EVENT_OPEN_FILE, STUDIO_EVENT_REQUEST_DEPLOY } from "@/lib/canvas/panel-actions";
 import { INITIAL_RUNTIME_STATE, deriveExecutionHint, HOST_EXECUTION_UNAVAILABLE_MESSAGE } from "@/lib/projects/runtime-state";
+import { HOST_EXECUTION_DISABLED_CODE } from "@/lib/host-execution-guard";
 import { isHostExecDisabledResponse, isHostExecSettled, markHostExecSettled } from "@/lib/studio/host-exec-session";
 import { createManagedStudioProject, takeSubmissionKey, type CreateSubmission } from "@/lib/projects/create-project-request";
 import { useLiTTRuntime } from "@/hooks/useLiTTRuntime";
@@ -291,6 +293,20 @@ function CommandStudioContent() {
     runtime,
   } = useConnectionSummary();
   const runtimeState = runtime?.state ?? INITIAL_RUNTIME_STATE;
+  // The server's execution-gate verdict for one project (walk2 D5b,
+  // 2026-12-19): the project-runtime route reports the
+  // HOST_EXECUTION_DISABLED error for a repo-backed project on the
+  // hosted service even when its stored workspace status reads
+  // "ready" — the same verdict the header chip renders. Panels that
+  // describe the workspace (Files) consume it through this helper so
+  // every surface agrees; a project the runtime state does not
+  // describe gets no gate.
+  const executionGateFor = (projectId: string | null): "host-execution-unavailable" | null =>
+    projectId !== null &&
+    runtimeState.projectId === projectId &&
+    runtimeState.error?.code === HOST_EXECUTION_DISABLED_CODE
+      ? "host-execution-unavailable"
+      : null;
   // Socket status-feed freshness for the pre-send hint. useLiTTRuntime is a
   // refCounted singleton socket (LiTTLiveActivity already holds one), so this
   // opens no new connection.
@@ -3717,7 +3733,14 @@ function CommandStudioContent() {
           : isMobileLitt && conversation.sendError
             ? // Mobile card rule: chat shows only the safe copy — raw
               // provider/server error text never renders on the phone.
-              "We hit a snag, try again."
+              // The one exception is a SAFE coded refusal (walk2 D2,
+              // 2026-12-19): its detail is a plain explanation written
+              // for the user (the host-execution sandbox message), and
+              // flattening it to "We hit a snag" is what swallowed
+              // Larry's home-project build answer on his phone.
+              isSafeRefusalCode(conversation.sendErrorCode)
+              ? conversation.sendError
+              : "We hit a snag, try again."
             : conversation.sendError ?? projectCreateError}
       </span>
       <div className="flex shrink-0 items-center gap-2">
@@ -4382,6 +4405,7 @@ function CommandStudioContent() {
           branch={boardCapabilitiesAligned ? capabilities.activeBranch ?? capabilities.defaultBranch : null}
           workspaceStatus={boardCapabilitiesAligned ? capabilities.workspaceStatus : null}
           writeAccess={boardCapabilitiesAligned ? capabilities.writeAccess : false}
+          executionGate={boardCapabilitiesAligned ? executionGateFor(boardProjectId) : null}
           onSaved={handleFileSaved}
           onMutation={handleWorkspaceRevision}
           onWorkspacePrepared={handleWorkspacePrepared}
@@ -4469,6 +4493,7 @@ function CommandStudioContent() {
     conversationId: conversation.selectedConversationId,
     workspaceRevision,
     healthRunTrigger,
+    executionGate: executionGateFor(capabilities.projectId),
     onFilesSaved: handleFileSaved,
     onWorkspacePrepared: handleWorkspacePrepared,
   };
@@ -4684,6 +4709,7 @@ function CommandStudioContent() {
             branch={capabilities.activeBranch ?? capabilities.defaultBranch}
             workspaceStatus={capabilities.workspaceStatus}
             writeAccess={capabilities.writeAccess}
+            executionGate={executionGateFor(projectId)}
             onSaved={handleFileSaved}
             onMutation={handleWorkspaceRevision}
             onWorkspacePrepared={handleWorkspacePrepared}

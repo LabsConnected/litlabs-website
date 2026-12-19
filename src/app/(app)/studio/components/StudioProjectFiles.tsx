@@ -23,7 +23,7 @@ import { STUDIO_EVENT_OPEN_FILE } from "@/lib/canvas/panel-actions";
 import { copyToClipboard } from "@/lib/studio/message-copy";
 import { useBoardPanelStatusStore } from "../stores/useBoardPanelStatusStore";
 import { attemptWorkspacePrepare, isHostExecSettled } from "@/lib/studio/host-exec-session";
-import { HOST_EXECUTION_UNAVAILABLE_MESSAGE } from "@/lib/projects/runtime-state";
+import { HOST_EXECUTION_UNAVAILABLE_MESSAGE, HOST_EXECUTION_UNAVAILABLE_SHORT } from "@/lib/projects/runtime-state";
 import { isSecretFileName } from "@/lib/studio/secret-files";
 import { downloadProjectExport } from "../lib/export-project";
 
@@ -219,6 +219,7 @@ export default function StudioProjectFiles({
   branch,
   workspaceStatus,
   writeAccess,
+  executionGate,
   onSaved,
   onMutation,
   onWorkspacePrepared,
@@ -229,6 +230,19 @@ export default function StudioProjectFiles({
   branch: string | null;
   workspaceStatus: string | null;
   writeAccess: boolean;
+  /**
+   * The server's execution-gate verdict for this project (walk2 D5b,
+   * 2026-12-19): a repo-backed project on the hosted service, whose
+   * stored workspace status can read "ready" while execution is
+   * unavailable by design. When the gate is present the header and
+   * banner use the plain host-execution-unavailable treatment
+   * regardless of the stored status — the panel previously learned
+   * the verdict only after a failed Prepare attempt, so a fresh
+   * open read "workspace ready" while the header chip already said
+   * unavailable. Sourced by the host from the same project-runtime
+   * state the header chip renders.
+   */
+  executionGate?: "host-execution-unavailable" | null;
   onSaved?: () => void;
   onMutation?: () => void;
   onWorkspacePrepared?: () => void;
@@ -885,11 +899,18 @@ export default function StudioProjectFiles({
   // the red error banner too showed the same message twice in one panel
   // (gate notice + red error banner). Suppress only the exact
   // duplicate — distinct load errors still surface.
-  const gateBannerText = workspaceStatus !== "ready"
-    ? hostExecUnavailable
-      ? HOST_EXECUTION_UNAVAILABLE_MESSAGE
-      : `Workspace is ${workspaceStatus ?? "not prepared"}. Prepare it before browsing project files.`
-    : null;
+  // The server gate verdict outranks the stored status (walk2 D5b):
+  // a gated project shows the unavailable treatment even when its
+  // stored workspace status reads "ready".
+  const gateUnavailable = executionGate === "host-execution-unavailable";
+  const showGateUnavailable = gateUnavailable || hostExecUnavailable;
+  const gateBannerText = gateUnavailable
+    ? HOST_EXECUTION_UNAVAILABLE_MESSAGE
+    : workspaceStatus !== "ready"
+      ? hostExecUnavailable
+        ? HOST_EXECUTION_UNAVAILABLE_MESSAGE
+        : `Workspace is ${workspaceStatus ?? "not prepared"}. Prepare it before browsing project files.`
+      : null;
   const errorDuplicatesGate = gateBannerText !== null && error === gateBannerText;
 
   return (
@@ -898,7 +919,7 @@ export default function StudioProjectFiles({
         <Folder size={14} className="mt-0.5 shrink-0" style={{ color: "var(--litt-primary)" }} />
         <div className="min-w-0 flex-1">
           <div className="truncate text-[10px] font-bold" style={{ color: "var(--text-primary)" }}>{repositoryName ?? "Project workspace"}</div>
-          <div className="truncate text-[9px]" style={{ color: "var(--text-muted)" }}>{branch ?? "Branch unavailable"} · workspace {workspaceStatus ?? "unknown"}</div>
+          <div className="truncate text-[9px]" style={{ color: "var(--text-muted)" }}>{branch ?? "Branch unavailable"} · {gateUnavailable ? HOST_EXECUTION_UNAVAILABLE_SHORT : `workspace ${workspaceStatus ?? "unknown"}`}</div>
         </div>
         <button type="button" onClick={() => void refresh()} disabled={loading} className="grid h-9 w-9 shrink-0 place-items-center rounded-lg hover:bg-white/8 disabled:opacity-40" aria-label="Refresh project files" title="Refresh">
           <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
@@ -911,8 +932,8 @@ export default function StudioProjectFiles({
           wore the banned yellow (#e3b341) banner styling. They now
           use the neutral notice surface (studio card + border,
           normal text colors), same words, same Prepare action. */}
-      {workspaceStatus !== "ready" && (hostExecUnavailable ? <div className="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-[9px] leading-4" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)", color: "var(--text-secondary)" }}><span className="min-w-0 flex-1">{HOST_EXECUTION_UNAVAILABLE_MESSAGE}</span></div> : <div className="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-[9px] leading-4" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)", color: "var(--text-secondary)" }}><span className="min-w-0 flex-1">Workspace is {workspaceStatus ?? "not prepared"}. Prepare it before browsing project files.</span><button type="button" onClick={() => void prepareWorkspace()} disabled={preparing || workspaceStatus === "provisioning" || workspaceStatus === "preparing"} className="flex min-h-10 shrink-0 items-center gap-1 rounded-md px-2 font-bold disabled:opacity-40" style={{ backgroundColor: "var(--litt-primary)", color: "#000" }}>{preparing ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />} Prepare</button></div>)}
-      {workspaceStatus === "ready" && !writeAccess && <div className="rounded-lg border px-2.5 py-2 text-[9px] leading-4" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)", color: "var(--text-secondary)" }}>Editing is unavailable because this workspace is read-only. The server will continue to enforce project ownership and mutation permissions.</div>}
+      {(workspaceStatus !== "ready" || gateUnavailable) && (showGateUnavailable ? <div className="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-[9px] leading-4" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)", color: "var(--text-secondary)" }}><span className="min-w-0 flex-1">{HOST_EXECUTION_UNAVAILABLE_MESSAGE}</span></div> : <div className="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-[9px] leading-4" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)", color: "var(--text-secondary)" }}><span className="min-w-0 flex-1">Workspace is {workspaceStatus ?? "not prepared"}. Prepare it before browsing project files.</span><button type="button" onClick={() => void prepareWorkspace()} disabled={preparing || workspaceStatus === "provisioning" || workspaceStatus === "preparing"} className="flex min-h-10 shrink-0 items-center gap-1 rounded-md px-2 font-bold disabled:opacity-40" style={{ backgroundColor: "var(--litt-primary)", color: "#000" }}>{preparing ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />} Prepare</button></div>)}
+      {workspaceStatus === "ready" && !writeAccess && !gateUnavailable && <div className="rounded-lg border px-2.5 py-2 text-[9px] leading-4" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)", color: "var(--text-secondary)" }}>Editing is unavailable because this workspace is read-only. The server will continue to enforce project ownership and mutation permissions.</div>}
       {error && !errorDuplicatesGate && <div className="flex items-start gap-2 rounded-lg border px-2.5 py-2 text-[9px] leading-4" style={{ borderColor: "rgba(239,68,68,0.3)", backgroundColor: "rgba(239,68,68,0.06)", color: "#fca5a5" }}><span className="min-w-0 flex-1">{error}</span><button type="button" onClick={() => setError(null)} aria-label="Dismiss file error"><X size={12} /></button></div>}
 
       {dialog && (

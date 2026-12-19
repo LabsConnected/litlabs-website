@@ -322,13 +322,18 @@ const convState = vi.hoisted(() => ({
   selectedConversationId: null as string | null,
   loadMessages: vi.fn(async () => {}),
   reportSendError: vi.fn(),
+  // Walk2 D1: every serverProjectId the shell hands the chat hook,
+  // in call order — the chat binding asserted alongside the Board's.
+  hookServerProjectIds: [] as Array<string | null>,
 }));
 const approvalWatch = vi.hoisted(() => ({
   onSettled: null as null | ((outcome: unknown) => void),
 }));
 
 vi.mock("../hooks/useCanonicalConversation", () => ({
-  useCanonicalConversation: () => ({
+  useCanonicalConversation: (opts?: { serverProjectId?: string | null }) => {
+    convState.hookServerProjectIds.push(opts?.serverProjectId ?? null);
+    return {
     messages: [],
     busy: false,
     send: sendMock,
@@ -350,7 +355,8 @@ vi.mock("../hooks/useCanonicalConversation", () => ({
     reportSendError: convState.reportSendError,
     conversations: [],
     loading: false,
-  }),
+    };
+  },
 }));
 
 vi.mock("../lib/approval-polling", () => ({
@@ -487,6 +493,7 @@ describe("CommandStudio — Board follows the chat's project (2026-12-19)", () =
     urlState.params.set("project", "project-a");
     capState.projectId = "project-b";
     capState.projectName = "Project B";
+    convState.hookServerProjectIds.length = 0;
   });
 
   afterEach(() => {
@@ -551,6 +558,41 @@ describe("CommandStudio — Board follows the chat's project (2026-12-19)", () =
     expect(panels.length).toBeGreaterThan(0);
     for (const panel of panels) {
       expect(panel).toHaveAttribute("data-project-id", "project-a");
+    }
+  });
+
+  // Walk2 D1 (2026-12-19): the CHAT is asserted alongside the Board.
+  // Larry's walk failure was the reverse split — Board followed the
+  // pick while the chat stayed on the other project. The shell must
+  // hand the chat hook the same project binding the Board surfaces
+  // render, in the lagging-capabilities case and across a switch.
+  it("walk2 D1: the chat hook is bound to the same project as the Board surfaces", async () => {
+    await renderCommandStudio();
+    await settle();
+    expect(convState.hookServerProjectIds.length).toBeGreaterThan(0);
+    for (const id of convState.hookServerProjectIds) {
+      expect(id).toBe("project-a");
+    }
+    for (const panel of previewPanels()) {
+      expect(panel).toHaveAttribute("data-project-id", "project-a");
+    }
+  });
+
+  it("walk2 D1: on switch, the chat hook rebinds to the newly picked project", async () => {
+    const view = await renderCommandStudio();
+    await settle();
+    urlState.params.set("project", "project-b");
+    capState.projectId = "project-a";
+    capState.projectName = "Project A";
+    convState.hookServerProjectIds.length = 0;
+    view.rerender(<CommandStudio />);
+    await settle();
+    expect(convState.hookServerProjectIds.length).toBeGreaterThan(0);
+    for (const id of convState.hookServerProjectIds) {
+      expect(id).toBe("project-b");
+    }
+    for (const panel of previewPanels()) {
+      expect(panel).toHaveAttribute("data-project-id", "project-b");
     }
   });
 });
