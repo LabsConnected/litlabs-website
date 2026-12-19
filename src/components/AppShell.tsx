@@ -556,6 +556,23 @@ function TopBar() {
           />
         </div>
 
+        {/* Phone Studio logo, one bar up (Larry, 2026-12-18 23:06):
+            the walk fix (#1325) restored the wide mark into the
+            Studio slim row — the project-picker row — and Larry
+            ruled it sits one bar too low: "logo is on the wrong
+            bar one more up." The mark now renders HERE, in this
+            top row at the left, beside the OWNER badge + avatar at
+            the row's right — the same BrandLogo full variant
+            (object-contain, whole and uncropped) at a size that
+            fits the h-12 bar. The slim row below no longer carries
+            a logo at all. Studio routes below md only; desktop and
+            every other route are unchanged. */}
+        {isStudio && (
+          <div className="md:hidden">
+            <BrandLogo href="/studio" size={24} showText={false} variant="full" />
+          </div>
+        )}
+
         {/* Desktop nav — canonical main items, all visible (the More
             overflow menu was emptied and removed, Larry 2026-11-16) */}
         <nav className="ml-2 hidden items-center gap-0.5 md:flex" aria-label="Primary">

@@ -5,26 +5,18 @@ import { ThemeProvider } from "@/context/ThemeContext";
 import { useExecutionStore } from "../../stores/useExecutionStore";
 import BoardChatPanel from "./BoardChatPanel";
 
-// The Jobs tab mounts these feeds; stub them so this suite pins the
-// panel's own tab behavior only (same stubs as BoardPanels.test.tsx).
-vi.mock("../StudioHealthPanel", () => ({
-  default: () => <div data-testid="jobs-approvals-stub" />,
-}));
-vi.mock("../RunChangesPanel", () => ({
-  default: () => <div data-testid="jobs-changes-stub" />,
-}));
-vi.mock("../ActionRunStatusPanel", () => ({
-  ActionRunStatusPanel: () => <div data-testid="jobs-live-steps-stub" />,
-}));
-
 /**
- * ACC-01 F8b: the Deploy surface's "Redeploy with LiTT" click chains
- * through studio:ask-litt, which pre-fills this panel's composer. The
- * composer only renders on the Chat tab — with the user sitting on the
- * Jobs tab, the request was invisible and the click read as a dead
- * button. An ask-litt event must land the panel on the Chat tab.
+ * ACC-01 F8b, retired by the walk follow-up (Larry, 2026-12-18
+ * 23:54): the Deploy surface's "Redeploy with LiTT" click chains
+ * through studio:ask-litt, which pre-fills this panel's composer.
+ * While the panel carried a Chat / Jobs tab row, a user sitting on
+ * Jobs could not see the pre-filled request and the click read as
+ * a dead button, so the panel switched tabs on the event. The tab
+ * row is gone — the composer is always rendered — so the hazard
+ * cannot occur; this suite now pins that the composer is present
+ * before and after an ask-litt event and that no tab row exists.
  */
-describe("BoardChatPanel — ask-litt lands on the Chat tab (ACC-01 F8b)", () => {
+describe("BoardChatPanel — ask-litt always lands on the visible composer", () => {
   const chatProps = {
     projectName: "Test Project",
     transcript: <div data-testid="transcript-stub" />,
@@ -34,18 +26,17 @@ describe("BoardChatPanel — ask-litt lands on the Chat tab (ACC-01 F8b)", () =>
     onOpenFiles: vi.fn(),
   };
 
-  it("switches from Jobs back to Chat when an ask-litt request arrives", () => {
+  it("keeps the composer rendered across an ask-litt event, with no tab row to switch", () => {
     render(
       <ThemeProvider>
         <BoardChatPanel {...chatProps} />
       </ThemeProvider>,
     );
 
-    // The user is on the Jobs tab: the composer (and its pre-filled
-    // deploy request) is not rendered at all.
-    fireEvent.click(screen.getByTestId("board-chat-tab-jobs"));
-    expect(screen.getByTestId("board-chat-tab-jobs")).toHaveAttribute("aria-selected", "true");
-    expect(screen.queryByTestId("composer-stub")).toBeNull();
+    // No tab row, and the composer is already on screen.
+    expect(screen.queryByTestId("board-chat-tab-chat")).toBeNull();
+    expect(screen.queryByTestId("board-chat-tab-jobs")).toBeNull();
+    expect(screen.getByTestId("composer-stub")).toBeInTheDocument();
 
     // The Deploy surface's click arrives as an ask-litt event.
     fireEvent(
@@ -55,9 +46,10 @@ describe("BoardChatPanel — ask-litt lands on the Chat tab (ACC-01 F8b)", () =>
       }),
     );
 
-    // The panel lands on Chat, where the request actually is.
-    expect(screen.getByTestId("board-chat-tab-chat")).toHaveAttribute("aria-selected", "true");
+    // Nothing structural changes: the pre-filled request sits in
+    // the composer the user can already see.
     expect(screen.getByTestId("composer-stub")).toBeInTheDocument();
+    expect(screen.getByTestId("transcript-stub")).toBeInTheDocument();
   });
 });
 

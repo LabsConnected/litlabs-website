@@ -659,11 +659,13 @@ function CommandStudioContent() {
   // finger is on its handle — cosmetic, never layout state.
   const [boardNarrow, setBoardNarrow] = useState(false);
   const [boardNarrowOpen, setBoardNarrowOpen] = useState(false);
-  // Phone top-bar slimming (Larry, 2026-12-18): on the narrow stack
-  // the chat panel's Chat / Jobs tab is owned here so the slim top
-  // row can carry the toggle — the panel's own tab row steps aside
-  // there (hideTopBar) and the two never stack as separate rows.
-  // Desktop keeps the same state path with the panel's own bar.
+  // Phone top-bar slimming (Larry, 2026-12-18): this state began as
+  // the lifted owner of the chat panel's Chat / Jobs tab so the slim
+  // top row's hamburger could carry the switching. The panel's tab
+  // row is now gone entirely (Larry, 2026-12-18 23:54 — duplicate
+  // navigation: Chat is the surface, Jobs is a Board window), so
+  // the state survives only as the hamburger drop-down's Chat entry
+  // state; nothing can move it to "jobs" anymore.
   const [phonePanelTab, setPhonePanelTab] = useState<"chat" | "jobs">("chat");
   // The sheet's snap (Board Tools Contract drag/fit addendum): half
   // leaves a strip of chat visible at the top; full takes the sheet
@@ -3449,7 +3451,7 @@ function CommandStudioContent() {
     assistantText: "",
   });
 
-  // New Chat from the phone top bar / Tools menu — opens the chat sheet
+  // New Chat from the Tools menu / mobile sheet — opens the chat sheet
   // on a fresh conversation (declared after `conversation` exists).
   const startNewMobileChat = useCallback(() => {
     setMobileToolsOpen(false);
@@ -4201,12 +4203,14 @@ function CommandStudioContent() {
   );
 
   // The Command Center chat content: the SAME transcript + composer
-  // elements the left dock carried, inside the BoardChatPanel chrome
-  // (Chat / Jobs tabs, New Chat). In the hybrid shell this renders
-  // in the fixed left column beside the board — it is the ONE chat
-  // surface; the board itself never mounts it as a panel. New Chat
-  // lives in this column only (header/menu entries were removed
-  // with the header cleanup).
+  // elements the left dock carried, inside the BoardChatPanel chrome.
+  // In the hybrid shell this renders in the fixed left column beside
+  // the board — it is the ONE chat surface; the board itself never
+  // mounts it as a panel. The panel carries NO Chat / Jobs tab row
+  // anymore (Larry, 2026-12-18 23:54): the row duplicated the
+  // surface he is already on (Chat) and a window he already has
+  // (Jobs is its own Board window). New Chat lives in the utility
+  // bar above the composer (Option A).
   // The hamburger drop-down's site destinations (phone top-bar
   // slimming, Larry 2026-12-18): the same visible main nav the app
   // bar carries, minus Studio itself — the current workspace, which
@@ -4221,9 +4225,6 @@ function CommandStudioContent() {
     <BoardChatPanel
       projectName={displayProjectName}
       entryState={phoneEntryState}
-      tab={phonePanelTab}
-      onTabChange={setPhonePanelTab}
-      hideTopBar={boardNarrow}
       transcript={littTranscript}
       composer={
         <div
@@ -4235,14 +4236,6 @@ function CommandStudioContent() {
         </div>
       }
       operatorBar={operatorBar}
-      projectId={capabilities.projectId}
-      conversationId={conversation.selectedConversationId}
-      jobsBusy={conversation.busy}
-      jobsRefreshKey={workspaceRevision}
-      onOpenChecks={() => summonBoardPanel("health")}
-      onNewChat={() => {
-        void conversation.createConversation({ forceNew: true });
-      }}
       onOpenPreview={() => summonBoardPanel("preview")}
       onOpenFiles={() => summonBoardPanel("files")}
       onUndo={() => { void handleUndoCompletion(); }}
@@ -4853,17 +4846,19 @@ function CommandStudioContent() {
             // sheet handle is the ONE header while the board is up.
             // Phone top-bar slimming (Larry, 2026-12-18) supersedes
             // the 2026-12-17 split of the controls: the ONE slim row
-            // carries the compact picker, the one New Chat, and the
-            // hamburger. Amendment 2 (Larry, 2026-12-18) took the
-            // Chat / Jobs toggle out of every row — switching lives
-            // in the hamburger drop-down as Chat / Jobs entries,
-            // above the site destinations (plus a Board entry that
-            // still pulls the sheet up). Amendment 4: New Chat stays
-            // in this row (its utility-bar move is a separate queued
-            // package) and Clear is not in the menu. The chat
-            // panel's own tab row steps aside on the narrow stack
-            // (hideTopBar); the lifted phonePanelTab state stays
-            // here, only its control surface moved into the menu.
+            // carries the compact picker and the hamburger.
+            // Amendment 2 (Larry, 2026-12-18) took the Chat / Jobs
+            // toggle out of every row — switching lives in the
+            // hamburger drop-down, above the site destinations (plus
+            // a Board entry that still pulls the sheet up). The
+            // walk follow-up (Larry, 2026-12-18 23:06–23:07) then
+            // took the logo and the "+ New Chat" pill out of this
+            // row too: the logo renders one bar up in the AppShell
+            // top row, and the utility bar above the composer holds
+            // the one phone New Chat. The chat panel's own Chat /
+            // Jobs tab row is gone entirely (2026-12-18 23:54);
+            // the lifted phonePanelTab state stays here for the
+            // hamburger's Chat entry alone.
             boardNarrow && boardNarrowOpen ? null : (
             <MobileStudioTopBar
               projectId={capabilities.projectId}
@@ -4880,7 +4875,6 @@ function CommandStudioContent() {
               surfaceLabel={boardNarrowOpen ? "Board" : undefined}
               onBackToChat={() => setBoardNarrowOpen(false)}
               onOpenMenu={() => setBoardNarrowOpen(true)}
-              onNewChat={() => { void conversation.createConversation({ forceNew: true }); }}
               panelTab={phonePanelTab}
               onPanelTabChange={setPhonePanelTab}
               navItems={phoneNavItems}
@@ -4890,7 +4884,7 @@ function CommandStudioContent() {
           ) :
           // One phone header at a time (Larry, 2026-12-10): while the
           // chat sheet is open it owns the header (project picker,
-          // Back to Studio, New Chat, one menu); this bar renders
+          // Back to Studio, one menu); this bar renders
           // only over tool surfaces, leading with Back to chat.
           mobileLittOpen ? null : (
           <MobileStudioTopBar
@@ -4907,7 +4901,6 @@ function CommandStudioContent() {
             chatOpen={mobileLittOpen}
             surfaceLabel={mobileSurfaceLabel}
             onBackToChat={openMobileChat}
-            onNewChat={startNewMobileChat}
             onOpenMenu={() => setMobileToolsOpen(true)}
             busy={conversation.busy}
           />

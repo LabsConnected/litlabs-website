@@ -15,7 +15,6 @@ describe("MobileStudioTopBar stacking (FR-062)", () => {
         projectName="Alpha"
         onProjectSelect={vi.fn()}
         chatOpen
-        onNewChat={vi.fn()}
         onOpenMenu={vi.fn()}
       />,
     );
@@ -45,14 +44,12 @@ describe("MobileStudioTopBar slim row (phone top-bar slimming, Larry 2026-12-18)
     { label: "Docs", href: "/docs" },
   ];
 
-  it("renders picker, the one New Chat, and hamburger in the one row — no Chat / Jobs toggle (Amendments 2 + 4)", () => {
-    const onNewChat = vi.fn();
+  it("renders picker and hamburger in the one row — no New Chat pill, no Chat / Jobs toggle (Amendments 2 + 4; walk follow-up 2026-12-18)", () => {
     render(
       <MobileStudioTopBar
         projectId="p1"
         projectName="Alpha"
         chatOpen
-        onNewChat={onNewChat}
         onOpenMenu={vi.fn()}
         panelTab="chat"
         onPanelTabChange={vi.fn()}
@@ -61,25 +58,26 @@ describe("MobileStudioTopBar slim row (phone top-bar slimming, Larry 2026-12-18)
     );
     const bar = screen.getByTestId("mobile-studio-topbar");
     expect(within(bar).getByTitle("Switch active project")).toBeTruthy();
-    expect(within(bar).getByTestId("mobile-new-chat")).toBeTruthy();
     expect(within(bar).getByTestId("mobile-studio-menu")).toBeTruthy();
     // Amendment 2 (Larry, 2026-12-18): the Chat / Jobs toggle row is
     // gone entirely — switching lives in the hamburger drop-down.
-    // Amendment 4: New Chat stays in this row (not in the menu).
     expect(screen.queryByTestId("mobile-panel-tab-chat")).toBeNull();
     expect(screen.queryByTestId("mobile-panel-tab-jobs")).toBeNull();
-
-    fireEvent.click(screen.getByTestId("mobile-new-chat"));
-    expect(onNewChat).toHaveBeenCalledTimes(1);
+    // Walk follow-up (Larry, 2026-12-18 23:07: "the new chat top
+    // needs to go"): the "+ New Chat" pill that sat in this row is
+    // REMOVED — the utility bar above the composer holds the one
+    // phone New Chat (the shell test asserts exactly one, and that
+    // it is the utility bar's). This supersedes Amendment 4.
+    expect(within(bar).queryByTestId("mobile-new-chat")).toBeNull();
+    expect(within(bar).queryByText("New Chat")).toBeNull();
   });
 
-  it("carries the compact full logo in the same one slim row (Larry, 2026-12-18 18:03)", () => {
+  it("carries NO logo in this row — the mark moved one bar up into the AppShell top row (Larry, 2026-12-18 23:06)", () => {
     render(
       <MobileStudioTopBar
         projectId="p1"
         projectName="Alpha"
         chatOpen
-        onNewChat={vi.fn()}
         onOpenMenu={vi.fn()}
         panelTab="chat"
         onPanelTabChange={vi.fn()}
@@ -87,18 +85,14 @@ describe("MobileStudioTopBar slim row (phone top-bar slimming, Larry 2026-12-18)
       />,
     );
     const bar = screen.getByTestId("mobile-studio-topbar");
-    // The whole wide Tech-Nature logo (BrandLogo full variant),
-    // scaled to the row — its img carries the full artwork with
-    // object-contain, never a cropped sliver.
-    const logo = within(bar).getByRole("link", { name: "LiTTree LabStudios home" });
-    expect(logo).toBeTruthy();
-    const img = within(bar).getByAltText("LiTTree LabStudios");
-    expect(img.getAttribute("src")).toContain("littree-labstudios-logo.png");
-    expect(img.className).toContain("object-contain");
-    // The row stays one slim row: picker, New Chat and hamburger
-    // all still render alongside the logo.
+    // The 18:03 fix put the wide Tech-Nature logo in THIS row (the
+    // project-picker row); Larry ruled it one bar too low. The bar
+    // now renders no brand link and no logo image at all — the mark
+    // lives in the AppShell top row beside OWNER + avatar.
+    expect(within(bar).queryByRole("link", { name: "LiTTree LabStudios home" })).toBeNull();
+    expect(within(bar).queryByAltText("LiTTree LabStudios")).toBeNull();
+    // The row stays one slim row: picker and hamburger still render.
     expect(within(bar).getByTitle("Switch active project")).toBeTruthy();
-    expect(within(bar).getByTestId("mobile-new-chat")).toBeTruthy();
     expect(within(bar).getByTestId("mobile-studio-menu")).toBeTruthy();
   });
 
@@ -109,7 +103,6 @@ describe("MobileStudioTopBar slim row (phone top-bar slimming, Larry 2026-12-18)
         projectId="p1"
         projectName="Alpha"
         chatOpen
-        onNewChat={vi.fn()}
         onOpenMenu={vi.fn()}
         panelTab="chat"
         onPanelTabChange={onPanelTabChange}
@@ -129,8 +122,10 @@ describe("MobileStudioTopBar slim row (phone top-bar slimming, Larry 2026-12-18)
       "mobile-studio-nav-board",
     ]);
     expect(screen.queryByTestId("mobile-studio-nav-tab-jobs")).toBeNull();
-    // Amendment 4 (Larry, 2026-12-18): New Chat stays in the row and
-    // Clear is not in this menu — neither renders as a menu entry.
+    // New Chat is not in this menu (and, since the walk follow-up,
+    // not in the row either — the utility bar holds the one phone
+    // New Chat) and Clear is not in this menu — neither renders as
+    // a menu entry.
     expect(screen.queryByTestId("mobile-studio-nav-new-chat")).toBeNull();
     expect(screen.queryByTestId("mobile-studio-nav-clear")).toBeNull();
     // The current tab is marked on its entry.

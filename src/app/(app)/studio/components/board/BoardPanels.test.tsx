@@ -18,9 +18,10 @@ import BoardChatPanel from "./BoardChatPanel";
 import BoardPanel from "./BoardPanel";
 import BoardMediaPanel from "./BoardMediaPanel";
 
-// The Jobs tab mounts these three real feeds; stub them here so this
-// suite pins BoardChatPanel's WIRING (which feed, which props) — each
-// feed's own internals are covered by its own suite.
+// The Board Jobs window's view (ChatJobsView) mounts these three
+// real feeds; stubbed here so any accidental mount in this suite
+// renders as an inert stub — the feeds' own internals and the
+// window wiring are covered by their own suites.
 vi.mock("../StudioHealthPanel", () => ({
   default: (props: { mode: string; projectId: string | null; conversationId?: string | null }) => (
     <div
@@ -74,57 +75,36 @@ describe("BoardChatPanel (Command Center)", () => {
     onOpenFiles: vi.fn(),
   };
 
-  it("hideTopBar steps the panel's own tab row aside; the controlled tab still drives the body (phone slim row)", () => {
-    // Phone top-bar slimming (Larry, 2026-12-18): on the narrow
-    // stack the slim top row carries the Chat / Jobs toggle and the
-    // one New Chat, so the panel renders NO top bar of its own —
-    // while the controlled tab keeps driving which body shows.
-    const onTabChange = vi.fn();
-    const { rerender } = wrap(
-      <BoardChatPanel {...chatProps} hideTopBar tab="chat" onTabChange={onTabChange} />,
-    );
-    expect(screen.queryByTestId("board-chat-tab-chat")).toBeNull();
-    expect(screen.queryByTestId("board-chat-tab-jobs")).toBeNull();
-    expect(screen.queryByTestId("board-chat-new-chat")).toBeNull();
-    expect(screen.getByTestId("transcript-stub")).toBeInTheDocument();
-
-    rerender(
-      <ThemeProvider>
-        <BoardChatPanel {...chatProps} hideTopBar tab="jobs" onTabChange={onTabChange} />
-      </ThemeProvider>,
-    );
-    expect(screen.getByTestId("board-chat-jobs")).toBeInTheDocument();
-    expect(screen.queryByTestId("transcript-stub")).toBeNull();
-  });
-
-  it("lands straight in the conversation with Chat / Jobs tabs inside the panel", () => {
+  it("renders NO Chat / Jobs tab row at any width — the panel is the conversation only (Larry, 2026-12-18 23:54)", () => {
+    // The tab row that headed this panel is removed entirely: Chat
+    // is the surface the user is already on, and Jobs is its own
+    // Board window (BoardPanelBindings' "jobs" binding renders the
+    // shared ChatJobsView with the same feeds — its wiring is
+    // pinned by BoardPanelBindings' suite and ChatJobsView's own).
     wrap(<BoardChatPanel {...chatProps} />);
     expect(screen.getByTestId("board-chat-panel")).toBeInTheDocument();
-    expect(screen.getByTestId("board-chat-tab-chat")).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByTestId("board-chat-tab-jobs")).toBeInTheDocument();
-    // The Files tab is GONE entirely (Amendments 1+3) — no tab, no pointer content.
+    expect(screen.queryByTestId("board-chat-tab-chat")).toBeNull();
+    expect(screen.queryByTestId("board-chat-tab-jobs")).toBeNull();
     expect(screen.queryByTestId("board-chat-tab-files")).toBeNull();
-    expect(screen.queryByRole("tab", { name: /files/i })).toBeNull();
-    expect(screen.queryByTestId("board-chat-open-files")).toBeNull();
-    // Activity is NOT a chat tab — it is its own board panel.
-    expect(screen.queryByRole("tab", { name: /activity/i })).toBeNull();
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.queryByRole("tab")).toBeNull();
+    // No Jobs body is mounted by this panel anymore.
+    expect(screen.queryByTestId("board-chat-jobs")).toBeNull();
+    // The conversation is simply there: transcript + composer.
     expect(screen.getByTestId("transcript-stub")).toBeInTheDocument();
     expect(screen.getByTestId("composer-stub")).toBeInTheDocument();
-    // New Chat is NOT in this panel anymore (Larry, 2026-12-18,
+    // New Chat is NOT in this panel either (Larry, 2026-12-18,
     // Option A): it lives in the fixed utility bar above the
-    // composer. The panel keeps only the Chat / Jobs tabs.
+    // composer.
     expect(screen.queryByTestId("board-chat-new-chat")).toBeNull();
   });
 
-  it("the tab bar is NOT a drag handle anymore (hybrid: the chat is the fixed column); tabs still work", () => {
-    // Larry, 2026-12-17 (Duet walk finding): the chat column's top
-    // bar still showed the grab cursor — a leftover from when the
-    // chat was a floating board panel. In the hybrid the chat is
-    // the fixed left column, so its top bar carries no drag handle:
-    // pressing its empty space must not move any panel, even if the
-    // panel content is mounted inside a BoardPanel by a test.
-    const onRectChange = vi.fn();
-    const onNewChat = vi.fn();
+  it("the panel has no top bar that could act as a drag handle (hybrid: the chat is the fixed column)", () => {
+    // Larry, 2026-12-17 (Duet walk finding) flagged the chat
+    // column's top bar showing a grab cursor; the walk follow-up
+    // (2026-12-18) removed the bar outright, so there is no panel
+    // chrome left to grab — even mounted inside a BoardPanel, the
+    // chat content itself exposes no tablist and no drag surface.
     wrap(
       <BoardPanel
         id="chat"
@@ -132,35 +112,22 @@ describe("BoardChatPanel (Command Center)", () => {
         rect={{ x: 100, y: 80, width: 400, height: 300 }}
         zIndex={3}
         maximized={false}
-        onRectChange={onRectChange}
+        onRectChange={vi.fn()}
         onBringToFront={vi.fn()}
         onMinimize={vi.fn()}
         onToggleMaximize={vi.fn()}
         onClose={vi.fn()}
       >
-        <BoardChatPanel {...chatProps} onNewChat={onNewChat} />
+        <BoardChatPanel {...chatProps} />
       </BoardPanel>,
     );
-    // New Chat no longer sits in this bar (utility bar above the
-    // composer now, Larry 2026-12-18); the empty space after the
-    // tabs is the flex spacer.
-    expect(screen.queryByTestId("board-chat-new-chat")).toBeNull();
-    const spacer = screen
-      .getByTestId("board-chat-tab-jobs")
-      .closest("[role='tablist']")?.nextElementSibling as HTMLElement;
-    expect(spacer).not.toBeNull();
-    expect(spacer.closest("[data-board-drag-handle]")).toBeNull();
-    fireEvent.pointerDown(spacer, { pointerId: 31, clientX: 300, clientY: 100 });
-    fireEvent.pointerMove(window, { pointerId: 31, clientX: 340, clientY: 130 });
-    expect(onRectChange).not.toHaveBeenCalled();
-    fireEvent.pointerUp(window, { pointerId: 31, clientX: 340, clientY: 130 });
-    // The tabs inside the same strip keep their own behavior.
-    fireEvent.click(screen.getByTestId("board-chat-tab-jobs"));
-    expect(screen.getByTestId("board-chat-jobs")).toBeInTheDocument();
-    expect(onNewChat).not.toHaveBeenCalled();
+    const panel = screen.getByTestId("board-chat-panel");
+    expect(panel.querySelector("[role='tablist']")).toBeNull();
+    expect(panel.querySelector("[data-board-drag-handle]")).toBeNull();
+    expect(screen.getByTestId("transcript-stub")).toBeInTheDocument();
   });
 
-  it("the Jobs tab holds the plan, work log and checks summary from real store state — the Chat tab stays conversation-only", () => {
+  it("a live run shows only the progress line in the conversation — the plan / work log / checks live in the Board Jobs window, not here", () => {
     useExecutionStore.setState({
       phase: "editing",
       isRunning: true,
@@ -180,66 +147,19 @@ describe("BoardChatPanel (Command Center)", () => {
       checkpoint: null,
     });
     wrap(<BoardChatPanel {...chatProps} />);
-    // None of the run machinery is in the conversation anymore.
-    expect(screen.queryByTestId("board-chat-jobs-plan")).toBeNull();
-    expect(screen.queryByText("Design landing page")).toBeNull();
-    fireEvent.click(screen.getByTestId("board-chat-tab-jobs"));
-    expect(screen.queryByTestId("transcript-stub")).toBeNull();
-    const plan = screen.getByTestId("board-chat-jobs-plan");
-    expect(plan).toHaveTextContent("Design landing page");
-    expect(plan).toHaveTextContent("Build hero section");
-    const worklog = screen.getByTestId("board-chat-jobs-worklog");
-    expect(worklog).toHaveTextContent("Design landing page");
-    expect(worklog).toHaveTextContent("Typecheck finished");
-    const checks = screen.getByTestId("board-chat-jobs-checks");
-    expect(checks).toHaveTextContent("typecheck");
-    expect(checks).toHaveTextContent("2 errors");
-    // New Chat is not part of the Jobs chrome either — it lives in
-    // the utility bar above the composer (Larry, 2026-12-18).
-    expect(screen.queryByTestId("board-chat-new-chat")).toBeNull();
-  });
-
-  it("Jobs shows honest empty states when no run, project or conversation is in scope", () => {
-    wrap(<BoardChatPanel {...chatProps} />);
-    fireEvent.click(screen.getByTestId("board-chat-tab-jobs"));
-    expect(screen.getByTestId("board-chat-jobs-status")).toBeInTheDocument();
+    // The conversation stays mounted and conversation-only: the
+    // live progress line names the current step, and none of the
+    // Jobs sections (plan list, work log, checks summary, feeds)
+    // render in this panel — they are the Board Jobs window's body.
+    expect(screen.getByTestId("transcript-stub")).toBeInTheDocument();
+    expect(screen.getByTestId("board-chat-progress")).toHaveTextContent("Typecheck finished");
+    expect(screen.queryByTestId("board-chat-jobs")).toBeNull();
     expect(screen.queryByTestId("board-chat-jobs-plan")).toBeNull();
     expect(screen.queryByTestId("board-chat-jobs-worklog")).toBeNull();
     expect(screen.queryByTestId("board-chat-jobs-checks")).toBeNull();
-    expect(screen.queryByTestId("board-chat-jobs-live-steps-empty")).toBeNull();
-    expect(screen.queryByTestId("board-chat-jobs-approvals")).toBeNull();
-    expect(screen.queryByTestId("board-chat-jobs-changes")).toBeNull();
-    // No feed panel is mounted against a null project/conversation.
     expect(screen.queryByTestId("jobs-approvals-stub")).toBeNull();
     expect(screen.queryByTestId("jobs-changes-stub")).toBeNull();
     expect(screen.queryByTestId("jobs-live-steps-stub")).toBeNull();
-  });
-
-  it("Jobs mounts approvals (never a second checks instance), changes and live steps from real props", () => {
-    const onOpenChecks = vi.fn();
-    wrap(
-      <BoardChatPanel
-        {...chatProps}
-        projectId="project-1"
-        conversationId="conversation-1"
-        onOpenChecks={onOpenChecks}
-      />,
-    );
-    fireEvent.click(screen.getByTestId("board-chat-tab-jobs"));
-    const approvals = screen.getByTestId("jobs-approvals-stub");
-    expect(approvals).toHaveAttribute("data-mode", "approvals");
-    expect(approvals).toHaveAttribute("data-project", "project-1");
-    expect(approvals).toHaveAttribute("data-conversation", "conversation-1");
-    // Single-home doctrine: no StudioHealthPanel mode="checks" anywhere in Jobs.
-    expect(document.querySelector('[data-mode="checks"]')).toBeNull();
-    expect(screen.getByTestId("jobs-changes-stub")).toHaveAttribute("data-project", "project-1");
-    expect(screen.getByTestId("jobs-live-steps-stub")).toHaveAttribute(
-      "data-conversation",
-      "conversation-1",
-    );
-    // The Checks section summons the one board Checks panel.
-    fireEvent.click(screen.getByTestId("board-chat-jobs-open-checks"));
-    expect(onOpenChecks).toHaveBeenCalled();
   });
 
   it("shows the Site ready card when a run finishes — Preview only, no View Files button", () => {

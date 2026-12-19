@@ -877,7 +877,7 @@ export default function StudioProjectFiles({
   // the load error carries the exact same text (the settled host-exec
   // verdict sets HOST_EXECUTION_UNAVAILABLE_MESSAGE as both), rendering
   // the red error banner too showed the same message twice in one panel
-  // (yellow gate banner + red error banner). Suppress only the exact
+  // (gate notice + red error banner). Suppress only the exact
   // duplicate — distinct load errors still surface.
   const gateBannerText = workspaceStatus !== "ready"
     ? hostExecUnavailable
@@ -899,8 +899,14 @@ export default function StudioProjectFiles({
         </button>
       </div>
 
-      {workspaceStatus !== "ready" && (hostExecUnavailable ? <div className="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-[9px] leading-4" style={{ borderColor: "rgba(227,179,65,0.25)", backgroundColor: "rgba(227,179,65,0.06)", color: "#e3b341" }}><span className="min-w-0 flex-1">{HOST_EXECUTION_UNAVAILABLE_MESSAGE}</span></div> : <div className="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-[9px] leading-4" style={{ borderColor: "rgba(227,179,65,0.25)", backgroundColor: "rgba(227,179,65,0.06)", color: "#e3b341" }}><span className="min-w-0 flex-1">Workspace is {workspaceStatus ?? "not prepared"}. Prepare it before browsing project files.</span><button type="button" onClick={() => void prepareWorkspace()} disabled={preparing || workspaceStatus === "provisioning" || workspaceStatus === "preparing"} className="flex min-h-10 shrink-0 items-center gap-1 rounded-md px-2 font-bold disabled:opacity-40" style={{ backgroundColor: "#e3b341", color: "#000" }}>{preparing ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />} Prepare</button></div>)}
-      {workspaceStatus === "ready" && !writeAccess && <div className="rounded-lg border px-2.5 py-2 text-[9px] leading-4" style={{ borderColor: "rgba(227,179,65,0.25)", backgroundColor: "rgba(227,179,65,0.06)", color: "#e3b341" }}>Editing is unavailable because this workspace is read-only. The server will continue to enforce project ownership and mutation permissions.</div>}
+      {/* Plain-words notice treatment (walk follow-up, Larry
+          2026-12-18): these gate notices — the host-exec one carries
+          the same sandbox message as the board WorkspaceBanner —
+          wore the banned yellow (#e3b341) banner styling. They now
+          use the neutral notice surface (studio card + border,
+          normal text colors), same words, same Prepare action. */}
+      {workspaceStatus !== "ready" && (hostExecUnavailable ? <div className="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-[9px] leading-4" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)", color: "var(--text-secondary)" }}><span className="min-w-0 flex-1">{HOST_EXECUTION_UNAVAILABLE_MESSAGE}</span></div> : <div className="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-[9px] leading-4" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)", color: "var(--text-secondary)" }}><span className="min-w-0 flex-1">Workspace is {workspaceStatus ?? "not prepared"}. Prepare it before browsing project files.</span><button type="button" onClick={() => void prepareWorkspace()} disabled={preparing || workspaceStatus === "provisioning" || workspaceStatus === "preparing"} className="flex min-h-10 shrink-0 items-center gap-1 rounded-md px-2 font-bold disabled:opacity-40" style={{ backgroundColor: "var(--litt-primary)", color: "#000" }}>{preparing ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />} Prepare</button></div>)}
+      {workspaceStatus === "ready" && !writeAccess && <div className="rounded-lg border px-2.5 py-2 text-[9px] leading-4" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)", color: "var(--text-secondary)" }}>Editing is unavailable because this workspace is read-only. The server will continue to enforce project ownership and mutation permissions.</div>}
       {error && !errorDuplicatesGate && <div className="flex items-start gap-2 rounded-lg border px-2.5 py-2 text-[9px] leading-4" style={{ borderColor: "rgba(239,68,68,0.3)", backgroundColor: "rgba(239,68,68,0.06)", color: "#fca5a5" }}><span className="min-w-0 flex-1">{error}</span><button type="button" onClick={() => setError(null)} aria-label="Dismiss file error"><X size={12} /></button></div>}
 
       {dialog && (

@@ -20,6 +20,20 @@
  * Dismissal hides the banner for that status only; it does NOT fake
  * recovery — the panel content underneath stays exactly as gated as
  * the real systems keep it, and a status change re-arms the banner.
+ *
+ * Presentation (walk follow-up, Larry 2026-12-18): this strip is
+ * the "yellow sandbox bar" of the QA walk — a full-width yellow
+ * (#e3b341) status banner sitting at the top of the Preview /
+ * Files / Code / Browser / Checks panels whenever the workspace
+ * was not ready, its "unavailable" state carrying the sandbox
+ * message. Larry's clean-chat ruling bans colored status banners;
+ * the information (the workspace is not ready here, and why) is
+ * real and user-needed, so the strip now wears the approved
+ * plain-words notice treatment — the same neutral card surface
+ * the Preview panel's host-exec notice uses (studio-card
+ * background, studio border, normal text colors, no yellow, no
+ * red) — with the same words, the same Reconnect / View logs
+ * actions, and the same dismissal.
  */
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Loader2, X } from "lucide-react";
@@ -91,7 +105,6 @@ export default function WorkspaceBanner({
   if (dismissedFor === dismissKey) return null;
 
   const copy = KIND_COPY[kind];
-  const isError = kind === "error";
   const canReconnect = kind === "error" || kind === "disconnected";
 
   const handleReconnect = () => {
@@ -121,16 +134,16 @@ export default function WorkspaceBanner({
       className="flex shrink-0 items-start gap-2 border-b px-3 py-2"
       style={{
         borderColor: "var(--studio-border)",
-        backgroundColor: isError ? "rgba(239,68,68,0.07)" : "rgba(227,179,65,0.07)",
+        backgroundColor: "var(--studio-card)",
       }}
       data-testid="workspace-banner"
       data-banner-kind={kind}
       role="status"
     >
       {reconnecting ? (
-        <Loader2 size={13} className="mt-0.5 shrink-0 animate-spin" style={{ color: "#e3b341" }} />
+        <Loader2 size={13} className="mt-0.5 shrink-0 animate-spin" style={{ color: "var(--text-muted)" }} />
       ) : (
-        <AlertTriangle size={13} className="mt-0.5 shrink-0" style={{ color: isError ? "#fca5a5" : "#e3b341" }} />
+        <AlertTriangle size={13} className="mt-0.5 shrink-0" style={{ color: "var(--text-muted)" }} />
       )}
       <div className="min-w-0 flex-1">
         <p className="text-[11px] font-bold" style={{ color: "var(--text-main)" }}>
