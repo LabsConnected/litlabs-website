@@ -22,6 +22,7 @@ import {
   PREVIEW_SERVICE_SLEEPING_MESSAGE,
   isSleptServiceText,
 } from "@/lib/studio/slept-service-error";
+import { noteHostExecAttempt } from "@/lib/studio/host-exec-notice";
 
 /**
  * Preview states — the five canonical states the UI explicitly supports.
@@ -1081,7 +1082,14 @@ export default function StudioPreviewPanel({
     // A known host-execution refusal means prepare can never succeed on
     // this deployment — no mount or handler (toolbar Restart, pane CTA,
     // auto-start, retry) may fire the doomed POST.
-    if (hostExecKnownRef.current) return;
+    if (hostExecKnownRef.current) {
+      // A user-initiated start/restart that hits the refusal is an
+      // attempt: resurface the sandbox notice once for this project
+      // (auto-start never reaches this call on a refused project —
+      // its effect returns earlier on the same verdict).
+      noteHostExecAttempt(projectId);
+      return;
+    }
     startInFlightRef.current = true;
     // Per-call token: a start launched for a previous project must never
     // clear the in-flight flag or write state for the project now on screen.

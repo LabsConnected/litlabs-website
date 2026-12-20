@@ -22,6 +22,13 @@
  *     would go (no data source exists), and the honest project
  *     states from describeProjectState — including "Repo workspace
  *     unavailable" with NO retry (Decision B).
+ *   - V2 home base (Larry's mockup pick, 2026-12-19): the protected
+ *     home project no longer renders as a grid card at all — it
+ *     pins to the top of the page as the slim HomeBaseBar (house
+ *     icon, "Home base", litlabs.net, live dot, Open; expandable to
+ *     its details + Open Studio / View live site), with no
+ *     unavailable/sandbox wording in either state. The sandbox
+ *     explanation lives in Studio's show-once notice instead.
  *
  * Everything behavioral is preserved from the pre-redesign page:
  * the idempotent create flow (blank + template via the same
@@ -65,6 +72,7 @@ import ProjectsSidebar, {
   type ProjectsCategory,
 } from "./_components/ProjectsSidebar";
 import ProjectCard, { type ProjectCardData } from "./_components/ProjectCard";
+import HomeBaseBar from "./_components/HomeBaseBar";
 import TemplatePicker, {
   PROJECT_TEMPLATE_CATALOG,
   type ProjectTemplateCatalogEntry,
@@ -246,6 +254,21 @@ export default function ProjectsPage() {
       return name.includes(q) || repo.includes(q);
     });
   }, [categoryProjects, query]);
+
+  // V2 home-base treatment (Larry's mockup pick, 2026-12-19): the
+  // protected home project is not a grid card — it pins to the top
+  // of the page as the slim HomeBaseBar, in every category/search
+  // (it is page chrome, not a list item), and never renders in the
+  // grid below. It was never selectable for deletion either, so
+  // select mode simply has no card for it.
+  const homeProject = useMemo(
+    () => projects.find((p) => isProtectedHomeProject(p)) ?? null,
+    [projects],
+  );
+  const gridProjects = useMemo(
+    () => filtered.filter((p) => !isProtectedHomeProject(p)),
+    [filtered],
+  );
 
   // Heuristic for acceptance-test duplicates: a timestamp suffix like
   // "Ember Roast V1 Acceptance 08-17-25". Used only to pre-select
@@ -442,7 +465,7 @@ export default function ProjectsPage() {
                 <>
                   <button
                     type="button"
-                    onClick={() => setSelected(new Set(filtered.map((p) => p.id)))}
+                    onClick={() => setSelected(new Set(gridProjects.map((p) => p.id)))}
                     className="inline-flex h-9 items-center rounded-xl border px-3 text-xs font-bold"
                     style={{ borderColor: `${T.borderColor}55`, color: T.textColor }}
                   >
@@ -497,7 +520,7 @@ export default function ProjectsPage() {
                 Try again
               </button>
             </div>
-          ) : filtered.length === 0 ? (
+          ) : gridProjects.length === 0 && !homeProject ? (
             <div className="rounded-2xl border border-dashed p-10 text-center text-sm" style={{ borderColor: `${T.borderColor}55`, color: T.textMuted }}>
               <FolderKanban size={28} className="mx-auto mb-3 opacity-70" />
               <p>
@@ -521,24 +544,31 @@ export default function ProjectsPage() {
               </div>
             </div>
           ) : (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {filtered.map((project) => (
-                <ProjectCard
-                  key={project.id}
-                  project={project}
-                  sandboxAvailable={sandboxAvailable}
-                  colors={T}
-                  selectMode={selectMode}
-                  isSelected={selected.has(project.id)}
-                  isResumable={!selectMode && lastOpenedId === project.id}
-                  retrying={retryingId === project.id}
-                  onToggleSelect={toggleSelect}
-                  onOpen={handleOpenProject}
-                  onRetry={(id) => void retrySetup(id)}
-                  onDelete={(p) => setConfirmTargets([p])}
-                />
-              ))}
-            </div>
+            <>
+              {homeProject && (
+                <HomeBaseBar project={homeProject} colors={T} onOpen={handleOpenProject} />
+              )}
+              {gridProjects.length > 0 && (
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {gridProjects.map((project) => (
+                    <ProjectCard
+                      key={project.id}
+                      project={project}
+                      sandboxAvailable={sandboxAvailable}
+                      colors={T}
+                      selectMode={selectMode}
+                      isSelected={selected.has(project.id)}
+                      isResumable={!selectMode && lastOpenedId === project.id}
+                      retrying={retryingId === project.id}
+                      onToggleSelect={toggleSelect}
+                      onOpen={handleOpenProject}
+                      onRetry={(id) => void retrySetup(id)}
+                      onDelete={(p) => setConfirmTargets([p])}
+                    />
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </section>
       )}

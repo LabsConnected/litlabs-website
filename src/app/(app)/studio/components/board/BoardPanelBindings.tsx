@@ -66,6 +66,7 @@ import MissionCards from "../MissionCards";
 import BoardMediaPanel from "./BoardMediaPanel";
 import BoardBrowserPanel from "./BoardBrowserPanel";
 import WorkspaceBanner from "./WorkspaceBanner";
+import { isRepoWorkspaceGated } from "@/lib/projects/project-source";
 import { boardDefinition, type BoardPanelId } from "./board-types";
 
 const CodeWorkspace = dynamic(() => import("../code/CodeWorkspace").then((m) => m.CodeWorkspace), { ssr: false });
@@ -245,6 +246,16 @@ export default function BoardPanelBindings(props: BoardPanelBindingsProps) {
       projectId={projectId}
       workspaceStatus={capabilities.workspaceStatus ?? null}
       onViewLogs={() => summon("terminal")}
+      // The repo-gate verdict describes the panel's project only
+      // when capabilities are aligned with it (same discipline as
+      // the capability-derived labels above).
+      hostExecGated={
+        capabilitiesAligned &&
+        isRepoWorkspaceGated({
+          kind: capabilities.sourceKind,
+          status: capabilities.sourceStatus,
+        })
+      }
     />
   );
   const missionCards = (

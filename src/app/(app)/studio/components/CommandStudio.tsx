@@ -46,6 +46,7 @@ import { STUDIO_EVENT_OPEN_DOCK, STUDIO_EVENT_OPEN_FILE, STUDIO_EVENT_REQUEST_DE
 import { INITIAL_RUNTIME_STATE, deriveExecutionHint, HOST_EXECUTION_UNAVAILABLE_MESSAGE } from "@/lib/projects/runtime-state";
 import { HOST_EXECUTION_DISABLED_CODE } from "@/lib/host-execution-guard";
 import { isHostExecDisabledResponse, isHostExecSettled, markHostExecSettled } from "@/lib/studio/host-exec-session";
+import { noteHostExecAttempt } from "@/lib/studio/host-exec-notice";
 import { createManagedStudioProject, takeSubmissionKey, type CreateSubmission } from "@/lib/projects/create-project-request";
 import { useLiTTRuntime } from "@/hooks/useLiTTRuntime";
 import {
@@ -2956,6 +2957,10 @@ function CommandStudioContent() {
     if (!runtimeState.projectId) return;
     // Already settled this session: explain, never re-POST.
     if (isHostExecSettled(runtimeState.projectId)) {
+      // The click is an attempt: resurface the sandbox notice once
+      // in the board banner too (its show-once memory lives in
+      // lib/studio/host-exec-notice).
+      noteHostExecAttempt(runtimeState.projectId);
       setProjectCreateError(HOST_EXECUTION_UNAVAILABLE_MESSAGE);
       return;
     }
@@ -2983,6 +2988,7 @@ function CommandStudioContent() {
         // the honest explanation instead of the raw server text.
         if (isHostExecDisabledResponse(response.status, payload)) {
           markHostExecSettled(runtimeState.projectId);
+          noteHostExecAttempt(runtimeState.projectId);
           setProjectCreateError(HOST_EXECUTION_UNAVAILABLE_MESSAGE);
           return;
         }
