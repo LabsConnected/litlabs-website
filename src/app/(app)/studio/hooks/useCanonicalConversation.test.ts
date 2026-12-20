@@ -1704,6 +1704,118 @@ describe("send() turnKind contract (2026-11-29)", () => {
     expect(sendResult?.turnKind).toBe("tool_answer");
   });
 
+  // One failure, one surface (2026-12-20 voice-provider lane): an SSE
+  // error event the server flags as a conversational failure must NOT
+  // also raise the top banner — the composer alone shows it (the send
+  // result still carries errorKind "provider"). An unflagged error
+  // (a build/run failure) keeps the banner.
+  function stubErrorStream(errorEvent: Record<string, unknown>) {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "POST" && /\/api\/studio\/conversations\/[^/]+\/messages$/.test(url)) {
+        const body = `data: ${JSON.stringify(errorEvent)}\n\n` + "data: [DONE]\n\n";
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+        });
+      }
+      if (url.startsWith("/api/studio/conversations")) {
+        return jsonResponse({ conversations: [] });
+      }
+      return jsonResponse({});
+    }));
+  }
+
+  async function renderHookAndSend(text: string) {
+    const { result } = renderHook(() => useCanonicalConversation({ serverProjectId: "proj-1" }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    act(() => {
+      const st = useConversationStore.getState();
+      st.setConversations([CONVERSATION]);
+      st.selectConversation("conv-1");
+    });
+    let sendResult: SendResult | undefined;
+    await act(async () => {
+      sendResult = await result.current.send(text);
+    });
+    return { result, sendResult };
+  }
+
+  it("keeps a conversational provider failure to the composer — no top banner", async () => {
+    stubErrorStream({
+      type: "error",
+      message: "All LLM streaming providers failed. Tried: groq 429: rate limited",
+      revision: 2,
+      turnKind: "conversation",
+    });
+    const { result, sendResult } = await renderHookAndSend("hello there");
+    expect(sendResult?.accepted).toBe(false);
+    expect(sendResult?.errorKind).toBe("provider");
+    expect(result.current.sendError).toBeNull();
+    // The failed message carries the turn kind so the transcript can
+    // keep it a conversation failure (no snag bubble, no work log).
+    const msgs = useConversationStore.getState().messagesByConversationId["conv-1"] ?? [];
+    const failed = msgs.find((m) => m.role === "assistant" && m.status === "failed");
+    expect(failed?.turnKind).toBe("conversation");
+  });
+
+  it("keeps a failed fast-lane answer (done event, turnKind tool_answer) to the composer too", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "POST" && /\/api\/studio\/conversations\/[^/]+\/messages$/.test(url)) {
+        const clientRequestId = (JSON.parse(String(init?.body)) as { clientRequestId: string }).clientRequestId;
+        const events: Record<string, unknown>[] = [
+          {
+            type: "done",
+            userMessage: makeMsg({ id: "user-1", role: "user", clientRequestId, content: "hey what's up" }),
+            assistantMessage: makeMsg({
+              id: "asst-1",
+              role: "assistant",
+              parentMessageId: "user-1",
+              status: "failed",
+              content: "Free chat lanes could not answer (Groq → Gemini → OpenRouter free, no paid lane used). groq 429: rate limited",
+            }),
+            revision: 2,
+            turnKind: "tool_answer",
+          },
+        ];
+        const body = events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("") + "data: [DONE]\n\n";
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+        });
+      }
+      if (url.startsWith("/api/studio/conversations")) {
+        return jsonResponse({ conversations: [] });
+      }
+      return jsonResponse({});
+    }));
+    const { result, sendResult } = await renderHookAndSend("hey what's up");
+    expect(sendResult?.accepted).toBe(false);
+    expect(sendResult?.errorKind).toBe("provider");
+    expect(result.current.sendError).toBeNull();
+    const msgs = useConversationStore.getState().messagesByConversationId["conv-1"] ?? [];
+    const failed = msgs.find((m) => m.role === "assistant" && m.status === "failed");
+    expect(failed?.turnKind).toBe("tool_answer");
+  });
+
+  it("still raises the top banner for an unflagged (run) failure", async () => {
+    stubErrorStream({
+      type: "error",
+      message: "All LLM streaming providers failed. Tried: groq 429: rate limited",
+      revision: 2,
+    });
+    const { result, sendResult } = await renderHookAndSend("build a landing page");
+    expect(sendResult?.accepted).toBe(false);
+    expect(sendResult?.errorKind).toBe("provider");
+    expect(result.current.sendError).not.toBeNull();
+    // The banner carries the sanitized customer wording, not the raw
+    // provider text — what matters here is that it was raised at all.
+    expect(result.current.sendError).toContain("couldn't reach the selected AI model");
+  });
+
   it("carries turnKind on the pending-approval exit too — approval state is not lost", async () => {
     doneTurnKind = "build";
     includeApprovalEvent = true;

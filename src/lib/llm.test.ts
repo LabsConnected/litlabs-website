@@ -569,6 +569,36 @@ describe("streamText — free-only order, 429 retry, named lane failures", () =>
     expect(chunks.join("")).toBe("back");
   });
 
+  it("fails over to the next free provider when a lane's retries are exhausted, and answers", async () => {
+    let groqCalls = 0;
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: unknown) => {
+      const u = String(url);
+      urls.push(u);
+      if (u.includes("api.groq.com")) {
+        groqCalls++;
+        return new Response("rate limited", { status: 429 });
+      }
+      if (u.includes("generativelanguage")) return new Response("gemini down", { status: 503 });
+      if (u.includes("openrouter.ai")) return contentSse("Hey! All good here.");
+      return new Response("down", { status: 503 });
+    }));
+    const chunks: string[] = [];
+    const result = await streamText("hey what's up", (c) => chunks.push(c), {
+      task: "chat", category: "free", preferFree: true,
+      allowLittPaidProviders: false, providerRetries: 1, providerRetryDelayMs: 1,
+    });
+    expect(chunks.join("")).toBe("Hey! All good here.");
+    expect(result.provider).toBe("openrouter-free");
+    // Groq got exactly its bounded attempts (initial + one retry) — a
+    // 429 moves down the chain; the limited lane is never hammered.
+    expect(groqCalls).toBe(2);
+    expect(result.failover).toContain("groq");
+    // Owner free-only: no paid host was ever contacted.
+    expect(urls.join(" ")).not.toContain("api.openai.com");
+    expect(urls.join(" ")).not.toContain("api.anthropic.com");
+  });
+
   it("all free lanes failing names each lane and status", async () => {
     vi.stubGlobal("fetch", vi.fn(async (url: unknown) => {
       const u = String(url);
