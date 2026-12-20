@@ -132,6 +132,53 @@ function hasUsableSignals(signals: ImageCandidateSignals | undefined): boolean {
 }
 
 /**
+ * Run 8 (2026-12-20): a photo whose provider description was
+ * "veterinarian examining puppy" shipped in a dog-grooming gallery
+ * as verified — because the slot's verification subject had
+ * degenerated to a bare animal label ("puppy"), token coverage
+ * counted the shared word "puppy" as a full match, and the relevance
+ * scorer's vet-exam rejection only fires for grooming topics, so a
+ * bare-animal label let a different ACTIVITY through on a shared
+ * token. Placement rule: when the candidate's own description
+ * carries a vet / medical-exam activity the label itself does not
+ * name, the photo is a mismatch for that label — no matter how many
+ * animal tokens they share. The domain is deliberately narrow
+ * (medical-exam activity only); scene and context rules stay with
+ * the relevance scorer.
+ */
+const VET_DOMAIN_TOKENS = new Set([
+  "vet",
+  "veterinarian",
+  "veterinary",
+  "clinic",
+  "examin",
+  "examination",
+  "exam",
+  "checkup",
+  "stethoscope",
+  "syringe",
+  "vaccination",
+  "injection",
+]);
+
+function domainConflictToken(
+  subject: string,
+  signals: ImageCandidateSignals,
+): string | null {
+  const label = subject.replace(/,/g, " ").trim();
+  // The label names the domain itself (a vet clinic's own page) —
+  // the rule stands down and the normal coverage bar decides.
+  const labelTokens = new Set(topicGroups(label).flat());
+  if ([...VET_DOMAIN_TOKENS].some((t) => labelTokens.has(t))) return null;
+  const described = [
+    ...tokenize(signals.altText ?? ""),
+    ...tokenize(signals.title ?? ""),
+    ...(signals.tags ?? []).flatMap((t) => tokenize(t)),
+  ];
+  return described.find((t) => VET_DOMAIN_TOKENS.has(t)) ?? null;
+}
+
+/**
  * Verify one candidate against the subject it will be labelled with
  * on the page (the slot's intended caption/subject): the shared
  * scorer's hard rejections first (wrong subject class entirely —
@@ -148,6 +195,18 @@ export function verifyImageForSubject(
       verdict: "unverifiable",
       score: 0,
       reasons: ["candidate carries no provider description to check against its label"],
+    };
+  }
+  const conflict = domainConflictToken(subject, signals!);
+  if (conflict) {
+    return {
+      verdict: "mismatch",
+      score: 0,
+      reasons: [
+        `the photo's own description signals a vet/medical exam ("${conflict}") ` +
+          `but its label "${subject}" does not name one — a different activity, ` +
+          `not the labelled subject`,
+      ],
     };
   }
   const verdict: RelevanceVerdict = scoreRelevance(subject, signals!);
