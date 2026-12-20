@@ -210,7 +210,8 @@ function withBotProtection(inner: (...args: never[]) => unknown) {
 // ONE SOURCE OF TRUTH for public vs protected routes.
 //
 // Public page routes (explicitly NOT in the protected list):
-//   /              — landing page
+//   /              — landing page (a signed-in request redirects to
+//                    /studio instead; see redirectSignedInRootToStudio)
 //   /pricing       — public pricing
 //   /docs          — public documentation
 //   /about         — public about
@@ -516,6 +517,13 @@ const innerMiddleware = useClerkMiddleware
         signInUrl.searchParams.set("redirect_url", req.nextUrl.pathname + req.nextUrl.search);
         return NextResponse.redirect(signInUrl);
       }
+
+      // Signed-in return routing: hop a signed-in user who lands on the
+      // front page straight back into Studio (which restores their last
+      // project/conversation). Signed-out visitors fall through and get
+      // the marketing homepage as before.
+      const rootRedirect = redirectSignedInRootToStudio(req, userId);
+      if (rootRedirect) return rootRedirect;
 
       return setCacheHeaders(NextResponse.next(), req.nextUrl.pathname);
     },
@@ -890,6 +898,37 @@ export function redirectNakedToWww(req: NextRequest): NextResponse | null {
  * Only the single-segment form redirects — bare /profile (the Account menu
  * link) and deeper paths are left alone.
  */
+/**
+ * Signed-in return routing (Larry, 2026-12-19): a signed-in user who
+ * returns to the front page should be hopped straight back into Studio
+ * instead of being parked on the public marketing homepage, which reads
+ * as "signed out" even though the session is alive (the header already
+ * showed his name and an "Open Studio" button; /studio restored his
+ * project — only the hop was missing).
+ *
+ * Runs inside the Clerk middleware callback with the userId that the
+ * existing session resolution already produced — no auth, session,
+ * cookie, or sign-in logic changes. Signed-out requests return null and
+ * render the marketing homepage exactly as before.
+ *
+ * 307 (temporary), never a permanent redirect: whether the hop applies
+ * depends on the caller's session, so browsers must not cache it —
+ * a user who signs out must land on the marketing page and stay there.
+ * Only the exact root path hops; every other path is untouched, and
+ * /studio itself never redirects here, so no loop is possible.
+ *
+ * Exported for direct unit testing, like redirectNakedToWww and
+ * redirectLegacyProfileToU above/below.
+ */
+export function redirectSignedInRootToStudio(
+  req: NextRequest,
+  userId: string | null,
+): NextResponse | null {
+  if (!userId) return null;
+  if (req.nextUrl.pathname !== "/") return null;
+  return NextResponse.redirect(new URL("/studio", req.nextUrl.origin), 307);
+}
+
 export function redirectLegacyProfileToU(req: NextRequest): NextResponse | null {
   const match = /^\/profile\/([^/]+)\/?$/.exec(req.nextUrl.pathname);
   if (!match) return null;
