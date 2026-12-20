@@ -41,6 +41,7 @@
 import {
   scoreRelevance,
   tokenize,
+  topicGroups,
   type ImageCandidateSignals,
   type RelevanceVerdict,
 } from "./relevance";
@@ -83,24 +84,42 @@ const COVERAGE_SYNONYMS: Record<string, string[]> = {
 
 /** Share of the subject's content tokens covered by the candidate's
  *  own description (alt/title/tags — never the URL, which for
- *  keyword-constructed lanes would be the query grading itself). */
+ *  keyword-constructed lanes would be the query grading itself).
+ *
+ *  Coverage counts synonym GROUPS (topicGroups, shared with the
+ *  recall scorer), not raw tokens: run 7's trace showed the two
+ *  vocabularies disagreeing — scoreRelevance accepted "A dog being
+ *  groomed at a pet salon" for the label "dog grooming" (coverage
+ *  1.00, groomed ∈ groom's synonym group) while this check, matching
+ *  raw stemmed tokens only, counted 0.5 ("groomed" ≠ "groom") and
+ *  rejected the photo at placement. The most natural provider
+ *  descriptions use past-tense forms; a verifier that cannot see
+ *  them shrinks the verified pool at every slot. The bar itself
+ *  (PLACEMENT_MIN_COVERAGE of the label's GROUPS) is unchanged. */
 export function labelCoverage(
   subject: string,
   signals: ImageCandidateSignals,
 ): number {
-  const wanted = tokenize(subject.replace(/,/g, " "));
-  if (wanted.length === 0) return 0;
+  const groups = topicGroups(subject.replace(/,/g, " "));
+  if (groups.length === 0) return 0;
   const carried = new Set<string>([
     ...tokenize(signals.altText ?? ""),
     ...tokenize(signals.title ?? ""),
     ...(signals.tags ?? []).flatMap((t) => tokenize(t)),
   ]);
-  const covered = wanted.filter(
-    (token) =>
-      carried.has(token) ||
-      (COVERAGE_SYNONYMS[token] ?? []).some((syn) => carried.has(syn)),
+  const covered = groups.filter((group) =>
+    group.some((token) => {
+      // Group members arrive both stemmed (the head token) and raw
+      // (synonyms); a carried token may match either form.
+      const forms = [token, ...(tokenize(token) ?? [])];
+      return forms.some(
+        (form) =>
+          carried.has(form) ||
+          (COVERAGE_SYNONYMS[form] ?? []).some((syn) => carried.has(syn)),
+      );
+    }),
   );
-  return covered.length / wanted.length;
+  return covered.length / groups.length;
 }
 
 function hasUsableSignals(signals: ImageCandidateSignals | undefined): boolean {

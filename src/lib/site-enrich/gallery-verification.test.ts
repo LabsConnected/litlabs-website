@@ -69,6 +69,28 @@ describe("verifyImageForSubject", () => {
     ).toBe("unverifiable");
   });
 
+  it("verifies the run-7 hero shape: a past-tense provider description covers its label", () => {
+    // Run 7 trace (2026-12-20): scoreRelevance accepted this exact
+    // alt for "dog grooming" at coverage 1.00, but labelCoverage —
+    // matching raw stemmed tokens — counted 0.5 because "groomed"
+    // never stemmed to "groom", so the placement verifier rejected
+    // the most natural Pexels description of the subject.
+    const v = verifyImageForSubject("dog grooming", {
+      altText: "A dog being groomed at a pet salon",
+    });
+    expect(v.verdict).toBe("verified");
+    expect(
+      labelCoverage("dog grooming", {
+        altText: "A dog being groomed at a pet salon",
+      }),
+    ).toBe(1);
+    expect(
+      verifyImageForSubject("dog grooming", {
+        altText: "A freshly groomed dog with a bandana",
+      }).verdict,
+    ).toBe("verified");
+  });
+
   it("labelCoverage measures how much of the label the description carries", () => {
     expect(
       labelCoverage(LABEL, { altText: "Dog groomer brushing a fluffy dog" }),

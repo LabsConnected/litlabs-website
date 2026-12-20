@@ -49,6 +49,13 @@ import { checkHeaderNav, checkRenderedLayout, headerNavDiagnostics, headerNavFai
 import { checkSiteQuality, siteQualityDiagnostics, siteQualityFailureMessage } from "./site-quality";
 import { checkDesignContract, designContractDiagnostics, designContractFailureMessage } from "./design-contract";
 import { checkImageTopics, imageTopicDiagnostics, imageTopicFailureMessage } from "./image-topic-check";
+import {
+  applyHeadlineCompletion,
+  extractHeadlineEditRequest,
+  headlineEditFailureMessage,
+  headlineVerifiedNote,
+  inspectHeadline,
+} from "./headline-edit";
 import { checkSiteCompleteness, siteCompletenessNote } from "./site-completeness";
 import {
   checkFabricatedContent,
@@ -1951,6 +1958,9 @@ export const LOCAL_SMALL_LANE_PROMPT =
   "every requested change is applied.\n" +
   "- When the request specifies exact text to add or change, the patch's replace MUST contain " +
   "that text verbatim — never paraphrase it or substitute different content.\n" +
+  "- A headline or heading request targets the page's VISIBLE <h1>: change the <h1> text itself. " +
+  "Updating only the <title> is NOT a headline change, and never report a headline change " +
+  "that did not land in the <h1>.\n" +
   "- A files.write that strips an existing file's styling is refused — patch instead.\n" +
   "- After the page exists emit preview.start, then stop.\n" +
   "- Emit only tool_call blocks — no prose, no explanations.\n" +
@@ -2373,6 +2383,64 @@ async function applyPlaceholderSettlement(opts: {
     substitutions: settlement.substitutions,
     remainingViolations: [],
   };
+}
+
+/**
+ * Run-7 headline judge (2026-12-20): when the user plainly asked for
+ * a specific headline, judge the edit against the PERSISTED page —
+ * read back fresh from the workspace (the reload/re-read the
+ * acceptance list requires), never against the edit response or the
+ * model's closing claim. The visible <h1> is the headline; the
+ * <title> is metadata and never counts. A title-only edit (run 7's
+ * exact failure) is completed on the visible headline, written,
+ * re-read, and re-inspected before any success is reported; a
+ * headline that cannot be confirmed fails honestly. Stands down
+ * entirely when the message is not a specific headline edit.
+ */
+export async function settleHeadlineEdit(opts: {
+  userMessage: string;
+  transport: WorkspaceTransport;
+  writtenHashes: Map<string, string>;
+  candidatePaths: string[];
+}): Promise<{ note?: string; failure?: string }> {
+  const requested = extractHeadlineEditRequest(opts.userMessage);
+  if (!requested) return {};
+  const htmlPaths = opts.candidatePaths.filter((p) => /\.html?$/i.test(p));
+  if (htmlPaths.length === 0) return {};
+  let completable: { path: string; content: string } | null = null;
+  for (const path of htmlPaths) {
+    let content = "";
+    try {
+      content = (await readFileFresh(opts.transport, path, opts.writtenHashes)).content;
+    } catch {
+      continue;
+    }
+    if (!content) continue;
+    const inspection = inspectHeadline(content, requested);
+    if (inspection.verdict === "in-h1") {
+      return { note: headlineVerifiedNote(requested, false) };
+    }
+    if (!completable && inspection.h1Text) completable = { path, content };
+  }
+  if (completable) {
+    const completed = applyHeadlineCompletion(completable.content, requested);
+    if (completed && completed !== completable.content) {
+      try {
+        await opts.transport.writeFile(completable.path, completed);
+        opts.writtenHashes.set(completable.path, contentHashOf(completed));
+        const reread = (
+          await readFileFresh(opts.transport, completable.path, opts.writtenHashes)
+        ).content;
+        if (inspectHeadline(reread, requested).verdict === "in-h1") {
+          return { note: headlineVerifiedNote(requested, true) };
+        }
+      } catch {
+        // Completion could not be written or re-verified — fall
+        // through to the honest failure below.
+      }
+    }
+  }
+  return { failure: headlineEditFailureMessage(requested) };
 }
 
 /**
@@ -3183,6 +3251,15 @@ async function maybeEnrichStaticSiteVisuals(
         qualitySession,
         [...new Set([...report.unresolvedPlaceholders, ...leftoverSlots])],
         report.audit?.brokenRefs ?? [],
+        [],
+        // Run 7: a gallery section enrichment removed (it could not
+        // be filled with verified photos) is a closing-text flag —
+        // the page must not silently lose a section, and the run
+        // must not be failed over a gap it handled honestly.
+        report.removedEmptySections.map(
+          (label) =>
+            `(empty gallery section removed: "${label}" — no verified photos could be placed in it)`,
+        ),
       );
     }
     if (
@@ -3304,6 +3381,7 @@ async function verifyStaticSiteAssetReferences(
   if (!attributeToRun) return [];
   try {
     const { auditStaticSiteHtml, extractImageRefs, resolveRefAgainstDir } = await import("@/lib/site-enrich/audit");
+    const { findGallerySections } = await import("@/lib/site-enrich/enrich");
     const fileSet = new Set<string>();
     const htmlFiles: string[] = [];
     const cssFiles: string[] = [];
@@ -3354,6 +3432,32 @@ async function verifyStaticSiteAssetReferences(
         const resolved = resolveRefAgainstDir(src.split(/[?#]/)[0].replace(/^\.\//, "").replace(/^\//, ""), fileDir);
         if (!fileSet.has(resolved) && !fileSet.has(`public/${resolved}`)) continue;
         distinctPhotos.add(resolved);
+      }
+      // Run-7 completion gate: an authored gallery section carrying
+      // zero photos is named as a coverage warning even when the
+      // enrichment pass never ran on this page (deploy-only runs,
+      // runs whose last mutation touched no HTML) — an empty band
+      // under a Gallery heading must be flagged in the closing
+      // text, never silently shipped.
+      for (const section of findGallerySections(read.content, (inner) => {
+        let n = 0;
+        for (const ref of extractImageRefs(inner)) {
+          if (ref.kind !== "img" || !ref.src) continue;
+          const src = ref.src;
+          if (/^(https?:|data:|blob:)/i.test(src) || /\.svg(?:[?#]|$)/i.test(src) || /placeholder/i.test(src)) continue;
+          const resolved = resolveRefAgainstDir(
+            src.split(/[?#]/)[0].replace(/^\.\//, "").replace(/^\//, ""),
+            fileDir,
+          );
+          if (fileSet.has(resolved) || fileSet.has(`public/${resolved}`)) n += 1;
+        }
+        return n;
+      })) {
+        if (section.photoCount === 0) {
+          coverageWarnings.add(
+            `(empty gallery section in ${file}: "${section.heading || "Gallery"}" carries no photos)`,
+          );
+        }
       }
       if (!marketingPage && MARKETING_SECTION_RE.test(read.content)) marketingPage = true;
       // Judge each broken ref the way it will actually be served:
@@ -6818,6 +6922,28 @@ async function runAgentLoopV2Inner(
     }
   }
 
+  // Run-7 headline judge — beside the other read-back judges: a
+  // headline edit is verified on the persisted page's visible <h1>
+  // (re-read after the edit), a title-only edit is completed on the
+  // visible headline, and an unconfirmable headline fails honestly
+  // instead of riding the model's unverified claim into the closing
+  // text. The verified note joins the closing facts below.
+  let headlineNote: string | undefined;
+  if (!cancelled && !failedHonestly) {
+    const headlineSettlement = await settleHeadlineEdit({
+      userMessage,
+      transport,
+      writtenHashes,
+      candidatePaths: successfulMutationPaths(toolCallLog),
+    });
+    if (headlineSettlement.failure) {
+      failedHonestly = headlineSettlement.failure;
+      finalText = failedHonestly;
+    } else if (headlineSettlement.note) {
+      headlineNote = headlineSettlement.note;
+    }
+  }
+
   // ACC-07 Item 2 — automatic checks: a build that landed mutations
   // runs all seven project checks before it may settle (see
   // runCompletionChecks). A failed check settles the run honestly
@@ -7100,7 +7226,7 @@ async function runAgentLoopV2Inner(
       ? coverageFlagsNote(qualityFinale.coverageWarnings)
       : "";
     if (settlement.outcome === "completed" || verifiedPaths.length > 0) {
-      const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote].filter(
+      const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote, headlineNote].filter(
         (part): part is string => typeof part === "string" && part.length > 0,
       );
       if (factParts.length > 0) buildFactsNote = factParts.join("\n\n");
@@ -11015,6 +11141,26 @@ async function resumeAgentLoopV2Inner(
     }
   }
 
+  // Run-7 headline judge — identical to the initial loop: verified
+  // on the persisted page's visible <h1>, title-only edits
+  // completed on the visible headline, unconfirmable headlines
+  // failed honestly.
+  let headlineNote: string | undefined;
+  if (!cancelled && !failedHonestly) {
+    const headlineSettlement = await settleHeadlineEdit({
+      userMessage: resumeUserMessage,
+      transport,
+      writtenHashes,
+      candidatePaths: successfulMutationPaths(toolCallLog),
+    });
+    if (headlineSettlement.failure) {
+      failedHonestly = headlineSettlement.failure;
+      finalText = failedHonestly;
+    } else if (headlineSettlement.note) {
+      headlineNote = headlineSettlement.note;
+    }
+  }
+
   // ACC-07 Item 2 — automatic checks, identical to the initial loop:
   // a resumed build that landed mutations runs all seven project
   // checks before it may settle; a failed check settles it honestly
@@ -11304,7 +11450,7 @@ async function resumeAgentLoopV2Inner(
     const coverageNote = qualityFinale
       ? coverageFlagsNote(qualityFinale.coverageWarnings)
       : "";
-    const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote].filter(
+    const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote, headlineNote].filter(
       (part): part is string => typeof part === "string" && part.length > 0,
     );
     if (factParts.length > 0) buildFactsNote = factParts.join("\n\n");

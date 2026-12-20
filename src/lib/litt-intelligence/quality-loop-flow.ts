@@ -1153,7 +1153,20 @@ export function noteStaticVisualAudit(
       placeholderRefs: refs,
       brokenRefs: broken,
       coverageFindings: coverage,
-      coverageWarnings: coverageWarn,
+      // Coverage WARNINGS accumulate across the run's audits instead
+      // of overwriting: they record facts that stay true once they
+      // happen (run 7: enrichment removed an empty gallery section
+      // mid-run; the finale's own audit, run after the removal, can
+      // no longer see that section, and its overwrite would silently
+      // drop the flag before the closing text could carry it).
+      // Blocking state (placeholders, broken refs, findings) keeps
+      // the overwrite semantics — a later clean audit clears it.
+      coverageWarnings: [
+        ...new Set([
+          ...(session.state.visualAudit?.coverageWarnings ?? []),
+          ...coverageWarn,
+        ]),
+      ],
     };
     if (refs.length > 0 || broken.length > 0) {
       const problems: string[] = [];

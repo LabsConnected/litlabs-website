@@ -1,0 +1,214 @@
+/**
+ * Headline-edit verification — the run-7 edit judge (2026-12-20).
+ *
+ * Run 7's edit run was asked to change the page's main headline. It
+ * replaced only the <title> text and then reported: "The <title>
+ * tag and the site's primary heading now both reflect this change."
+ * After a reload the visible <h1> still read the old headline. Two
+ * failures compounded: the edit targeted the wrong element, and the
+ * closing message asserted a change nothing had verified.
+ *
+ * This module is the deterministic core of the fix:
+ *
+ * - extractHeadlineEditRequest pulls the requested headline text
+ *   out of the user's message — conservatively, only from clear
+ *   "change/set the headline to X" shapes, so the judge stands
+ *   down (returns null) whenever the ask is not plainly a headline
+ *   edit with a specific target text.
+ * - inspectHeadline judges a page by its RENDERED structure: the
+ *   first <h1>'s visible text is the headline; the <title> is
+ *   metadata and never counts as the headline, however the file
+ *   text reads.
+ * - applyHeadlineCompletion performs the edit the run should have
+ *   made: the requested text goes into the visible <h1> (and the
+ *   <title> follows only when it previously mirrored the <h1>).
+ *
+ * The agent loop runs the judge at the finale against the PERSISTED
+ * page (read back fresh from the workspace — the reload/re-read
+ * Larry's acceptance list requires), completes a title-only edit,
+ * re-reads, and only then lets the closing text claim the headline
+ * changed. A headline that cannot be confirmed is failed honestly,
+ * never asserted.
+ */
+
+const HEADLINE_NOUN = "(?:main\\s+)?(?:headline|heading|h1)";
+
+/** Decode the entities generated pages actually carry. */
+export function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&");
+}
+
+/** The visible text of an HTML fragment: tags out, entities decoded,
+ *  whitespace collapsed — what a reader of the rendered page sees. */
+export function visibleText(fragment: string): string {
+  return decodeHtmlEntities(fragment.replace(/<[^>]*>/g, " "))
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeForCompare(text: string): string {
+  return visibleText(text).toLowerCase();
+}
+
+function cleanRequestedText(raw: string): string | null {
+  let text = decodeHtmlEntities(raw).replace(/\s+/g, " ").trim();
+  text = text.replace(/^(["“”'])(.*)\1$/, "$2").trim();
+  text = text.replace(/[.\s]+$/, "").trim();
+  if (/^(please|now|today)$/i.test(text)) return null;
+  text = text.replace(/\s+please$/i, "").trim();
+  if (text.length < 3 || text.length > 160) return null;
+  // A target that itself contains a further instruction is not a
+  // headline — the judge stands down rather than guess.
+  if (/\b(and then|and also|also change|also update)\b/i.test(text)) return null;
+  return text;
+}
+
+/**
+ * The specific headline text the user asked for, or null when the
+ * message is not plainly a headline edit with a specific target.
+ * Quoted targets are preferred; an unquoted target is accepted only
+ * when it runs to the end of the message (the walk's ask shape:
+ * "change the page headline to a new, specific headline").
+ */
+export function extractHeadlineEditRequest(userMessage: string): string | null {
+  const message = (userMessage ?? "").replace(/\s+/g, " ").trim();
+  if (!message) return null;
+  if (!new RegExp(HEADLINE_NOUN, "i").test(message)) return null;
+  if (!/\b(change|update|set|make|replace|rewrite|edit|rename)\b/i.test(message)) {
+    return null;
+  }
+  // An attribute edit ("change the headline color to green") is not
+  // a headline-text edit — the judge stands down rather than treat
+  // the attribute value as the requested headline.
+  if (
+    new RegExp(
+      `${HEADLINE_NOUN}\\s+(?:color|colour|size|font|style|weight|background|alignment)\\b`,
+      "i",
+    ).test(message)
+  ) {
+    return null;
+  }
+  // Quoted target after the headline noun and a "to".
+  const quoted = message.match(
+    new RegExp(
+      `${HEADLINE_NOUN}\\b[^"“]{0,60}?\\bto\\b\\s*["“]([^"”]{3,160})["”]`,
+      "i",
+    ),
+  );
+  if (quoted) return cleanRequestedText(quoted[1]);
+  // "headline: X" / "headline to X" running to the end of the message.
+  const tailed = message.match(
+    new RegExp(`${HEADLINE_NOUN}\\b[^.]{0,40}?(?:\\bto\\b|:)\\s*:?\\s*([^"“]{3,160})$`, "i"),
+  );
+  if (tailed) return cleanRequestedText(tailed[1]);
+  return null;
+}
+
+/** The page's <title> text (metadata — never the headline). */
+export function pageTitleText(html: string): string {
+  const m = html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  return m ? visibleText(m[1]) : "";
+}
+
+/** The page's visible headline: the first <h1>'s visible text. */
+export function pageHeadlineText(html: string): string {
+  const m = html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i);
+  return m ? visibleText(m[1]) : "";
+}
+
+export type HeadlineVerdict = "in-h1" | "title-only" | "in-body-not-h1" | "absent";
+
+export interface HeadlineInspection {
+  verdict: HeadlineVerdict;
+  h1Text: string;
+  titleText: string;
+}
+
+/**
+ * Judge whether the requested headline is the page's visible
+ * headline. "title-only" is run 7's exact failure: the requested
+ * text sits in the <title> while the <h1> still reads the old
+ * headline. Presence elsewhere in the body ("in-body-not-h1") is
+ * reported distinctly — the text exists on the page but is not the
+ * headline the user asked to change.
+ */
+export function inspectHeadline(html: string, requestedText: string): HeadlineInspection {
+  const wanted = normalizeForCompare(requestedText);
+  const h1Text = pageHeadlineText(html);
+  const titleText = pageTitleText(html);
+  if (h1Text && normalizeForCompare(h1Text) === wanted) {
+    return { verdict: "in-h1", h1Text, titleText };
+  }
+  if (titleText && normalizeForCompare(titleText) === wanted) {
+    return { verdict: "title-only", h1Text, titleText };
+  }
+  const body = html.replace(/<head\b[^>]*>[\s\S]*?<\/head>/i, "");
+  if (wanted && normalizeForCompare(visibleText(body)).includes(wanted)) {
+    return { verdict: "in-body-not-h1", h1Text, titleText };
+  }
+  return { verdict: "absent", h1Text, titleText };
+}
+
+function escapeHtmlText(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/**
+ * Complete a headline edit on the page: the requested text becomes
+ * the first <h1>'s content. The <title> is synced ONLY when it
+ * previously mirrored the old <h1> verbatim (the run-7 shape, where
+ * title and headline started identical and the edit split them) —
+ * an independently-worded title is the author's and stays. Returns
+ * null when the page has no <h1> to complete.
+ */
+export function applyHeadlineCompletion(html: string, requestedText: string): string | null {
+  const h1Match = html.match(/(<h1\b[^>]*>)([\s\S]*?)(<\/h1>)/i);
+  if (!h1Match) return null;
+  const oldH1 = visibleText(h1Match[2]);
+  const escaped = escapeHtmlText(requestedText);
+  let out = html.replace(
+    /(<h1\b[^>]*>)[\s\S]*?(<\/h1>)/i,
+    (_m, open: string, close: string) => `${open}${escaped}${close}`,
+  );
+  const titleMatch = out.match(/(<title\b[^>]*>)([\s\S]*?)(<\/title>)/i);
+  if (titleMatch && oldH1 && normalizeForCompare(visibleText(titleMatch[2])) === normalizeForCompare(oldH1)) {
+    out = out.replace(
+      /(<title\b[^>]*>)[\s\S]*?(<\/title>)/i,
+      (_m, open: string, close: string) => `${open}${escaped}${close}`,
+    );
+  }
+  return out === html ? null : out;
+}
+
+/** The loop-verified closing note for a headline edit that the
+ *  finale judge confirmed on the persisted page. `completed` marks
+ *  the run-7 repair: the model's edit reached only the <title> and
+ *  the loop completed the visible headline itself — stated plainly,
+ *  never dressed up as the model's own work. */
+export function headlineVerifiedNote(requestedText: string, completed: boolean): string {
+  const base =
+    `Headline check: the saved page's main heading now reads "${requestedText}" — ` +
+    `verified by re-reading the saved page after the edit, not from the edit's own report.`;
+  return completed
+    ? `${base} The edit had only reached the page title; the visible headline was updated to match.`
+    : base;
+}
+
+/** The honest failure for a headline edit the judge could not land
+ *  or confirm on the persisted page. */
+export function headlineEditFailureMessage(requestedText: string): string {
+  return (
+    `The headline change did not land: the saved page's main heading does not read ` +
+    `"${requestedText}" after re-reading it, and I could not complete the change on the visible headline. ` +
+    `The page title alone was not counted as a headline change.`
+  );
+}

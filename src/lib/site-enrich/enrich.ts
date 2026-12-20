@@ -99,6 +99,16 @@ export interface EnrichReport {
    */
   galleryUnverified: string[];
   /**
+   * Gallery sections removed by the gallery-integrity phase
+   * (run 7, 2026-12-20): a section the page authored as a gallery
+   * whose photos could not be filled ships as a heading over an
+   * empty band — run 7's exact defect. When no verified photo can
+   * be placed into such a section, the section is removed and its
+   * heading is named here so the closing text can flag the removal
+   * honestly instead of the page silently carrying a dead section.
+   */
+  removedEmptySections: string[];
+  /**
    * sha256 of the final bytes enrichment wrote per file (2026-12-12
    * settlement read-back staleness): the agent loop records these as
    * the just-written truth, so settlement judges can prove their
@@ -620,11 +630,29 @@ const FLOOR_CHROME_TOKENS = new Set([
  * metadata can satisfy. Returns "" when the page carries too little
  * text to measure — the caller falls back to the title/h1 base.
  */
+/** Decode the HTML entities generated pages actually carry, so
+ *  "&amp;" in a title does not tokenize into a stock keyword —
+ *  run 7's floor distilled the label "dog gentle groom lake spring
+ *  amp" from "Gentle Grooming &amp; Spa…", a string no provider
+ *  description could ever cover. */
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&(?:[a-z][a-z0-9]+|#\d+|#x[0-9a-f]+);/gi, " ")
+    .replace(/&/g, " ");
+}
+
 function stockKeywordsFromHtml(html: string, limit = 6): string {
-  const text = html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ");
+  const text = decodeHtmlEntities(
+    html
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      // Bracketed placeholders ("[Your price]", "[Your opening
+      // hours]") are furniture, not subject matter — run 7's floor
+      // distilled "dog your groom gentle price brush" from them and
+      // the subject "dog your" verified against nothing.
+      .replace(/\[[^\]]*\]/g, " "),
+  );
   const freq = new Map<string, number>();
   for (const token of tokenize(text)) {
     freq.set(token, (freq.get(token) ?? 0) + 1);
@@ -637,6 +665,112 @@ function stockKeywordsFromHtml(html: string, limit = 6): string {
   // Fewer than three measurable content tokens means the page is too
   // sparse to distill — the caller's title/h1 base carries more signal.
   return picked.length >= 3 ? picked.join(" ") : "";
+}
+
+// ─── Gallery sections (run-7 gallery integrity) ─────────────────────
+//
+// Run 7 shipped a Gallery section as a heading over an EMPTY band:
+// the section's slots carried specific captions no provider
+// description could cover, the slots dropped (correctly — run 5's
+// rule), and nothing anywhere asked whether the SECTION that
+// survived still contained a photo. The floor appended a second
+// gallery elsewhere instead of filling the authored one, and when
+// its own resolves failed there was no gallery at all. These helpers
+// locate authored gallery sections so the integrity phase can fill
+// them in place — or remove them, named on the report, when no
+// verified photo can be placed.
+
+export interface GallerySectionSpan {
+  /** Byte offset of the section's opening tag. */
+  start: number;
+  /** Byte offset just past the section's closing tag. */
+  end: number;
+  /** The section's first heading text ("Gallery"), for reporting. */
+  heading: string;
+  /** Distinct local raster photos the section currently carries. */
+  photoCount: number;
+}
+
+function sectionHeadingText(inner: string): string {
+  const m = inner.match(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/i);
+  if (!m) return "";
+  return decodeHtmlEntities(m[1].replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+}
+
+function isGallerySection(openTag: string, inner: string): boolean {
+  const cls = tagAttr(openTag, "class") ?? "";
+  const id = tagAttr(openTag, "id") ?? "";
+  if (/(?:^|[\s_-])gallery(?:[\s_-]|$)/i.test(`${cls} ${id}`)) return true;
+  const heading = sectionHeadingText(inner).toLowerCase();
+  return /^(our\s+)?(photo\s+)?gallery$/.test(heading);
+}
+
+/**
+ * Every gallery section in the document, with its photo count as
+ * judged by the caller's counter (which knows the workspace file
+ * set). Nested sections are matched by depth; an unbalanced
+ * document yields the sections that did close.
+ */
+export function findGallerySections(
+  html: string,
+  countPhotos: (inner: string) => number,
+): GallerySectionSpan[] {
+  const out: GallerySectionSpan[] = [];
+  const stack: Array<{ start: number; openTag: string; innerStart: number }> = [];
+  const tagRe = /<section\b[^>]*>|<\/section\s*>/gi;
+  for (const m of html.matchAll(tagRe)) {
+    const tag = m[0];
+    if (tag.startsWith("</")) {
+      const open = stack.pop();
+      if (!open) continue;
+      const inner = html.slice(open.innerStart, m.index ?? 0);
+      if (isGallerySection(open.openTag, inner)) {
+        out.push({
+          start: open.start,
+          end: (m.index ?? 0) + tag.length,
+          heading: sectionHeadingText(inner),
+          photoCount: countPhotos(inner),
+        });
+      }
+    } else if (!tag.endsWith("/>")) {
+      stack.push({ start: m.index ?? 0, openTag: tag, innerStart: (m.index ?? 0) + tag.length });
+    }
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
+/** Insert photo markup into a gallery section: inside its grid
+ *  container when one exists, otherwise in a new grid div just
+ *  before the section closes. */
+export function insertIntoGallerySection(
+  html: string,
+  section: GallerySectionSpan,
+  imgsHtml: string,
+): string {
+  const sectionHtml = html.slice(section.start, section.end);
+  const grid = sectionHtml.match(
+    /<div\b[^>]*\bclass\s*=\s*["'][^"']*(?:grid|gallery)[^"']*["'][^>]*>/i,
+  );
+  let next: string;
+  if (grid && grid.index !== undefined) {
+    const at = grid.index + grid[0].length;
+    next = sectionHtml.slice(0, at) + imgsHtml + sectionHtml.slice(at);
+  } else {
+    next = sectionHtml.replace(
+      /<\/section\s*>\s*$/i,
+      (m) =>
+        `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;">${imgsHtml}</div>${m}`,
+    );
+  }
+  return html.slice(0, section.start) + next + html.slice(section.end);
+}
+
+/** One gallery-fill photo: verified against the section's subject
+ *  before placement, so its alt states exactly that subject. */
+function galleryFillImg(sitePath: string, subject: string, n: number, assetId?: string | null): string {
+  const alt = `${subject} — photo ${n}`.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  const assetAttr = assetId ? ` data-litt-asset="${assetId}"` : "";
+  return `<img src="${sitePath}"${assetAttr} alt="${alt}" style="width:100%;height:220px;object-fit:cover;border-radius:12px;display:block;" loading="lazy">`;
 }
 
 /**
@@ -672,6 +806,7 @@ export async function enrichStaticSiteVisuals(
     registrationFailures: [],
     galleryRejections: [],
     galleryUnverified: [],
+    removedEmptySections: [],
     finalContentHashes: {},
     blueprintErrors: [],
   };
@@ -787,6 +922,17 @@ export async function enrichStaticSiteVisuals(
     // Source URLs already resolved this run — providers skip them so two
     // slots never embed the same photo.
     const usedImageUrls = new Set<string>();
+    // URLs whose photos actually LANDED on a page this run. Distinct
+    // from usedImageUrls, which also accumulates every downloaded-
+    // then-REJECTED URL: a photo rejected under one slot's specific
+    // label ("groomer brushing fluffy dog") may verify cleanly under
+    // another label (the gallery subject), so the candidate stage
+    // avoids only placed URLs — verification re-judges each offered
+    // candidate against the new label anyway. Run 7's trace: by the
+    // time the gallery fill ran, the burned-URL set covered nearly
+    // the whole provider pool and the fill starved on an empty
+    // candidate list.
+    const placedImageUrls = new Set<string>();
     const providerAttempts: ProviderAttempt[] = [];
     // One resolve = one persisted image. A provider can pass the URL probe
     // and still fail the download (HTTP 5xx, non-image payload, oversize),
@@ -842,12 +988,22 @@ export async function enrichStaticSiteVisuals(
       keywords: string,
       signal: AbortSignal = overallSignal,
       placement?: SlotPlacementInput,
+      verifySubject?: string,
     ): Promise<{ sitePath: string; url: string; assetId: string | null } | null> => {
       if (signal.aborted) return null;
       // Failed resolves must not starve later slots (2026-12-12 dog
       // proof: two gallery slots shipped placeholder after earlier
       // provider misses consumed the budget).
       if (report.imagesResolved >= budget) return null;
+      // The label the placed photo will actually carry. Callers that
+      // resolve with a QUERY DEVICE (the floor's frequency string
+      // plus vary suffixes — "dog gentle groom lake spring detail")
+      // pass the distilled subject separately: no provider
+      // description can cover a synthetic query string, so verifying
+      // against it starved the floor onto the one unverifiable lane
+      // (run 7). Slot resolves omit it — their keywords ARE the
+      // label, and the run-5 placement bar applies unchanged.
+      const verificationSubject = verifySubject?.trim() || keywords;
       // Dedupe: distinct keywords can still resolve to the same photo
       // (provider seed collisions shipped visibly duplicated gallery
       // images) — hash the saved bytes and retry once with a bumped seed
@@ -874,22 +1030,22 @@ export async function enrichStaticSiteVisuals(
         seed,
         signal,
         providerAttempts,
-        new Set(usedImageUrls),
+        new Set(placedImageUrls),
       ).catch(() => [] as ResolvedImage[]);
       if (candidates.length > 0 && !signal.aborted) {
         const verifiedList: ResolvedImage[] = [];
         for (const c of candidates) {
-          const v = verifyImageForSubject(keywords, c.signals);
+          const v = verifyImageForSubject(verificationSubject, c.signals);
           if (v.verdict === "verified") {
             verifiedList.push(c);
           } else if (v.verdict === "mismatch") {
-            const note = `${keywords}: ${v.reasons[0] ?? "provider description did not match the label"}`;
+            const note = `${verificationSubject}: ${v.reasons[0] ?? "provider description did not match the label"}`;
             if (!report.galleryRejections.includes(note)) report.galleryRejections.push(note);
           }
         }
         for (const c of verifiedList.slice(0, 4)) {
           if (signal.aborted) break;
-          if (usedImageUrls.has(c.url)) continue;
+          if (placedImageUrls.has(c.url)) continue;
           let saved: InsertAssetResult | null = null;
           try {
             saved = await insertAssetFromUrl(c.url, { nameHint: keywords.slice(0, 30), signal }, transport);
@@ -962,15 +1118,15 @@ export async function enrichStaticSiteVisuals(
       // cannot be checked — it is placed, but named in
       // galleryUnverified, never counted as verified.
       for (let swap = 0; attempt && swap <= 2; swap++) {
-        const verification = verifyImageForSubject(keywords, attempt.resolved.signals);
+        const verification = verifyImageForSubject(verificationSubject, attempt.resolved.signals);
         if (verification.verdict === "verified") break;
         if (verification.verdict === "unverifiable") {
-          const note = `${keywords}: placed without verification (${attempt.resolved.provider} returned no description)`;
+          const note = `${verificationSubject}: placed without verification (${attempt.resolved.provider} returned no description)`;
           if (!report.galleryUnverified.includes(note)) report.galleryUnverified.push(note);
           break;
         }
         report.galleryRejections.push(
-          `${keywords}: ${verification.reasons[0] ?? "provider description did not match the label"}`,
+          `${verificationSubject}: ${verification.reasons[0] ?? "provider description did not match the label"}`,
         );
         if (attempt.saved.path) {
           try {
@@ -1021,6 +1177,7 @@ export async function enrichStaticSiteVisuals(
       }
       const { resolved, saved, sitePath } = attempt;
       if (hash) usedHashes.add(hash);
+      placedImageUrls.add(resolved.url);
       report.imagesResolved += 1;
       if (!report.providersUsed.includes(resolved.provider)) {
         report.providersUsed.push(resolved.provider);
@@ -1063,6 +1220,24 @@ export async function enrichStaticSiteVisuals(
         }
       }
       return { sitePath, url: resolved.url, assetId };
+    };
+
+    // Gallery-integrity counters (run 7): distinct local raster
+    // photos that resolve to real workspace files — the same
+    // existence standard the floor and the completion gate use.
+    const countLocalPhotos = (pageHtml: string, dir: string, excludeSmall: boolean) => {
+      const seen = new Set<string>();
+      for (const r of extractImageRefs(pageHtml)) {
+        const src = r.src?.trim() ?? "";
+        if (!src || /^(https?:|data:|blob:)/i.test(src) || /placeholder/i.test(src)) continue;
+        const rel = src.replace(/^\.\//, "").replace(/^\//, "").split(/[?#]/)[0];
+        if (!rel || /\.svg$/i.test(rel)) continue;
+        if (excludeSmall && smallImages.has(rel)) continue;
+        if (refExistsInFileSet(rel, dir, fileSet)) {
+          seen.add(dir ? resolveRefAgainstDir(rel, dir) : rel);
+        }
+      }
+      return seen.size;
     };
 
     for (const file of htmlFiles) {
@@ -1164,10 +1339,16 @@ export async function enrichStaticSiteVisuals(
         // one — never left as a bare keyword slot, never silently
         // stripped without a successor. Placeholder fallbacks carry no
         // asset id (nothing real was persisted for them).
+        // Quote-aware attribute matching: a slot keyword carrying
+        // an apostrophe ("puppy's first haircut" — a run-7 gallery
+        // slot) made the old [^"']* pattern stop at the apostrophe,
+        // leaving half the attribute behind and mangling the tag
+        // into "<imgs first haircut" — unparseable as an image by
+        // every downstream check, blueprint included.
         const newTag = slot.raw
-          .replace(/ src\s*=\s*["'][^"']*["']/i, ` src="${finalSrc}"`)
+          .replace(/\ssrc\s*=\s*("[^"]*"|'[^']*')/i, ` src="${finalSrc}"`)
           .replace(
-            /\s*data-litt-image\s*=\s*["'][^"']*["']/i,
+            /\sdata-litt-image\s*=\s*("[^"]*"|'[^']*')/i,
             placed?.assetId ? ` data-litt-asset="${placed.assetId}"` : "",
           );
         const withSrc = / src\s*=/i.test(newTag) ? newTag : newTag.replace(/<img\b/i, `<img src="${finalSrc}"`);
@@ -1343,6 +1524,97 @@ export async function enrichStaticSiteVisuals(
         }
       }
 
+      // 3.5 Gallery integrity (run 7, 2026-12-20): a gallery section
+      // whose slots all dropped — or that never had slots — must not
+      // ship as a heading over an empty band. Fill it IN PLACE with
+      // photos verified against the page's distilled subject (the
+      // standard the floor has always used; the dropped slots'
+      // specific captions are gone with their tags, so no photo is
+      // ever placed under a caption it does not match). When no
+      // verified photo can be placed, REMOVE the section and name
+      // it on the report — the closing text flags the removal
+      // instead of the page silently carrying a dead section.
+      {
+        const emptyGalleries = findGallerySections(html, (inner) =>
+          countLocalPhotos(inner, fileDir, false),
+        ).filter((s) => s.photoCount === 0);
+        let galleryFilled = false;
+        // Last-to-first: edits below a section never shift the
+        // spans of the sections above it.
+        for (const section of [...emptyGalleries].reverse()) {
+          // The two most frequent subject tokens: a verification
+          // label a real provider description can actually cover
+          // (the placement bar then requires BOTH tokens — coverage
+          // 1.0 of a 2-token label — so this is not a lower bar,
+          // it is a coverable one).
+          const subject =
+            (stockKeywordsFromHtml(html) || topic)
+              .split(/\s+/)
+              .filter(Boolean)
+              .slice(0, 2)
+              .join(" ") || topic;
+          const want = Math.max(
+            2,
+            MIN_REAL_PHOTOS - countLocalPhotos(html, fileDir, true),
+          );
+          const fillImgs: string[] = [];
+          for (let i = 0; i < want; i++) {
+            const placed = await resolveImage(
+              subject,
+              overallSignal,
+              {
+                page: file,
+                slotKind: "gallery",
+                sectionKey: "gallery",
+                purpose: null,
+                aspectRatio: null,
+                focalX: 0.5,
+                focalY: 0.5,
+              },
+              subject,
+            );
+            if (!placed) break;
+            fillImgs.push(
+              galleryFillImg(placed.sitePath, subject, fillImgs.length + 1, placed.assetId),
+            );
+          }
+          if (fillImgs.length > 0) {
+            html = insertIntoGallerySection(html, section, fillImgs.join(""));
+            galleryFilled = true;
+            changed = true;
+          } else {
+            html = html.slice(0, section.start) + html.slice(section.end);
+            const label = section.heading || "Gallery";
+            if (!report.removedEmptySections.includes(label)) {
+              report.removedEmptySections.push(label);
+            }
+            changed = true;
+          }
+        }
+        if (galleryFilled && opts.projectId) {
+          // Filled photos are placements too: they enter the page
+          // under the same blueprint contract as builder slots.
+          const stamped = stampImageBlueprint(html, {
+            projectId: opts.projectId,
+            page: file,
+            fallbackQuery: topic,
+          });
+          if (stamped.errors.length === 0) {
+            html = stamped.html;
+          } else {
+            for (const e of stamped.errors) {
+              const named = `${file}: image blueprint: ${e}`;
+              if (!report.blueprintErrors.includes(named)) {
+                report.blueprintErrors.push(named);
+              }
+              if (!report.unresolvedPlaceholders.includes(named)) {
+                report.unresolvedPlaceholders.push(named);
+              }
+            }
+          }
+        }
+      }
+
       if (changed) {
         await transport.writeFile(file, html);
         report.filesChanged.push(file);
@@ -1399,8 +1671,8 @@ export async function enrichStaticSiteVisuals(
         // (4000ms, tests pin a 3000ms enrich budget) tripped on it three
         // CI runs in a row on PR #861.
         const floorSignal = AbortSignal.timeout(totalTimeoutMs);
-        const title = html.match(/<title[^>]*>([^<]{3,120})<\/title>/i)?.[1] ?? "";
-        const h1 = html.match(/<h1[^>]*>([^<]{3,120})<\/h1>/i)?.[1] ?? "";
+        const title = decodeHtmlEntities(html.match(/<title[^>]*>([^<]{3,120})<\/title>/i)?.[1] ?? "").trim();
+        const h1 = decodeHtmlEntities(html.match(/<h1[^>]*>([^<]{3,120})<\/h1>/i)?.[1] ?? "").trim();
         const base = `${title} ${h1}`.trim() || topic;
         // Floor keywords for provider queries: title/h1 lead with the
         // site's brand name, which stock providers can never match —
@@ -1412,6 +1684,16 @@ export async function enrichStaticSiteVisuals(
         // content tokens instead; fall back to title/h1 when the page
         // carries too little text to measure.
         const floorKeywords = stockKeywordsFromHtml(html) || base;
+        // The label floor photos are verified against: the page's
+        // top subject tokens, distilled. The full floorKeywords
+        // string plus a vary suffix ("dog gentle groom lake spring
+        // detail") is a QUERY device — as a verification label it
+        // demands a provider description covering location words
+        // and suffix words no stock alt text carries, which is how
+        // run 7's floor starved onto the unverifiable lane even with
+        // healthy providers.
+        const floorSubject =
+          floorKeywords.split(/\s+/).filter(Boolean).slice(0, 2).join(" ") || topic;
         const vary = ["", " detail", " texture", " interior"];
         const imgs: string[] = [];
         const galleryImg = (sitePath: string, n: number, assetId?: string | null) => {
@@ -1559,7 +1841,7 @@ export async function enrichStaticSiteVisuals(
                 aspectRatio: null,
                 focalX: 0.5,
                 focalY: 0.5,
-              }),
+              }, floorSubject),
             );
           }
           const results = await Promise.all(batch);
@@ -1570,18 +1852,32 @@ export async function enrichStaticSiteVisuals(
           }
         }
         if (imgs.length > 0) {
-          const section =
-            `<section class="litt-gallery" aria-label="Gallery" style="padding:64px 24px;max-width:1100px;margin:0 auto;">` +
-            `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;">` +
-            imgs.join("") +
-            `</div></section>`;
-          // Above the footer when one exists — a trailing photo grid reads
-          // as content; after the footer it reads as a rendering bug.
-          html = /<footer[\s>]/i.test(html)
-            ? html.replace(/<footer[\s>]/i, (m) => `${section}${m}`)
-            : /<\/body>/i.test(html)
-              ? html.replace(/<\/body>/i, `${section}</body>`)
-              : html + section;
+          // Fill the page's OWN gallery section when one exists
+          // (run 7): appending a second gallery beside the authored
+          // one left the authored section an empty band and put two
+          // "Gallery" headings on the page. The authored section is
+          // filled in place; a new section is appended only when
+          // the page has no gallery of its own.
+          const entryDir = entry.includes("/") ? entry.slice(0, entry.lastIndexOf("/")) : "";
+          const authoredGallery = findGallerySections(html, (inner) =>
+            countLocalPhotos(inner, entryDir, false),
+          )[0];
+          if (authoredGallery) {
+            html = insertIntoGallerySection(html, authoredGallery, imgs.join(""));
+          } else {
+            const section =
+              `<section class="litt-gallery" aria-label="Gallery" style="padding:64px 24px;max-width:1100px;margin:0 auto;">` +
+              `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;">` +
+              imgs.join("") +
+              `</div></section>`;
+            // Above the footer when one exists — a trailing photo grid reads
+            // as content; after the footer it reads as a rendering bug.
+            html = /<footer[\s>]/i.test(html)
+              ? html.replace(/<footer[\s>]/i, (m) => `${section}${m}`)
+              : /<\/body>/i.test(html)
+                ? html.replace(/<\/body>/i, `${section}</body>`)
+                : html + section;
+          }
           // Floor photos are placements too: they enter the page
           // under the same blueprint contract as builder slots.
           if (opts.projectId) {
