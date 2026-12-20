@@ -9,7 +9,8 @@ vi.mock("@/lib/litt-intelligence/tool-handlers-v2", () => ({
 
 import { auditStaticSiteHtml } from "./audit";
 import { applyResponsiveFloor, enrichStaticSiteVisuals } from "./enrich";
-import { resolveSlotImage } from "./resolver";
+import { resolveSlotCandidates, resolveSlotImage } from "./resolver";
+import { selectVerifiedCandidate, verifyImageForSubject } from "./gallery-verification";
 
 // Openverse is a JSON API, not an image URL — default it to an empty
 // result set so provider-order tests exercise the image lanes only.
@@ -1295,6 +1296,93 @@ describe("enrichStaticSiteVisuals — never src-less (2026-12-12 dog proof)", ()
     expect(report.unresolvedPlaceholders.join(" ")).toContain("groomer brushing fluffy dog");
     // Just-written bytes proof for settlement read-back.
     expect(report.finalContentHashes["index.html"]).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+/**
+ * Run-6 yield regression (2026-12-20): the single-pick resolver
+ * returns after the FIRST query variant that yields any
+ * recall-accepted candidate — so a slot could be offered three
+ * photos that all fail the placement bar while a verifying photo
+ * sat in the second variant's results, never surfaced. The build
+ * shipped one usable photo and failed on coverage. The candidate
+ * list + verify-then-download is the fix: every accepted candidate
+ * faces the placement bar before any download happens.
+ */
+const GROOMING_LABEL = "groomer brushing fluffy dog";
+
+function pexelsStub() {
+  return vi.fn(async (url: RequestInfo | URL) => {
+    const u = String(url);
+    if (u.includes("api.pexels.com")) {
+      const q = new URL(u).searchParams.get("query") ?? "";
+      // Variant 1 (the full subject): a recall-accepted photo whose
+      // own description covers only half its label — placement
+      // rejects it. Later variants: the photo that actually shows
+      // what the label says.
+      const photos =
+        q === GROOMING_LABEL
+          ? [
+              {
+                src: { large2x: "https://images.pexels.com/salon-dog.jpg" },
+                photographer: "Sam",
+                alt: "A dog being groomed at a pet salon",
+              },
+            ]
+          : [
+              {
+                src: { large2x: "https://images.pexels.com/brushing-dog.jpg" },
+                photographer: "Jo",
+                alt: "Brushing a fluffy dog during a grooming session",
+              },
+            ];
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([["content-type", "application/json"]]),
+        json: async () => ({ photos }),
+      };
+    }
+    if (isOpenverse(u)) return openverseEmpty();
+    return fakeImageResponse(u);
+  });
+}
+
+describe("resolveSlotCandidates — run-6 yield", () => {
+  it("the single pick stops at the first variant; the candidate list surfaces the verifying photo", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
+    vi.stubGlobal("fetch", pexelsStub());
+
+    const single = await resolveSlotImage(GROOMING_LABEL, 0);
+    expect(single?.url).toBe("https://images.pexels.com/salon-dog.jpg");
+    // The single pick does NOT verify against its label.
+    expect(verifyImageForSubject(GROOMING_LABEL, single!.signals).verdict).toBe("mismatch");
+
+    const candidates = await resolveSlotCandidates(GROOMING_LABEL, 0);
+    expect(candidates.map((c) => c.url)).toContain("https://images.pexels.com/brushing-dog.jpg");
+    const { picked } = selectVerifiedCandidate(GROOMING_LABEL, candidates, candidates.length);
+    expect(picked?.url).toBe("https://images.pexels.com/brushing-dog.jpg");
+  });
+
+  it("enrich places the verified candidate, not the first recall pick", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
+    const transport = makeTransport({
+      "index.html": `<html><body><img data-litt-image="${GROOMING_LABEL}" alt="Groomer brushing a fluffy dog"></body></html>`,
+    });
+    mockInsertAssetFromUrl.mockImplementation(async (url: string) => {
+      const name = String(url).includes("brushing-dog")
+        ? "assets/images/brushing-dog.jpg"
+        : "assets/images/salon-dog.jpg";
+      return { success: true, path: name, sitePath: name, sizeBytes: 120_000 };
+    });
+    vi.stubGlobal("fetch", pexelsStub());
+
+    const report = await enrichStaticSiteVisuals(transport as never, {});
+    const html = transport.files.get("index.html")!;
+    expect(html).toContain('src="assets/images/brushing-dog.jpg"');
+    expect(report.imagesResolved).toBeGreaterThanOrEqual(1);
+    // The rejected first pick is recorded as a gallery rejection.
+    expect(report.galleryRejections.join(" ")).toContain(GROOMING_LABEL);
   });
 });
 

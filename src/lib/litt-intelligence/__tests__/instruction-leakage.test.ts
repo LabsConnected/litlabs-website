@@ -322,7 +322,12 @@ describe("agent loop instruction-leakage guard (R7 regression)", () => {
     expect(result.failedHonestly).toBeDefined();
     expect(result.failedHonestly).toContain("own instructions");
     expect(result.failedHonestly).toContain("index.html");
-    expect(result.finalText).toBe(result.failedHonestly);
+    // Run-6 defect 4: the failure stands, and because this run's
+    // own write verifiably landed, the closing text also states the
+    // verified file fact after it.
+    expect(result.finalText).toContain(result.failedHonestly!);
+    expect(result.finalText).toContain("File check:");
+    expect(result.finalText).toContain("1 file verified (index.html)");
   });
 
   it("(b) initial loop: the same rebuild with an honest footer is NOT failed by the guard", async () => {

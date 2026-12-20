@@ -135,7 +135,12 @@ describe("runAgentLoopV2 — invisible-text verification (ACC-02 Defect A)", () 
     expect(result.failedHonestly).toBeTruthy();
     expect(result.failedHonestly).toContain("invisible");
     expect(result.failedHonestly).toContain("Fresh from the oven every morning.");
-    expect(result.finalText).toBe(result.failedHonestly);
+    // Run-6 defect 4: the failure stands, and because this run's
+    // own write verifiably landed, the closing text also states the
+    // verified file fact after it.
+    expect(result.finalText).toContain(result.failedHonestly!);
+    expect(result.finalText).toContain("File check:");
+    expect(result.finalText).toContain("1 file verified (index.html)");
     expect(result.finalText).not.toContain("glassmorphic");
   });
 

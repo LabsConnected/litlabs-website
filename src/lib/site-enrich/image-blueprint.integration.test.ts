@@ -11,6 +11,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({ resolveCounter: 0 }));
 
 vi.mock("./resolver", () => ({
+  // Run-6: enrich also asks for the candidate list; these fixtures
+  // exercise the single-pick path, so the list is empty.
+  resolveSlotCandidates: async () => [],
   resolveSlotImage: async () => {
     h.resolveCounter += 1;
     return {

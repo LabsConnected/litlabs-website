@@ -58,6 +58,7 @@ import {
   type FabricationViolation,
 } from "@/lib/publish/fabrication-guard";
 import {
+  coverageFlagsNote,
   isPlaceholderScannablePath,
   placeholderFlagsNote,
   settleFabricationWithPlaceholders,
@@ -72,7 +73,10 @@ import { approvalReasonWithTarget } from "./approval-target";
 import { cleanSearchText } from "./search-text";
 import { MAX_MESSAGE_SOURCES } from "./search-sources";
 import type { MessageSource } from "@/lib/studio/types";
-import type { WorkspaceChangeEvidence } from "@/lib/studio/completion-evidence";
+import {
+  createdFilesFromDiff,
+  type WorkspaceChangeEvidence,
+} from "@/lib/studio/completion-evidence";
 import { recordModelFailure } from "./provider-registry";
 import {
   FILE_WRITE_TOOL_IDS,
@@ -3242,11 +3246,50 @@ async function maybeEnrichStaticSiteVisuals(
  * completion too — R3's boundary (those classes relied on the deploy
  * validator alone) is closed in the same settlement channel.
  */
+/**
+ * Run-6 coverage scoping (2026-12-20): did THIS run create the page
+ * whose photo coverage is about to be judged ("build"), or did it
+ * edit a page that already existed ("edit")? A run is judged on
+ * what it changed: a coverage gap on a pre-existing page pre-dates
+ * an edit run and must not fail it, while a build that creates a
+ * page owns the page's coverage. Evidence is the run's own baseline
+ * checkpoint diff (a created file's `---` side is /dev/null). When
+ * the diff cannot be produced, creation is UNKNOWN and the scope
+ * falls back to "build" — the conservative pre-run-6 behaviour —
+ * never to a guessed "edit".
+ */
+async function coverageScopeForRun(opts: {
+  transport: WorkspaceTransport;
+  baseline: { checkpointId: string; label: string; gitSha: string } | null | undefined;
+  toolCallLog: ReadonlyArray<{ success: boolean; mutating?: boolean; paths?: string[]; persisted?: boolean }>;
+}): Promise<"build" | "edit"> {
+  const htmlMutations = successfulMutationPaths(opts.toolCallLog).filter((p) =>
+    /\.html?$/i.test(p),
+  );
+  if (htmlMutations.length === 0) return "edit";
+  try {
+    const evidence = await computeWorkspaceChange(opts.transport, opts.baseline ?? null);
+    const created = new Set(createdFilesFromDiff(evidence.diff));
+    if (created.size > 0) {
+      return htmlMutations.some((p) => created.has(p)) ? "build" : "edit";
+    }
+    if (evidence.status === "changed" || evidence.status === "unchanged") {
+      // The diff ran and created none of the pages this run wrote:
+      // every written page pre-dates the run.
+      return "edit";
+    }
+  } catch {
+    // Evidence unavailable — fall through to the conservative scope.
+  }
+  return "build";
+}
+
 async function verifyStaticSiteAssetReferences(
   transport: WorkspaceTransport,
   qualitySession: QualityLoopSession | null,
   isStaticWorkspace: boolean | undefined,
   attributeToRun: boolean,
+  coverageScope: "build" | "edit" = "build",
 ): Promise<string[]> {
   if (!isStaticWorkspace) return [];
   // P0 truthfulness (staging J2, 2026-11-28): the audit scans whatever
@@ -3290,6 +3333,7 @@ async function verifyStaticSiteAssetReferences(
     const broken = new Set<string>();
     const placeholders = new Set<string>();
     const coverageFindings = new Set<string>();
+    const coverageWarnings = new Set<string>();
     // Distinct raster photographs that resolve to real workspace files —
     // the completion-time proxy for "successfully loaded" imagery. Deduped
     // by resolved path so the same photo reused across sections counts
@@ -3362,13 +3406,39 @@ async function verifyStaticSiteAssetReferences(
     // Repair stays bounded: the quality loop's existing design-pass
     // cap (MAX_DESIGN_PASSES) limits retries, and recovery uses the
     // already-declared image paths — no new model calls.
+    //
+    // Run-6 settlement (2026-12-20, Larry's fact-gap philosophy
+    // applied to photo coverage): run 6's build placed one real,
+    // verified, on-topic photo and the whole run FAILED on this
+    // count — the same shape as run 5's invented price failing a
+    // written page. A coverage gap is a gap to flag, not a failure,
+    // whenever the page still ships real photography: 1–2 distinct
+    // photos settle as a WARNING (the run completes; the closing
+    // text names the gap). What still blocks: a page shipping ZERO
+    // photographs from a run that created the page (nothing real to
+    // show is not a flag, it is an empty page), and — unchanged —
+    // mismatched photos (blocked at placement by gallery
+    // verification) and broken/placeholder references (above). An
+    // EDIT run is judged on its own changes: coverage on a page it
+    // did not create pre-dates the run, so even the zero case is a
+    // warning there, never its failure.
     if (marketingPage && distinctPhotos.size < 3) {
-      coverageFindings.add(
-        `(thin image coverage: ${distinctPhotos.size} distinct photo(s), >=3 required for a visual marketing page)`,
-      );
+      const finding =
+        `(thin image coverage: ${distinctPhotos.size} distinct photo(s), >=3 required for a visual marketing page)`;
+      if (distinctPhotos.size === 0 && coverageScope === "build") {
+        coverageFindings.add(finding);
+      } else {
+        coverageWarnings.add(finding);
+      }
     }
     if (qualitySession) {
-      noteStaticVisualAudit(qualitySession, [...placeholders], [...broken], [...coverageFindings]);
+      noteStaticVisualAudit(
+        qualitySession,
+        [...placeholders],
+        [...broken],
+        [...coverageFindings],
+        [...coverageWarnings],
+      );
     }
     return [...broken];
   } catch {
@@ -6849,6 +6919,11 @@ async function runAgentLoopV2Inner(
     cfg.isStaticWorkspace,
     hasLandedBuildWrite(toolCallLog) ||
       toolCallLog.some((t) => t.toolId === "project.deploy"),
+    await coverageScopeForRun({
+      transport,
+      baseline: baselineCheckpoint ?? checkpoint ?? null,
+      toolCallLog,
+    }),
   );
 
   // Quality gate: finalize the evidence ledger and compute the verdict.
@@ -7009,18 +7084,31 @@ async function runAgentLoopV2Inner(
   // the written-file count from workspace evidence (never the
   // model's claim) and any fact-gap placeholder flags — appended
   // like the other settlement notes.
+  // Run-6 (defect 4): the verified facts ride the closing text
+  // whenever they are TRUE — on a completed run, and also on a run
+  // that settled failed AFTER its files verifiably landed. Run 6's
+  // build wrote a working page and its closing text was still the
+  // generic snag line with no file statement, because this note was
+  // gated on outcome === "completed". The gate now is the evidence:
+  // a failed run earns the file statement only when workspace state
+  // verifies files actually landed (never from the model's claim),
+  // and any settled coverage gap is named alongside.
   let buildFactsNote: string | undefined;
-  if (settlement.outcome === "completed" && toolCallLog.some((t) => t.success && t.mutating)) {
+  if (toolCallLog.some((t) => t.success && t.mutating)) {
     const verifiedPaths = await verifiedWrittenFilePaths(transport, successfulMutationPaths(toolCallLog));
-    const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote].filter(
-      (part): part is string => typeof part === "string" && part.length > 0,
-    );
-    if (factParts.length > 0) buildFactsNote = factParts.join("\n\n");
+    const coverageNote = qualityFinale
+      ? coverageFlagsNote(qualityFinale.coverageWarnings)
+      : "";
+    if (settlement.outcome === "completed" || verifiedPaths.length > 0) {
+      const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote].filter(
+        (part): part is string => typeof part === "string" && part.length > 0,
+      );
+      if (factParts.length > 0) buildFactsNote = factParts.join("\n\n");
+    }
   }
-  const finalTextWithFactsNote =
-    settlement.outcome === "completed" && buildFactsNote
-      ? `${finalTextWithChecksNote}\n\n${buildFactsNote}`
-      : finalTextWithChecksNote;
+  const finalTextWithFactsNote = buildFactsNote
+    ? `${finalTextWithChecksNote}\n\n${buildFactsNote}`
+    : finalTextWithChecksNote;
   const finalTextWithCleanupNote =
     cancelled && cleanupPending
       ? `${finalTextWithFactsNote}\n\n${CLEANUP_PENDING_NOTE}`
@@ -11061,6 +11149,11 @@ async function resumeAgentLoopV2Inner(
     cfg.isStaticWorkspace,
     hasLandedBuildWrite(toolCallLog) ||
       toolCallLog.some((t) => t.toolId === "project.deploy"),
+    await coverageScopeForRun({
+      transport,
+      baseline: baselineCheckpoint ?? checkpoint ?? null,
+      toolCallLog,
+    }),
   );
 
   // Quality gate: finalize the evidence ledger and compute the verdict.
@@ -11197,10 +11290,21 @@ async function resumeAgentLoopV2Inner(
   // the written-file count from workspace evidence (never the
   // model's claim) and any fact-gap placeholder flags — appended
   // like the other settlement notes.
+  // Run-6 (defect 4), resume scope: the coverage flag joins the
+  // completed-run facts note here, but the failed-run extension
+  // stays initial-loop-only. A resume segment's toolCallLog spans
+  // the whole logical run, so its verified paths can name a file an
+  // EARLIER segment wrote — appending "file verified" under a
+  // segment whose honest failure text says "no files were changed"
+  // would contradict the segment's own truth. The initial loop's
+  // log is exactly its own writes, so the extension is sound there.
   let buildFactsNote: string | undefined;
   if (settlement.outcome === "completed" && toolCallLog.some((t) => t.success && t.mutating)) {
     const verifiedPaths = await verifiedWrittenFilePaths(transport, successfulMutationPaths(toolCallLog));
-    const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote].filter(
+    const coverageNote = qualityFinale
+      ? coverageFlagsNote(qualityFinale.coverageWarnings)
+      : "";
+    const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote].filter(
       (part): part is string => typeof part === "string" && part.length > 0,
     );
     if (factParts.length > 0) buildFactsNote = factParts.join("\n\n");

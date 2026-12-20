@@ -126,6 +126,44 @@ interface LocatedReplacement {
   original: string;
 }
 
+/**
+ * The visible-text projection WITH an index map: `text` is exactly
+ * the guard's visibleTextProjection of the input (same tag regex —
+ * a test pins the equality so the two can never drift), and for each
+ * projected character, `starts[i]`/`ends[i]` give the raw span it
+ * came from (a collapsed tag maps to the tag's whole span). A match
+ * at projected [s, e) therefore splices raw [starts[s], ends[e-1]).
+ */
+export function projectionWithIndexMap(content: string): {
+  text: string;
+  starts: number[];
+  ends: number[];
+} {
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let text = "";
+  const tagRe = /<!--[\s\S]*?-->|<[^>]*>/g;
+  let cursor = 0;
+  for (const m of content.matchAll(tagRe)) {
+    const idx = m.index ?? 0;
+    for (let i = cursor; i < idx; i++) {
+      text += content[i];
+      starts.push(i);
+      ends.push(i + 1);
+    }
+    text += " ";
+    starts.push(idx);
+    ends.push(idx + m[0].length);
+    cursor = idx + m[0].length;
+  }
+  for (let i = cursor; i < content.length; i++) {
+    text += content[i];
+    starts.push(i);
+    ends.push(i + 1);
+  }
+  return { text, starts, ends };
+}
+
 function locateFactReplacements(
   visible: string,
   facts: string,
@@ -158,13 +196,24 @@ function locateFactReplacements(
 
     // Opening hours (guard class 11): closed-day / open-daily /
     // weekday time-range claims not traceable to provided facts.
+    // Run-6 correction (2026-12-20): matched on the visible-text
+    // PROJECTION (tags collapsed to single spaces — the guard's
+    // class-11 surface), because generated hours rows split the day
+    // and the time across sibling elements and the raw-byte patterns
+    // never saw them adjacent. The projection carries an index map
+    // back into raw coordinates, so the substitution splices the
+    // whole raw span (elements and all) and the placeholder lands
+    // where the claim was rendered. The day-first closed form
+    // ("Sunday Closed") is covered too — it matched nothing before.
+    const projection = projectionWithIndexMap(visible);
     const hoursPatterns = [
       /\bclosed\s+(?:on\s+)?(?:mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b/gi,
       /\bopen\s+(?:daily|7\s*days|seven\s+days)\b/gi,
       /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s*[-–]\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))?\s*:?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\s*[-–]\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/gi,
+      /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\s*:?\s*closed\b/gi,
     ];
     for (const re of hoursPatterns) {
-      for (const m of visible.matchAll(re)) {
+      for (const m of projection.text.matchAll(re)) {
         const claim = m[0].trim().toLowerCase().replace(/\s+/g, " ");
         const weekday =
           claim.match(/monday|tuesday|wednesday|thursday|friday|saturday|sunday/)?.[0] ?? "";
@@ -172,7 +221,10 @@ function locateFactReplacements(
           traceable(claim) ||
           (weekday !== "" && facts.includes(weekday) && /\d/.test(facts));
         if (traced) continue;
-        push(m.index ?? 0, (m.index ?? 0) + m[0].length, "hours", m[0]);
+        const start = projection.starts[m.index ?? 0];
+        const end = projection.ends[(m.index ?? 0) + m[0].length - 1];
+        if (start === undefined || end === undefined) continue;
+        push(start, end, "hours", m[0]);
       }
     }
   }
@@ -366,6 +418,33 @@ export function placeholderFlagsNote(substitutions: FactSubstitution[]): string 
     `One thing to fill in when you can: ${list}. ` +
     `Those details weren't in your brief, so the page marks the spots instead of inventing them — ` +
     `tell me the real ones and I'll swap them in.`
+  );
+}
+
+/**
+ * The flag for a thin-image-coverage gap on a build that COMPLETED
+ * (run-6 settlement, Larry's fact-gap philosophy applied to photos):
+ * a page that ships at least one real, on-topic photograph but fewer
+ * than the three a visual marketing page wants is a gap to name —
+ * not a failed run. The findings arrive pre-worded by the audit
+ * ("(thin image coverage: N distinct photo(s), >=3 required …)");
+ * this composer states the consequence plainly: the build finished,
+ * the photos on the page are real, and adding more is the owner's
+ * call. Zero-photo pages and mismatched photos never reach this
+ * note — those still block upstream.
+ */
+export function coverageFlagsNote(findings: string[]): string {
+  const list = [...new Set(findings ?? [])].filter(Boolean);
+  if (list.length === 0) return "";
+  const counts = list
+    .map((f) => f.match(/(\d+)\s+distinct photo/)?.[1])
+    .filter((n): n is string => n !== undefined);
+  const countText =
+    counts.length > 0 ? ` It currently shows ${counts.join(" and ")} distinct photo(s).` : "";
+  return (
+    `One thing to know about the photos: the page has fewer real photographs than a visual page like this ` +
+    `usually carries (three or more is the aim).${countText} Every photo on the page is real and on-topic — ` +
+    `nothing mismatched was placed — and the build finished. Add more photos whenever you're ready and the page will use them.`
   );
 }
 
