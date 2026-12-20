@@ -436,16 +436,32 @@ export function placeholderFlagsNote(substitutions: FactSubstitution[]): string 
 export function coverageFlagsNote(findings: string[]): string {
   const list = [...new Set(findings ?? [])].filter(Boolean);
   if (list.length === 0) return "";
-  const counts = list
-    .map((f) => f.match(/(\d+)\s+distinct photo/)?.[1])
-    .filter((n): n is string => n !== undefined);
-  const countText =
-    counts.length > 0 ? ` It currently shows ${counts.join(" and ")} distinct photo(s).` : "";
-  return (
-    `One thing to know about the photos: the page has fewer real photographs than a visual page like this ` +
-    `usually carries (three or more is the aim).${countText} Every photo on the page is real and on-topic — ` +
-    `nothing mismatched was placed — and the build finished. Add more photos whenever you're ready and the page will use them.`
-  );
+  const thin = list.filter((f) => /thin image coverage/.test(f));
+  const other = list.filter((f) => !/thin image coverage/.test(f));
+  const parts: string[] = [];
+  if (thin.length > 0) {
+    const counts = thin
+      .map((f) => f.match(/(\d+)\s+distinct photo/)?.[1])
+      .filter((n): n is string => n !== undefined);
+    const countText =
+      counts.length > 0 ? ` It currently shows ${counts.join(" and ")} distinct photo(s).` : "";
+    parts.push(
+      `One thing to know about the photos: the page has fewer real photographs than a visual page like this ` +
+        `usually carries (three or more is the aim).${countText} Every photo on the page is real and on-topic — ` +
+        `nothing mismatched was placed — and the build finished. Add more photos whenever you're ready and the page will use them.`,
+    );
+  }
+  // Non-count visual flags (run 7: a gallery section removed because
+  // no verified photo could be placed in it; an empty gallery section
+  // found on a page enrichment did not process) get their own plain
+  // wording — the photo-count text above must not be stretched over
+  // findings it does not describe.
+  if (other.length > 0) {
+    parts.push(
+      `One visual change to know about: ${other.join("; ")}. The page was not left carrying an empty section.`,
+    );
+  }
+  return parts.join("\n\n");
 }
 
 /**

@@ -107,7 +107,13 @@ export function tokenize(text: string): string[] {
     .toLowerCase()
     .replace(/[^a-z0-9\s-]/g, " ")
     .split(/[\s-]+/)
-    .map((w) => stem(w.trim()))
+    // Two stemming passes: a plural of an -er word ("groomers")
+    // sheds its -s on the first pass and its -er on the second, so
+    // it meets the same stem as "groomer"/"groom" — a single pass
+    // left "groomers" stranded as "groomer", and run 7's trace
+    // showed on-topic photos ("A dog at the groomers…") rejected
+    // for carrying the plural form of the topic's own head noun.
+    .map((w) => stem(stem(w.trim())))
     .filter((w) => w.length > 2 && !STOPWORDS.has(w));
 }
 
@@ -124,8 +130,14 @@ function topicTokens(topic: string): string[] {
 /** One group per raw topic token: the token plus its synonyms. Coverage
  *  counts GROUPS, so synonym expansion widens recall without diluting
  *  the score (expanding "veterinarian" to vet/veterinary used to triple
- *  that token's weight in the denominator). */
-function topicGroups(topic: string): string[][] {
+ *  that token's weight in the denominator). Exported for the placement
+ *  verifier (gallery-verification.ts): the label-coverage bar must
+ *  judge with the SAME vocabulary as this scorer — run 7 proved the
+ *  divergence, where scoreRelevance accepted "A dog being groomed…"
+ *  for "dog grooming" at coverage 1.00 (groomed ∈ groom's group)
+ *  while a separate raw-token coverage check counted 0.5 and
+ *  rejected the photo at placement. */
+export function topicGroups(topic: string): string[][] {
   return tokenize(topic.replace(/,/g, " ")).map((token) => [
     token,
     ...(SYNONYMS[token] ?? []),
