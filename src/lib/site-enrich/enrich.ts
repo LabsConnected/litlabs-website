@@ -33,7 +33,7 @@ import type { WorkspaceTransport } from "@/lib/litt-intelligence/workspace-trans
 import { inspectAssetBuffer } from "@/lib/visual-builds/security";
 import type { AssetInspection, AssetPlacement } from "@/lib/visual-builds/types";
 import { createProjectImageRegistrar, type ProjectImageRegistrar } from "./registration";
-import { resolveSlotImage, type ProviderAttempt, type ResolvedImage } from "./resolver";
+import { resolveSlotCandidates, resolveSlotImage, type ProviderAttempt, type ResolvedImage } from "./resolver";
 import { verifyImageForSubject } from "./gallery-verification";
 import { tokenize } from "./relevance";
 import {
@@ -853,7 +853,65 @@ export async function enrichStaticSiteVisuals(
       // images) — hash the saved bytes and retry once with a bumped seed
       // and varied keywords; a still-identical image counts as a failure
       // so the slot falls back to the honest placeholder.
-      let attempt = await downloadViaProviders(keywords, keywords.slice(0, 30), signal);
+      // Run-6 yield fix (2026-12-20): verify-then-download. The
+      // resolver's candidate LIST (every recall-accepted photo, not
+      // just its single pick) is checked against this slot's label
+      // FIRST — verification reads metadata, so it costs no download
+      // — and only a verified candidate is downloaded. The old flow
+      // downloaded the resolver's one pick, verified it, and on a
+      // mismatch re-resolved from scratch: at most three candidates
+      // per slot ever faced the placement bar, and run 6's grooming
+      // build starved on exactly that bound (one usable photo
+      // total). Mismatches found here are recorded as gallery
+      // rejections exactly as the post-download check records them;
+      // when no candidate verifies, the legacy resolve flow below
+      // runs unchanged (its broader/topic fallbacks and its own
+      // placement check still apply, and an unverifiable LoremFlickr
+      // photo is still placed as unverified, never as verified).
+      let attempt: Awaited<ReturnType<typeof downloadViaProviders>> = null;
+      const candidates = await resolveSlotCandidates(
+        keywords,
+        seed,
+        signal,
+        providerAttempts,
+        new Set(usedImageUrls),
+      ).catch(() => [] as ResolvedImage[]);
+      if (candidates.length > 0 && !signal.aborted) {
+        const verifiedList: ResolvedImage[] = [];
+        for (const c of candidates) {
+          const v = verifyImageForSubject(keywords, c.signals);
+          if (v.verdict === "verified") {
+            verifiedList.push(c);
+          } else if (v.verdict === "mismatch") {
+            const note = `${keywords}: ${v.reasons[0] ?? "provider description did not match the label"}`;
+            if (!report.galleryRejections.includes(note)) report.galleryRejections.push(note);
+          }
+        }
+        for (const c of verifiedList.slice(0, 4)) {
+          if (signal.aborted) break;
+          if (usedImageUrls.has(c.url)) continue;
+          let saved: InsertAssetResult | null = null;
+          try {
+            saved = await insertAssetFromUrl(c.url, { nameHint: keywords.slice(0, 30), signal }, transport);
+          } catch {
+            saved = null;
+          }
+          if (saved?.success && saved.sitePath) {
+            usedImageUrls.add(c.url);
+            attempt = {
+              resolved: c,
+              saved,
+              sitePath: saved.sitePath,
+              hash: await contentHash(saved.sitePath),
+            };
+            break;
+          }
+          providerAttempts.push({ provider: c.provider, status: "failed" });
+        }
+      }
+      if (!attempt) {
+        attempt = await downloadViaProviders(keywords, keywords.slice(0, 30), signal);
+      }
       if (!attempt) {
         // Broader retry: long slot subjects ("groomer brushing fluffy
         // dog in salon") relevance-reject everywhere; the head nouns

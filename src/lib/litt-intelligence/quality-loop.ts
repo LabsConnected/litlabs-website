@@ -346,7 +346,21 @@ export interface QualityLoopState {
    * later-stage evidence (deploy/verify) instead of deadlocking on an
    * unrepairable-by-ref count. Optional for snapshot compatibility.
    */
-  visualAudit?: { placeholderRefs: string[]; brokenRefs?: string[]; coverageFindings?: string[] };
+  visualAudit?: {
+    placeholderRefs: string[];
+    brokenRefs?: string[];
+    coverageFindings?: string[];
+    /**
+     * Run-6 settlement (2026-12-20): thin-coverage findings that are
+     * FLAGS, not blockers — a page with 1–2 distinct real photos, or
+     * any coverage gap on a page this run did not create (an edit run
+     * inherits the page's gaps; they pre-date it). They ride the
+     * closing text as a named gap and never touch the verdict. Only
+     * a zero-photo page this run is responsible for stays in
+     * coverageFindings. Optional for snapshot compatibility.
+     */
+    coverageWarnings?: string[];
+  };
   startedAt: string;
   updatedAt: string;
 }

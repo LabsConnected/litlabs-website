@@ -22,6 +22,7 @@ import {
   evaluateCompletion,
   workLogLabel,
   deploymentEvidenceFrom,
+  createdFilesFromDiff,
   type ExecutionEvidence,
 } from "./completion-evidence";
 
@@ -571,5 +572,30 @@ describe("preview evidence gates ship completion (deployment cannot override it)
     const buildReq = requirementForMode("build");
     const verdict = evaluateCompletion(buildReq, { toolCalls: [mutatingOk] });
     expect(verdict.state).toBe("complete");
+  });
+});
+
+describe("createdFilesFromDiff — run-6 coverage scoping", () => {
+  it("returns exactly the paths whose --- side is /dev/null", () => {
+    const diff = [
+      "diff --git a/index.html b/index.html",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/index.html",
+      "@@ -0,0 +1 @@",
+      "+<html></html>",
+      "diff --git a/styles.css b/styles.css",
+      "--- a/styles.css",
+      "+++ b/styles.css",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+    ].join("\n");
+    expect(createdFilesFromDiff(diff)).toEqual(["index.html"]);
+  });
+
+  it("an absent or empty diff yields an empty set — creation unknown, never 'nothing created'", () => {
+    expect(createdFilesFromDiff(undefined)).toEqual([]);
+    expect(createdFilesFromDiff("")).toEqual([]);
   });
 });

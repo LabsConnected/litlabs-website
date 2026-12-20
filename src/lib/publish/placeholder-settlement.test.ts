@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   validateNoFabricatedContent,
+  visibleTextProjection,
   type FabricationCheckFile,
 } from "./fabrication-guard";
 import {
+  coverageFlagsNote,
   placeholderFlagsNote,
+  projectionWithIndexMap,
   settleFabricationWithPlaceholders,
   substituteUnverifiedFacts,
   verifiedFilesNote,
@@ -161,7 +164,76 @@ describe("placeholder settlement — run 5 fact gaps", () => {
   });
 });
 
+/**
+ * Run-6 regression (2026-12-20): the brief again gave no hours, and
+ * the generated page rendered them as a split-element table — day in
+ * one span, time in the next, and a day-first "Sunday Closed". On
+ * raw markup the guard's adjacency patterns matched NOTHING (tags
+ * sit between the words), so no "Opening hours" violation was ever
+ * raised and the settlement never engaged: the invented hours
+ * shipped as real facts while the prices (bare tokens) were caught.
+ */
+const RUN6_PAGE = `<!doctype html>
+<html><head><title>Spring Lake Dog Grooming</title></head><body>
+<h1>Spring Lake Dog Grooming</h1>
+<section id="services">
+  <div class="service"><h3>Full groom</h3><p class="price">$75</p></div>
+</section>
+<section id="hours">
+  <h2>Hours</h2>
+  <div class="hours-row"><span class="day">Monday – Friday</span><span class="time">9 AM – 5 PM</span></div>
+  <div class="hours-row"><span class="day">Saturday</span><span class="time">9 AM – 3 PM</span></div>
+  <div class="hours-row"><span class="day">Sunday</span><span class="time">Closed</span></div>
+</section>
+</body></html>`;
+
+describe("placeholder settlement — run 6 split-element hours", () => {
+  it("the guard now flags hours split across sibling elements and the day-first closed form", () => {
+    const { guard } = settle(RUN6_PAGE);
+    expect(guard.violations.map((v) => v.section)).toContain("Opening hours");
+  });
+
+  it("settles every invented hours row to the marked placeholder and completes", () => {
+    const { result } = settle(RUN6_PAGE);
+    expect(result.status).toBe("placeholder-completed");
+    expect(result.remainingViolations).toEqual([]);
+    const page = result.changedFiles[0].content;
+    // No invented hour survives as a rendered fact, in any row.
+    expect(page).not.toContain("9 AM");
+    expect(page).not.toContain("5 PM");
+    expect(page).not.toContain("3 PM");
+    expect(page).not.toMatch(/Sunday<\/span><span class="time">Closed/);
+    expect(page).toContain("[Your opening hours]");
+    expect(result.substitutions.filter((s) => s.kind === "hours").length).toBeGreaterThanOrEqual(3);
+    // The settled page passes the guard clean.
+    const recheck = validateNoFabricatedContent({
+      files: result.changedFiles,
+      providedFacts: FACTS,
+    });
+    expect(recheck.violations).toEqual([]);
+  });
+
+  it("leaves hours the customer actually provided untouched, split elements or not", () => {
+    const facts = `${FACTS} We are open Monday to Friday, 9 AM to 5 PM.`;
+    const { guard } = settle(RUN6_PAGE, facts);
+    expect(guard.violations.map((v) => v.section)).not.toContain("Opening hours");
+  });
+
+  it("the settlement's index-mapped projection is the guard's projection, character for character", () => {
+    expect(projectionWithIndexMap(RUN6_PAGE).text).toBe(visibleTextProjection(RUN6_PAGE));
+    expect(projectionWithIndexMap("<p>plain</p>").text).toBe(visibleTextProjection("<p>plain</p>"));
+  });
+});
+
 describe("closing-text composers", () => {
+  it("coverageFlagsNote names the photo gap as a flag, not a failure", () => {
+    const note = coverageFlagsNote([
+      "(thin image coverage: 1 distinct photo(s), >=3 required for a visual marketing page)",
+    ]);
+    expect(note).toContain("1 distinct photo(s)");
+    expect(note).toMatch(/build finished/i);
+    expect(coverageFlagsNote([])).toBe("");
+  });
   it("placeholderFlagsNote names the marked spots in plain words", () => {
     const note = placeholderFlagsNote([
       { file: "index.html", kind: "price", original: "$45", placeholder: "[Your price]" },

@@ -280,7 +280,12 @@ describe("ACC-07 Item 2 — automatic checks at build completion", () => {
     expect(result.failedHonestly).toBeTruthy();
     expect(result.failedHonestly).toContain("automatic checks did not all pass");
     expect(result.failedHonestly).toContain("TypeScript");
-    expect(result.finalText).toBe(result.failedHonestly);
+    // Run-6 defect 4: the run failed, but its page verifiably
+    // landed — the closing text carries the verified file statement
+    // after the honest failure, never the failure alone.
+    expect(result.finalText).toContain(result.failedHonestly!);
+    expect(result.finalText).toContain("File check:");
+    expect(result.finalText).toContain("1 file verified (index.html)");
   });
 
   it("does not run checks for a run that mutated nothing", async () => {
@@ -579,7 +584,12 @@ describe("ACC-07 Item 2 — automatic checks at build completion", () => {
 
     expect(result.failedHonestly).toBeTruthy();
     expect(result.failedHonestly).toContain("no styling at all");
-    expect(result.finalText).toBe(result.failedHonestly);
+    // Run-6 defect 4: the run failed, but its page verifiably
+    // landed — the closing text carries the verified file statement
+    // after the honest failure, never the failure alone.
+    expect(result.finalText).toContain(result.failedHonestly!);
+    expect(result.finalText).toContain("File check:");
+    expect(result.finalText).toContain("1 file verified (index.html)");
     // The floor fires before the completion checks — a page this bare
     // never reaches them.
     expect(runAllProjectChecksMock).not.toHaveBeenCalled();
