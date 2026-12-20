@@ -390,7 +390,10 @@ describe("P0 F2 — write-validation parity on resume (production run 8efba402 s
     expect(rejection?.summary).toBe("files.write rejected pre-approval — model retries with corrected inputs");
     expect(result.failedHonestly).toBeUndefined();
     expect(result.cancelled).toBe(false);
-    expect(result.finalText).toBe("Rebuilt the home page.");
+    // Run-5 settlement (2026-12-19): a completed build's closing text
+    // now ends with the verified file-check line (real count from
+    // workspace state) — part of the expected final text below.
+    expect(result.finalText).toBe("Rebuilt the home page.\n\nFile check: the page is written and on disk — 1 file verified (index.html).");
   });
 });
 
@@ -789,7 +792,7 @@ describe("Final merge gate — budgets, denial effects, cancellation, settlement
     vi.mocked(callLLMWithTools).mockResolvedValueOnce(textReply("Added the evening-hours line."));
     const segmentC = await resumeAgentLoopV2(resumeFromPending(segmentB.pendingApproval!, "approved"), transport);
 
-    expect(segmentC.finalText).toBe("Added the evening-hours line.");
+    expect(segmentC.finalText).toBe("Added the evening-hours line.\n\nFile check: the page is written and on disk — 1 file verified (index.html).");
     expect(disk.get("index.html")).toContain("Evening Hours");
     expect(disk.get("index.html")).not.toBe(REBUILD);
   });
@@ -950,7 +953,7 @@ describe("Final merge gate — budgets, denial effects, cancellation, settlement
 
     expect(result.cancelled).toBe(false);
     expect(result.failedHonestly).toBeUndefined();
-    expect(result.finalText).toBe("Site built.");
+    expect(result.finalText).toBe("Site built.\n\nFile check: the build's files are written and on disk — 4 files verified (about.html, styles.css, index.html, menu.html).");
     expect(disk.get("about.html")).toContain("About Harbor Lights Coffee");
     expect(disk.get("styles.css")).toBe(CSS);
     expect(disk.get("index.html")).toBe(NEW_HOME);

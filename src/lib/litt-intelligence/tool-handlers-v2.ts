@@ -1366,9 +1366,39 @@ export const handleImageStock: ToolHandler = async (inputs, transport) => {
     return { success: false, error: "query is required (e.g. 'coffee beans closeup')" };
   }
   const { resolveSlotImage } = await import("@/lib/site-enrich/resolver");
-  const resolved = await resolveSlotImage(query, Math.floor(Math.random() * 1e6));
+  const { verifyImageForSubject } = await import("@/lib/site-enrich/gallery-verification");
+  // Gallery verification (Larry ruling 2026-12-19, run 5): the
+  // winning candidate is checked against the query — the label this
+  // photo will carry — using the provider's own description. A
+  // verified mismatch is swapped for another candidate (bounded:
+  // three candidates); when every candidate's own description says
+  // it shows something else, no photo is placed and the tool says
+  // so, instead of handing the model a photo its caption would lie
+  // about. A candidate with no description (LoremFlickr) cannot be
+  // checked: it is placed, and the result says it is unverified.
+  const firstSeed = Math.floor(Math.random() * 1e6);
+  const avoidUrls = new Set<string>();
+  let resolved = await resolveSlotImage(query, firstSeed, undefined, undefined, undefined, avoidUrls);
+  let verification = resolved ? verifyImageForSubject(query, resolved.signals) : null;
+  for (
+    let swap = 0;
+    resolved && verification?.verdict === "mismatch" && swap < 2;
+    swap++
+  ) {
+    avoidUrls.add(resolved.url);
+    resolved = await resolveSlotImage(query, firstSeed + swap + 1, undefined, undefined, undefined, avoidUrls);
+    verification = resolved ? verifyImageForSubject(query, resolved.signals) : null;
+  }
   if (!resolved) {
     return { success: false, error: `No stock image available for "${query}" right now` };
+  }
+  if (verification?.verdict === "mismatch") {
+    return {
+      success: false,
+      error:
+        `No photo could be verified for "${query}" — the candidates' own descriptions did not match it, ` +
+        `so none was placed. Try a plainer query (the main subject only).`,
+    };
   }
   const saved = await insertAssetFromUrl(
     resolved.url,
@@ -1392,6 +1422,15 @@ export const handleImageStock: ToolHandler = async (inputs, transport) => {
     sitePath: saved.sitePath,
     path: saved.path,
     ...registration,
+    // What the provider says this photo actually shows — the caption
+    // and alt text for it must describe THIS, not the query that
+    // found it. `captionVerified` is the gallery check's verdict:
+    // true only when that description was scored against the query
+    // and matched; false when the provider returned no description
+    // to check (never dressed up as verified).
+    photoDescription:
+      resolved.signals?.altText ?? resolved.signals?.title ?? resolved.signals?.tags?.join(", ") ?? null,
+    captionVerified: verification?.verdict === "verified",
     siteReference:
       `Reference this image in the site's HTML as <img src="${saved.sitePath}" /> — ` +
       `the file already exists in the project.`,

@@ -1,0 +1,388 @@
+/**
+ * placeholder-settlement — build-time settlement for fact-gap
+ * fabrication violations (Larry ruling, 2026-12-19, after run 5).
+ *
+ * The fabrication guard's DETECTION is right: a price, opening-hours
+ * claim, phone number, email or street address on the page that does
+ * not trace to anything the customer provided is not a real fact.
+ * What run 5 proved wrong was the settlement: the guard flagged an
+ * invented $45 price and FAILED THE WHOLE RUN over it, even though
+ * the page was written and the honest fix is mechanical. A real
+ * customer does not hand over a price list, their hours, or their
+ * phone number in a first brief — so a missing fact is the NORMAL
+ * case, not a build failure.
+ *
+ * This module is the settlement Larry specified:
+ * - A fact-gap violation (Prices / Opening hours / Contact details)
+ *   is settled by SUBSTITUTING a clearly marked placeholder —
+ *   [Your price], [Your opening hours], [Your phone number],
+ *   [Your email], [Your address] — the same placeholder convention
+ *   the generation prompt already uses (NO_INVENTED_FACTS_PROMPT).
+ *   The substitution is reported as a flag on the completed build.
+ * - An unverified amount NEVER stays on the page as a real number,
+ *   and an unverified fact NEVER fails the run.
+ * - Everything else the guard flags (invented testimonials, ratings,
+ *   review counts, years-in-business claims, template copy, filler)
+ *   is NOT a missing fact — it is fabricated proof/copy, and it
+ *   still blocks: the run fails honestly, and no substitution is
+ *   written for a blocked build.
+ *
+ * Pure: no I/O. The caller reads the files, calls this, writes back
+ * the changed files it returns, and re-verifies through the guard —
+ * the recheck inside this module is what proves the substitution
+ * actually cleared the fact-gap classes before anyone writes.
+ */
+
+import {
+  validateNoFabricatedContent,
+  type FabricationCheckFile,
+  type FabricationViolation,
+} from "./fabrication-guard";
+
+/** The marked placeholders, one per fact kind — the exact forms the
+ *  generation prompt and the vertical templates already use. */
+export const FACT_PLACEHOLDERS = {
+  price: "[Your price]",
+  hours: "[Your opening hours]",
+  phone: "[Your phone number]",
+  email: "[Your email]",
+  address: "[Your address]",
+} as const;
+
+export type FactKind = keyof typeof FACT_PLACEHOLDERS;
+
+/** Guard sections that name a MISSING business fact (settle by
+ *  substitution) rather than fabricated proof/copy (still blocks). */
+const PLACEHOLDER_ELIGIBLE_SECTIONS: ReadonlySet<string> = new Set([
+  "Prices",
+  "Opening hours",
+  "Contact details",
+]);
+
+export interface FactSubstitution {
+  file: string;
+  kind: FactKind;
+  /** The unverified value that was removed, verbatim. */
+  original: string;
+  /** The marked placeholder that replaced it. */
+  placeholder: string;
+}
+
+export function partitionFabricationViolations(
+  violations: FabricationViolation[],
+): { eligible: FabricationViolation[]; blocking: FabricationViolation[] } {
+  const eligible: FabricationViolation[] = [];
+  const blocking: FabricationViolation[] = [];
+  for (const v of violations ?? []) {
+    (PLACEHOLDER_ELIGIBLE_SECTIONS.has(v.section) ? eligible : blocking).push(v);
+  }
+  return { eligible, blocking };
+}
+
+// ─── Substitution ────────────────────────────────────────────────────
+//
+// Detection mirrors the guard's fact-gap classes (5, 10, 11) pattern
+// for pattern, so what substitution clears is exactly what the guard
+// flags — the settlement recheck below proves it on every call.
+// Matches are located on a length-preserving "visible" copy (form
+// placeholder ATTRIBUTES blanked with spaces, exactly the guard's
+// rule that attribute hints are not published contact details), so
+// indices align with the raw content and replacements splice cleanly
+// into the real file bytes.
+
+const SCANNABLE_EXTENSIONS = new Set([
+  ".html",
+  ".htm",
+  ".txt",
+  ".md",
+  ".markdown",
+  ".json",
+  ".js",
+  ".css",
+  ".xml",
+  ".svg",
+  ".rss",
+  ".webmanifest",
+]);
+
+export function isPlaceholderScannablePath(path: string): boolean {
+  const dot = path.lastIndexOf(".");
+  if (dot < 0) return false;
+  return SCANNABLE_EXTENSIONS.has(path.slice(dot).toLowerCase());
+}
+
+/** Blank placeholder="…" attribute values with spaces, preserving
+ *  length so match indices stay valid against the raw content. */
+function visibleCopy(content: string): string {
+  return content
+    .replace(/placeholder\s*=\s*"[^"]*"/gi, (m) => m.replace(/"[^"]*"/, (q) => `"${" ".repeat(Math.max(0, q.length - 2))}"`))
+    .replace(/placeholder\s*=\s*'[^']*'/gi, (m) => m.replace(/'[^']*'/, (q) => `'${" ".repeat(Math.max(0, q.length - 2))}'`));
+}
+
+interface LocatedReplacement {
+  start: number;
+  end: number;
+  kind: FactKind;
+  original: string;
+}
+
+function locateFactReplacements(
+  visible: string,
+  facts: string,
+  factsSupplied: boolean,
+): LocatedReplacement[] {
+  const traceable = (token: string): boolean =>
+    token.length > 0 && facts.includes(token.toLowerCase());
+  const out: LocatedReplacement[] = [];
+  const push = (start: number, end: number, kind: FactKind, original: string) => {
+    if (end > start) out.push({ start, end, kind, original });
+  };
+
+  // Prices (guard class 10): every currency amount that does not
+  // trace to provided facts and is not a clearly labeled sample
+  // price. Runs exactly when the guard's classes 10–11 run: when a
+  // facts text was supplied at all (even an empty one — the guard
+  // then traces nothing, and every amount is unverified).
+  if (factsSupplied) {
+    for (const m of visible.matchAll(/\$\s?\d[\d,]*(?:\.\d{2})?\b/g)) {
+      const amount = m[0].replace(/\s/g, "");
+      const bare = amount.replace(/^\$/, "").replace(/,/g, "");
+      if (traceable(amount) || traceable(bare) || traceable(`$${bare}`)) continue;
+      const priceWindow = visible.slice(
+        Math.max(0, (m.index ?? 0) - 120),
+        (m.index ?? 0) + 320,
+      );
+      if (/\b(sample|example|demo)\s+price\b/i.test(priceWindow)) continue;
+      push(m.index ?? 0, (m.index ?? 0) + m[0].length, "price", m[0]);
+    }
+
+    // Opening hours (guard class 11): closed-day / open-daily /
+    // weekday time-range claims not traceable to provided facts.
+    const hoursPatterns = [
+      /\bclosed\s+(?:on\s+)?(?:mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b/gi,
+      /\bopen\s+(?:daily|7\s*days|seven\s+days)\b/gi,
+      /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s*[-–]\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))?\s*:?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\s*[-–]\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/gi,
+    ];
+    for (const re of hoursPatterns) {
+      for (const m of visible.matchAll(re)) {
+        const claim = m[0].trim().toLowerCase().replace(/\s+/g, " ");
+        const weekday =
+          claim.match(/monday|tuesday|wednesday|thursday|friday|saturday|sunday/)?.[0] ?? "";
+        const traced =
+          traceable(claim) ||
+          (weekday !== "" && facts.includes(weekday) && /\d/.test(facts));
+        if (traced) continue;
+        push(m.index ?? 0, (m.index ?? 0) + m[0].length, "hours", m[0]);
+      }
+    }
+  }
+
+  // Placeholder contact details (guard class 5): a made-up phone
+  // number, example email, or made-up street address presented as
+  // the business's real contact details. These are definitionally
+  // fake (not "unprovided"), so facts do not excuse them — the same
+  // rule the guard applies.
+  const phoneMatch = visible.match(/\b\d{3}\D{0,2}555[-.\s](\d{4})\b/);
+  if (phoneMatch) {
+    const line = parseInt(phoneMatch[1], 10);
+    if (!(line >= 100 && line <= 199)) {
+      push(phoneMatch.index ?? 0, (phoneMatch.index ?? 0) + phoneMatch[0].length, "phone", phoneMatch[0]);
+    }
+  }
+  const emailMatch = visible.match(/[\w.+-]+@(?:example\.(?:com|org|net)|yourdomain\.com)\b/i);
+  if (emailMatch) {
+    push(emailMatch.index ?? 0, (emailMatch.index ?? 0) + emailMatch[0].length, "email", emailMatch[0]);
+  }
+  const addressMatch = visible.match(
+    /\b1234?\s+(?:main|oak|elm|maple|anywhere|example)\s*(?:street|st\.|road|rd\.|avenue|ave\.|lane|ln\.|drive|dr\.)?/i,
+  );
+  if (addressMatch) {
+    push(addressMatch.index ?? 0, (addressMatch.index ?? 0) + addressMatch[0].length, "address", addressMatch[0]);
+  }
+
+  // Deterministic order, overlaps resolved in favour of the earliest
+  // (then longest) match so splicing never double-replaces a span.
+  out.sort((a, b) => a.start - b.start || b.end - a.end);
+  const deduped: LocatedReplacement[] = [];
+  let coveredUntil = -1;
+  for (const r of out) {
+    if (r.start < coveredUntil) continue;
+    deduped.push(r);
+    coveredUntil = r.end;
+  }
+  return deduped;
+}
+
+/**
+ * Replace every fact-gap item in the given files with its marked
+ * placeholder. Returns the full file set (unchanged files included,
+ * byte-identical) and every substitution made.
+ */
+export function substituteUnverifiedFacts(input: {
+  files: FabricationCheckFile[];
+  providedFacts?: string;
+}): { files: FabricationCheckFile[]; substitutions: FactSubstitution[] } {
+  const facts = (input.providedFacts ?? "").toLowerCase();
+  const substitutions: FactSubstitution[] = [];
+  const files = (input.files ?? []).map((file) => {
+    if (!file || !isPlaceholderScannablePath(file.path)) return file;
+    const content = file.content ?? "";
+    if (!content) return file;
+    const replacements = locateFactReplacements(
+      visibleCopy(content),
+      facts,
+      input.providedFacts !== undefined,
+    );
+    if (replacements.length === 0) return file;
+    let next = content;
+    // Splice from the end backwards so earlier indices stay valid.
+    for (const r of [...replacements].sort((a, b) => b.start - a.start)) {
+      next = next.slice(0, r.start) + FACT_PLACEHOLDERS[r.kind] + next.slice(r.end);
+      substitutions.unshift({
+        file: file.path,
+        kind: r.kind,
+        original: r.original.trim(),
+        placeholder: FACT_PLACEHOLDERS[r.kind],
+      });
+    }
+    return { path: file.path, content: next };
+  });
+  return { files, substitutions };
+}
+
+// ─── Settlement ──────────────────────────────────────────────────────
+
+export type PlaceholderSettlementStatus =
+  | "clean"
+  | "placeholder-completed"
+  | "blocked";
+
+export interface PlaceholderSettlement {
+  status: PlaceholderSettlementStatus;
+  /** Files whose content changed and must be written back. Empty
+   *  unless the status is "placeholder-completed" — a blocked build
+   *  gets no partial fix written over it. */
+  changedFiles: FabricationCheckFile[];
+  substitutions: FactSubstitution[];
+  /** Violations that still block the build (all of them, when the
+   *  original set contained any blocking class; the recheck's
+   *  leftovers when substitution could not clear a fact-gap class). */
+  remainingViolations: FabricationViolation[];
+}
+
+/**
+ * Settle one fabrication-guard result the run-5 way: fact gaps are
+ * substituted and flagged, the build completes; fabricated proof or
+ * copy still blocks, untouched.
+ */
+export function settleFabricationWithPlaceholders(input: {
+  files: FabricationCheckFile[];
+  violations: FabricationViolation[];
+  providedFacts?: string;
+}): PlaceholderSettlement {
+  const violations = input.violations ?? [];
+  if (violations.length === 0) {
+    return { status: "clean", changedFiles: [], substitutions: [], remainingViolations: [] };
+  }
+  const { blocking } = partitionFabricationViolations(violations);
+  if (blocking.length > 0) {
+    return {
+      status: "blocked",
+      changedFiles: [],
+      substitutions: [],
+      remainingViolations: violations,
+    };
+  }
+  const { files, substitutions } = substituteUnverifiedFacts({
+    files: input.files,
+    providedFacts: input.providedFacts,
+  });
+  if (substitutions.length === 0) {
+    // The guard flagged a fact gap this settlement cannot locate for
+    // substitution — never dress that up as settled.
+    return {
+      status: "blocked",
+      changedFiles: [],
+      substitutions: [],
+      remainingViolations: violations,
+    };
+  }
+  const recheck = validateNoFabricatedContent({
+    files,
+    providedFacts: input.providedFacts,
+  });
+  if (recheck.violations.length > 0) {
+    return {
+      status: "blocked",
+      changedFiles: [],
+      substitutions,
+      remainingViolations: recheck.violations,
+    };
+  }
+  const changedFiles = files.filter((f) => {
+    const before = (input.files ?? []).find((o) => o.path === f.path);
+    return before !== undefined && before.content !== f.content;
+  });
+  return {
+    status: "placeholder-completed",
+    changedFiles,
+    substitutions,
+    remainingViolations: [],
+  };
+}
+
+// ─── User-facing notes ───────────────────────────────────────────────
+
+const FACT_KIND_LABELS: Record<FactKind, string> = {
+  price: "a price",
+  hours: "opening hours",
+  phone: "a phone number",
+  email: "an email address",
+  address: "a street address",
+};
+
+/**
+ * The flag that rides a placeholder-completed build's closing text:
+ * what was marked, with which placeholder, in plain words. The build
+ * FINISHED — this note is a to-do list for the owner, not a failure.
+ */
+export function placeholderFlagsNote(substitutions: FactSubstitution[]): string {
+  if (substitutions.length === 0) return "";
+  const byKind = new Map<FactKind, { count: number; placeholder: string }>();
+  for (const s of substitutions) {
+    const entry = byKind.get(s.kind) ?? { count: 0, placeholder: s.placeholder };
+    entry.count += 1;
+    byKind.set(s.kind, entry);
+  }
+  const parts = [...byKind.entries()].map(
+    ([kind, { count, placeholder }]) =>
+      `${FACT_KIND_LABELS[kind]}${count > 1 ? ` (×${count})` : ""} shown as ${placeholder}`,
+  );
+  const list =
+    parts.length === 1
+      ? parts[0]
+      : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  return (
+    `One thing to fill in when you can: ${list}. ` +
+    `Those details weren't in your brief, so the page marks the spots instead of inventing them — ` +
+    `tell me the real ones and I'll swap them in.`
+  );
+}
+
+/**
+ * The verified-file statement for a completed build's closing text
+ * (criterion: LiTT says it wrote the page only from verified file
+ * state, with the real count). `verifiedPaths` must come from actual
+ * workspace evidence (read-back or listing), never from the model's
+ * own claim — this composer only words what the caller verified.
+ */
+export function verifiedFilesNote(verifiedPaths: string[]): string {
+  const paths = [...new Set(verifiedPaths ?? [])].filter(Boolean);
+  if (paths.length === 0) return "";
+  const names = paths.map((p) => p.replace(/^\/+/, ""));
+  const shown = names.slice(0, 4).join(", ");
+  const more = names.length > 4 ? `, and ${names.length - 4} more` : "";
+  return names.length === 1
+    ? `File check: the page is written and on disk — 1 file verified (${shown}).`
+    : `File check: the build's files are written and on disk — ${names.length} files verified (${shown}${more}).`;
+}

@@ -29,12 +29,23 @@ import "server-only";
  * ever reaches the workspace.
  */
 
-import { metadataRelevanceScorer } from "./relevance";
+import { metadataRelevanceScorer, type ImageCandidateSignals } from "./relevance";
 
 export interface ResolvedImage {
   url: string;
   provider: string;
   attribution: string | null;
+  /**
+   * Gallery verification (2026-12-19): the winning candidate's OWN
+   * provider description, carried so the placement layer can check
+   * the photo against the label it will actually carry on the page
+   * (see ./gallery-verification) — resolve-time scoring alone judged
+   * it against whatever query variant produced it, including the
+   * callers' degraded fallback queries. Absent when the provider
+   * returns no description (LoremFlickr): such a photo cannot be
+   * verified, and the field's absence says so honestly.
+   */
+  signals?: ImageCandidateSignals;
 }
 
 /** One provider-lane outcome for run evidence: "unconfigured" means the
@@ -221,7 +232,7 @@ async function tryPexels(
     // passes, the provider counts as failed for this slot and the chain
     // falls through instead of shipping an off-topic photo.
     const photos = data.photos ?? [];
-    const accepted: Array<{ url: string; photographer?: string; score: number }> = [];
+    const accepted: Array<{ url: string; photographer?: string; score: number; alt?: string }> = [];
     for (const p of photos) {
       const u = p.src?.large2x ?? p.src?.large ?? p.src?.original;
       if (!u || avoidUrls?.has(u)) continue;
@@ -229,7 +240,7 @@ async function tryPexels(
         altText: p.alt,
         url: u,
       });
-      if (verdict.accept) accepted.push({ url: u, photographer: p.photographer, score: verdict.score });
+      if (verdict.accept) accepted.push({ url: u, photographer: p.photographer, score: verdict.score, alt: p.alt });
     }
     if (accepted.length === 0) continue;
     // Seed-rotate among near-best candidates so distinct slots with
@@ -242,6 +253,7 @@ async function tryPexels(
       url: best.url,
       provider: "pexels",
       attribution: best.photographer ? `Photo by ${best.photographer} on Pexels` : "Pexels",
+      signals: { altText: best.alt, url: best.url },
     };
    } catch {
     continue;
@@ -358,6 +370,13 @@ async function tryOpenverseQuery(
       attribution:
         `${license ? `${license} — ` : ""}${picked.title || "image"}` +
         `${picked.creator ? ` by ${picked.creator}` : ""} (openverse.org)`,
+      signals: {
+        title: picked.title,
+        tags: (picked.tags ?? [])
+          .map((t) => (typeof t === "string" ? t : (t.name ?? "")))
+          .filter(Boolean),
+        url: picked.url!,
+      },
     };
   } catch {
     return null;

@@ -1525,7 +1525,10 @@ describe("runAgentLoopV2 — required first tool call (immediate execution)", ()
     expect(writeFile).toHaveBeenCalledWith("index.html", "<html>Built.</html>");
     expect(result.toolCalls.some((t) => t.toolId === "files.write" && t.success)).toBe(true);
     expect(result.failedHonestly).toBeUndefined();
-    expect(result.finalText).toBe("Built the landing page.");
+    // Run-5 settlement (2026-12-19): a completed build's closing text
+    // now ends with the verified file-check line (real count from
+    // workspace state) — part of the expected final text below.
+    expect(result.finalText).toBe("Built the landing page.\n\nFile check: the page is written and on disk — 1 file verified (index.html).");
   });
 
   it("fails honestly — never 'final' — when the model never emits a tool call", async () => {
@@ -2009,7 +2012,7 @@ describe("runAgentLoopV2 — build capability guard", () => {
     // Two read-only steps then a write: guard never fired, no model switch.
     expect(result.events.some((e) => e.type === "build_model_incompatible")).toBe(false);
     expect(writeFile).toHaveBeenCalled();
-    expect(result.finalText).toBe("Done.");
+    expect(result.finalText).toBe("Done.\n\nFile check: the page is written and on disk — 1 file verified (index.html).");
   });
 
   it("the switched build model writes files — guard triggers, next model writes, files land", async () => {
@@ -2064,7 +2067,7 @@ describe("runAgentLoopV2 — build capability guard", () => {
     expect(writeFile).toHaveBeenCalledWith("index.html", "<h1>hi</h1>");
     expect(result.toolCalls.some((t) => t.toolId === "files.write" && t.success)).toBe(true);
     expect(result.modelFailed).toBeUndefined();
-    expect(result.finalText).toBe("Done.");
+    expect(result.finalText).toBe("Done.\n\nFile check: the page is written and on disk — 1 file verified (index.html).");
   });
 
   it("NO_BUILD_CAPABLE_MODEL carries per-model evidence for every model tried", async () => {
@@ -2200,7 +2203,7 @@ describe("runAgentLoopV2 — build capability guard", () => {
     expect(result.events.some((e) => e.type === "build_model_incompatible")).toBe(false);
     expect(result.events.some((e) => e.type === "status" && e.summary.includes("Switching build model"))).toBe(false);
     expect(result.modelFailed).toBeUndefined();
-    expect(result.finalText).toBe("Your plumbing site is ready.");
+    expect(result.finalText).toBe("Your plumbing site is ready.\n\nFile check: the page is written and on disk — 1 file verified (index.html).");
   });
 });
 
@@ -2316,7 +2319,7 @@ describe("resumeAgentLoopV2 — approval-resume execution intent", () => {
     expect(
       nudgedMessages.some((m) => m.role === "user" && m.content.includes("don't create approval cards")),
     ).toBe(true);
-    expect(result.finalText).toBe("Done.");
+    expect(result.finalText).toBe("Done.\n\nFile check: the page is written and on disk — 1 file verified (index.html).");
     expect(result.failedHonestly).toBeUndefined();
   });
 
@@ -2372,7 +2375,7 @@ describe("resumeAgentLoopV2 — approval-resume execution intent", () => {
     // The plan-mode exclusion survives: check-in phrasing is a legitimate
     // final answer, not a missing tool call.
     expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(1);
-    expect(result.finalText).toBe("Here is the plan for the landing page. How does that sound?");
+    expect(result.finalText).toBe("Here is the plan for the landing page. How does that sound?\n\nFile check: the page is written and on disk — 1 file verified (index.html).");
     expect(result.failedHonestly).toBeUndefined();
   });
 });
@@ -3079,7 +3082,7 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
       writeTransport,
     );
     expect(result.failedHonestly).toBeUndefined();
-    expect(result.finalText).toBe("Done.");
+    expect(result.finalText).toBe("Done.\n\nFile check: the page is written and on disk — 1 file verified (index.html).");
   });
 
   it("multiple sequential write approvals keep the build alive", async () => {
@@ -3131,7 +3134,7 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
       }),
       writeTransportNewPages,
     );
-    expect(r3.finalText).toBe("Done.");
+    expect(r3.finalText).toBe("Done.\n\nFile check: the page is written and on disk — 1 file verified (index.html).");
     expect(r3.failedHonestly).toBeUndefined();
     // Targeted 15s budget (test 1 only, NOT global): three sequential
     // approved-write resumes each await a real-network enrich (up to the
@@ -3326,7 +3329,7 @@ describe("runAgentLoopV2 — bounded read-loop recovery (golden follow-up incide
     expect(result.cancelled).toBe(false);
     expect(appliedPatches).toHaveLength(1);
     expect(getContent()).toContain("Golden Acceptance follow-up verified");
-    expect(result.finalText).toBe("Done.");
+    expect(result.finalText).toBe("Done.\n\nFile check: the page is written and on disk — 1 file verified (index.html).");
   });
 
   it("still cancels honestly once the nudge budget is spent", async () => {
@@ -3466,7 +3469,7 @@ describe("runAgentLoopV2 — bounded read-loop recovery (golden follow-up incide
     expect(result.cancelReason ?? "").not.toContain("Repeated tool call detected");
     expect(appliedPatches).toHaveLength(1);
     expect(getContent()).toContain("Golden Acceptance follow-up verified");
-    expect(result.finalText).toBe("Done.");
+    expect(result.finalText).toBe("Done.\n\nFile check: the page is written and on disk — 1 file verified (index.html).");
   });
 });
 
