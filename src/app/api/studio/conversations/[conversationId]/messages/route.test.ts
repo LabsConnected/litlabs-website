@@ -3395,6 +3395,86 @@ describe("POST /api/studio/conversations/[conversationId]/messages — turnKind 
     expect(doneEvents[0].assistantMessage.status).toBe("completed");
   });
 
+  // Voice-provider lane (2026-12-20): Larry's recorded greeting
+  // "hey what's up" (Studio on Android, 2026-12-19 11:46 PM) missed the
+  // simple-chat classifier, rode the heavy V1 lane, and one provider
+  // failure surfaced three ways. The greeting-prefixed form now takes
+  // the free fast lane like the bare "what's up".
+  it("routes the greeting 'hey what's up' through the free fast lane and answers", async () => {
+    vi.mocked(streamText).mockImplementation(async (_prompt: any, onChunk: any) => {
+      onChunk("Hey! All good — what are we working on?");
+      return { provider: "groq", latencyMs: 5 } as any;
+    });
+
+    const res = await POST(makeRequest({ message: "hey what's up" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].turnKind).toBe("tool_answer");
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+    expect(doneEvents[0].assistantMessage.content).toContain("Hey! All good");
+    // The provider call is the free fast chain with paid lanes denied
+    // for the owner — never the heavy full-context call.
+    const opts = vi.mocked(streamText).mock.calls[0]?.[2] as any;
+    expect(opts.category).toBe("free");
+    expect(opts.allowLittPaidProviders).toBe(false);
+    // A greeting never starts a run.
+    expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+  });
+
+  it("all free lanes down on a greeting: one settled failure — done event, no error event, no run", async () => {
+    const failure = new Error("All LLM streaming providers failed. Tried: groq 429: rate limited");
+    (failure as any).failures = [
+      { provider: "groq", status: 429, message: "rate limited" },
+      { provider: "gemini", status: 503, message: "unavailable" },
+      { provider: "openrouter-free", status: null, message: "empty response" },
+    ];
+    vi.mocked(streamText).mockRejectedValue(failure);
+
+    const res = await POST(makeRequest({ message: "hey what's up" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    // The failure settles as a failed fast-lane message on the done
+    // event — the shape the client renders as ONE composer error. No
+    // SSE error event (which the client turns into a second surface).
+    expect(events.filter((e) => e.type === "error").length).toBe(0);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].turnKind).toBe("tool_answer");
+    expect(doneEvents[0].assistantMessage.status).toBe("failed");
+    expect(doneEvents[0].assistantMessage.content).toContain("Free chat lanes could not answer");
+    expect(doneEvents[0].assistantMessage.content).toContain("groq 429");
+    expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+  });
+
+  // A plain non-execution question that dies on every provider (the V1
+  // heavy lane's outer catch) flags its error event as conversational,
+  // so the client keeps the failure to the composer's single surface.
+  // A build failure carries no such flag.
+  it("flags a conversational turn's SSE error event with turnKind conversation", async () => {
+    vi.mocked(buildPrompt).mockReturnValueOnce({
+      fullPrompt: "test prompt",
+      systemPrompt: "system",
+      agentDisplayName: "LiTT",
+      kernelResult: { decision: { routing: { requiresExecution: false, mode: "think" } } },
+    } as any);
+    vi.mocked(streamText).mockRejectedValue(new Error("All LLM streaming providers failed. Tried: groq 429: rate limited"));
+
+    const res = await POST(makeRequest({ message: "hello there" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const errorEvents = events.filter((e) => e.type === "error");
+    expect(errorEvents.length).toBe(1);
+    expect(errorEvents[0].turnKind).toBe("conversation");
+  });
+
   it("names a V2 execution done as turnKind build", async () => {
     vi.mocked(createWorkspaceTransport).mockResolvedValue({
       projectId: "proj-123",

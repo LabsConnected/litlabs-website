@@ -7,8 +7,34 @@ import {
 
 let currentAudio: HTMLAudioElement | null = null;
 let currentUrl: string | null = null;
+/** The in-flight Edge fetch, so a stop can abort it (audit 1.8). */
+let currentFetchAbort: AbortController | null = null;
+/** Settles the in-flight playback promise, so a stop does not leave
+ *  speakVoicePreset awaiting an onended that a pause() swallowed. */
+let settleCurrentPlay: (() => void) | null = null;
+
+// Speech backstops (audit 1.8, death path 3): the Edge route used to
+// await its fetch and its play() with no timeout at all — a stalled
+// network or a play() that never settles wedged the session on
+// "speaking" forever. These are hang backstops, sized well past a
+// ≤220-char chunk's real duration, not playback limits.
+const EDGE_FETCH_TIMEOUT_MS = 15_000;
+const EDGE_PLAY_BASE_MS = 15_000;
+const EDGE_PLAY_PER_CHAR_MS = 120;
+const EDGE_PLAY_MAX_MS = 60_000;
+
+function playTimeoutMs(text: string): number {
+  return Math.min(
+    EDGE_PLAY_MAX_MS,
+    EDGE_PLAY_BASE_MS + text.length * EDGE_PLAY_PER_CHAR_MS,
+  );
+}
 
 export function stopEdgeVoice(): void {
+  currentFetchAbort?.abort();
+  currentFetchAbort = null;
+  settleCurrentPlay?.();
+  settleCurrentPlay = null;
   currentAudio?.pause();
   currentAudio = null;
   if (currentUrl) URL.revokeObjectURL(currentUrl);
@@ -89,17 +115,41 @@ export async function speakVoicePreset(
   const browserVoice = resolved.source === "browser" ? resolved.voice : null;
   if (browserVoice) {
     await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      // Hang backstop: if neither onend nor onerror ever fires (the
+      // Android missing-onend case), cancel and treat the chunk as
+      // ended so the caller's loop can finish the turn.
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        window.speechSynthesis.cancel();
+        resolve();
+      }, playTimeoutMs(text));
+      const settleResolve = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.voice = browserVoice;
       utterance.lang = browserVoice.lang;
       utterance.pitch = preset.pitch;
       utterance.rate = preset.rate;
       utterance.onstart = () => markStarted();
-      utterance.onend = () => resolve();
-      utterance.onerror = (event) =>
-        event.error === "canceled" || event.error === "interrupted"
-          ? resolve()
-          : reject(new Error(`Browser voice failed: ${event.error}`));
+      utterance.onend = () => settleResolve();
+      utterance.onerror = (event) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        // "canceled"/"interrupted" = a deliberate stop or a newer
+        // reply superseding this one — the chunk is over, not failed.
+        if (event.error === "canceled" || event.error === "interrupted") {
+          resolve();
+        } else {
+          reject(new Error(`Browser voice failed: ${event.error}`));
+        }
+      };
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utterance);
     });
@@ -108,12 +158,22 @@ export async function speakVoicePreset(
   if (resolved.source !== "edge") {
     throw new Error(`${preset.label} voice is not available in this browser`);
   }
-  const response = await fetch("/api/voice/edge-tts", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text, preset: presetId }),
-    credentials: "include",
-  });
+  const fetchAbort = new AbortController();
+  currentFetchAbort = fetchAbort;
+  const fetchTimer = setTimeout(() => fetchAbort.abort(), EDGE_FETCH_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await fetch("/api/voice/edge-tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, preset: presetId }),
+      credentials: "include",
+      signal: fetchAbort.signal,
+    });
+  } finally {
+    clearTimeout(fetchTimer);
+    if (currentFetchAbort === fetchAbort) currentFetchAbort = null;
+  }
   if (!response.ok) {
     throw new Error(`${preset.label} neural voice failed (${response.status})`);
   }
@@ -127,9 +187,53 @@ export async function speakVoicePreset(
   // on it: a false return means the element plays directly.
   await routeThroughAnalyser(audio);
   await new Promise<void>((resolve, reject) => {
-    audio.onplaying = () => markStarted();
-    audio.onended = () => resolve();
-    audio.onerror = () => reject(new Error(`${preset.label} audio playback failed`));
-    audio.play().then(() => markStarted(), reject);
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (settleCurrentPlay === settleFromStop) settleCurrentPlay = null;
+    };
+    const settleFromStop = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    // Hang backstop: a play() that never settles, or audio that
+    // never ends, resolves as "chunk over" (after stopping the
+    // element) instead of wedging the caller on "speaking".
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      stopEdgeVoice();
+      resolve();
+    }, playTimeoutMs(text));
+    settleCurrentPlay = settleFromStop;
+    audio.onplaying = () => {
+      if (!settled) markStarted();
+    };
+    audio.onended = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    audio.onerror = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(`${preset.label} audio playback failed`));
+    };
+    void audio.play().then(
+      () => {
+        if (!settled) markStarted();
+      },
+      (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
   });
 }

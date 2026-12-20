@@ -21,6 +21,9 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("./resolver", () => ({
+  // Run-6: enrich also asks for the candidate list; these fixtures
+  // exercise the single-pick path, so the list is empty.
+  resolveSlotCandidates: async () => [],
   resolveSlotImage: async () => {
     h.resolveCounter += 1;
     return {

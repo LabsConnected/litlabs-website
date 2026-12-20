@@ -2108,7 +2108,7 @@ export function useCanonicalConversation({
         const decoder = new TextDecoder();
         let buffer = "";
         let donePayload: Record<string, unknown> | null = null;
-        let errorPayload: { message?: string; code?: string; revision?: number; partialText?: string } | null = null;
+        let errorPayload: { message?: string; code?: string; revision?: number; partialText?: string; turnKind?: string } | null = null;
         let pendingApprovalState: { toolId: string; reason: string; pausedRunId?: string; inputs?: Record<string, unknown>; conversationId?: string } | null = null;
         const toolActivity: Array<{ toolId: string; success?: boolean; summary: string }> = [];
 
@@ -2147,6 +2147,7 @@ export function useCanonicalConversation({
                 code?: string;
                 revision?: number;
                 partialText?: string;
+                turnKind?: string;
                 detail?: { message?: string; partialText?: string };
                 toolId?: string;
                 success?: boolean;
@@ -2203,6 +2204,7 @@ export function useCanonicalConversation({
                   partialText: src.partialText,
                   code: evt.code,
                   revision: evt.revision,
+                  turnKind: typeof evt.turnKind === "string" ? evt.turnKind : undefined,
                 };
               }
 
@@ -2222,17 +2224,26 @@ export function useCanonicalConversation({
           const reply = errorPayload.code === "EMPTY_PROVIDER_RESPONSE"
             ? "The AI provider returned an empty response. Please try again."
             : sanitizeErrorMessage(errorPayload.message || "Provider unavailable");
+          // One failure, one surface (2026-12-20): the server flags a
+          // non-execution turn's failure as conversational. The composer
+          // already shows it (the send result below carries errorKind
+          // "provider"), so the top banner must NOT repeat it, and the
+          // transcript must not render it as a failed run.
+          const conversationalFailure = errorPayload.turnKind === "conversation";
           getStore().updateMessage(activeConversationId, optimisticAssistantId, {
             status: "failed",
             content: partial ? partial : reply,
             reasoning: reasoningText || undefined,
+            ...(conversationalFailure ? { turnKind: "conversation" as const } : {}),
           });
           // A failed run still bumped the server-side revision — sync it or
           // the next send posts a stale expectedRevision and gets a 409.
           if (typeof errorPayload.revision === "number") {
             getStore().setRevision(errorPayload.revision);
           }
-          setSendError(reply);
+          if (!conversationalFailure) {
+            setSendError(reply);
+          }
           // User message was persisted (server accepted the 200), but the
           // provider failed. Don't restore the draft — show Retry instead.
           return { accepted: false, persisted: true, errorKind: "provider" };
@@ -2272,11 +2283,17 @@ export function useCanonicalConversation({
               content: "The response was empty. Please try again.",
               status: "failed",
               createdAt: assistantMsg.createdAt,
+              turnKind: typeof donePayload.turnKind === "string" ? donePayload.turnKind : undefined,
             });
             // The run failed but the revision was still bumped — keep the
             // client in sync so a retry doesn't hit a 409 stale revision.
             s3.setRevision((donePayload.revision as number) ?? expectedRevision + 1);
-            setSendError("The AI returned an empty response. Please try again.");
+            // Same one-surface rule as the failed-done path below: a
+            // conversational turn's empty reply stays in the composer.
+            const emptyTurnKind = typeof donePayload.turnKind === "string" ? donePayload.turnKind : undefined;
+            if (emptyTurnKind !== "conversation" && emptyTurnKind !== "tool_answer") {
+              setSendError("The AI returned an empty response. Please try again.");
+            }
             // User message persisted, provider returned empty — don't restore draft.
             return { accepted: false, persisted: true, errorKind: "provider" };
           }
@@ -2295,6 +2312,7 @@ export function useCanonicalConversation({
             toolActivity: toolActivity.length > 0 ? toolActivity : undefined,
             execution: (assistantMsg as { execution?: MessageExecution }).execution ?? null,
             sources: assistantMsg.sources ?? undefined,
+            turnKind: typeof donePayload.turnKind === "string" ? donePayload.turnKind : undefined,
           });
 
           s3.setRevision((donePayload.revision as number) ?? expectedRevision + 1);
@@ -2304,7 +2322,14 @@ export function useCanonicalConversation({
           // accepted:false keeps the composer out of the "Done" completion
           // state and surfaces the failure for retry.
           if (assistantMsg.status === "failed") {
-            setSendError(assistantMsg.content);
+            // One failure, one surface (2026-12-20): a conversational or
+            // fast-lane answer turn that failed is shown by the composer
+            // alone (errorKind "provider" below) — never ALSO as the top
+            // banner. Build/run failures keep the banner.
+            const failedTurnKind = typeof donePayload.turnKind === "string" ? donePayload.turnKind : undefined;
+            if (failedTurnKind !== "conversation" && failedTurnKind !== "tool_answer") {
+              setSendError(assistantMsg.content);
+            }
             return { accepted: false, persisted: true, errorKind: "provider" };
           }
 

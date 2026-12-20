@@ -34,6 +34,14 @@ const SIMPLE_CHAT_PATTERNS: RegExp[] = [
   // wording ("hey what's up with my preview") stays on the work lane.
   /^(hi|hii+|hello|hey|yo|sup|howdy)[,.! ]+(?:(?:how are you(?: doing)?|how'?s it going|what'?s up|what is up|you (?:there|working|awake|online|ready|good|ok|okay)(?: yet| now)?)(?: now| today)?|(?:litt|larry))[?!. ]*$/i,
   /^what'?s up[?!. ]*$/i,
+  // Greeting-prefixed what's-up (Larry's spoken greeting, 2026-12-19
+  // 11:46 PM recording): "hey what's up" missed the bare pattern above
+  // and the greeting-tail fallback (its tail contains "what", a banned
+  // task word, and no self-intro or name), so a plain greeting rode the
+  // heavy V1 lane and failed like a job. Whole-message anchored like
+  // every shape here, so "hey what's up with my preview" still misses
+  // and takes the normal path.
+  /^(hi|hii+|hello|hey|howdy|yo|sup)[,.! ]+what'?s up[?!. ]*$/i,
   /^what is up[?!. ]*$/i,
   /^(are|r) you (working|there|awake|online|ready|good|ok|okay)( yet| now)?[?!. ]*$/i,
   /^you (there|working|awake|online|ready)[?!. ]*$/i,

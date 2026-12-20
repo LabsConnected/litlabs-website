@@ -97,6 +97,29 @@ export type WorkspaceChangeStatus =
    */
   | "unknown";
 
+/**
+ * Paths a unified diff CREATED (their `---` side is /dev/null), in
+ * workspace-relative form. Run-6 scoping (2026-12-20): the quality
+ * gates distinguish a build that created a page this run from an
+ * edit to a page that pre-dates the run — a pre-existing page's
+ * gaps are the edit run's inheritance, not its work. Pure string
+ * work; an absent or unparseable diff yields an empty set, and
+ * callers must treat that as "creation unknown", never as "nothing
+ * was created".
+ */
+export function createdFilesFromDiff(diff: string | undefined): string[] {
+  if (!diff) return [];
+  const created: string[] = [];
+  const lines = diff.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim() !== "--- /dev/null") continue;
+    const next = lines[i + 1] ?? "";
+    const m = next.match(/^\+\+\+ b\/(.+)$/);
+    if (m) created.push(m[1].trim());
+  }
+  return created;
+}
+
 export interface WorkspaceChangeEvidence {
   status: WorkspaceChangeStatus;
   /** Paths that differ, when the diff could enumerate them. */

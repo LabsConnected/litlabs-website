@@ -29,6 +29,7 @@ function makeFinale(): QualityFinale {
     ],
     designPasses: 0,
     unfiledObservations: 0,
+    coverageWarnings: [],
   };
 }
 

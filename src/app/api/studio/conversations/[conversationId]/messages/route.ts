@@ -3298,6 +3298,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               code: "TOOL_CALL_PARSE_FAILED",
               message: "The model produced a tool call in a format this run cannot execute. Nothing was executed.",
               revision: newRevision,
+              // A non-execution turn's failure is a conversation failure,
+              // not a build failure: the client keeps it to the composer's
+              // single error surface (2026-12-20 voice-provider lane).
+              ...(!executionRequired ? { turnKind: "conversation" as const } : {}),
             });
           } else if (v1ProseHit) {
             // Same contract as the markup failure: the model's intended
@@ -3318,6 +3322,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               code: "PROSE_TOOL_INTENT",
               message: "The assistant described a lookup instead of running it. Nothing was executed.",
               revision: newRevision,
+              ...(!executionRequired ? { turnKind: "conversation" as const } : {}),
             });
           } else if (v1Empty) {
             // Truthful terminal state for an empty provider payload: an
@@ -3339,6 +3344,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               code: "EMPTY_PROVIDER_RESPONSE",
               message: "The AI provider returned an empty response.",
               revision: newRevision,
+              ...(!executionRequired ? { turnKind: "conversation" as const } : {}),
             });
           } else {
             safeEvent({
@@ -3462,6 +3468,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             // posts a stale expectedRevision and gets a 409.
             revision: newRevision,
             ...(isEmptyProviderResponse(err) ? { code: "EMPTY_PROVIDER_RESPONSE" } : {}),
+            // One failure, one surface (2026-12-20): when the turn never
+            // required execution, this is a conversational failure — the
+            // client shows it only in the composer, not also as a top
+            // banner and a transcript failure card.
+            ...(!executionRequired ? { turnKind: "conversation" as const } : {}),
           });
         }
       } finally {

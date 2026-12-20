@@ -42,6 +42,10 @@ vi.mock("@/lib/action-runtime/tool-runtime", async (original) => ({
 // which exists on disk — the reference is repaired, not faked.
 vi.mock("@/lib/site-enrich/resolver", () => ({
   resolveSlotImage: vi.fn(async () => null),
+  // Run-6: enrich consults the candidate list first; no stock
+  // candidates exist in these fixtures, so the list is empty and
+  // the single-pick path above carries the run.
+  resolveSlotCandidates: vi.fn(async () => []),
 }));
 
 import { runAgentLoopV2 } from "./agent-loop-v2";
@@ -310,28 +314,34 @@ describe("thin image coverage — marketing pages need >=3 distinct photos", () 
     qualityLoop: { enabled: true as const, runId, projectId: "p-test", userId: "u-test", userRequest },
   });
 
-  // Thin coverage rides coverageFindings — a verdict-level blocker that
-  // must NOT enter placeholderRefs: blocking TEST passability deadlocked
-  // the stage sweep before deploy/verify evidence could file (staging
-  // golden runs 2026-11-30).
+  // Run-6 settlement (2026-12-20): thin coverage with SOME real
+  // photography rides coverageWarnings — a closing-text flag, never a
+  // verdict blocker and never placeholderRefs (blocking TEST
+  // passability deadlocked the stage sweep before deploy/verify
+  // evidence could file, staging golden runs 2026-11-30). Only a
+  // ZERO-photo page from a run that created the page still rides
+  // coverageFindings and blocks.
   const thinRefs = (result: Awaited<ReturnType<typeof runAgentLoopV2>>) =>
     (result.qualityLoopState?.state?.visualAudit?.coverageFindings ?? []).filter((r) =>
       /thin image coverage/.test(r),
     );
+  const thinWarnings = (result: Awaited<ReturnType<typeof runAgentLoopV2>>) =>
+    (result.qualityLoopState?.state?.visualAudit?.coverageWarnings ?? []).filter((r) =>
+      /thin image coverage/.test(r),
+    );
 
-  it("flags a marketing page with only two distinct photos", async () => {
+  it("settles a two-photo build as a flagged completion, not a failure (run-6 settlement)", async () => {
     const { transport, files } = makeTransport();
     files.set("assets/images/hero.jpg", "jpg-a");
     files.set("assets/images/menu.jpg", "jpg-b");
-    vi.mocked(callLLMWithTools)
-      .mockResolvedValueOnce(
+    vi.mocked(callLLMWithTools).mockResolvedValue(doneReply);
+    vi.mocked(callLLMWithTools).mockResolvedValueOnce(
         toolCallReply("tc-1", "files.write", {
           projectId: "p-test",
           path: "index.html",
           content: marketingPage(["assets/images/hero.jpg", "assets/images/menu.jpg"]),
         }),
-      )
-      .mockResolvedValueOnce(doneReply);
+      );
 
     const result = await runAgentLoopV2(
       "Build a one-page website for a bakery called Sunny Crust Bakery",
@@ -339,23 +349,33 @@ describe("thin image coverage — marketing pages need >=3 distinct photos", () 
       qualityConfig("run-thin-2", "Build a bakery site"),
     );
 
-    expect(thinRefs(result)).toHaveLength(1);
-    expect(thinRefs(result)[0]).toContain("2 distinct photo(s)");
-    // The finding must not ride placeholderRefs — that channel blocks
-    // TEST passability and deadlocked the stage sweep before deploy/
-    // verify evidence could file on staging (2026-11-30 golden runs).
+    expect(thinRefs(result)).toHaveLength(0);
+    expect(thinWarnings(result)).toHaveLength(1);
+    expect(thinWarnings(result)[0]).toContain("2 distinct photo(s)");
     expect(
       (result.qualityLoopState?.state?.visualAudit?.placeholderRefs ?? []).filter((r) =>
         /thin image coverage/.test(r),
       ),
     ).toHaveLength(0);
+    // The coverage gap no longer enters the verdict: this fixture's
+    // full-scope gate still lacks stage evidence (no project checks
+    // run in it), so the verdict reason is asserted for what it must
+    // NOT say — coverage is a flag now, not a failure reason. The
+    // hard completion proof rides the edit-run test below, whose
+    // gate this fixture can satisfy.
+    const verdictEvent = result.events.find((e) => e.type === "quality_verdict");
+    expect(
+      verdictEvent && "reason" in verdictEvent ? verdictEvent.reason : "",
+    ).not.toContain("Thin image coverage");
+    // And the closing text names the gap.
+    expect(result.finalText).toContain("fewer real photographs");
   });
 
-  it("counts the same photo reused across sections once", async () => {
+  it("counts the same photo reused across sections once — and completes with the gap flagged (run 6's exact shape)", async () => {
     const { transport, files } = makeTransport();
     files.set("assets/images/only.jpg", "jpg-a");
-    vi.mocked(callLLMWithTools)
-      .mockResolvedValueOnce(
+    vi.mocked(callLLMWithTools).mockResolvedValue(doneReply);
+    vi.mocked(callLLMWithTools).mockResolvedValueOnce(
         toolCallReply("tc-1", "files.write", {
           projectId: "p-test",
           path: "index.html",
@@ -365,8 +385,7 @@ describe("thin image coverage — marketing pages need >=3 distinct photos", () 
             "assets/images/only.jpg",
           ]),
         }),
-      )
-      .mockResolvedValueOnce(doneReply);
+      );
 
     const result = await runAgentLoopV2(
       "Build a one-page website for a bakery called Sunny Crust Bakery",
@@ -374,15 +393,82 @@ describe("thin image coverage — marketing pages need >=3 distinct photos", () 
       qualityConfig("run-thin-dup", "Build a bakery site"),
     );
 
+    expect(thinRefs(result)).toHaveLength(0);
+    expect(thinWarnings(result)).toHaveLength(1);
+    expect(thinWarnings(result)[0]).toContain("1 distinct photo(s)");
+    const verdictEvent = result.events.find((e) => e.type === "quality_verdict");
+    expect(
+      verdictEvent && "reason" in verdictEvent ? verdictEvent.reason : "",
+    ).not.toContain("Thin image coverage");
+    // Defect 4: the closing text states the verified file reality
+    // (and names the coverage gap) instead of leaving a generic
+    // failure line — run 6's closing text had neither.
+    expect(result.finalText).toContain("File check:");
+    expect(result.finalText).toContain("fewer real photographs");
+  });
+
+  it("still blocks a build whose page ships zero photographs", async () => {
+    const { transport } = makeTransport();
+    vi.mocked(callLLMWithTools).mockResolvedValue(doneReply);
+    vi.mocked(callLLMWithTools).mockResolvedValueOnce(
+        toolCallReply("tc-1", "files.write", {
+          projectId: "p-test",
+          path: "index.html",
+          content: marketingPage([]),
+        }),
+      );
+
+    const result = await runAgentLoopV2(
+      "Build a one-page website for a bakery called Sunny Crust Bakery",
+      transport,
+      qualityConfig("run-thin-0", "Build a bakery site"),
+    );
+
     expect(thinRefs(result)).toHaveLength(1);
-    expect(thinRefs(result)[0]).toContain("1 distinct photo(s)");
+    expect(thinRefs(result)[0]).toContain("0 distinct photo(s)");
+    const finished = result.events.find((e) => e.type === "finished");
+    expect(finished && "success" in finished ? finished.success : undefined).toBe(false);
+    // Defect 4: even here, the closing text states what was written.
+    expect(result.finalText).toContain("File check:");
+  });
+
+  it("does not fail an edit run for the pre-existing page's thin coverage (run 6 follow-up edit)", async () => {
+    const { transport, files } = makeTransport();
+    // The page and its single photo pre-date this run (an earlier
+    // build's state); this run only changes the headline text.
+    files.set("assets/images/only.jpg", "jpg-a");
+    files.set("index.html", marketingPage(["assets/images/only.jpg"]));
+    const edited = marketingPage(["assets/images/only.jpg"]).replace(
+      "Sunny Crust Bakery</h1>",
+      "Sunny Crust Bakery — Fresh Daily</h1>",
+    );
+    vi.mocked(callLLMWithTools).mockResolvedValue(doneReply);
+    vi.mocked(callLLMWithTools).mockResolvedValueOnce(
+        toolCallReply("tc-1", "files.write", {
+          projectId: "p-test",
+          path: "index.html",
+          content: edited,
+        }),
+      );
+
+    const result = await runAgentLoopV2(
+      "Change the headline to add Fresh Daily",
+      transport,
+      qualityConfig("run-thin-edit", "Change the headline to add Fresh Daily"),
+    );
+
+    expect(thinRefs(result)).toHaveLength(0);
+    expect(thinWarnings(result)).toHaveLength(1);
+    const finished = result.events.find((e) => e.type === "finished");
+    expect(finished && "success" in finished ? finished.success : undefined).toBe(true);
+    expect(files.get("index.html")).toContain("Fresh Daily");
   });
 
   it("does not flag a marketing page with three distinct existing photos", async () => {
     const { transport, files } = makeTransport();
     for (const n of ["hero", "gallery", "team"]) files.set(`assets/images/${n}.jpg`, `jpg-${n}`);
-    vi.mocked(callLLMWithTools)
-      .mockResolvedValueOnce(
+    vi.mocked(callLLMWithTools).mockResolvedValue(doneReply);
+    vi.mocked(callLLMWithTools).mockResolvedValueOnce(
         toolCallReply("tc-1", "files.write", {
           projectId: "p-test",
           path: "index.html",
@@ -392,8 +478,7 @@ describe("thin image coverage — marketing pages need >=3 distinct photos", () 
             "assets/images/team.jpg",
           ]),
         }),
-      )
-      .mockResolvedValueOnce(doneReply);
+      );
 
     const result = await runAgentLoopV2(
       "Build a one-page website for a bakery called Sunny Crust Bakery",
@@ -411,11 +496,10 @@ describe("thin image coverage — marketing pages need >=3 distinct photos", () 
       "<html><head><title>Meeting Notes</title></head>",
       "<body><h1>Meeting Notes</h1><p>Agenda and action items.</p></body></html>",
     ].join("\n");
-    vi.mocked(callLLMWithTools)
-      .mockResolvedValueOnce(
+    vi.mocked(callLLMWithTools).mockResolvedValue(doneReply);
+    vi.mocked(callLLMWithTools).mockResolvedValueOnce(
         toolCallReply("tc-1", "files.write", { projectId: "p-test", path: "index.html", content: NOTES_PAGE }),
-      )
-      .mockResolvedValueOnce(doneReply);
+      );
 
     const result = await runAgentLoopV2(
       "Write up the meeting notes as a simple page",

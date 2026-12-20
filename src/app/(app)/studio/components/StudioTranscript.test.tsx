@@ -1205,6 +1205,98 @@ describe("StudioTranscript — failed-run work log truthfulness (ACC-03 item 5)"
   });
 });
 
+// ── Voice-provider lane (2026-12-20): a failed CONVERSATIONAL turn is
+// not a build failure. Larry's 2026-12-19 recording: a spoken greeting's
+// provider failure rendered a snag bubble AND "Work log · Failed — no
+// work completed" in the transcript, on top of the composer banner and
+// the top banner. These tests pin the transcript's half of the fix.
+describe("StudioTranscript — conversational failures are not run failures (2026-12-20)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function renderMessages(messages: ChatMessage[]) {
+    render(
+      <StudioTranscript
+        messages={messages}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+  }
+
+  it("shows NO work log for a failed turn with no execution record", () => {
+    renderMessages([
+      { role: "user", content: "hello there", createdAt: Date.now() - 1000 },
+      {
+        id: "a-conv-failed",
+        role: "assistant",
+        content: "The run failed before it could produce a result: All LLM streaming providers failed.",
+        status: "failed",
+        createdAt: Date.now(),
+      },
+    ]);
+    // No run ever started, so no work log — the label that called a
+    // chat failure "no work completed" is gone. (The snag bubble still
+    // renders here: without a live turnKind this row is history, e.g.
+    // after a reload.)
+    expect(screen.queryByText(/Work log ·/)).toBeNull();
+    expect(screen.queryByText(/no work completed/)).toBeNull();
+    expect(screen.getByText(/We hit a snag, try again/)).toBeTruthy();
+  });
+
+  it("renders NOTHING for a live conversational failure — the composer is the one surface", () => {
+    renderMessages([
+      { role: "user", content: "hey what's up", createdAt: Date.now() - 1000 },
+      {
+        id: "a-greeting-failed",
+        role: "assistant",
+        content: "Free chat lanes could not answer (Groq → Gemini → OpenRouter free, no paid lane used). groq 429: rate limited",
+        status: "failed",
+        createdAt: Date.now(),
+        turnKind: "conversation",
+      },
+    ]);
+    expect(screen.queryByTestId("assistant-message")).toBeNull();
+    expect(screen.queryByText(/We hit a snag/)).toBeNull();
+    expect(screen.queryByText(/Work log ·/)).toBeNull();
+    // The user's own turn is untouched.
+    expect(screen.getByTestId("user-message")).toBeTruthy();
+  });
+
+  it("renders NOTHING for a failed fast-lane answer turn (turnKind tool_answer)", () => {
+    renderMessages([
+      { role: "user", content: "what's up", createdAt: Date.now() - 1000 },
+      {
+        id: "a-fastlane-failed",
+        role: "assistant",
+        content: "Free chat lanes could not answer (Groq → Gemini → OpenRouter free, no paid lane used).",
+        status: "failed",
+        createdAt: Date.now(),
+        turnKind: "tool_answer",
+      },
+    ]);
+    expect(screen.queryByTestId("assistant-message")).toBeNull();
+  });
+
+  it("still renders the work log for a failed BUILD turn (execution record present)", () => {
+    renderMessages([
+      { role: "user", content: "Build a bakery site", createdAt: Date.now() - 1000 },
+      {
+        id: "a-build-failed",
+        role: "assistant",
+        content: "We hit a snag building that — try again.",
+        status: "failed",
+        createdAt: Date.now(),
+        turnKind: "build",
+        execution: { mode: "build", toolCalls: [], workspaceChange: null },
+      },
+    ]);
+    expect(screen.getByText(/Failed — no work completed/)).toBeTruthy();
+  });
+});
+
 // ── Conversational lifecycle repair (2026-11-29): defense in depth ──
 // The completion card presents landed work only, and Continue is a
 // recovery action for failed/paused/incomplete runs — never a fixture

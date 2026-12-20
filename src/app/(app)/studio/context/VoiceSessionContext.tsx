@@ -309,6 +309,23 @@ const TURN_FRAGMENT_MAX_MS = 30_000;
 /** Same words delivered again inside this window = the same turn. */
 const DELIVERY_DEDUP_WINDOW_MS = 3_000;
 
+// Speech lifecycle backstops (voice audit 1.8, 2026-12-20): a spoken
+// reply whose end event never arrives — the known Android Chrome
+// "onend never fires" case, a stalled Edge fetch/play — must not
+// wedge the session on "assistant_speaking" forever. The watchdog is
+// a backstop, not the normal path: spoken turns are capped at
+// SPOKEN_DIRECT_MAX_CHARS, and the allowance below runs well past
+// the slowest realistic speaking rate for that length. It fires at
+// most once per spoken turn; recovery is finishing the turn, never
+// an unbounded retry.
+const SPEECH_WATCHDOG_BASE_MS = 12_000;
+const SPEECH_WATCHDOG_PER_CHAR_MS = 100;
+const SPEECH_WATCHDOG_MAX_MS = 60_000;
+/** After stop(), a recognizer that never fires onend gets one manual
+ *  onend after this long (audit 1.5c) — the delivered-once guard in
+ *  onend makes the late real event a no-op. */
+const RECOGNITION_END_WATCHDOG_MS = 3_000;
+
 export function VoiceSessionProvider({
   children,
 }: {
@@ -494,6 +511,25 @@ export function VoiceSessionProvider({
     async () => {},
   );
   const speechCancelledRef = useRef(false);
+  /** Mute truth readable inside the recognition closures (audit 5.6):
+   *  the React state cannot be consulted there, and a muted session
+   *  must be able to prove no result reached a send path. */
+  const isMutedRef = useRef(false);
+  /** The live recognition session was aborted BY the mute toggle:
+   *  its onend discards the session's words instead of delivering
+   *  them — and unlike a cancel, it does NOT end the conversation. */
+  const dictationMutedRef = useRef(false);
+  /**
+   * Speech ownership token (audit 1.8): every speakText run and every
+   * deliberate stop increments it. Utterance handlers, the preset
+   * chunk loop, and finishSpeaking all check it, so events belonging
+   * to a superseded or stopped reply are no-ops instead of running
+   * against state a newer reply owns — the cross-turn race where the
+   * cancel() opening a new reply killed the new reply's own loop.
+   */
+  const speechGenerationRef = useRef(0);
+  /** The armed speech watchdog timer, or null. */
+  const speechWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const setConversation = useCallback((next: boolean) => {
     conversationModeRef.current = next;
     setConversationMode(next);
@@ -502,6 +538,13 @@ export function VoiceSessionProvider({
     if (dictationSilenceTimerRef.current) {
       clearTimeout(dictationSilenceTimerRef.current);
       dictationSilenceTimerRef.current = null;
+    }
+  }, []);
+
+  const clearSpeechWatchdog = useCallback(() => {
+    if (speechWatchdogRef.current) {
+      clearTimeout(speechWatchdogRef.current);
+      speechWatchdogRef.current = null;
     }
   }, []);
 
@@ -901,6 +944,17 @@ export function VoiceSessionProvider({
         logMicStart(source, false, "start_in_progress");
         return;
       }
+      // The mic never opens over LiTT's own voice (audit 1.8): a
+      // recognizer starting mid-reply both chops the reply on Android
+      // and hears it as input. Speech owns the floor until its end
+      // event (or the speech watchdog) releases it; every legitimate
+      // reopen path — finishSpeaking, interrupt — clears the output
+      // state BEFORE asking for the mic, so this guard only stops
+      // the overlap, never the loop.
+      if (voiceOutputStateRef.current === "speaking") {
+        logMicStart(source, false, "speech_playing");
+        return;
+      }
 
       const isExplicitGesture =
         trustedUserGesture &&
@@ -946,6 +1000,7 @@ export function VoiceSessionProvider({
       setErrorMessage(null);
       setTranscript("");
       setIsMuted(false);
+      isMutedRef.current = false;
       submittedTranscriptRef.current = "";
       setTiming({ recordingStartedAt: Date.now() });
       updateDiagnostics({ lastError: null });
@@ -1011,6 +1066,7 @@ export function VoiceSessionProvider({
         dictationInterimRef.current = "";
         dictationErrorRef.current = null;
         dictationCancelledRef.current = false;
+        dictationMutedRef.current = false;
         recognitionRef.current = recognition;
         const scheduleSilenceStop = (delayMs: number) => {
           clearDictationSilenceTimer();
@@ -1034,6 +1090,17 @@ export function VoiceSessionProvider({
             } catch {
               recognition.onend?.();
             }
+            // Backstop (audit 1.5c): a recognizer whose stop()
+            // succeeded but whose onend never fires would sit in
+            // "processing" forever. Invoke onend manually after a
+            // bounded wait; the delivered-once guard inside onend
+            // makes the late real event a no-op.
+            setTimeout(() => {
+              if (generation !== sessionGenerationRef.current) return;
+              if (recognitionRef.current !== recognition) return;
+              if (sessionEndedRef.current) return;
+              recognition.onend?.();
+            }, RECOGNITION_END_WATCHDOG_MS);
           }, delayMs);
         };
         // If he taps and says nothing, do not leave a live mic hanging.
@@ -1069,6 +1136,11 @@ export function VoiceSessionProvider({
         };
         recognition.onresult = (event) => {
           if (generation !== sessionGenerationRef.current) return;
+          // Muted means the words do not exist (audit 5.6): a result
+          // that was already in flight when the recognizer was
+          // aborted for mute is dropped here, before it can be
+          // accumulated, shown, or delivered by any later path.
+          if (isMutedRef.current) return;
           let interim = "";
           for (let i = event.resultIndex; i < event.results.length; i++) {
             const result = event.results[i];
@@ -1195,6 +1267,27 @@ export function VoiceSessionProvider({
           dictationFinalRef.current = "";
           dictationInterimRef.current = "";
           dictationErrorRef.current = null;
+          if (dictationMutedRef.current || isMutedRef.current) {
+            // This session ended because Larry muted (audit 5.6):
+            // everything it captured is discarded — never delivered,
+            // never merged into a held turn — and unlike a cancel,
+            // the conversation itself stays alive for the unmute.
+            dictationMutedRef.current = false;
+            dictationFlushRef.current = false;
+            resetTurnAccumulation();
+            setTranscript("");
+            if (
+              voiceStateRef.current === "listening" ||
+              voiceStateRef.current === "user_speaking" ||
+              voiceStateRef.current === "processing"
+            ) {
+              setVoiceState("muted");
+              voiceStateRef.current = "muted";
+            }
+            setMicStatus("Muted — the microphone is off.");
+            updateDiagnostics({ micActive: false });
+            return;
+          }
           if (dictationCancelledRef.current) {
             dictationCancelledRef.current = false;
             resetTurnAccumulation();
@@ -1450,6 +1543,17 @@ export function VoiceSessionProvider({
       } catch {
         // Already ended — onend still delivers what was heard.
       }
+      // Backstop (audit 1.5c): if this recognizer never fires onend,
+      // invoke it manually after a bounded wait so the words he said
+      // still land instead of the session sitting in "processing".
+      const stoppedRecognition = recognitionRef.current;
+      const stopGeneration = sessionGenerationRef.current;
+      window.setTimeout(() => {
+        if (stopGeneration !== sessionGenerationRef.current) return;
+        if (recognitionRef.current !== stoppedRecognition) return;
+        if (sessionEndedRef.current) return;
+        stoppedRecognition.onend?.();
+      }, RECOGNITION_END_WATCHDOG_MS);
       return;
     }
     const wasSpeaking = voiceOutputStateRef.current === "speaking";
@@ -1536,18 +1640,67 @@ export function VoiceSessionProvider({
   // ---------------------------------------------------------------------------
 
   const toggleMute = useCallback(() => {
-    setIsMuted((prev) => {
-      const next = !prev;
-      if (next) {
+    const next = !isMutedRef.current;
+    isMutedRef.current = next;
+    setIsMuted(next);
+    if (next) {
+      // Mute is real (audit 5.6): it stops the recognizer itself —
+      // not just the label — and discards everything the live
+      // session captured but has not delivered. The session's onend
+      // takes the mute branch (discard, conversation kept); results
+      // still in flight are dropped by the isMuted check in
+      // onresult. Nothing from a muted period can reach a send path.
+      clearDictationSilenceTimer();
+      if (recognitionRef.current) {
+        dictationMutedRef.current = true;
+        dictationFinalRef.current = "";
+        dictationInterimRef.current = "";
+        try {
+          recognitionRef.current.abort();
+        } catch {
+          // Already ended — its onend still takes the mute branch.
+        }
+      }
+      micActiveRef.current = false;
+      setVoiceInputState("idle");
+      voiceInputStateRef.current = "idle";
+      setMicLevel(0);
+      updateDiagnostics({ micActive: false });
+      const current = voiceStateRef.current;
+      if (
+        current === "listening" ||
+        current === "user_speaking" ||
+        current === "requesting_permission" ||
+        current === "idle"
+      ) {
         setVoiceState("muted");
         voiceStateRef.current = "muted";
-      } else {
-        setVoiceState("listening");
-        voiceStateRef.current = "listening";
       }
-      return next;
-    });
-  }, []);
+      setMicStatus(
+        "Muted — the microphone is off. Nothing you say is heard or sent.",
+      );
+      return;
+    }
+    // Unmute restores listening ONLY by really starting recognition,
+    // and only inside a conversation. In one-shot dictation the
+    // capture ended at mute: return to a truthful idle — never the
+    // old fabricated "listening" state over a dead mic (audit 5.6),
+    // which also ran the recording timer against nothing.
+    if (voiceStateRef.current === "muted") {
+      setVoiceState("idle");
+      voiceStateRef.current = "idle";
+    }
+    if (conversationModeRef.current) {
+      // requestMicrophoneStart narrates the start itself ("Starting
+      // microphone…" → "Talk now"); if it rejects the start (a reply
+      // is still processing), the finish of that turn reopens the
+      // mic instead — the flag is already cleared, so it will.
+      setMicStatus(null);
+      void startVoice({ conversation: true });
+    } else {
+      setMicStatus(null);
+    }
+  }, [clearDictationSilenceTimer, startVoice, updateDiagnostics]);
 
   // ---------------------------------------------------------------------------
   // stopSpeaking
@@ -1555,6 +1708,12 @@ export function VoiceSessionProvider({
 
   const stopSpeaking = useCallback(() => {
     speechCancelledRef.current = true;
+    // Retire the speech generation (audit 1.8): utterance handlers
+    // and preset promises belonging to the stopped reply become
+    // no-ops, and the watchdog must not "recover" a stop the user
+    // asked for.
+    speechGenerationRef.current += 1;
+    clearSpeechWatchdog();
     stopEdgeVoice();
     if (typeof window !== "undefined" && window.speechSynthesis) {
       window.speechSynthesis.cancel();
@@ -1568,7 +1727,7 @@ export function VoiceSessionProvider({
       setVoiceState("idle");
       voiceStateRef.current = "idle";
     }
-  }, [inworldSession]);
+  }, [clearSpeechWatchdog, inworldSession]);
 
   // ---------------------------------------------------------------------------
   // speakText — spoken replies via the browser's built-in speechSynthesis.
@@ -1594,8 +1753,14 @@ export function VoiceSessionProvider({
           voiceStateRef.current = "idle";
         }
         if (conversationModeRef.current && resumeConversationLoop) {
-          setMicStatus("Talk now — I am listening again.");
-          void startVoice({ conversation: true });
+          if (isMutedRef.current) {
+            // Muted (audit 5.6): the loop must not reopen a mic
+            // Larry believes is off — and it is off.
+            setMicStatus("Muted — tap Mute again when you're ready to keep talking.");
+          } else {
+            setMicStatus("Talk now — I am listening again.");
+            void startVoice({ conversation: true });
+          }
         } else if (!resumeConversationLoop) {
           setConversation(false);
         }
@@ -1649,6 +1814,9 @@ export function VoiceSessionProvider({
       }
 
       speechCancelledRef.current = false;
+      // This run owns the speech lifecycle until it finishes, is
+      // stopped, or is superseded by a newer reply (audit 1.8).
+      const speechGen = ++speechGenerationRef.current;
       setMicStatus("Tap the mic to jump in, or Stop to end.");
       // Truthful speaking state (2026-12-20): never announce "speaking"
       // before audio starts. Playback waits in "connecting" until the
@@ -1680,7 +1848,14 @@ export function VoiceSessionProvider({
       // Warm the voice list; some Android Chrome builds populate it async.
       window.speechSynthesis.getVoices();
 
+      let speechDone = false;
       const finishSpeaking = (resumeConversationLoop = true) => {
+        // A superseded or stopped reply's late events end here:
+        // they must not touch state the current reply owns, and
+        // they must never reopen the mic (audit 1.8, death path 1).
+        if (speechDone || speechGen !== speechGenerationRef.current) return;
+        speechDone = true;
+        clearSpeechWatchdog();
         setVoiceOutputState("idle");
         voiceOutputStateRef.current = "idle";
         if (voiceStateRef.current === "assistant_speaking" || voiceStateRef.current === "connecting") {
@@ -1690,7 +1865,13 @@ export function VoiceSessionProvider({
         updateDiagnostics({ voicePhase: voiceStateRef.current, outputState: "idle" });
         // Conversation loop (Larry, 2026-12-11): after LiTT speaks,
         // the mic reopens by itself for his next turn — like a call.
+        // The reply plays to its natural end first; this is the ONLY
+        // place the loop reopens the mic after speech.
         if (conversationModeRef.current && resumeConversationLoop && !speechCancelledRef.current) {
+          if (isMutedRef.current) {
+            setMicStatus("Muted — tap Mute again when you're ready to keep talking.");
+            return;
+          }
           setMicStatus("Talk now — I am listening again.");
           void startVoice({ conversation: true });
         }
@@ -1706,6 +1887,24 @@ export function VoiceSessionProvider({
         return;
       }
 
+      // Speech watchdog (audit 1.8, death paths 2–3): if no end
+      // event ever arrives — Android's missing onend, a stalled
+      // Edge fetch or play() — the turn still finishes and the loop
+      // recovers instead of sitting on "speaking" forever. Fires at
+      // most once per reply; a normal end disarms it in
+      // finishSpeaking, a deliberate stop retires the generation.
+      clearSpeechWatchdog();
+      speechWatchdogRef.current = setTimeout(() => {
+        if (speechDone || speechGen !== speechGenerationRef.current) return;
+        console.warn("[Voice] speech watchdog — no end event arrived; finishing the turn");
+        window.speechSynthesis.cancel();
+        stopEdgeVoice();
+        finishSpeaking();
+      }, Math.min(
+        SPEECH_WATCHDOG_MAX_MS,
+        SPEECH_WATCHDOG_BASE_MS + spokenText.length * SPEECH_WATCHDOG_PER_CHAR_MS,
+      ));
+
       // Named preset route (2026-12-18): every preset is a real named
       // neural voice — the preset path resolves an exact/same-gender
       // browser voice or the Edge route, never a wrong-gender
@@ -1716,16 +1915,38 @@ export function VoiceSessionProvider({
       if (agentId !== "spark") {
         try {
           for (const chunk of chunks) {
-            if (speechCancelledRef.current) break;
+            if (
+              speechCancelledRef.current ||
+              speechDone ||
+              speechGen !== speechGenerationRef.current
+            ) {
+              break;
+            }
             await speakVoicePreset(chunk, preset.id, markSpeakingStarted);
           }
           finishSpeaking(!speechCancelledRef.current);
         } catch {
+          // A stopped, superseded, or watchdog-finished reply's
+          // failure is not news: that ending already owns the state.
+          if (
+            speechDone ||
+            speechGen !== speechGenerationRef.current ||
+            speechCancelledRef.current
+          ) {
+            return;
+          }
           const msg = `${preset.label} voice could not speak that reply — the full reply is on screen.`;
+          // A speech failure is not a conversation failure (audit
+          // 1.8, death path 4): the reply is on screen, the error
+          // says so, and the loop reopens the mic — the old code
+          // ended the whole conversation here. The error is posted
+          // AFTER the reopen because a mic start clears the error
+          // line for its own session; posted before, the failure
+          // notice would be wiped by the very reopen that proves
+          // the conversation survived.
+          finishSpeaking(true);
           setErrorMessage(msg);
           setMicStatus(msg);
-          setConversation(false);
-          finishSpeaking(false);
         }
         return;
       }
@@ -1737,29 +1958,48 @@ export function VoiceSessionProvider({
         utterance.lang = voice?.lang ?? "en-US";
         utterance.rate = agentId === "spark" ? 1.0 : voiceRateFor();
         utterance.pitch = voicePitchFor(voice, agentId);
+        const isLastChunk = index === chunks.length - 1;
         utterance.onstart = () => markSpeakingStarted();
         utterance.onend = () => {
-          if (index === chunks.length - 1) finishSpeaking();
+          // Stale or already-finished replies end silently (audit
+          // 1.8): their events must not move state a newer reply
+          // owns. Only the last chunk's end finishes the turn.
+          if (speechGen !== speechGenerationRef.current || speechDone) return;
+          if (isLastChunk) finishSpeaking();
         };
         utterance.onerror = (e) => {
-          // "canceled"/"interrupted" = user tapped stop or typed —
-          // a deliberate stop, not a failure to report.
-          if (e.error !== "canceled" && e.error !== "interrupted") {
-            console.warn("[Voice] browser speech failed:", e.error);
-            const msg = "LiTT could not speak that reply aloud — the full reply is on screen.";
-            setErrorMessage(msg);
-            setMicStatus(msg);
-            setConversation(false);
-            window.speechSynthesis.cancel();
-            finishSpeaking(false);
+          if (speechGen !== speechGenerationRef.current || speechDone) return;
+          // A deliberate stop owns the state — stopSpeaking already
+          // reset it, and the canceled events trailing that stop
+          // are expected, not failures.
+          if (speechCancelledRef.current) return;
+          if (e.error === "canceled" || e.error === "interrupted") {
+            // Not a failure (audit 1.8, death path 1): a routine
+            // cancel — the next reply opening, a system cancel —
+            // ends this utterance without ending the conversation
+            // and without an error. The old code ran
+            // finishSpeaking(false) from EVERY canceled event,
+            // including ones belonging to the previous reply,
+            // tearing down state the new reply owned.
+            if (isLastChunk) finishSpeaking();
             return;
           }
-          finishSpeaking(false);
+          console.warn("[Voice] browser speech failed:", e.error);
+          const msg = "LiTT could not speak that reply aloud — the full reply is on screen.";
+          window.speechSynthesis.cancel();
+          // The reply is on screen and the conversation survives
+          // (audit 1.8, death path 4): reopen the mic instead of
+          // ending the conversation over a speech failure. The
+          // error posts after the reopen — a mic start clears the
+          // error line for its own session.
+          finishSpeaking(true);
+          setErrorMessage(msg);
+          setMicStatus(msg);
         };
         window.speechSynthesis.speak(utterance);
       });
     },
-    [setConversation, startVoice, updateDiagnostics],
+    [clearSpeechWatchdog, setConversation, startVoice, updateDiagnostics],
   );
 
   // ---------------------------------------------------------------------------
@@ -1896,6 +2136,9 @@ export function VoiceSessionProvider({
     voiceInputStateRef.current = "idle";
     setVoiceState("idle");
     voiceStateRef.current = "idle";
+    // A cancelled recording is a full reset: mute does not survive it.
+    isMutedRef.current = false;
+    setIsMuted(false);
     setPendingTranscriptState(null);
     setTranscript("");
     setMicLevel(0);
@@ -1926,16 +2169,16 @@ export function VoiceSessionProvider({
     activeRef.current = false;
     setVoiceInputState("idle");
     voiceInputStateRef.current = "idle";
-    if (
-      voiceStateRef.current === "listening" ||
-      voiceStateRef.current === "user_speaking" ||
-      voiceStateRef.current === "processing" ||
-      voiceStateRef.current === "assistant_speaking" ||
-      voiceStateRef.current === "requesting_permission"
-    ) {
-      setVoiceState("idle");
-      voiceStateRef.current = "idle";
-    }
+    // End ends (audit 5.4): EVERY state returns to idle — the old
+    // conditional reset left "sending", "error", "muted", and
+    // "transcript_ready" stuck after the panel closed — the error
+    // message is cleared, and mute does not leak into the next
+    // conversation.
+    setVoiceState("idle");
+    voiceStateRef.current = "idle";
+    setErrorMessage(null);
+    isMutedRef.current = false;
+    setIsMuted(false);
     setTranscript("");
     setMicLevel(0);
     updateDiagnostics({ micActive: false });
@@ -1998,6 +2241,8 @@ export function VoiceSessionProvider({
       }
       cleanup();
       clearDictationSilenceTimer();
+      clearSpeechWatchdog();
+      speechGenerationRef.current += 1;
       if (recognitionRef.current) {
         dictationCancelledRef.current = true;
         try {
