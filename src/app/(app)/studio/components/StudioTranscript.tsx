@@ -76,8 +76,19 @@ function deriveWorkLog(
   // user's file on disk had already been rewritten. The checkpoint diff is
   // the authority, so it is consulted here too.
   if (isFailed) {
-    const attempted = execution?.toolCalls.length ?? 0;
-    const change = execution?.workspaceChange ?? null;
+    // No execution evidence at all → no run ever started, so there is no
+    // work log to show. A plain conversational turn whose provider failed
+    // (a greeting, a question) carries no execution record; rendering
+    // "Work log · Failed — no work completed" for it presented a chat
+    // failure as a build failure (Larry's 2026-12-19 recording). This is
+    // the same rule the ExecutionBlock documents: a message with no
+    // execution evidence renders no execution lane at all. Runs with a
+    // real record (including the reload-synthesized "unknown" record,
+    // which only exists when a durable run record exists) keep their
+    // labels below.
+    if (!execution) return null;
+    const attempted = execution.toolCalls.length;
+    const change = execution.workspaceChange ?? null;
 
     if (change?.status === "changed") {
       const count = change.files?.length ?? 0;
@@ -981,6 +992,21 @@ export default function StudioTranscript({
               (m) => m.role === "assistant" && m.status === "failed",
             );
             if (superseded || newerFailure) return null;
+          }
+          // One failure, one surface (2026-12-20): a failed CONVERSATIONAL
+          // turn — a greeting or plain question, or a fast-lane answer —
+          // is not a run failure. The composer carries its single error
+          // and Retry; the transcript renders no snag bubble for it, the
+          // same "renders nothing" treatment as a superseded failure
+          // above, and deriveWorkLog shows no work log (a conversational
+          // turn has no execution record). The saved record is untouched.
+          // turnKind is client-side only, so after a reload the row
+          // renders as history again — still without a work log.
+          if (
+            isFailed &&
+            (message.turnKind === "conversation" || message.turnKind === "tool_answer")
+          ) {
+            return null;
           }
           if (!isUser && !hasContent && !isStreaming && !isFailed) {
             return null;
