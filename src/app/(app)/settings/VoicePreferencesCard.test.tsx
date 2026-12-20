@@ -80,6 +80,27 @@ describe("VoicePreferencesCard — persistence wiring", () => {
     expect(toggleFor("Auto-send")).toHaveAttribute("aria-checked", "true");
   });
 
+  it("is the one place voice selection lives — six named presets with Andrew selected by default", () => {
+    renderCard();
+    const options = screen.getAllByTestId("voice-preset-option");
+    expect(options.map((o) => o.getAttribute("data-preset"))).toEqual([
+      "aria", "sonia", "natasha", "andrew", "christopher", "ryan",
+    ]);
+    expect(screen.getByRole("button", { name: /Andrew/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /Andrew/ })).toHaveTextContent("Selected");
+  });
+
+  it("tapping a preset selects it and clears any stale raw browser voice pick", () => {
+    window.localStorage.setItem("litt:voice:voiceName", "Google UK English Male");
+    renderCard();
+    fireEvent.click(screen.getByRole("button", { name: /Christopher/ }));
+    expect(screen.getByRole("button", { name: /Christopher/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /Andrew/ })).toHaveAttribute("aria-pressed", "false");
+    expect(window.localStorage.getItem("litt:voice:preset")).toBe("christopher");
+    expect(window.localStorage.getItem("litt:voice:gender")).toBe("man");
+    expect(window.localStorage.getItem("litt:voice:voiceName")).toBeNull();
+  });
+
   it("spoken replies defaults off, persists on, and reads back on remount", () => {
     // Walk2 D4 (2026-12-19): Larry's walk verdict — typed turns stay
     // silent unless he explicitly opts in — superseded the Dec 13

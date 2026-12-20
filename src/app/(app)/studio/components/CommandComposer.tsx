@@ -20,9 +20,8 @@ import {
   type VoiceState,
 } from "@/app/(app)/studio/context/VoiceSessionContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
-import { persistVoicePresetSelection, storedVoicePreset, voicePresetById, VOICE_PRESET_CHANGED_EVENT, type VoicePresetId } from "@/features/voice/lib/browser-voice";
+import { storedVoicePreset, voicePresetById, VOICE_PRESET_CHANGED_EVENT, type VoicePresetId } from "@/features/voice/lib/browser-voice";
 import { normalizeTranscriptForDedup } from "@/features/voice/lib/turn-detection";
-import { speakVoicePreset, stopEdgeVoice } from "@/features/voice/lib/edge-voice-client";
 import { VoiceSettingsPanel } from "@/features/voice/components/VoiceSettingsPanel";
 import { VoiceOrbPanel, VoiceMiniOrb } from "./VoiceOrbPanel";
 import { useOrbSurface } from "@/features/voice/lib/orb-surface-store";
@@ -404,7 +403,6 @@ export default function CommandComposer({
     exitConversation,
     resumeConversation,
     pauseConversation,
-    clearVoiceSelection,
   } = useVoiceSession();
   const conversationModeRef = useRef(false);
   useEffect(() => {
@@ -434,21 +432,6 @@ export default function CommandComposer({
       setOrbSurface("closed");
     }
   }, [orbUiOpen, setOrbSurface, conversationMode, voiceState]);
-
-  // One voice door: the Voice Settings sheet. Tapping a named preset
-  // makes it authoritative immediately (any older raw browser-voice
-  // pick is cleared in-session, not just from storage) and previews
-  // it. The write itself goes through the one shared store path —
-  // the same one Settings → Voice uses.
-  const chooseVoicePreset = useCallback((presetId: VoicePresetId) => {
-    const preset = voicePresetById(presetId);
-    setVoicePreset(preset.id);
-    clearVoiceSelection?.();
-    persistVoicePresetSelection(preset);
-    stopEdgeVoice();
-    window.speechSynthesis?.cancel();
-    void speakVoicePreset(`Hi Larry, this is LiTT, ${preset.label} voice.`, preset.id).catch(() => {});
-  }, [clearVoiceSelection]);
 
   // Canonical voice pipeline: final transcript -> onSend -> speakText.
   // The handler RETURNS its promise (B-02): VoiceSessionContext releases
@@ -1025,8 +1008,6 @@ export default function CommandComposer({
           all, so a second <litt-voice-orb> can never appear. */}
       {isOrbOwner && orbUiOpen && !orbHidden && (
         <VoiceOrbPanel
-          voicePreset={voicePreset}
-          onSelectVoicePreset={chooseVoicePreset}
           onHide={() => setOrbSurface("mini")}
           onClose={() => setOrbSurface("closed")}
         />
@@ -1353,8 +1334,6 @@ export default function CommandComposer({
             isSpeaking={voiceOutputState === "speaking"}
             autoSendEnabled={autoSendEnabled}
             toggleAutoSend={toggleAutoSend}
-            voicePreset={voicePreset}
-            onSelectVoicePreset={chooseVoicePreset}
             executionHint={executionHint}
             liveSiteOn={liveSiteOn}
             onOpenLiveSite={onOpenLiveSite}
@@ -1447,8 +1426,9 @@ export default function CommandComposer({
             conversation — the microphone beside it is dictation
             only. While the voice surface is closed, this button
             carries the REAL honeycomb orb (Larry's uploaded
-            <litt-voice-orb>, used as-is): 60px, 56px on the phone
-            tier — purple glass core, lime audio-reactive waveform,
+            <litt-voice-orb>): compact 44px on the phone tier, 48px on
+            desktop, so it matches the control row instead of dwarfing
+            it — purple glass core, lime audio-reactive waveform,
             pulsing green listening ring, rotating purple thinking
             rings, voice-synced speaking waveform, breathing idle
             glow, NO sound effects, inline — never floating. When
@@ -1468,8 +1448,8 @@ export default function CommandComposer({
           className={`pointer-events-auto relative flex shrink-0 touch-manipulation items-center justify-center rounded-full transition-all ${
             showButtonOrb
               ? compact
-                ? "h-14 w-14"
-                : "h-[60px] w-[60px]"
+                ? "h-11 w-11"
+                : "h-12 w-12"
               : `${compact ? "h-11 w-11" : "h-10 w-10"} hover:bg-black/5`
           }`}
           style={{
@@ -1489,7 +1469,7 @@ export default function CommandComposer({
               <LittVoiceOrb
                 state={buttonOrbState}
                 analyser={speakingAnalyser}
-                size={compact ? 56 : 60}
+                size={compact ? 44 : 48}
               />
             </span>
           ) : (
@@ -1625,13 +1605,10 @@ export default function CommandComposer({
   );
 }
 
-/* ── Voice Settings sheet — the one voice door (Larry 2026-12-18).
-   The old gear settings panel is gone; the speaker button and the
-   chat header's More → Voice Settings both open THIS sheet, whose
-   body is the shared VoiceSettingsPanel (the same controls Settings
-   → Voice carries). Named presets only, in Larry's two columns of
-   three; tap to hear; selected state explicit. No raw browser voice
-   names, no duplicate panel. */
+/* ── Voice Settings sheet — reply/auto-send status door.
+   Voice SELECTION lives only in Settings → Voice (2026-12-20); this
+   sheet carries the shared spoken-reply, auto-send, mic-permission and
+   live-status controls and links to Settings → Voice for the preset. */
 function VoiceSettingsSheet({
   ttsEnabled,
   toggleTts,
@@ -1639,8 +1616,6 @@ function VoiceSettingsSheet({
   isSpeaking,
   autoSendEnabled,
   toggleAutoSend,
-  voicePreset,
-  onSelectVoicePreset,
   executionHint = null,
   liveSiteOn = false,
   onOpenLiveSite,
@@ -1652,8 +1627,6 @@ function VoiceSettingsSheet({
   isSpeaking: boolean;
   autoSendEnabled: boolean;
   toggleAutoSend: () => void;
-  voicePreset: VoicePresetId;
-  onSelectVoicePreset: (presetId: VoicePresetId) => void;
   executionHint?: string | null;
   liveSiteOn?: boolean;
   onOpenLiveSite?: () => void;
@@ -1692,8 +1665,6 @@ function VoiceSettingsSheet({
         onToggleTts={toggleTts}
         autoSendEnabled={autoSendEnabled}
         onToggleAutoSend={toggleAutoSend}
-        voicePreset={voicePreset}
-        onSelectVoicePreset={onSelectVoicePreset}
         isSpeaking={isSpeaking}
         onStopSpeaking={stopSpeaking}
         statusRow={{ executionHint, liveSiteOn, onOpenLiveSite }}

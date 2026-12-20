@@ -151,8 +151,8 @@ describe("B-01 — auto-send default: session, prefs, and Settings agree", () =>
   });
 
   it("stays connecting until recognition.onstart confirms the microphone is ready", async () => {
-    let instance: { onstart?: (() => void) | null } | null = null;
     class PendingRecognition {
+      static latest: PendingRecognition | null = null;
       continuous = false;
       interimResults = false;
       lang = "";
@@ -161,13 +161,11 @@ describe("B-01 — auto-send default: session, prefs, and Settings agree", () =>
       onerror: ((event: { error: string }) => void) | null = null;
       onend: (() => void) | null = null;
       onstart: (() => void) | null = null;
-      start = vi.fn(() => {
-        void this;
-      });
+      start = vi.fn();
       stop = vi.fn();
       abort = vi.fn();
       constructor() {
-        instance = this;
+        PendingRecognition.latest = this;
       }
     }
     vi.stubGlobal("webkitSpeechRecognition", PendingRecognition);
@@ -180,7 +178,7 @@ describe("B-01 — auto-send default: session, prefs, and Settings agree", () =>
     expect(getSession().voiceInputState).toBe("connecting");
 
     act(() => {
-      instance?.onstart?.();
+      PendingRecognition.latest?.onstart?.();
     });
     expect(getSession().voiceState).toBe("listening");
     expect(getSession().voiceInputState).toBe("listening");

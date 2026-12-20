@@ -4,13 +4,10 @@
  * VoiceSettingsPanel — the ONE voice settings surface (Larry,
  * 2026-12-18, approved architecture).
  *
- * Settings → Voice is the single source of truth for: the voice
- * preset (with tap-to-hear previews), spoken replies, auto-send, and
- * microphone permission. This module holds the shared pieces so the
- * Studio composer sheet, the chat header's "Voice Settings" entry
- * (which opens the same sheet), and the Settings page card all run
- * the same controls over the same stored preferences — there is no
- * second panel with its own state anywhere.
+ * Voice SELECTION lives only in Settings → Voice (2026-12-20). The
+ * Studio composer sheet keeps spoken replies, auto-send, microphone
+ * permission and live status, and links to Settings → Voice for the
+ * preset — no second preset picker in Studio.
  *
  * Selections persist through persistVoicePresetSelection /
  * voice-prefs (the localStorage keys VoiceSessionContext reads), and
@@ -22,7 +19,6 @@ import { Check, Mic, Square } from "lucide-react";
 import {
   VOICE_PRESETS,
   isBrowserVoiceOutputSupported,
-  voicePresetById,
   SPOKEN_REPLIES_UNSUPPORTED_NOTE,
   type VoicePreset,
   type VoicePresetId,
@@ -190,8 +186,6 @@ export interface VoiceSettingsPanelProps {
   onToggleTts: () => void;
   autoSendEnabled: boolean;
   onToggleAutoSend: () => void;
-  voicePreset: VoicePresetId;
-  onSelectVoicePreset: (presetId: VoicePresetId) => void;
   isSpeaking?: boolean;
   onStopSpeaking?: () => void;
   /** Composer-only live status row (feed state + Live Site switch). */
@@ -207,13 +201,10 @@ export function VoiceSettingsPanel({
   onToggleTts,
   autoSendEnabled,
   onToggleAutoSend,
-  voicePreset,
-  onSelectVoicePreset,
   isSpeaking = false,
   onStopSpeaking,
   statusRow = null,
 }: VoiceSettingsPanelProps) {
-  const selectedPreset = voicePresetById(voicePreset);
   // In-app WebViews (Facebook / Instagram) have no speechSynthesis:
   // the spoken-reply controls cannot work there, so the panel shows a
   // plain grey note instead of dead controls (Larry, 2026-12-18).
@@ -259,9 +250,14 @@ export function VoiceSettingsPanel({
         <span className="text-[10px] font-black uppercase tracking-[0.18em]" style={{ color: "var(--text-secondary, #a1a1aa)" }}>
           Voice Settings
         </span>
-        <span className="truncate text-[11px] font-black" style={{ color: "#177a36" }} data-testid="voice-preset-selected-label">
-          {selectedPreset.label}
-        </span>
+        <a
+          href="/settings?section=voice-camera&returnTo=/studio"
+          className="truncate text-[10px] font-bold underline-offset-2 hover:underline"
+          style={{ color: "#177a36" }}
+          data-testid="voice-settings-link"
+        >
+          Change voice in Settings → Voice
+        </a>
       </div>
       <div className="space-y-1 p-2">
         {outputSupported ? (
@@ -288,16 +284,6 @@ export function VoiceSettingsPanel({
             <Square size={12} className="pointer-events-none" />
             Stop speaking
           </button>
-        )}
-
-        {outputSupported && (
-          <>
-            <div className="my-1 h-px" style={{ backgroundColor: "var(--studio-border, rgba(127,127,127,0.25))" }} />
-            <div className="px-2.5 pb-1 pt-1 text-[10px] font-black uppercase tracking-[0.14em]" style={{ color: "var(--text-secondary, #a1a1aa)" }}>
-              LiTT voice — tap to hear
-            </div>
-            <VoicePresetGrid voicePreset={voicePreset} onSelectVoicePreset={onSelectVoicePreset} />
-          </>
         )}
 
         <div className="my-1 h-px" style={{ backgroundColor: "var(--studio-border, rgba(127,127,127,0.25))" }} />

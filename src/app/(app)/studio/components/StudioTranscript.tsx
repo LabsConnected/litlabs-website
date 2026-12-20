@@ -736,6 +736,28 @@ export default function StudioTranscript({
     saveScrollPositionRef.current();
   }, []);
 
+  // Viewport resize compensation (2026-12-20): the composer grows and
+  // shrinks around this transcript (status header, voice orb panel,
+  // auto-sized textarea, mobile keyboard). If the reader is pinned to
+  // the bottom, keep the latest messages visible across the resize;
+  // if they scrolled up to read, scrollTop stays put so the content
+  // does not jump under them.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let lastHeight = el.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const nextHeight = el.clientHeight;
+      if (nextHeight === lastHeight) return;
+      lastHeight = nextHeight;
+      if (scrollPinnedRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   // ── Conversation position restore (layout order §2, Larry
   // 2026-12-18; built 2026-12-19): leaving a conversation saves
   // where you were reading; coming back lands you there — never a
