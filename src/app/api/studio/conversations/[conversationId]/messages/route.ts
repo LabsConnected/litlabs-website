@@ -248,6 +248,46 @@ export function resolveV1RefusalReroute(
   return refusalPattern;
 }
 
+/**
+ * Record the remembered active context (user_active_project) for an
+ * accepted send. The landing restore reads this record, so it must
+ * track the LAST conversation the user actually worked in — any
+ * accepted send counts (a question, a fast-path answer, a build), not
+ * only execution turns. Before the landing-restore fix (2026-12-19)
+ * the only write sat behind the execution-turn gate, so a day of
+ * questions in a second project never moved the record and a plain
+ * landing restored the stale pair from the last build. Preserves the
+ * previous record's workspaceTool/deviceId so a send never clobbers
+ * the user's surface context. Best-effort: bookkeeping must never
+ * block or fail a send.
+ */
+async function recordLastActiveContext(
+  userId: string,
+  projectId: string,
+  conversationId: string,
+): Promise<void> {
+  try {
+    const { readLastActive, writeLastActive } = await import(
+      "@/lib/projects/last-active-context"
+    );
+    const existing = await readLastActive(userId);
+    if (
+      existing?.projectId === projectId &&
+      existing?.conversationId === conversationId
+    ) {
+      return;
+    }
+    await writeLastActive(userId, {
+      projectId,
+      conversationId,
+      workspaceTool: existing?.workspaceTool ?? null,
+      deviceId: existing?.deviceId ?? null,
+    });
+  } catch {
+    // Attach bookkeeping — it must never block the send.
+  }
+}
+
 async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   const { userId, clerkId } = await auth(req);
   if (!userId) {
@@ -505,6 +545,21 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     });
   }
 
+  // Remembered-context write (landing-restore fix, 2026-12-19): the
+  // send is accepted and persisted, so this conversation is now the
+  // user's most recent work. Record it BEFORE the fast path and the
+  // execution gates below — a project question, a chat reply, and
+  // even a build ask the gate later refuses are all work in THIS
+  // conversation, and a plain landing must restore the pair the user
+  // was actually in, not the pair from their last successful build.
+  // Unbound conversations (no project) leave the record untouched:
+  // restore is project context, and a project-less chat must not
+  // clobber it. A confirmed resubmit falls through with duplicate
+  // set; its original send already recorded the pair.
+  if (!duplicate && conversation.projectId) {
+    await recordLastActiveContext(userId, conversation.projectId, conversation.id);
+  }
+
   // FAST DETERMINISTIC PATH (Larry 2026-12-13 smart-test failures):
   // incomplete asks clarify instantly, local/search asks run real web
   // search, project questions answer from files — all BEFORE heavy
@@ -635,7 +690,23 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             const prices = [...text.matchAll(/([A-Z][A-Za-z&' ]{3,40}?)\s+(?:from\s+)?\$(\d+)/g)].slice(0, 8).map((m) => `${m[1].trim()} $${m[2]}`);
             detail = `${title ? ` Page title: "${title}".` : ""}${prices.length ? ` Services/prices on the page: ${[...new Set(prices)].join("; ")}.` : ""}`;
           }
-          fastText = `From your project files: ${names.length} item(s) (${names.slice(0, 12).join(", ")}).${detail}`;
+          // Identity first (answer fix, 2026-12-19): this branch is
+          // the deterministic answer for project questions, and for
+          // "What is this project?" it used to reply with ONLY the
+          // file inventory — the resolved project's name/description
+          // (which buildProjectContextBlock already carries for the
+          // model path) never reached it. Lead with the identity the
+          // resolver has on record and demote the file list to
+          // supporting detail. A project shape with no resolved name
+          // keeps the exact previous wording — never invent a
+          // description the resolver does not have.
+          const identityProject = await resolveProject(userId, conversation.projectId).catch(() => null);
+          const identityName = identityProject?.projectName?.trim() ?? "";
+          const identityDescription = (identityProject?.projectDescription ?? "").trim().replace(/\.$/, "");
+          const filesSentence = `From your project files: ${names.length} item(s) (${names.slice(0, 12).join(", ")}).`;
+          fastText = identityName
+            ? `This project is "${identityName}"${identityDescription ? ` — ${identityDescription}` : ""}. ${filesSentence}${detail}`
+            : `${filesSentence}${detail}`;
         }
       } catch { fastText = null; }
     }
@@ -1952,24 +2023,17 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // build the remembered context still pointed at a stale project and
   // Studio had nothing to attach or restore. The run's own project is
   // not a project switch: the conversation was already bound to it.
-  // workspaceTool/deviceId are preserved from the previous record so
-  // this write never clobbers the user's surface context. Best-effort:
-  // bookkeeping must never block the send.
-  if (executionTurn && runProjectId) {
-    try {
-      const { readLastActive, writeLastActive } = await import(
-        "@/lib/projects/last-active-context"
-      );
-      const existing = await readLastActive(userId);
-      await writeLastActive(userId, {
-        projectId: runProjectId,
-        conversationId: conversation.id,
-        workspaceTool: existing?.workspaceTool ?? null,
-        deviceId: existing?.deviceId ?? null,
-      });
-    } catch {
-      // Attach bookkeeping — it must never block the send.
-    }
+  //
+  // Landing-restore fix (2026-12-19): the accepted-send write above
+  // (before the fast path) now records the pair for EVERY send in a
+  // bound conversation, so this second write only has to cover what
+  // that one cannot see — a run project that differs from the
+  // conversation's project at insert time (a confirmed rebind) or a
+  // project minted/bound during the turn (the conversation loaded
+  // unbound). Any resolved run project records; the helper no-ops
+  // when the pair is already current.
+  if (runProjectId) {
+    await recordLastActiveContext(userId, runProjectId, conversation.id);
   }
 
   const stream = new ReadableStream({
