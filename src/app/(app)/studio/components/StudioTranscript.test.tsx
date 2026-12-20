@@ -1782,6 +1782,67 @@ describe("StudioTranscript — conversation position restore (layout order §2, 
   });
 });
 
+describe("StudioTranscript — composer/voice-panel resize keeps the reading position (2026-12-20)", () => {
+  const MESSAGES = [
+    { role: "user", content: "First question", createdAt: Date.now() },
+    { role: "assistant", content: "First answer", status: "completed", createdAt: Date.now() },
+  ] as never[];
+
+  let resizeCallbacks: ResizeObserverCallback[] = [];
+  const OriginalResizeObserver = globalThis.ResizeObserver;
+  beforeEach(() => {
+    resizeCallbacks = [];
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+  });
+  afterEach(() => {
+    globalThis.ResizeObserver = OriginalResizeObserver;
+  });
+
+  it("keeps the bottom message visible when the transcript shrinks while pinned to the bottom", () => {
+    render(
+      <StudioTranscript
+        messages={MESSAGES}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+      />,
+    );
+    const el = screen.getByTestId("studio-transcript");
+    Object.defineProperty(el, "scrollHeight", { value: 1000, configurable: true });
+    Object.defineProperty(el, "clientHeight", { value: 400, configurable: true });
+    expect(resizeCallbacks.length).toBeGreaterThan(0);
+    // The composer grew (status header / voice panel) — the transcript
+    // viewport is now 240px shorter. Pinned readers stay on the tail.
+    Object.defineProperty(el, "clientHeight", { value: 160, configurable: true });
+    resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver));
+    expect(el.scrollTop).toBe(1000);
+  });
+
+  it("does not jump a reader who scrolled up when the transcript resizes", () => {
+    render(
+      <StudioTranscript
+        messages={MESSAGES}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+      />,
+    );
+    const el = screen.getByTestId("studio-transcript");
+    Object.defineProperty(el, "scrollHeight", { value: 1000, configurable: true });
+    Object.defineProperty(el, "clientHeight", { value: 400, configurable: true });
+    el.scrollTop = 120;
+    fireEvent.scroll(el);
+    Object.defineProperty(el, "clientHeight", { value: 160, configurable: true });
+    resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver));
+    expect(el.scrollTop).toBe(120);
+  });
+});
+
 describe("StudioTranscript — plainFailureLanes (walk2 D2)", () => {
   it("renders the host-execution explanation verbatim when the reason carries it", () => {
     const reason = `Run failed — ${HOST_EXECUTION_UNAVAILABLE_MESSAGE}`;

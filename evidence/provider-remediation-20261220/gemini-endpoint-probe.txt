@@ -1,0 +1,31 @@
+Gemini endpoint probe 2026-12-20T20:42:27Z
+--- GET /v1beta/models ---
+
+HTTP 200 time 0.204969s
+models/gemini-2.5-flash-preview-tts
+models/gemini-flash-latest
+models/gemini-2.5-flash
+models/gemini-2.5-flash-lite
+models/gemini-2.5-flash-image
+--- POST gemini-2.5-flash:generateContent ---
+
+HTTP 200 time 0.897753s
+Hello there, friend!
+--- POST gemini-2.5-flash:streamGenerateContent?alt=sse ---
+
+HTTP 200 time 0.878308s
+data: {"candidates": [{"content": {"parts": [{"text": "Hello"}],"role": "model"},"index": 0}],"usageMetadata": {"promptTokenCount": 7,"candidatesTokenCount": 1,"totalTokenCount": 8,"promptTokensDetails": [{"modality": "TEXT","tokenCount": 7}],"serviceTier": "standard"},"modelVersion": "gemini-3.5-flash-lite","responseId": "tT0oa-W1IKCZ_uMP9ffE8AE"}
+
+data: {"candidates": [{"content": {"parts": [{
+--- POST gemini-2.5-flash-lite:streamGenerateContent?alt=sse ---
+
+HTTP 200 time 0.352096s
+data: {"candidates": [{"content": {"parts": [{"text": "Hello, nice"}],"role": "model"},"index": 0}],"usageMetadata": {"promptTokenCount": 7,"candidatesTokenCount": 3,"totalTokenCount": 10,"promptTokensDetails": [{"modality": "TEXT","tokenCount": 7}],"serviceTier": "standard"},"modelVersion": "gemini-2.5-flash-lite","responseId": "tj0oa-XvIfub_uMP7dyxmAs"}
+
+data: {"candidates": [{"content": {"par
+--- POST gemini-flash-latest:streamGenerateContent?alt=sse ---
+curl: (28) Operation timed out after 15005 milliseconds with 0 bytes received
+
+HTTP 000 time 15.005419s
+head: cannot open 'evidence/provider-remediation-20261220/.probe-tmp/latest.txt' for reading: No such file or directory
+

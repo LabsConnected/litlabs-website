@@ -1,0 +1,89 @@
+{
+  "generatedAt": "2026-12-20T20:35:34.341Z",
+  "keysConfigured": {
+    "groq": true,
+    "gemini": true,
+    "openrouter": false,
+    "openai": false
+  },
+  "providerHealthAfter": {},
+  "results": [
+    {
+      "name": "casual-1-hey-whats-up",
+      "ok": true,
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b",
+      "latencyMs": 979,
+      "failover": [],
+      "text": "Hey there! Not much—just here and ready to help out with whatever you need. How’s your day going?",
+      "finishedAt": "2026-12-20T20:35:31.615Z"
+    },
+    {
+      "name": "casual-2-tell-me-a-joke",
+      "ok": true,
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b",
+      "latencyMs": 334,
+      "failover": [],
+      "text": "Sure, here's a classic one for you:\n\n**Why don’t scientists trust atoms?**\n\n*Because they make up everything!* 😄",
+      "finishedAt": "2026-12-20T20:35:31.949Z"
+    },
+    {
+      "name": "casual-3-capital-of-michigan",
+      "ok": true,
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b",
+      "latencyMs": 232,
+      "failover": [],
+      "text": "The capital of Michigan is **Lansing**.",
+      "finishedAt": "2026-12-20T20:35:32.182Z"
+    },
+    {
+      "name": "budget-fit-report",
+      "ok": true,
+      "inputChars": 126084,
+      "fittedChars": 19872,
+      "trimmedChars": 106212,
+      "maxRequestTokens": 6000,
+      "maxTokens": 1024,
+      "finishedAt": "2026-12-20T20:35:32.183Z"
+    },
+    {
+      "name": "long-context-trimmed",
+      "ok": true,
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b",
+      "latencyMs": 655,
+      "failover": [],
+      "text": "Hello! 👋  \n\nI see you mentioned “earliest history.” Are you interested in a quick overview of the very beginnings—like the formation of the universe, the birth of Earth, or the earliest chapters of human civilization? Let me know which part you’d like to explore, and I’ll dive right in!",
+      "finishedAt": "2026-12-20T20:35:32.838Z"
+    },
+    {
+      "name": "gemini-direct",
+      "ok": true,
+      "provider": "gemini",
+      "model": "gemini-2.5-flash",
+      "latencyMs": 1027,
+      "failover": [],
+      "text": "Hello, friend! Hi.",
+      "finishedAt": "2026-12-20T20:35:33.866Z"
+    },
+    {
+      "name": "interruption-abort",
+      "ok": true,
+      "error": "Error: Cancelled by user",
+      "latencyMs": 129,
+      "finishedAt": "2026-12-20T20:35:33.995Z"
+    },
+    {
+      "name": "post-abort-recovery",
+      "ok": true,
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b",
+      "latencyMs": 345,
+      "failover": [],
+      "text": "I’m right here and ready to help—what can I do for you today?",
+      "finishedAt": "2026-12-20T20:35:34.341Z"
+    }
+  ]
+}

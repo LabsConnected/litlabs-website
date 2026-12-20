@@ -101,8 +101,15 @@ async function routeThroughAnalyser(audio: HTMLAudioElement): Promise<boolean> {
 export async function speakVoicePreset(
   text: string,
   presetId: VoicePresetId,
+  onStart?: () => void,
 ): Promise<void> {
   const preset = voicePresetById(presetId);
+  let started = false;
+  const markStarted = () => {
+    if (started) return;
+    started = true;
+    onStart?.();
+  };
   const voices = await loadBrowserVoices();
   const resolved = resolveVoicePreset(voices, presetId);
   const browserVoice = resolved.source === "browser" ? resolved.voice : null;
@@ -129,6 +136,7 @@ export async function speakVoicePreset(
       utterance.lang = browserVoice.lang;
       utterance.pitch = preset.pitch;
       utterance.rate = preset.rate;
+      utterance.onstart = () => markStarted();
       utterance.onend = () => settleResolve();
       utterance.onerror = (event) => {
         if (settled) return;
@@ -201,6 +209,9 @@ export async function speakVoicePreset(
       resolve();
     }, playTimeoutMs(text));
     settleCurrentPlay = settleFromStop;
+    audio.onplaying = () => {
+      if (!settled) markStarted();
+    };
     audio.onended = () => {
       if (settled) return;
       settled = true;
@@ -213,11 +224,16 @@ export async function speakVoicePreset(
       cleanup();
       reject(new Error(`${preset.label} audio playback failed`));
     };
-    void audio.play().catch((err: unknown) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err instanceof Error ? err : new Error(String(err)));
-    });
+    void audio.play().then(
+      () => {
+        if (!settled) markStarted();
+      },
+      (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
   });
 }

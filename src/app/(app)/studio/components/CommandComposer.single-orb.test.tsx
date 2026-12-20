@@ -157,6 +157,26 @@ describe("CommandComposer — exactly one voice orb, ever", () => {
     expect(orbElements()).toHaveLength(1);
   });
 
+  it("keeps the open voice orb compact and carries no preset picker (selection is in Settings → Voice)", () => {
+    renderTwoComposers();
+    fireEvent.click(screen.getAllByTestId("composer-voice-orb")[0]);
+    const panel = screen.getByTestId("voice-orb-panel");
+    const panelOrb = panel.querySelector("litt-voice-orb") as HTMLElement | null;
+    expect(panelOrb).not.toBeNull();
+    expect(panelOrb?.style.width).toBe("64px");
+    expect(screen.queryAllByTestId("voice-orb-preset")).toHaveLength(0);
+    expect(screen.queryAllByTestId("voice-preset-option")).toHaveLength(0);
+    expect(screen.getByTestId("voice-orb-settings-link")).toHaveAttribute(
+      "href",
+      "/settings?section=voice-camera&returnTo=/studio",
+    );
+    // Ending returns the compact button orb (48px on the desktop tier;
+    // 44px when the composer passes compact on the phone).
+    fireEvent.click(screen.getByTestId("voice-orb-end"));
+    const buttonOrb = screen.getAllByTestId("composer-voice-orb")[0].querySelector("litt-voice-orb") as HTMLElement | null;
+    expect(buttonOrb?.style.width).toBe("48px");
+  });
+
   it("ending the session returns to the ONE button orb — never zero, never two", () => {
     renderTwoComposers();
     fireEvent.click(screen.getAllByTestId("composer-voice-orb")[0]);

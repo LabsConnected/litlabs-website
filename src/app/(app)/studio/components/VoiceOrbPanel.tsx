@@ -2,13 +2,12 @@
 
 /**
  * VoiceOrbPanel — the live voice conversation surface (Option A,
- * Larry 2026-12-18).
+ * Larry 2026-12-18; compact strip 2026-12-20).
  *
- * One unified voice session: the composer orb button, this full orb,
- * and the in-flow mini orb all reflect the same VoiceSessionContext
- * state. Orb states are wired to REAL session events only:
- *   requesting_permission / connecting → Connecting ring (session UI
- *     state around the element; the element itself has no such state)
+ * One unified voice session: the composer orb button, this strip, and
+ * the in-flow mini orb all reflect the same VoiceSessionContext state.
+ * Orb states are wired to REAL session events only:
+ *   requesting_permission / connecting → Connecting ring
  *   listening / user_speaking          → listening
  *   processing / sending               → thinking
  *   assistant_speaking                 → speaking (Edge-route audio
@@ -17,16 +16,18 @@
  *   muted                              → muted
  *   error / permission_denied          → Failed: plain words + Retry
  *
+ * Compact layout: one short row (64px orb + status/controls) so opening
+ * the panel does not swallow the chat on a phone. Voice SELECTION lives
+ * only in Settings → Voice; this surface links there instead of
+ * carrying a second preset grid.
+ *
  * Controls: mute/unmute, assistant audio on/off, hide (collapses to
  * the mini orb; the session keeps running), end session (releases
- * the mic via exitConversation), and quick voice switching.
+ * the mic via exitConversation).
  *
  * Single-orb rule (double-orb fix, 2026-12-18): this panel and the
  * mini orb below are rendered ONLY by the composer instance that
- * owns the shared orb surface (orb-surface-store) — one page-wide
- * surface value (closed | panel | mini) means the two can never be
- * on screen together, and a second composer instance renders no orb
- * at all.
+ * owns the shared orb surface (orb-surface-store).
  */
 
 import { useEffect, useState } from "react";
@@ -34,18 +35,15 @@ import { EyeOff, Mic, MicOff, RotateCcw, Volume2, VolumeX, X } from "lucide-reac
 import { useVoiceSession } from "@/app/(app)/studio/context/VoiceSessionContext";
 import { LittVoiceOrb, type LittOrbState } from "@/features/voice/components/LittVoiceOrb";
 import { getSpeakingAnalyser } from "@/features/voice/lib/edge-voice-client";
-import { VOICE_PRESETS, type VoicePresetId } from "@/features/voice/lib/browser-voice";
 
 interface VoiceOrbPanelProps {
-  voicePreset: VoicePresetId;
-  onSelectVoicePreset: (presetId: VoicePresetId) => void;
   /** Collapse to the in-flow mini orb (session keeps running). */
   onHide: () => void;
   /** End the session and close the panel. */
   onClose: () => void;
 }
 
-export function VoiceOrbPanel({ voicePreset, onSelectVoicePreset, onHide, onClose }: VoiceOrbPanelProps) {
+export function VoiceOrbPanel({ onHide, onClose }: VoiceOrbPanelProps) {
   const {
     voiceState,
     voiceOutputState,
@@ -100,157 +98,136 @@ export function VoiceOrbPanel({ voicePreset, onSelectVoicePreset, onHide, onClos
               : "Voice conversation";
 
   const controlButton =
-    "flex min-h-10 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-bold transition hover:bg-black/5";
+    "flex min-h-8 items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-bold transition hover:bg-black/5";
 
   return (
     <div
-      className="relative mx-auto mb-1.5 flex w-full max-w-md flex-col items-center gap-1 rounded-2xl border px-3 pb-2.5 pt-2"
+      className="relative mx-auto mb-1 flex w-full max-w-sm items-center gap-2 rounded-2xl border px-2 py-1.5"
       style={{
         borderColor: "var(--studio-border-strong)",
         backgroundColor: "var(--studio-elevated)",
-        boxShadow: "0 12px 32px rgba(14,60,26,0.18)",
+        boxShadow: "0 8px 22px rgba(14,60,26,0.16)",
       }}
       data-testid="voice-orb-panel"
       role="group"
       aria-label="Voice conversation"
     >
-      <div className="relative grid place-items-center">
+      <div className="relative grid shrink-0 place-items-center">
         {connecting && (
           <span
             className="absolute rounded-full border-2 border-transparent animate-spin"
             style={{
-              width: 148,
-              height: 148,
+              width: 72,
+              height: 72,
               borderTopColor: "#A855F7",
               borderRightColor: "rgba(168,85,247,0.35)",
             }}
             aria-hidden
           />
         )}
-        <LittVoiceOrb state={orbState} analyser={analyser} size={140} />
+        <LittVoiceOrb state={orbState} analyser={analyser} size={64} />
       </div>
 
-      <div
-        className="text-center text-[12px] font-bold"
-        style={{ color: failed ? "#ef4444" : "var(--text-main)" }}
-        role={failed ? "alert" : "status"}
-        aria-live="polite"
-        data-testid="voice-orb-status"
-      >
-        {statusWord}
-      </div>
-      {failed && (
-        <p className="max-w-sm text-center text-[11px] leading-snug" style={{ color: "var(--text-muted)" }}>
-          {errorMessage ?? "Voice stopped. Tap Retry to start again, or type your message instead."}
-        </p>
-      )}
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div
+          className="truncate text-left text-[11px] font-bold leading-tight"
+          style={{ color: failed ? "#ef4444" : "var(--text-main)" }}
+          role={failed ? "alert" : "status"}
+          aria-live="polite"
+          data-testid="voice-orb-status"
+        >
+          {statusWord}
+        </div>
+        {failed && (
+          <p className="text-left text-[10px] leading-snug" style={{ color: "var(--text-muted)" }}>
+            {errorMessage ?? "Voice stopped. Tap Retry to start again, or type your message instead."}
+          </p>
+        )}
 
-      <div className="mt-1 flex flex-wrap items-center justify-center gap-1.5">
-        {failed ? (
+        <div className="flex flex-wrap items-center gap-1">
+          {failed ? (
+            <button
+              type="button"
+              onClick={() => void startVoice({ conversation: true })}
+              className={controlButton}
+              style={{ borderColor: "var(--studio-border-strong)", color: "var(--text-primary)" }}
+              data-testid="voice-orb-retry"
+            >
+              <RotateCcw size={12} className="pointer-events-none" /> Retry
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={toggleMute}
+                className={controlButton}
+                style={{ borderColor: "var(--studio-border-strong)", color: isMuted ? "#e3b341" : "var(--text-primary)" }}
+                aria-label={isMuted ? "Unmute microphone" : "Mute microphone"}
+                aria-pressed={isMuted}
+                data-testid="voice-orb-mute"
+              >
+                {isMuted ? <MicOff size={12} className="pointer-events-none" /> : <Mic size={12} className="pointer-events-none" />}
+                {isMuted ? "Unmute" : "Mute"}
+              </button>
+              <button
+                type="button"
+                onClick={toggleTts}
+                className={controlButton}
+                style={{ borderColor: "var(--studio-border-strong)", color: "var(--text-primary)" }}
+                aria-label={ttsEnabled ? "Turn assistant audio off" : "Turn assistant audio on"}
+                aria-pressed={ttsEnabled}
+                data-testid="voice-orb-audio"
+              >
+                {ttsEnabled ? <Volume2 size={12} className="pointer-events-none" /> : <VolumeX size={12} className="pointer-events-none" />}
+                {ttsEnabled ? "Sound on" : "Sound off"}
+              </button>
+              <button
+                type="button"
+                onClick={onHide}
+                className={controlButton}
+                style={{ borderColor: "var(--studio-border-strong)", color: "var(--text-primary)" }}
+                aria-label="Hide voice orb"
+                data-testid="voice-orb-hide"
+              >
+                <EyeOff size={12} className="pointer-events-none" /> Hide
+              </button>
+            </>
+          )}
           <button
             type="button"
-            onClick={() => void startVoice({ conversation: true })}
+            onClick={() => {
+              exitConversation?.();
+              onClose();
+            }}
             className={controlButton}
-            style={{ borderColor: "var(--studio-border-strong)", color: "var(--text-primary)" }}
-            data-testid="voice-orb-retry"
+            style={{ borderColor: "rgba(239,68,68,0.4)", color: "#ef4444" }}
+            aria-label="End voice session"
+            data-testid="voice-orb-end"
           >
-            <RotateCcw size={13} className="pointer-events-none" /> Retry
+            <X size={12} className="pointer-events-none" /> End
           </button>
-        ) : (
-          <>
-            <button
-              type="button"
-              onClick={toggleMute}
-              className={controlButton}
-              style={{ borderColor: "var(--studio-border-strong)", color: isMuted ? "#e3b341" : "var(--text-primary)" }}
-              aria-label={isMuted ? "Unmute microphone" : "Mute microphone"}
-              aria-pressed={isMuted}
-              data-testid="voice-orb-mute"
-            >
-              {isMuted ? <MicOff size={13} className="pointer-events-none" /> : <Mic size={13} className="pointer-events-none" />}
-              {isMuted ? "Unmute" : "Mute"}
-            </button>
-            <button
-              type="button"
-              onClick={toggleTts}
-              className={controlButton}
-              style={{ borderColor: "var(--studio-border-strong)", color: "var(--text-primary)" }}
-              aria-label={ttsEnabled ? "Turn assistant audio off" : "Turn assistant audio on"}
-              aria-pressed={ttsEnabled}
-              data-testid="voice-orb-audio"
-            >
-              {ttsEnabled ? <Volume2 size={13} className="pointer-events-none" /> : <VolumeX size={13} className="pointer-events-none" />}
-              {ttsEnabled ? "Sound on" : "Sound off"}
-            </button>
-            <button
-              type="button"
-              onClick={onHide}
-              className={controlButton}
-              style={{ borderColor: "var(--studio-border-strong)", color: "var(--text-primary)" }}
-              aria-label="Hide voice orb"
-              data-testid="voice-orb-hide"
-            >
-              <EyeOff size={13} className="pointer-events-none" /> Hide
-            </button>
-          </>
-        )}
-        <button
-          type="button"
-          onClick={() => {
-            exitConversation?.();
-            onClose();
-          }}
-          className={controlButton}
-          style={{ borderColor: "rgba(239,68,68,0.4)", color: "#ef4444" }}
-          aria-label="End voice session"
-          data-testid="voice-orb-end"
-        >
-          <X size={13} className="pointer-events-none" /> End
-        </button>
-      </div>
-
-      {/* Quick voice switching during a live session (approved
-          settings architecture): the same presets, the same write
-          path as the settings sheet. */}
-      {!failed && (
-        <div className="mt-1 flex flex-wrap items-center justify-center gap-1" role="group" aria-label="Switch voice">
-          {VOICE_PRESETS.map((preset) => {
-            const selected = voicePreset === preset.id;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => onSelectVoicePreset(preset.id)}
-                aria-pressed={selected}
-                data-testid="voice-orb-preset"
-                data-preset={preset.id}
-                className="rounded-full border px-2 py-1 text-[10px] font-bold transition"
-                style={{
-                  borderColor: selected ? "#177a36" : "var(--studio-border-strong)",
-                  backgroundColor: selected ? "rgba(23,122,54,0.12)" : "transparent",
-                  color: selected ? "#177a36" : "var(--text-muted)",
-                }}
-              >
-                {preset.label}
-              </button>
-            );
-          })}
         </div>
-      )}
+
+        {/* Voice selection lives only in Settings → Voice. */}
+        <a
+          href="/settings?section=voice-camera&returnTo=/studio"
+          className="text-left text-[10px] font-bold underline-offset-2 hover:underline"
+          style={{ color: "var(--text-muted)" }}
+          data-testid="voice-orb-settings-link"
+        >
+          Change voice in Settings → Voice
+        </a>
+      </div>
     </div>
   );
 }
 
 // ---------------------------------------------------------------------------
 // Mini orb — shown while the full panel is hidden and the session
-// is still live. IN-FLOW since the layout finish (Larry, 2026-12-19:
-// "no float" — the floating, draggable orb covered his messages;
-// the orb steps out of the composer and shrinks back into it, it
-// never floats over the chat). It renders in the composer column
+// is still live. IN-FLOW (no float): it renders in the composer column
 // directly above the composer, centered; tap restores the panel.
 // Ending the session (panel End, or the composer's stop controls)
-// unmounts it. The orb element inside is the same component at
-// phone size, reflecting the same session state.
+// unmounts it. Compact 44px so it does not push chat off screen.
 // ---------------------------------------------------------------------------
 
 export function VoiceMiniOrb({
@@ -261,17 +238,17 @@ export function VoiceMiniOrb({
   onRestore: () => void;
 }) {
   return (
-    <div className="relative z-30 flex justify-center py-1">
+    <div className="relative z-30 flex justify-center py-0.5">
       <button
         type="button"
         onClick={onRestore}
         className="grid cursor-pointer place-items-center rounded-full transition active:scale-95"
-        style={{ filter: "drop-shadow(0 10px 24px rgba(76,29,149,0.45))" }}
+        style={{ filter: "drop-shadow(0 6px 16px rgba(76,29,149,0.4))" }}
         aria-label="Show voice orb"
         title="Voice conversation is on — tap to show the orb"
         data-testid="voice-mini-orb"
       >
-        <LittVoiceOrb state={state} size={64} />
+        <LittVoiceOrb state={state} size={44} />
       </button>
     </div>
   );

@@ -72,6 +72,7 @@ type MockUtteranceInstance = {
   lang: string;
   rate: number;
   pitch: number;
+  onstart: (() => void) | null;
   onend: (() => void) | null;
   onerror: ((e: { error: string }) => void) | null;
 };
@@ -85,6 +86,7 @@ function installSpeechSynthesis(voices: Array<{ name: string; lang: string }>) {
     lang = "";
     rate = 1;
     pitch = 1;
+    onstart: (() => void) | null = null;
     onend: (() => void) | null = null;
     onerror: ((e: { error: string }) => void) | null = null;
     constructor(public text: string) {}
@@ -96,6 +98,10 @@ function installSpeechSynthesis(voices: Array<{ name: string; lang: string }>) {
     getVoices: vi.fn(() => voices),
     speak: vi.fn((u: MockUtteranceInstance) => {
       utterances.push(u);
+      // Real browsers fire onstart when playback begins. The session now
+      // stays in "connecting" until that event (truthful audio state), so
+      // the mock must deliver it for these speak/listen-cycle tests.
+      u.onstart?.();
     }),
   });
 }
@@ -105,6 +111,7 @@ const ANDREW = [{ name: "Microsoft Andrew Online (Natural)", lang: "en-US" }];
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
+  mocks.state.activeAgent = "litt";
   mocks.state.timing = createInitialTimingMetrics();
   installMockRecognition();
   installSpeechSynthesis(ANDREW);
@@ -471,7 +478,9 @@ describe("speak/listen cycle — speech finishes before the mic reopens (audit 1
 
 describe("raw browser-voice path — canceled is an ending, not a failure", () => {
   function mountRawPickSession() {
-    // A stored raw voice pick skips the preset route entirely.
+    // Spark still uses the raw browser-voice path; LiTT uses the Settings
+    // preset (preset authoritative, 2026-12-20). Stored raw pick remains.
+    mocks.state.activeAgent = "spark";
     localStorage.setItem("litt:voice:voiceName", "Some Raw Voice");
     return mountSession();
   }

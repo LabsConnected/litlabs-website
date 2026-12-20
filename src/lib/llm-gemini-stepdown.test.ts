@@ -67,11 +67,12 @@ afterAll(() => {
   else process.env.GEMINI_API_KEY = prevGeminiKey;
 });
 
-afterEach(() => {
+afterEach(async () => {
   geminiGenerateMock.mockReset();
   geminiStreamMock.mockReset();
   requestedModels.length = 0;
   vi.unstubAllGlobals();
+  (await import("./llm")).resetProviderHealthForTests();
 });
 
 const err429 = () =>

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   isCapabilityQuestion,
+  isOrdinaryConversation,
+  isOrdinaryConversationEligible,
   isSimpleChatEligible,
   isSimpleChatMessage,
   isTargetlessRemark,
@@ -60,6 +62,33 @@ describe("isSimpleChatMessage", () => {
       "hey what's up, build me a website",
       "yo what's up doc",
       "hi what's up with the deploy",
+    ]) {
+      expect(isSimpleChatMessage(m), m).toBe(false);
+    }
+  });
+});
+
+describe("isSimpleChatMessage — greeting + status checks (2026-12-20)", () => {
+  it("matches spoken-style greetings with status checks", () => {
+    for (const m of [
+      "hey what's up",
+      "Hey, what's up?",
+      "hi how are you",
+      "hello how are you doing today",
+      "hey how's it going",
+      "hi larry",
+      "hey litt",
+    ]) {
+      expect(isSimpleChatMessage(m), m).toBe(true);
+    }
+  });
+
+  it("never sends a greeting with a task to the fast lane", () => {
+    for (const m of [
+      "hey what's up with my preview",
+      "hey build me a site",
+      "hi how are you make the header blue",
+      "hey, can you add a booking form",
     ]) {
       expect(isSimpleChatMessage(m), m).toBe(false);
     }
@@ -347,5 +376,30 @@ describe("isTargetlessRemark — walk2 D6 (2026-12-19)", () => {
     expect(isTargetlessRemark("hello, how are you today")).toBe(false);
     expect(isTargetlessRemark("thanks, that looks great")).toBe(false);
     expect(isTargetlessRemark("")).toBe(false);
+  });
+});
+
+describe("ordinary conversation classification (2026-12-20)", () => {
+  it("matches casual chat that is not work", () => {
+    for (const m of ["hello there", "tell me a joke", "what is the capital of Michigan", "how are you doing"]) {
+      expect(isOrdinaryConversation(m), m).toBe(true);
+    }
+  });
+
+  it("never steals build, edit, project, or pinned-provider work", () => {
+    for (const m of [
+      "build a landing page",
+      "change the hero text to Hello",
+      "what files are in this project",
+      "make the header blue",
+      "create a new project called Roofing",
+      "what's up with my preview",
+      "build me a website for a dog groomer",
+    ]) {
+      expect(isOrdinaryConversation(m), m).toBe(false);
+    }
+    expect(isOrdinaryConversationEligible("hello there", { category: "local" })).toBe(false);
+    expect(isOrdinaryConversationEligible("hello there", { provider: "openai" })).toBe(false);
+    expect(isOrdinaryConversationEligible("hello there", { category: "auto", model: "auto" })).toBe(true);
   });
 });

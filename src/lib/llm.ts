@@ -220,8 +220,12 @@ const OPENAI_KEY = (process.env.OPENAI_API_KEY || "").trim();
 const OPENAI_BASE = "https://api.openai.com/v1";
 const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-4o";
 
+// Verified live 2026-12-20: gemini-2.5-flash answers generateContent and
+// streamGenerateContent on v1beta; gemini-2.5-flash-lite is the quota
+// stepdown rung. The old gemini-flash-latest alias stalled on our probe,
+// so the explicit, verified model is the default (env still overrides).
 const GEMINI_PRIMARY_MODEL =
-  process.env.GEMINI_PRIMARY_MODEL || "gemini-flash-latest";
+  process.env.GEMINI_PRIMARY_MODEL || "gemini-2.5-flash";
 const GEMINI_FALLBACK_MODEL =
   process.env.GEMINI_FALLBACK_MODEL || "gemini-2.5-flash";
 /** Per-model quota stepdown rung — same env name + default the V2 agent
@@ -257,23 +261,289 @@ function getGenAI(): GoogleGenerativeAI | null {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Circuit breaker — temporarily skip unavailable models              */
+/*  Provider health + cooldown recovery                                */
 /* ------------------------------------------------------------------ */
-const MODEL_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutes
-const _modelCooldowns = new Map<string, number>(); // provider -> expiry timestamp
-
-function isModelInCooldown(provider: string): boolean {
-  const expiry = _modelCooldowns.get(provider);
-  if (!expiry) return false;
-  if (Date.now() > expiry) {
-    _modelCooldowns.delete(provider);
-    return false;
-  }
-  return true;
+/**
+ * Free-provider failover must be fast on the first failure and must recover
+ * when the provider comes back. Each failed lane gets a bounded cooldown:
+ * 429/5xx/network back off exponentially (honoring Retry-After), 413 payload
+ * failures cool briefly while the request budget is enforced, and 404 model
+ * misses cool only that model so the provider's other models stay usable.
+ * When the cooldown expires the lane is probed again; a success clears it.
+ */
+interface ProviderHealthEntry {
+  failures: number;
+  cooldownUntil: number;
+  lastStatus: number | null;
+  lastFailureAt: number;
+  lastSuccessAt?: number;
 }
 
-function markModelUnavailable(provider: string): void {
-  _modelCooldowns.set(provider, Date.now() + MODEL_COOLDOWN_MS);
+const _providerHealth = new Map<string, ProviderHealthEntry>();
+
+function envPositiveInt(name: string, fallback: number): number {
+  const raw = Number(process.env[name]);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : fallback;
+}
+
+function cooldownBaseMs(): number {
+  return envPositiveInt("LLM_COOLDOWN_BASE_MS", 15_000);
+}
+
+function cooldownMaxMs(): number {
+  return envPositiveInt("LLM_COOLDOWN_MAX_MS", 5 * 60_000);
+}
+
+function modelNotFoundCooldownMs(): number {
+  return envPositiveInt("LLM_MODEL_NOT_FOUND_COOLDOWN_MS", 10 * 60_000);
+}
+
+function payloadTooLargeCooldownMs(): number {
+  return envPositiveInt("LLM_PAYLOAD_TOO_LARGE_COOLDOWN_MS", 30_000);
+}
+
+function healthKey(provider: string, model?: string): string {
+  return model ? `${provider}:${model}` : provider;
+}
+
+function isKeyInCooldown(key: string, now = Date.now()): boolean {
+  const entry = _providerHealth.get(key);
+  if (!entry) return false;
+  return entry.cooldownUntil > now;
+}
+
+function isProviderInCooldown(provider: string, now = Date.now()): boolean {
+  return isKeyInCooldown(provider, now);
+}
+
+function isModelInCooldown(provider: string, model: string, now = Date.now()): boolean {
+  return isKeyInCooldown(healthKey(provider, model), now);
+}
+
+function markProviderFailure(
+  provider: LLMProvider,
+  status: number | null,
+  retryAfterMs?: number | null,
+  model?: string,
+): void {
+  const now = Date.now();
+  // A 404/400 model miss is model-scoped when the model is known: the
+  // provider's other models (e.g. gemini-2.5-flash-lite) stay available.
+  if (model && (status === 404 || status === 400)) {
+    const key = healthKey(provider, model);
+    const prior = _providerHealth.get(key);
+    _providerHealth.set(key, {
+      failures: (prior?.failures ?? 0) + 1,
+      cooldownUntil: now + modelNotFoundCooldownMs(),
+      lastStatus: status,
+      lastFailureAt: now,
+      lastSuccessAt: prior?.lastSuccessAt,
+    });
+    return;
+  }
+  // Request-specific 4xx (bad payload shape, auth handled below) still cools
+  // the provider briefly so the next request does not repeat the same wall.
+  const key = healthKey(provider);
+  const prior = _providerHealth.get(key);
+  const failures = (prior?.failures ?? 0) + 1;
+  let cooldown: number;
+  if (status === 413) {
+    cooldown = payloadTooLargeCooldownMs();
+  } else if (status === 401 || status === 403) {
+    cooldown = cooldownMaxMs();
+  } else if (status === 404) {
+    cooldown = modelNotFoundCooldownMs();
+  } else if (status === 429 || status === 408 || status === null || (status >= 500 && status < 600)) {
+    const exp = cooldownBaseMs() * 2 ** Math.min(failures - 1, 5);
+    cooldown = Math.min(cooldownMaxMs(), retryAfterMs && retryAfterMs > 0 ? Math.max(retryAfterMs, exp) : exp);
+  } else {
+    // Other 4xx are caller/payload problems: record the miss but do not
+    // block the provider for subsequent requests.
+    cooldown = 0;
+  }
+  _providerHealth.set(key, {
+    failures,
+    cooldownUntil: cooldown > 0 ? now + cooldown : 0,
+    lastStatus: status,
+    lastFailureAt: now,
+    lastSuccessAt: prior?.lastSuccessAt,
+  });
+}
+
+function markProviderSuccess(provider: LLMProvider, model?: string): void {
+  // Clear only the provider-level cooldown and the model that succeeded;
+  // another model's 404/429 cooldown stays in force (e.g. flash stepdown
+  // to lite does not repeatedly retry a missing flash model).
+  _providerHealth.delete(healthKey(provider));
+  _providerHealth.delete(provider);
+  if (model) _providerHealth.delete(healthKey(provider, model));
+}
+
+/** Test-only reset so cooldown state cannot leak across unit tests. */
+export function resetProviderHealthForTests(): void {
+  _providerHealth.clear();
+}
+
+/** Snapshot of current cooldowns for diagnostics/evidence. */
+export function getProviderHealthSnapshot(): Record<string, { failures: number; cooldownUntil: number; lastStatus: number | null }> {
+  const now = Date.now();
+  const out: Record<string, { failures: number; cooldownUntil: number; lastStatus: number | null }> = {};
+  for (const [key, entry] of _providerHealth) {
+    out[key] = {
+      failures: entry.failures,
+      cooldownUntil: entry.cooldownUntil > now ? entry.cooldownUntil : 0,
+      lastStatus: entry.lastStatus,
+    };
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Provider-specific token budgets + context trimming                 */
+/* ------------------------------------------------------------------ */
+interface ProviderTokenBudget {
+  /** Estimated input + reserved output tokens allowed for one request. */
+  maxRequestTokens: number;
+  /** Output budget used when the caller did not request one. */
+  defaultMaxOutputTokens: number;
+  /** Hard output cap regardless of caller request. */
+  maxOutputTokens: number;
+}
+
+const TOKEN_ESTIMATE_CHARS_PER_TOKEN = 4;
+
+function providerTokenBudget(provider: LLMProvider): ProviderTokenBudget {
+  switch (provider) {
+    case "groq":
+    case "groq-whisper":
+      // Groq free tier for openai/gpt-oss-120b is an 8K TPM pool. Keep one
+      // request comfortably below it so a long builder context can never
+      // trigger HTTP 413 "Request too large" again.
+      return {
+        maxRequestTokens: envPositiveInt("GROQ_MAX_REQUEST_TOKENS", 6000),
+        defaultMaxOutputTokens: 1024,
+        maxOutputTokens: 2048,
+      };
+    case "gemini":
+      return {
+        maxRequestTokens: envPositiveInt("GEMINI_MAX_REQUEST_TOKENS", 24_000),
+        defaultMaxOutputTokens: 2048,
+        maxOutputTokens: 4096,
+      };
+    case "openai":
+      return {
+        maxRequestTokens: envPositiveInt("OPENAI_MAX_REQUEST_TOKENS", 24_000),
+        defaultMaxOutputTokens: 2048,
+        maxOutputTokens: 4096,
+      };
+    case "ollama":
+      return {
+        maxRequestTokens: envPositiveInt("OLLAMA_MAX_REQUEST_TOKENS", 8000),
+        defaultMaxOutputTokens: 1024,
+        maxOutputTokens: 4096,
+      };
+    default:
+      // OpenRouter free models. Kept modest so a free slug with a smaller
+      // effective context still gets a complete request.
+      return {
+        maxRequestTokens: envPositiveInt("OPENROUTER_FREE_MAX_REQUEST_TOKENS", 12_000),
+        defaultMaxOutputTokens: 1536,
+        maxOutputTokens: 2048,
+      };
+  }
+}
+
+export function estimateTokens(text: string): number {
+  return Math.ceil(text.length / TOKEN_ESTIMATE_CHARS_PER_TOKEN);
+}
+
+function trimTextForBudget(text: string, maxChars: number, keep: "head" | "both", marker: string): string {
+  if (text.length <= maxChars) return text;
+  if (maxChars <= marker.length + 8) return text.slice(-Math.max(0, maxChars));
+  if (keep === "head") {
+    return `${text.slice(0, maxChars - marker.length - 1)}\n${marker}`;
+  }
+  const bodyChars = maxChars - marker.length - 2;
+  const tailChars = Math.max(0, Math.floor(bodyChars * 0.75));
+  const headChars = Math.max(0, bodyChars - tailChars);
+  return `${text.slice(0, headChars)}\n${marker}\n${text.slice(-tailChars)}`;
+}
+
+export interface FittedPrompt {
+  prompt: string;
+  systemPrompt?: string;
+  maxTokens?: number;
+  trimmedChars: number;
+  maxRequestTokens: number;
+}
+
+/**
+ * Enforce the provider's per-request token budget before the HTTP call.
+ * System context keeps its leading instructions and loses trailing bulk;
+ * the user prompt keeps both its start and its latest turn at the end.
+ */
+export function fitProviderPrompt(
+  provider: LLMProvider,
+  prompt: string,
+  systemPrompt?: string,
+  requestedMaxTokens?: number,
+): FittedPrompt {
+  const budget = providerTokenBudget(provider);
+  const requestedOut =
+    requestedMaxTokens && requestedMaxTokens > 0
+      ? requestedMaxTokens
+      : budget.defaultMaxOutputTokens;
+  const maxTokens = Math.max(
+    64,
+    Math.min(requestedOut, budget.maxOutputTokens, Math.floor(budget.maxRequestTokens * 0.5)),
+  );
+  const inputBudgetTokens = Math.max(256, budget.maxRequestTokens - maxTokens - 8);
+  const totalChars = inputBudgetTokens * TOKEN_ESTIMATE_CHARS_PER_TOKEN;
+  const sys = systemPrompt ?? "";
+  const originalChars = sys.length + prompt.length;
+  if (originalChars <= totalChars) {
+    return {
+      prompt,
+      systemPrompt,
+      ...(requestedMaxTokens ? { maxTokens } : {}),
+      trimmedChars: 0,
+      maxRequestTokens: budget.maxRequestTokens,
+    };
+  }
+
+  // Allocate at most 40% to system context; give unused room to the prompt.
+  let sysAllow = Math.min(sys.length, Math.floor(totalChars * 0.4));
+  let promptAllow = totalChars - sysAllow;
+  if (prompt.length < promptAllow) {
+    promptAllow = prompt.length;
+    sysAllow = Math.min(sys.length, totalChars - promptAllow);
+  }
+  if (sys.length < sysAllow) {
+    sysAllow = sys.length;
+    promptAllow = totalChars - sysAllow;
+  }
+
+  const sysMarker = `[... ${provider} system context trimmed to fit ${budget.maxRequestTokens}-token request budget ...]`;
+  const promptMarker = `[... earlier conversation trimmed to fit ${provider} ${budget.maxRequestTokens}-token request budget ...]`;
+  const nextSys = systemPrompt === undefined ? undefined : trimTextForBudget(sys, sysAllow, "head", sysMarker);
+  const nextPrompt = trimTextForBudget(prompt, promptAllow, "both", promptMarker);
+  return {
+    prompt: nextPrompt,
+    systemPrompt: nextSys,
+    maxTokens,
+    trimmedChars: originalChars - ((nextSys ?? "").length + nextPrompt.length),
+    maxRequestTokens: budget.maxRequestTokens,
+  };
+}
+
+function parseRetryAfterMs(res: Response): number | null {
+  const header = res.headers.get("retry-after");
+  if (!header) return null;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const date = Date.parse(header);
+  if (!Number.isNaN(date)) return Math.max(0, date - Date.now());
+  return null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -459,12 +729,20 @@ function rawDefaultChain(task: LLMTask, opts: LLMOptions): LLMProvider[] {
 /*  Per-provider error helpers                                         */
 /* ------------------------------------------------------------------ */
 class ProviderError extends Error {
+  public retryAfterMs: number | null;
+  /** When false the outer chain must not record a provider-wide cooldown
+   *  (e.g. every Gemini model already recorded its own model cooldown). */
+  public recordHealth: boolean;
   constructor(
     public provider: LLMProvider,
     public status: number | null,
     message: string,
+    opts?: { retryAfterMs?: number | null; recordHealth?: boolean },
   ) {
     super(message);
+    this.name = "ProviderError";
+    this.retryAfterMs = opts?.retryAfterMs ?? null;
+    this.recordHealth = opts?.recordHealth ?? true;
   }
   get isRetryable() {
     if (this.status === null) return true; // network error
@@ -634,6 +912,17 @@ function toGeminiProviderError(err: unknown): ProviderError {
   return new ProviderError("gemini", status, msg);
 }
 
+/** Ordered Gemini model ladder: requested → fallback → lite, deduped. */
+function geminiModelCandidates(requested: string): string[] {
+  if (requested === GEMINI_LITE_MODEL) return [requested];
+  return [...new Set([requested, GEMINI_FALLBACK_MODEL, GEMINI_LITE_MODEL])];
+}
+
+/** Model-unavailable / quota errors that justify stepping to the next model. */
+function isGeminiStepdownStatus(status: number | null): boolean {
+  return status === 429 || status === 404;
+}
+
 async function generateViaGemini(
   p: GenerateParams,
   modelName: string,
@@ -643,8 +932,9 @@ async function generateViaGemini(
   if (!genAI) throw new ProviderError("gemini", null, "GEMINI_API_KEY not set");
   const model = genAI.getGenerativeModel({ model: modelName });
 
+  const fitted = fitProviderPrompt("gemini", p.prompt, p.systemPrompt, p.opts.maxTokens);
   const generationConfig: Record<string, unknown> = {};
-  if (p.opts.maxTokens) generationConfig.maxOutputTokens = p.opts.maxTokens;
+  if (p.opts.maxTokens || fitted.trimmedChars > 0) generationConfig.maxOutputTokens = fitted.maxTokens;
   if (p.opts.temperature !== undefined)
     generationConfig.temperature = p.opts.temperature;
   else if (p.task === "creative") generationConfig.temperature = 0.9;
@@ -655,9 +945,9 @@ async function generateViaGemini(
   if (p.opts.stop) generationConfig.stopSequences = p.opts.stop;
   if (p.task === "json") generationConfig.responseMimeType = "application/json";
 
-  const fullPrompt = p.systemPrompt
-    ? `${p.systemPrompt}\n\n${p.prompt}`
-    : p.prompt;
+  const fullPrompt = fitted.systemPrompt
+    ? `${fitted.systemPrompt}\n\n${fitted.prompt}`
+    : fitted.prompt;
 
   // requestOptions.timeout: unlike the fetch-based providers, the Gemini SDK
   // had no bounded wait — a hung call ran forever (seen live during a Gemini
@@ -697,14 +987,15 @@ async function generateViaOpenRouter(
   if (!OPENROUTER_KEY) {
     throw new ProviderError(provider, null, "OPENROUTER_API_KEY not set");
   }
+  const fitted = fitProviderPrompt(provider, p.prompt, p.systemPrompt, p.opts.maxTokens);
   const body: Record<string, unknown> = {
     model: modelName,
     messages: [
-      ...(p.systemPrompt ? [{ role: "system", content: p.systemPrompt }] : []),
-      { role: "user", content: p.prompt },
+      ...(fitted.systemPrompt ? [{ role: "system", content: fitted.systemPrompt }] : []),
+      { role: "user", content: fitted.prompt },
     ],
   };
-  if (p.opts.maxTokens) body.max_tokens = p.opts.maxTokens;
+  if (p.opts.maxTokens || fitted.trimmedChars > 0) body.max_tokens = fitted.maxTokens;
   if (p.opts.temperature !== undefined) body.temperature = p.opts.temperature;
   else if (p.task === "creative") body.temperature = 0.9;
   else if (p.task === "precise" || p.task === "json") body.temperature = 0.2;
@@ -734,6 +1025,7 @@ async function generateViaOpenRouter(
       provider,
       res.status,
       `OpenRouter ${res.status}: ${txt.slice(0, 200)}`,
+      { retryAfterMs: parseRetryAfterMs(res) },
     );
   }
   const data = await res.json();
@@ -758,14 +1050,15 @@ async function generateViaGroq(
   if (!GROQ_KEY) {
     throw new ProviderError(provider, null, "GROQ_API_KEY not set");
   }
+  const fitted = fitProviderPrompt(provider, p.prompt, p.systemPrompt, p.opts.maxTokens);
   const body: Record<string, unknown> = {
     model: modelName,
     messages: [
-      ...(p.systemPrompt ? [{ role: "system", content: p.systemPrompt }] : []),
-      { role: "user", content: p.prompt },
+      ...(fitted.systemPrompt ? [{ role: "system", content: fitted.systemPrompt }] : []),
+      { role: "user", content: fitted.prompt },
     ],
   };
-  if (p.opts.maxTokens) body.max_tokens = p.opts.maxTokens;
+  if (p.opts.maxTokens || fitted.trimmedChars > 0) body.max_tokens = fitted.maxTokens;
   if (p.opts.temperature !== undefined) body.temperature = p.opts.temperature;
   else if (p.task === "creative") body.temperature = 0.9;
   else if (p.task === "precise" || p.task === "json") body.temperature = 0.2;
@@ -793,6 +1086,7 @@ async function generateViaGroq(
       provider,
       res.status,
       `Groq ${res.status}: ${txt.slice(0, 200)}`,
+      { retryAfterMs: parseRetryAfterMs(res) },
     );
   }
   const data = await res.json();
@@ -816,14 +1110,15 @@ async function generateViaOpenAI(
   if (!OPENAI_KEY) {
     throw new ProviderError("openai", null, "OPENAI_API_KEY not set");
   }
+  const fitted = fitProviderPrompt("openai", p.prompt, p.systemPrompt, p.opts.maxTokens);
   const body: Record<string, unknown> = {
     model: modelName,
     messages: [
-      ...(p.systemPrompt ? [{ role: "system", content: p.systemPrompt }] : []),
-      { role: "user", content: p.prompt },
+      ...(fitted.systemPrompt ? [{ role: "system", content: fitted.systemPrompt }] : []),
+      { role: "user", content: fitted.prompt },
     ],
   };
-  if (p.opts.maxTokens) body.max_tokens = p.opts.maxTokens;
+  if (p.opts.maxTokens || fitted.trimmedChars > 0) body.max_tokens = fitted.maxTokens;
   if (p.opts.temperature !== undefined) body.temperature = p.opts.temperature;
   else if (p.task === "creative") body.temperature = 0.9;
   else if (p.task === "precise" || p.task === "json") body.temperature = 0.2;
@@ -851,6 +1146,7 @@ async function generateViaOpenAI(
       "openai",
       res.status,
       `OpenAI ${res.status}: ${txt.slice(0, 200)}`,
+      { retryAfterMs: parseRetryAfterMs(res) },
     );
   }
   const data = await res.json();
@@ -938,36 +1234,45 @@ async function dispatchProvider(
     p.opts.modelOverride?.[provider] ?? DEFAULT_MODELS[provider];
 
   if (provider === "gemini") {
-    // Try the configured model first, then fall back within the provider
-    try {
-      return await generateViaGemini(p, modelName, timeoutMs);
-    } catch (err) {
-      if (err instanceof ProviderError && modelName !== GEMINI_FALLBACK_MODEL) {
-        try {
-          return await generateViaGemini(p, GEMINI_FALLBACK_MODEL, timeoutMs);
-        } catch {
-          throw err; // throw original
+    // Try the configured model, then the verified fallback/lite ladder.
+    // 404 (model unavailable on this key/endpoint), 400 and 429 step down
+    // inside the same provider call; other failures fail over to the next
+    // provider immediately (existing contract).
+    const candidates = geminiModelCandidates(modelName);
+    const explicitModel = p.opts.modelOverride?.gemini;
+    let lastErr: ProviderError | null = null;
+    for (const candidate of candidates) {
+      if (isModelInCooldown("gemini", candidate)) continue;
+      try {
+        const result = await generateViaGemini(p, candidate, timeoutMs);
+        markProviderSuccess("gemini", candidate);
+        return result;
+      } catch (err) {
+        const providerErr = err instanceof ProviderError ? err : toGeminiProviderError(err);
+        lastErr = providerErr;
+        if (isGeminiStepdownStatus(providerErr.status)) {
+          markProviderFailure("gemini", providerErr.status, providerErr.retryAfterMs, candidate);
+          continue;
         }
-      }
-      // The configured model IS gemini-2.5-flash and it failed on quota
-      // (429): step down to flash-lite within the same call before the
-      // chain fails over — the V2 lane's per-model rate-limit doctrine
-      // (a saturated model cools only itself; the lite pool is separate).
-      // Mirrors the streaming stepdown in streamViaGemini below.
-      if (
-        err instanceof ProviderError &&
-        err.status === 429 &&
-        modelName === GEMINI_FALLBACK_MODEL &&
-        modelName !== GEMINI_LITE_MODEL
-      ) {
-        try {
-          return await generateViaGemini(p, GEMINI_LITE_MODEL, timeoutMs);
-        } catch {
-          throw err; // throw original
+        // Historical default-model fallback: a non-override Gemini call
+        // steps to the next model on any provider failure (the explicit
+        // model ladder above is stricter).
+        if (!explicitModel && providerErr.status !== null) {
+          continue;
         }
+        throw providerErr;
       }
-      throw err;
     }
+    if (lastErr) {
+      const modelOnly = lastErr.status === 404 || lastErr.status === 400;
+      throw new ProviderError("gemini", lastErr.status, lastErr.message, {
+        retryAfterMs: lastErr.retryAfterMs,
+        recordHealth: !modelOnly,
+      });
+    }
+    throw new ProviderError("gemini", 429, "All Gemini models are cooling down", {
+      recordHealth: false,
+    });
   }
   if (provider === "groq" || provider === "groq-whisper") {
     return generateViaGroq(p, provider, modelName, timeoutMs);
@@ -1018,8 +1323,8 @@ export async function generateText(
   let attempted = 0; // total provider dispatches (drives metering attemptIndex)
   let providersAttempted = 0; // distinct providers dispatched (empty-response check)
   for (const provider of chain) {
-    // Circuit breaker: skip models temporarily marked unavailable
-    if (isModelInCooldown(provider)) {
+    // Circuit breaker: skip providers whose cooldown has not expired.
+    if (isProviderInCooldown(provider)) {
       failover.push(provider);
       laneFailures.push({ provider, status: null, message: "skipped (cooldown)" });
       continue;
@@ -1055,6 +1360,7 @@ export async function generateText(
           if (!emptyProviders.includes(provider)) emptyProviders.push(provider);
           throw new EmptyProviderResponseError(provider, r.model);
         }
+        markProviderSuccess(provider, r.model);
         const result = {
           text: r.text,
           provider,
@@ -1138,9 +1444,10 @@ export async function generateText(
           error: err instanceof Error ? err.message.slice(0, 500) : String(err).slice(0, 500),
           startedAt: attemptStartedAt,
         });
-        // Mark model unavailable on 404 (model not found)
-        if (isProviderError && err.status === 404) {
-          markModelUnavailable(provider);
+        // Record a bounded cooldown for the failed lane so the next request
+        // fails over immediately and the lane is probed again after recovery.
+        if (isProviderError && err.recordHealth) {
+          markProviderFailure(provider, err.status, err.retryAfterMs);
         }
         // Non-retryable errors (e.g. 400 bad request) — advance to the next
         // provider; never burn a same-provider retry on them.
@@ -1279,8 +1586,8 @@ export async function streamText(
     if (options.signal?.aborted) {
       throw new DOMException("The operation was aborted.", "AbortError");
     }
-    // Circuit breaker: skip models temporarily marked unavailable
-    if (isModelInCooldown(provider)) {
+    // Circuit breaker: skip providers whose cooldown has not expired.
+    if (isProviderInCooldown(provider)) {
       failover.push(provider);
       laneFailures.push({ provider, status: null, message: "skipped (cooldown)" });
       continue;
@@ -1361,6 +1668,7 @@ export async function streamText(
           result.finishReason ? `finish_reason=${result.finishReason}` : undefined,
         );
       }
+      markProviderSuccess(result.provider, result.model);
       logLLMCall({
         prompt,
         systemPrompt,
@@ -1435,9 +1743,10 @@ export async function streamText(
         error: err instanceof Error ? err.message.slice(0, 500) : String(err).slice(0, 500),
         startedAt: attemptStartedAt,
       });
-      // Mark model unavailable on 404 (model not found)
-      if (isProviderError && err.status === 404) {
-        markModelUnavailable(provider);
+      // Record a bounded cooldown for the failed lane so the next request
+      // fails over immediately and the lane is probed again after recovery.
+      if (isProviderError && err.recordHealth) {
+        markProviderFailure(provider, err.status, err.retryAfterMs);
       }
       // Retry the SAME lane on transient failure (429 rate limit, 5xx,
       // network) with backoff — only when nothing was emitted yet, so a
@@ -1479,9 +1788,7 @@ export async function streamText(
  * flash-lite, so the ladder is a single entry then.
  */
 function geminiStreamCandidates(requested: string): string[] {
-  return requested === GEMINI_LITE_MODEL
-    ? [requested]
-    : [requested, GEMINI_LITE_MODEL];
+  return geminiModelCandidates(requested);
 }
 
 async function streamViaGemini(
@@ -1503,10 +1810,16 @@ async function streamViaGemini(
     ? getEligibleModels({ vision: true, text: true }).filter((model) => model.provider === "gemini")
       .map((model) => model.providerModelId)
     : null;
-  const candidates = visionModels
+  const allCandidates = visionModels
     ? [...new Set([requestedModel, ...visionModels])].filter((model) => visionModels.includes(model))
     : geminiStreamCandidates(requestedModel);
-  let lastErr: unknown = null;
+  const candidates = allCandidates.filter((model) => !isModelInCooldown("gemini", model));
+  if (candidates.length === 0) {
+    throw new ProviderError("gemini", 429, "All Gemini models are cooling down", {
+      recordHealth: false,
+    });
+  }
+  let lastErr: ProviderError | null = null;
   for (const modelName of candidates) {
     // A stepdown is only clean before any text reached the caller:
     // restarting on another model after chunks streamed would duplicate
@@ -1517,7 +1830,7 @@ async function streamViaGemini(
       onChunk(text);
     };
     try {
-      return await streamViaGeminiModel(
+      const result = await streamViaGeminiModel(
         p,
         trackingOnChunk,
         t0,
@@ -1525,19 +1838,29 @@ async function streamViaGemini(
         onReasoning,
         modelName,
       );
+      markProviderSuccess("gemini", modelName);
+      return result;
     } catch (err) {
       // A caller abort is not a quota failure — surface it untouched.
       if (p.opts.signal?.aborted) throw err;
       const providerErr = toGeminiProviderError(err);
       lastErr = providerErr;
-      if (providerErr.status !== 429 || emitted) throw providerErr;
-      // 429 before any output: step down to the next Gemini candidate
-      // within this same call instead of failing the whole provider.
+      if (emitted || !isGeminiStepdownStatus(providerErr.status)) {
+        throw providerErr;
+      }
+      markProviderFailure("gemini", providerErr.status, providerErr.retryAfterMs, modelName);
+      // 429 / 404 / 400 before any output: step down to the next Gemini
+      // candidate within this same call instead of failing the provider.
     }
   }
-  throw lastErr instanceof Error
-    ? lastErr
-    : new ProviderError("gemini", null, "Gemini streaming failed");
+  if (lastErr) {
+    const modelOnly = lastErr.status === 404 || lastErr.status === 400;
+    throw new ProviderError("gemini", lastErr.status, lastErr.message, {
+      retryAfterMs: lastErr.retryAfterMs,
+      recordHealth: !modelOnly,
+    });
+  }
+  throw new ProviderError("gemini", null, "Gemini streaming failed");
 }
 
 type VisionInputPart = { fileData: { mimeType: string; fileUri: string } } |
@@ -1572,12 +1895,13 @@ async function streamViaGeminiModel(
   const genAI = getGenAI();
   if (!genAI) throw new ProviderError("gemini", null, "GEMINI_API_KEY not set");
   const model = genAI.getGenerativeModel({ model: modelName });
-  const fullPrompt = p.systemPrompt
-    ? `${p.systemPrompt}\n\n${p.prompt}`
-    : p.prompt;
+  const fitted = fitProviderPrompt("gemini", p.prompt, p.systemPrompt, p.opts.maxTokens);
+  const fullPrompt = fitted.systemPrompt
+    ? `${fitted.systemPrompt}\n\n${fitted.prompt}`
+    : fitted.prompt;
   const input = p.opts.images?.length ? {
     contents: [{ role: "user", parts: [{ text: fullPrompt }, ...visionParts(p.opts.images)] as Part[] }],
-    generationConfig: geminiGenerationConfig({ maxTokens: p.opts.maxTokens ?? 2_048, temperature: p.opts.temperature }),
+    generationConfig: geminiGenerationConfig({ maxTokens: fitted.maxTokens ?? 2_048, temperature: p.opts.temperature }),
   } : fullPrompt;
   const result = await model.generateContentStream(input, { signal: p.opts.signal });
   let finishReason: string | undefined;
@@ -1637,21 +1961,22 @@ async function streamViaOpenRouter(
     throw new ProviderError(provider, null, "OPENROUTER_API_KEY not set");
   const modelName =
     p.opts.modelOverride?.[provider] ?? DEFAULT_MODELS[provider];
+  const fitted = fitProviderPrompt(provider, p.prompt, p.systemPrompt, p.opts.maxTokens);
   const body: Record<string, unknown> = {
     model: modelName,
     stream: true,
     messages: [
-      ...(p.systemPrompt ? [{ role: "system", content: p.systemPrompt }] : []),
+      ...(fitted.systemPrompt ? [{ role: "system", content: fitted.systemPrompt }] : []),
       { role: "user", content: p.opts.images?.length ? [
-        { type: "text", text: p.prompt },
+        { type: "text", text: fitted.prompt },
         ...visionParts(p.opts.images).map((part) => ({ type: "image_url", image_url: {
           url: "fileData" in part ? part.fileData.fileUri
             : `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`,
         } })),
-      ] : p.prompt },
+      ] : fitted.prompt },
     ],
   };
-  if (p.opts.maxTokens) body.max_tokens = p.opts.maxTokens;
+  if (p.opts.maxTokens || fitted.trimmedChars > 0) body.max_tokens = fitted.maxTokens;
   if (p.opts.temperature !== undefined) body.temperature = p.opts.temperature;
 
   const res = await fetchWithTimeout(
@@ -1672,10 +1997,12 @@ async function streamViaOpenRouter(
 
   if (!res.ok || !res.body) {
     const txt = await res.text().catch(() => "");
+    const retryAfterMs = parseRetryAfterMs(res);
     throw new ProviderError(
       provider,
       res.status,
       `OpenRouter stream ${res.status}: ${txt.slice(0, 200)}`,
+      { retryAfterMs },
     );
   }
 
@@ -2004,15 +2331,16 @@ async function streamViaOpenAI(
   }
   const modelName =
     p.opts.modelOverride?.openai ?? DEFAULT_MODELS.openai;
+  const fitted = fitProviderPrompt("openai", p.prompt, p.systemPrompt, p.opts.maxTokens);
   const body: Record<string, unknown> = {
     model: modelName,
     stream: true,
     messages: [
-      ...(p.systemPrompt ? [{ role: "system", content: p.systemPrompt }] : []),
-      { role: "user", content: p.prompt },
+      ...(fitted.systemPrompt ? [{ role: "system", content: fitted.systemPrompt }] : []),
+      { role: "user", content: fitted.prompt },
     ],
   };
-  if (p.opts.maxTokens) body.max_tokens = p.opts.maxTokens;
+  if (p.opts.maxTokens || fitted.trimmedChars > 0) body.max_tokens = fitted.maxTokens;
   if (p.opts.temperature !== undefined) body.temperature = p.opts.temperature;
 
   const res = await fetchWithTimeout(
@@ -2035,6 +2363,7 @@ async function streamViaOpenAI(
       "openai",
       res.status,
       `OpenAI stream ${res.status}: ${txt.slice(0, 200)}`,
+      { retryAfterMs: parseRetryAfterMs(res) },
     );
   }
 
@@ -2103,15 +2432,16 @@ async function streamViaGroq(
     throw new ProviderError(provider, null, "GROQ_API_KEY not set");
   const modelName =
     p.opts.modelOverride?.[provider] ?? DEFAULT_MODELS[provider];
+  const fitted = fitProviderPrompt(provider, p.prompt, p.systemPrompt, p.opts.maxTokens);
   const body: Record<string, unknown> = {
     model: modelName,
     stream: true,
     messages: [
-      ...(p.systemPrompt ? [{ role: "system", content: p.systemPrompt }] : []),
-      { role: "user", content: p.prompt },
+      ...(fitted.systemPrompt ? [{ role: "system", content: fitted.systemPrompt }] : []),
+      { role: "user", content: fitted.prompt },
     ],
   };
-  if (p.opts.maxTokens) body.max_tokens = p.opts.maxTokens;
+  if (p.opts.maxTokens || fitted.trimmedChars > 0) body.max_tokens = fitted.maxTokens;
   if (p.opts.temperature !== undefined) body.temperature = p.opts.temperature;
 
   const res = await fetchWithTimeout(
@@ -2134,6 +2464,7 @@ async function streamViaGroq(
       provider,
       res.status,
       `Groq stream ${res.status}: ${txt.slice(0, 200)}`,
+      { retryAfterMs: parseRetryAfterMs(res) },
     );
   }
 

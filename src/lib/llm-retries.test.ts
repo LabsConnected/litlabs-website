@@ -61,9 +61,10 @@ describe("generateText — bounded same-provider retry", () => {
     else process.env.GROQ_API_KEY = prevGroqKey;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.unstubAllGlobals();
     emitLlmMeteringMock.mockClear();
+    (await import("./llm")).resetProviderHealthForTests();
   });
 
   async function importGenerateText() {
@@ -186,8 +187,9 @@ describe("generateText — bounded same-provider retry", () => {
 });
 
 describe("generateText — Gemini SDK error classification + timeout", () => {
-  afterEach(() => {
+  afterEach(async () => {
     geminiGenerateMock.mockReset();
+    (await import("./llm")).resetProviderHealthForTests();
   });
 
   async function importGenerateText() {

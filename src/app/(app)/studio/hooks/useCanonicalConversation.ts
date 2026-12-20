@@ -2539,6 +2539,7 @@ export function useCanonicalConversation({
       }
     }
 
+    setSendError(null);
     setBusy(true);
     getStore().setStreaming(true);
     // Bounded and cancellable: the 120s timeout matches the send() stall
@@ -2584,6 +2585,7 @@ export function useCanonicalConversation({
       const s2 = getStore();
       s2.addMessage(conversationId, toCanonicalChatMessage(newMsg));
       s2.setRevision(data.revision ?? s2.revision + 1);
+      setSendError(null);
     } catch (error) {
       if (!canUpdateView()) return;
       if (error instanceof DOMException && error.name === "AbortError") {
