@@ -75,8 +75,15 @@ async function routeThroughAnalyser(audio: HTMLAudioElement): Promise<boolean> {
 export async function speakVoicePreset(
   text: string,
   presetId: VoicePresetId,
+  onStart?: () => void,
 ): Promise<void> {
   const preset = voicePresetById(presetId);
+  let started = false;
+  const markStarted = () => {
+    if (started) return;
+    started = true;
+    onStart?.();
+  };
   const voices = await loadBrowserVoices();
   const resolved = resolveVoicePreset(voices, presetId);
   const browserVoice = resolved.source === "browser" ? resolved.voice : null;
@@ -87,6 +94,7 @@ export async function speakVoicePreset(
       utterance.lang = browserVoice.lang;
       utterance.pitch = preset.pitch;
       utterance.rate = preset.rate;
+      utterance.onstart = () => markStarted();
       utterance.onend = () => resolve();
       utterance.onerror = (event) =>
         event.error === "canceled" || event.error === "interrupted"
@@ -119,8 +127,9 @@ export async function speakVoicePreset(
   // on it: a false return means the element plays directly.
   await routeThroughAnalyser(audio);
   await new Promise<void>((resolve, reject) => {
+    audio.onplaying = () => markStarted();
     audio.onended = () => resolve();
     audio.onerror = () => reject(new Error(`${preset.label} audio playback failed`));
-    void audio.play().catch(reject);
+    audio.play().then(() => markStarted(), reject);
   });
 }

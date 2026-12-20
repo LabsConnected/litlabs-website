@@ -149,6 +149,42 @@ describe("B-01 — auto-send default: session, prefs, and Settings agree", () =>
     expect(onTurn).not.toHaveBeenCalled();
     expect(mocks.inworld.startListening).not.toHaveBeenCalled();
   });
+
+  it("stays connecting until recognition.onstart confirms the microphone is ready", async () => {
+    let instance: { onstart?: (() => void) | null } | null = null;
+    class PendingRecognition {
+      continuous = false;
+      interimResults = false;
+      lang = "";
+      maxAlternatives = 1;
+      onresult: ((event: unknown) => void) | null = null;
+      onerror: ((event: { error: string }) => void) | null = null;
+      onend: (() => void) | null = null;
+      onstart: (() => void) | null = null;
+      start = vi.fn(() => {
+        void this;
+      });
+      stop = vi.fn();
+      abort = vi.fn();
+      constructor() {
+        instance = this;
+      }
+    }
+    vi.stubGlobal("webkitSpeechRecognition", PendingRecognition);
+
+    const getSession = mountSession();
+    await act(async () => {
+      await getSession().startVoice();
+    });
+    expect(getSession().voiceState).toBe("connecting");
+    expect(getSession().voiceInputState).toBe("connecting");
+
+    act(() => {
+      instance?.onstart?.();
+    });
+    expect(getSession().voiceState).toBe("listening");
+    expect(getSession().voiceInputState).toBe("listening");
+  });
 });
 
 describe("B-02 — the sending state always exits", () => {

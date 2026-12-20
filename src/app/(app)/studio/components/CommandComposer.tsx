@@ -214,6 +214,9 @@ interface CommandComposerProps {
    *  visible where he types, one tap opens the selector. */
   modelLabel?: string;
   onOpenSelector?: () => void;
+  /** Conversation-level send error rendered once in the composer status header. */
+  externalError?: string | null;
+  onDismissExternalError?: () => void;
 }
 
 export default function CommandComposer({
@@ -244,6 +247,8 @@ export default function CommandComposer({
   projectName = null,
   modelLabel,
   onOpenSelector,
+  externalError = null,
+  onDismissExternalError,
 }: CommandComposerProps) {
   const activeAgentId = useStudioAgentStore((s) => s.activeAgentId);
   const agentMeta = AGENT_META[activeAgentId];
@@ -252,6 +257,18 @@ export default function CommandComposer({
   // reason is shown to the user. Cleared on the next edit or send attempt
   // so it never lingers as stale information.
   const [sendError, setSendError] = useState<string | null>(null);
+  // Last text whose send failed (typed or spoken). Conversation-mode voice
+  // failures clear the box, so Retry must resubmit this remembered text.
+  const [lastFailedText, setLastFailedText] = useState<string | null>(null);
+  const shownError = sendError ?? externalError ?? null;
+  useEffect(() => {
+    const onRecovered = () => {
+      setSendError(null);
+      setLastFailedText(null);
+    };
+    window.addEventListener("studio:send-recovered", onRecovered);
+    return () => window.removeEventListener("studio:send-recovered", onRecovered);
+  }, []);
   // Web browsing switch (Larry, 2026-12-11): visible on/off status in
   // the composer, persisted, default ON. Initial state matches the
   // server render (on); the stored choice syncs after mount.
@@ -448,18 +465,24 @@ export default function CommandComposer({
         // A successful turn clears any earlier failure banner — it
         // must not sit pinned over the conversation (Larry,
         // 2026-12-19: the red provider banner never cleared).
-        if (result?.accepted) setSendError(null);
+        if (result?.accepted) {
+          setSendError(null);
+          setLastFailedText(null);
+        }
         if (result?.reply) {
           void speakText(result.reply, { voiceTurn: true });
-        } else if (
-          !result?.accepted &&
-          conversationModeRef.current &&
-          isRecoverableVoiceTurnFailure(result?.errorKind)
-        ) {
-          // Provider-error grace, same as the dictation path below:
-          // speak the failure once — speakText reopens the mic when
-          // it ends, so the conversation survives a failed turn.
-          void speakText(VOICE_TURN_FAILURE_LINE, { voiceTurn: true });
+        } else if (!result?.accepted) {
+          setLastFailedText(text);
+          setSendError(sendErrorMessage(result?.errorKind));
+          if (
+            conversationModeRef.current &&
+            isRecoverableVoiceTurnFailure(result?.errorKind)
+          ) {
+            // Provider-error grace, same as the dictation path below:
+            // speak the failure once — speakText reopens the mic when
+            // it ends, so the conversation survives a failed turn.
+            void speakText(VOICE_TURN_FAILURE_LINE, { voiceTurn: true });
+          }
         }
       });
     });
@@ -510,6 +533,7 @@ export default function CommandComposer({
             // it must not sit pinned over the conversation (Larry,
             // 2026-12-19: the red provider banner never cleared).
             setSendError(null);
+            setLastFailedText(null);
             const stillInConversation = conversationModeRef.current;
             // Voice in = voice out for one-shot dictation too; typing
             // during the send clears this and suppresses the reply.
@@ -543,12 +567,14 @@ export default function CommandComposer({
             // transcript) and the box stays clear for the next turn.
             pendingVoiceReplyRef.current = false;
             onChange("");
+            setLastFailedText(dictated);
             setSendError(sendErrorMessage(result?.errorKind));
             void speakText(VOICE_TURN_FAILURE_LINE, { voiceTurn: true });
           } else {
             pendingVoiceReplyRef.current = false;
             onChange(dictated);
             exitConversation?.();
+            setLastFailedText(dictated);
             setSendError(sendErrorMessage(result?.errorKind));
           }
         } catch {
@@ -558,11 +584,13 @@ export default function CommandComposer({
             // failure — same grace as above, never a torn-down
             // session.
             onChange("");
+            setLastFailedText(dictated);
             setSendError(sendErrorMessage("network"));
             void speakText(VOICE_TURN_FAILURE_LINE, { voiceTurn: true });
           } else {
             onChange(dictated);
             exitConversation?.();
+            setLastFailedText(dictated);
             setSendError(sendErrorMessage("network"));
           }
         }
@@ -643,7 +671,7 @@ export default function CommandComposer({
   // entering submit before React applies the busy=true prop.
   const submittingRef = useRef(false);
 
-  const submit = async (e: FormEvent) => {
+  const submit = async (e: FormEvent, overrideText?: string) => {
     e.preventDefault();
     if (busy || submittingRef.current) {
       // A tap here reads as "nothing happened" on a phone — worth knowing
@@ -651,15 +679,17 @@ export default function CommandComposer({
       mobileDiag("composer", "submit_blocked_busy", { busy, alreadySubmitting: submittingRef.current });
       return; // prevent duplicate submits
     }
+    const input = overrideText ?? value;
     const readyUrls = getReadyUrls();
-    if (!value.trim() && readyUrls.length === 0 && snapshots.length === 0) return;
+    if (!input.trim() && readyUrls.length === 0 && snapshots.length === 0) return;
     submittingRef.current = true;
     setSendError(null);
+    onDismissExternalError?.();
     // Merge legacy snapshots (camera data URLs) with new attachment URLs
     const attachments = [...snapshots, ...readyUrls];
     const textToSend = selectedPlugins.length
-      ? `${value}\n\n[Use these plugins: ${selectedPlugins.join(", ")}]`
-      : value;
+      ? `${input}\n\n[Use these plugins: ${selectedPlugins.join(", ")}]`
+      : input;
     // Clear input immediately for responsiveness — the controller owns
     // the message now. If the controller rejects, we restore.
     onChange("");
@@ -675,9 +705,12 @@ export default function CommandComposer({
     try {
       const result = await onSend(textToSend, attachments.length ? attachments : undefined);
       if (result?.detached) return;
-      if (!result?.accepted) {
+      if (result?.accepted) {
+        setLastFailedText(null);
+      } else {
         // Controller rejected — restore text and snapshots
         onChange(textToSend);
+        setLastFailedText(input);
         setSnapshots(attachments.filter((a) => a.startsWith("data:")));
         // Note: new attachment system files are not restored — user re-adds
         setSendError(sendErrorMessage(result?.errorKind));
@@ -771,7 +804,7 @@ export default function CommandComposer({
   const runActive = useExecutionStore((s) => s.isRunning);
   const runPhase = useExecutionStore((s) => s.phase);
   const composerStatus = deriveComposerStatus({
-    sendError,
+    sendError: shownError,
     voiceState,
     voiceSpeaking: voiceOutputState === "speaking",
     conversationMode,
@@ -783,9 +816,11 @@ export default function CommandComposer({
     voicePhaseLabel: STATUS_LABELS[voiceState],
   });
   const retrySend = () => {
-    // submit() only calls preventDefault on its event — a stub
-    // event re-runs the exact same send path with the restored text.
-    void submit({ preventDefault: () => undefined } as unknown as FormEvent);
+    // Resubmit the failed turn even when a conversation-mode voice
+    // failure cleared the box (the failed words live in lastFailedText).
+    const failedText = value.trim() ? value : (lastFailedText ?? "");
+    if (!failedText.trim()) return;
+    void submit({ preventDefault: () => undefined } as unknown as FormEvent, failedText);
   };
   const stopListening = conversationMode
     ? () => {
@@ -1042,8 +1077,16 @@ export default function CommandComposer({
           micLevel={micLevel}
           recordingSeconds={recordingSeconds}
           voiceName={voicePresetById(voicePreset).label}
-          onRetry={sendError ? retrySend : undefined}
-          onDismissError={sendError ? () => setSendError(null) : undefined}
+          onRetry={shownError ? retrySend : undefined}
+          onDismissError={
+            shownError
+              ? () => {
+                  setSendError(null);
+                  setLastFailedText(null);
+                  onDismissExternalError?.();
+                }
+              : undefined
+          }
           onStopListening={stopListening}
           stopListeningLabel={stopListeningLabel}
           onCancelRecording={
@@ -1166,7 +1209,11 @@ export default function CommandComposer({
           ref={textareaRef}
           value={value}
           onChange={(e) => {
-            if (sendError) setSendError(null);
+            if (shownError) {
+              setSendError(null);
+              setLastFailedText(null);
+              onDismissExternalError?.();
+            }
             // Manual typing always cancels a pending voice reply
             // (Larry, 2026-12-19): the flag used to clear only inside
             // conversation mode or while speaking, so dictating a

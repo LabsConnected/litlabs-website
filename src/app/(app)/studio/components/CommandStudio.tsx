@@ -20,7 +20,6 @@ import { notifyAssetsChanged, useAssetsRefreshTrigger } from "../hooks/useAssets
 import type { StudioAsset } from "@/lib/assets/types";
 import { mediaThumbnailSrc } from "@/lib/assets/thumbnail";
 import { resolveSelectedModelHealth } from "../lib/model-health";
-import { isSafeRefusalCode } from "../lib/safe-refusals";
 import { useCanonicalConversation } from "../hooks/useCanonicalConversation";
 import { downloadProjectExport } from "../lib/export-project";
 import { isOptimisticConversationId } from "../lib/optimistic-conversation";
@@ -3723,8 +3722,10 @@ function CommandStudioContent() {
   };
 
   // Error + approval chrome rendered inside the LiTT panel's transcript
-  // (and the mobile sheet / classic panel via littChatContent).
-  const chatErrorBanner = (conversation.requiresReauth || conversation.sendError || projectCreateError) ? (
+  // (and the mobile sheet / classic panel via littChatContent). Send
+  // failures render ONCE in the composer status header (the single status
+  // surface); this banner carries only auth/project-create errors.
+  const chatErrorBanner = (conversation.requiresReauth || projectCreateError) ? (
     <div
       className="flex min-w-0 shrink-0 flex-wrap items-center gap-3 border-b px-3 py-2.5 text-[12px]"
       style={{
@@ -3736,21 +3737,10 @@ function CommandStudioContent() {
       <span className="min-w-0 flex-1 font-medium">
         {conversation.requiresReauth
           ? "Your session expired. Sign in again to continue."
-          : isMobileLitt && conversation.sendError
-            ? // Mobile card rule: chat shows only the safe copy — raw
-              // provider/server error text never renders on the phone.
-              // The one exception is a SAFE coded refusal (walk2 D2,
-              // 2026-12-19): its detail is a plain explanation written
-              // for the user (the host-execution sandbox message), and
-              // flattening it to "We hit a snag" is what swallowed
-              // Larry's home-project build answer on his phone.
-              isSafeRefusalCode(conversation.sendErrorCode)
-              ? conversation.sendError
-              : "We hit a snag, try again."
-            : conversation.sendError ?? projectCreateError}
+          : (projectCreateError ?? "We hit a snag, try again.")}
       </span>
       <div className="flex shrink-0 items-center gap-2">
-        {!conversation.requiresReauth && (conversation.sendError || projectCreateError) && (
+        {!conversation.requiresReauth && projectCreateError && (
           <button
             type="button"
             onClick={() => { conversation.clearSendError(); setProjectCreateError(null); }}
@@ -3989,6 +3979,10 @@ function CommandStudioContent() {
           // FR-092: Retry bypasses handleComposerSend, so run the same
           // post-run preview refresh when it settles.
           void Promise.resolve(conversation.regenerate(assistantMessageId)).finally(() => {
+            // Transcript Retry settles: clear any stale composer error from
+            // the earlier failed turn. If retry failed again, the hook's new
+            // sendError flows into the same composer status header.
+            window.dispatchEvent(new CustomEvent("studio:send-recovered"));
             setWorkspaceRevision((revision) => revision + 1);
             if (boardProjectId) {
               window.dispatchEvent(new CustomEvent("studio:files-changed", { detail: { projectId: boardProjectId, source: "assistant" } }));
@@ -4146,6 +4140,8 @@ function CommandStudioContent() {
         executionHint={executionHint}
         modelLabel={modelLabel}
         onOpenSelector={openSelector}
+        externalError={conversation.sendError}
+        onDismissExternalError={conversation.clearSendError}
       />
     </>
   );

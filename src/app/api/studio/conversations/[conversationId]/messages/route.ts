@@ -1702,7 +1702,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     // The veto gates the sweep-in too (walk2 D6): a targetless
     // remark never connects a transport, so runAgentLoop has no
     // tools to run and the turn records no work-log steps.
-    const inspectionTransport = !isTargetlessRemark(resolvedMessage) && messageNeedsAutoInspection(resolvedMessage)
+    const inspectionTransport = !conversationalTurn && messageNeedsAutoInspection(resolvedMessage)
       ? await connectWorkspaceForExecution()
       : null;
     v1Result = await runAgentLoop(resolvedMessage, runProjectId ?? "", prompt, inspectionTransport ?? undefined);

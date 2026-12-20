@@ -346,6 +346,27 @@ describe("POST /api/studio/conversations/[conversationId]/messages — SSE strea
     actionRuntimeMocks.requestActionRunCancellation.mockResolvedValue({} as any);
   });
 
+  it("routes 'hey what's up' through the free simple-chat lane with no action run, launch flow, or agent loop", async () => {
+    vi.mocked(streamText).mockImplementation(async (_prompt, onChunk) => {
+      onChunk("Not much — I'm here.");
+      return { provider: "groq", latencyMs: 12 } as any;
+    });
+    const res = await POST(makeRequest({ message: "hey what's up" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events, done } = await readSSE(res);
+    expect(done).toBe(true);
+    expect(events.some((e) => e.type === "text" && /I'm here/.test(e.text))).toBe(true);
+    expect(streamText).toHaveBeenCalledTimes(1);
+    const opts = vi.mocked(streamText).mock.calls[0][2] as any;
+    expect(opts.category).toBe("free");
+    expect(opts.allowLittPaidProviders).toBe(false);
+    expect(runLaunchFlow).not.toHaveBeenCalled();
+    expect(runAgentLoop).not.toHaveBeenCalled();
+    expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+  });
+
   it("emits exactly one terminal `done` event and `[DONE]` marker on successful V2 run with fallback", async () => {
     vi.mocked(createWorkspaceTransport).mockResolvedValue({
       projectId: "proj-123",

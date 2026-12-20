@@ -51,7 +51,10 @@ beforeEach(() => {
 
   vi.stubGlobal("speechSynthesis", {
     cancel: vi.fn(),
-    speak: vi.fn(),
+    // Real browsers fire utterance.onstart when playback begins.
+    speak: vi.fn((utterance: unknown) => {
+      (utterance as { onstart?: () => void }).onstart?.();
+    }),
     // Larry, 2026-12-18: LiTT's default preset is Andrew (the Woman
     // default is removed). An installed Andrew voice is what resolves
     // the preset in-browser; with no matching voice the preset route
@@ -68,6 +71,7 @@ beforeEach(() => {
       lang = "";
       rate = 1;
       pitch = 1;
+      onstart: (() => void) | null = null;
       onend: (() => void) | null = null;
       onerror: ((e: { error: string }) => void) | null = null;
       constructor(text: string) {
@@ -187,6 +191,62 @@ describe("speakText — free browser speech, no cloud path", () => {
       .calls[0][0] as unknown as { text: string };
     expect(utterance.text).toContain("Hello there");
     expect(getSession().voiceOutputState).toBe("speaking");
+  });
+
+  it("does not announce speaking until playback onstart fires (2026-12-20)", async () => {
+    localStorage.setItem("litt:voice:ttsEnabled", "1");
+    const utterances: Array<{ onstart?: (() => void) | null; onend?: (() => void) | null }> = [];
+    vi.mocked(window.speechSynthesis.speak).mockImplementation((u: SpeechSynthesisUtterance) => {
+      utterances.push(u as unknown as { onstart?: (() => void) | null; onend?: (() => void) | null });
+    });
+
+    const getSession = mountSession();
+    await act(async () => {
+      void getSession().speakText("Hello there");
+    });
+    expect(getSession().voiceOutputState).toBe("connecting");
+    expect(getSession().voiceState).not.toBe("assistant_speaking");
+    expect(utterances).toHaveLength(1);
+
+    act(() => {
+      utterances[0].onstart?.();
+    });
+    expect(getSession().voiceOutputState).toBe("speaking");
+    expect(getSession().voiceState).toBe("assistant_speaking");
+
+    await act(async () => {
+      utterances[0].onend?.();
+      await Promise.resolve();
+    });
+    expect(getSession().voiceOutputState).toBe("idle");
+  });
+
+  it("a stale raw browser-voice pick cannot override the Andrew preset (Andrew -> Natasha)", async () => {
+    localStorage.setItem("litt:voice:ttsEnabled", "1");
+    localStorage.setItem("litt:voice:voiceName", "Microsoft Natasha Online (Natural)");
+    vi.mocked(window.speechSynthesis.getVoices).mockReturnValue([
+      { name: "Microsoft Natasha Online (Natural)", lang: "en-US" },
+      { name: "Google US English", lang: "en-US" },
+    ] as SpeechSynthesisVoice[]);
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => {
+      throw new Error("offline");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const getSession = mountSession();
+    await act(async () => {
+      await getSession().speakText("Hello there");
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/voice/edge-tts",
+      expect.objectContaining({ method: "POST" }),
+    );
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as {
+      preset?: string;
+    };
+    expect(body.preset).toBe("andrew");
+    expect(vi.mocked(window.speechSynthesis.speak)).not.toHaveBeenCalled();
   });
 
   it("toggleTts persists the choice in the shared pref key", async () => {

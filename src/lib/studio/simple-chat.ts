@@ -29,6 +29,10 @@ const GREETING_TAIL_TASK_WORDS =
 
 const SIMPLE_CHAT_PATTERNS: RegExp[] = [
   /^(hi|hii+|hello|hey|yo|sup|howdy)[!. ]*$/i,
+  // Greeting + status check or direct address ("hey what's up",
+  // "hi how are you", "hey larry"). Whole-message anchored so task
+  // wording ("hey what's up with my preview") stays on the work lane.
+  /^(hi|hii+|hello|hey|yo|sup|howdy)[,.! ]+(?:(?:how are you(?: doing)?|how'?s it going|what'?s up|what is up|you (?:there|working|awake|online|ready|good|ok|okay)(?: yet| now)?)(?: now| today)?|(?:litt|larry))[?!. ]*$/i,
   /^what'?s up[?!. ]*$/i,
   /^what is up[?!. ]*$/i,
   /^(are|r) you (working|there|awake|online|ready|good|ok|okay)( yet| now)?[?!. ]*$/i,

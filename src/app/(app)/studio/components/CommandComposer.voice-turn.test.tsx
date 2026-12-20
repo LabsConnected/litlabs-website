@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, act, screen } from "@testing-library/react";
+import { render, act, fireEvent, screen } from "@testing-library/react";
 import "@testing-library/jest-dom";
 
 /**
@@ -125,6 +125,48 @@ describe("CommandComposer — one spoken turn sends once; success clears the ban
       voice.transcriptComplete!("now make the header bigger");
     });
     expect(screen.queryByTestId("composer-send-error")).toBeNull();
+  });
+
+  it("Retry resubmits the spoken turn even after a conversation-mode failure cleared the box", async () => {
+    const onSend = vi
+      .fn()
+      .mockResolvedValueOnce({ accepted: false, persisted: true, errorKind: "provider" as const })
+      .mockResolvedValue({ accepted: true, persisted: true, reply: "Done." });
+    const onChange = vi.fn();
+    render(<CommandComposer value="" onChange={onChange} onSend={onSend} busy={false} />);
+
+    await act(async () => {
+      voice.transcriptComplete!("hey what's up");
+    });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("composer-send-error")).toHaveTextContent(/AI provider couldn't complete this/);
+
+    const retry = screen.getByTestId("composer-status-retry");
+    await act(async () => {
+      fireEvent.click(retry);
+    });
+    expect(onSend).toHaveBeenCalledTimes(2);
+    expect(onSend).toHaveBeenLastCalledWith("hey what's up", undefined);
+    expect(screen.queryByTestId("composer-send-error")).toBeNull();
+  });
+
+  it("shows a conversation-level send error once in the composer header and dismisses it", () => {
+    const onDismiss = vi.fn();
+    render(
+      <CommandComposer
+        value=""
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+        busy={false}
+        externalError="Could not reach the AI provider."
+        onDismissExternalError={onDismiss}
+      />,
+    );
+    const errors = screen.getAllByTestId("composer-send-error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toHaveTextContent(/Could not reach the AI provider/);
+    fireEvent.click(screen.getByTestId("composer-status-dismiss"));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
   it("the turn-handler path also clears a stale banner on success", async () => {

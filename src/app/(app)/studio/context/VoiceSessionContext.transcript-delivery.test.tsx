@@ -200,8 +200,9 @@ describe("browser dictation delivery — words land in the composer", () => {
 describe("conversation loop — talk, silence sends, LiTT speaks, mic reopens", () => {
   it("runs two consecutive turns without another mic tap", async () => {
     vi.useFakeTimers();
-    const utterances: Array<{ text: string; onend: (() => void) | null }> = [];
+    const utterances: Array<{ text: string; onstart: (() => void) | null; onend: (() => void) | null }> = [];
     class MockUtterance {
+      onstart: (() => void) | null = null;
       onend: (() => void) | null = null;
       onerror: ((e: { error: string }) => void) | null = null;
       voice: unknown = null;
@@ -220,7 +221,10 @@ describe("conversation loop — talk, silence sends, LiTT speaks, mic reopens", 
       getVoices: () => [
         { name: "Microsoft Andrew Online (Natural)", lang: "en-US" },
       ],
-      speak: vi.fn((u: MockUtterance) => utterances.push(u)),
+      speak: vi.fn((u: MockUtterance) => {
+        u.onstart?.();
+        utterances.push(u);
+      }),
     });
     try {
       const getSession = mountSession();

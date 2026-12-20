@@ -57,6 +57,7 @@ import {
   voicePitchFor,
   voiceRateFor,
   VOICE_CHOICE_PREF_KEY,
+  VOICE_PRESET_CHANGED_EVENT,
   isBannedVoice,
   storedVoicePreset,
   type BrowserSpeechRecognition,
@@ -377,6 +378,19 @@ export function VoiceSessionProvider({
     setVoiceName(null);
     voiceNameRef.current = null;
     try { localStorage.removeItem(VOICE_CHOICE_PREF_KEY); } catch {}
+  }, []);
+  // Settings → Voice (and the composer's Voice Settings sheet) persist a
+  // named preset as the single source of truth. Keep the live session in
+  // sync: clear any stale raw browser-voice pick (e.g. an old Natasha
+  // selection that bypassed the Andrew preset) as soon as the preset changes.
+  useEffect(() => {
+    const onPresetChanged = () => {
+      setVoiceName(null);
+      voiceNameRef.current = null;
+      try { localStorage.removeItem(VOICE_CHOICE_PREF_KEY); } catch {}
+    };
+    window.addEventListener(VOICE_PRESET_CHANGED_EVENT, onPresetChanged);
+    return () => window.removeEventListener(VOICE_PRESET_CHANGED_EVENT, onPresetChanged);
   }, []);
   const selectVoice = useCallback((name: string) => {
     if (isBannedVoice(name)) return;
@@ -1027,11 +1041,23 @@ export function VoiceSessionProvider({
 
         recognition.onstart = () => {
           if (generation !== sessionGenerationRef.current) return;
+          activeRef.current = true;
+          micActiveRef.current = true;
+          setVoiceMode("live");
           setMicStatus("Talk now. Pause when done and I will send.");
           setVoiceState("listening");
           voiceStateRef.current = "listening";
           setVoiceInputState("listening");
           voiceInputStateRef.current = "listening";
+          // Decorative level for the recording indicator bars; recognition
+          // gives no raw level, and a flat meter reads as a dead mic.
+          setMicLevel(0.35);
+          updateDiagnostics({
+            provider: "browser",
+            transportConnected: false,
+            micActive: true,
+            voicePhase: "listening",
+          });
         };
         recognition.onaudiostart = () => {
           if (generation !== sessionGenerationRef.current) return;
@@ -1333,23 +1359,20 @@ export function VoiceSessionProvider({
         // explicit Stop is pending against it.
         sessionEndedRef.current = false;
         dictationFlushRef.current = false;
-        recognition.start();
-        activeRef.current = true;
-        micActiveRef.current = true;
-        setVoiceMode("live");
-        setVoiceState("listening");
-        voiceStateRef.current = "listening";
-        setVoiceInputState("listening");
-        voiceInputStateRef.current = "listening";
-        // Decorative level for the recording indicator bars; recognition
-        // gives no raw level, and a flat meter reads as a dead mic.
-        setMicLevel(0.35);
+        // Truthful listening state (2026-12-20): start() only requests the
+        // microphone. Stay in "connecting" until recognition.onstart
+        // confirms the browser actually opened it.
+        setVoiceState("connecting");
+        voiceStateRef.current = "connecting";
+        setVoiceInputState("connecting");
+        voiceInputStateRef.current = "connecting";
         updateDiagnostics({
           provider: "browser",
           transportConnected: false,
-          micActive: true,
-          voicePhase: "listening",
+          micActive: false,
+          voicePhase: "connecting",
         });
+        recognition.start();
       } catch (err) {
         console.warn("[Voice] browser recognition failed to start:", err);
         recognitionRef.current = null;
@@ -1562,7 +1585,11 @@ export function VoiceSessionProvider({
       // must still be released — no completion event will ever arrive
       // for it, and the composer leaves the mic disabled in "sending".
       const finishUnspokenTurn = (resumeConversationLoop = true) => {
-        if (voiceStateRef.current === "sending" || voiceStateRef.current === "processing") {
+        if (
+          voiceStateRef.current === "sending" ||
+          voiceStateRef.current === "processing" ||
+          voiceStateRef.current === "connecting"
+        ) {
           setVoiceState("idle");
           voiceStateRef.current = "idle";
         }
@@ -1623,15 +1650,29 @@ export function VoiceSessionProvider({
 
       speechCancelledRef.current = false;
       setMicStatus("Tap the mic to jump in, or Stop to end.");
-      setVoiceOutputState("speaking");
-      voiceOutputStateRef.current = "speaking";
-      setVoiceState("assistant_speaking");
-      voiceStateRef.current = "assistant_speaking";
-      updateDiagnostics({
-        provider: "browser",
-        voicePhase: "assistant_speaking",
-        outputState: "speaking",
-      });
+      // Truthful speaking state (2026-12-20): never announce "speaking"
+      // before audio starts. Playback waits in "connecting" until the
+      // actual speech/audio onstart callback fires.
+      setVoiceOutputState("connecting");
+      voiceOutputStateRef.current = "connecting";
+      if (voiceStateRef.current !== "connecting") {
+        setVoiceState("connecting");
+        voiceStateRef.current = "connecting";
+      }
+      let speakingStarted = false;
+      const markSpeakingStarted = () => {
+        if (speakingStarted || speechCancelledRef.current) return;
+        speakingStarted = true;
+        setVoiceOutputState("speaking");
+        voiceOutputStateRef.current = "speaking";
+        setVoiceState("assistant_speaking");
+        voiceStateRef.current = "assistant_speaking";
+        updateDiagnostics({
+          provider: "browser",
+          voicePhase: "assistant_speaking",
+          outputState: "speaking",
+        });
+      };
 
       // Cancel any currently playing speech before starting the new reply.
       window.speechSynthesis.cancel();
@@ -1642,7 +1683,7 @@ export function VoiceSessionProvider({
       const finishSpeaking = (resumeConversationLoop = true) => {
         setVoiceOutputState("idle");
         voiceOutputStateRef.current = "idle";
-        if (voiceStateRef.current === "assistant_speaking") {
+        if (voiceStateRef.current === "assistant_speaking" || voiceStateRef.current === "connecting") {
           setVoiceState("idle");
           voiceStateRef.current = "idle";
         }
@@ -1668,14 +1709,15 @@ export function VoiceSessionProvider({
       // Named preset route (2026-12-18): every preset is a real named
       // neural voice — the preset path resolves an exact/same-gender
       // browser voice or the Edge route, never a wrong-gender
-      // fallback. It is the default for every LiTT turn unless Larry
-      // made a raw browser-voice pick, which stays authoritative.
+      // fallback. It is authoritative for every LiTT turn (2026-12-20):
+      // a stale raw browser-voice pick must not silently override the
+      // preset the user chose in Settings → Voice (Andrew -> Natasha).
       const preset = storedVoicePreset();
-      if (agentId !== "spark" && !voiceNameRef.current) {
+      if (agentId !== "spark") {
         try {
           for (const chunk of chunks) {
             if (speechCancelledRef.current) break;
-            await speakVoicePreset(chunk, preset.id);
+            await speakVoicePreset(chunk, preset.id, markSpeakingStarted);
           }
           finishSpeaking(!speechCancelledRef.current);
         } catch {
@@ -1695,6 +1737,7 @@ export function VoiceSessionProvider({
         utterance.lang = voice?.lang ?? "en-US";
         utterance.rate = agentId === "spark" ? 1.0 : voiceRateFor();
         utterance.pitch = voicePitchFor(voice, agentId);
+        utterance.onstart = () => markSpeakingStarted();
         utterance.onend = () => {
           if (index === chunks.length - 1) finishSpeaking();
         };

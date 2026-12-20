@@ -39,6 +39,33 @@ describe("isSimpleChatMessage", () => {
   });
 });
 
+describe("isSimpleChatMessage — greeting + status checks (2026-12-20)", () => {
+  it("matches spoken-style greetings with status checks", () => {
+    for (const m of [
+      "hey what's up",
+      "Hey, what's up?",
+      "hi how are you",
+      "hello how are you doing today",
+      "hey how's it going",
+      "hi larry",
+      "hey litt",
+    ]) {
+      expect(isSimpleChatMessage(m), m).toBe(true);
+    }
+  });
+
+  it("never sends a greeting with a task to the fast lane", () => {
+    for (const m of [
+      "hey what's up with my preview",
+      "hey build me a site",
+      "hi how are you make the header blue",
+      "hey, can you add a booking form",
+    ]) {
+      expect(isSimpleChatMessage(m), m).toBe(false);
+    }
+  });
+});
+
 describe("isSimpleChatMessage — voice attention / transport checks (2026-12-18)", () => {
   it("matches bare mic / attention checks, spoken style included", () => {
     for (const m of [
