@@ -18,6 +18,7 @@ import "@xterm/xterm/css/xterm.css";
 import { copyToClipboard } from "@/lib/studio/message-copy";
 import { HostExecutionDisabledError } from "@/lib/host-execution-guard";
 import { markHostExecSettled } from "@/lib/studio/host-exec-session";
+import { noteHostExecAttempt } from "@/lib/studio/host-exec-notice";
 import { HOST_EXECUTION_UNAVAILABLE_MESSAGE, TERMINAL_EXECUTION_OFF_MESSAGE } from "@/lib/projects/runtime-state";
 import { useVisualViewport } from "../../app/(app)/studio/hooks/useVisualViewport";
 import { TerminalFitController } from "./terminal-fit";
@@ -722,6 +723,9 @@ export const TerminalPanel = forwardRef<
                 // session guard so no other surface re-attempts prepare).
                 if (resp.status === 503 && body.code === "HOST_EXECUTION_DISABLED") {
                   markHostExecSettled(projectId);
+                  // The terminal attempt earned the verdict: resurface
+                  // the sandbox notice once for this project.
+                  noteHostExecAttempt(projectId);
                   throw new HostExecutionDisabledError("workspace.prepare");
                 }
                 // Other errors
