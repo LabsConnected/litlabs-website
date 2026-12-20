@@ -90,6 +90,24 @@ describe("VoicePreferencesCard — persistence wiring", () => {
     expect(screen.getByRole("button", { name: /Andrew/ })).toHaveTextContent("Selected");
   });
 
+  it("Andrew remains selected across remounts/reloads (and after choosing another voice)", () => {
+    const first = renderCard();
+    expect(screen.getByRole("button", { name: /Andrew/ })).toHaveAttribute("aria-pressed", "true");
+    first.unmount();
+
+    // Simulated reload with the default storage: Andrew is still selected.
+    const second = renderCard();
+    expect(screen.getByRole("button", { name: /Andrew/ })).toHaveAttribute("aria-pressed", "true");
+    expect(window.localStorage.getItem("litt:voice:preset")).toBeNull();
+
+    // An explicit Natasha pick persists; a later reload reads it back.
+    fireEvent.click(screen.getByRole("button", { name: /Natasha/ }));
+    expect(window.localStorage.getItem("litt:voice:preset")).toBe("natasha");
+    second.unmount();
+    renderCard();
+    expect(screen.getByRole("button", { name: /Natasha/ })).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("tapping a preset selects it and clears any stale raw browser voice pick", () => {
     window.localStorage.setItem("litt:voice:voiceName", "Google UK English Male");
     renderCard();

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { streamText, AllProvidersEmptyError } from "./llm";
+import { streamText, AllProvidersEmptyError, resetProviderHealthForTests } from "./llm";
 import type { ModelCategory } from "./llm";
 
 /**
@@ -13,6 +13,7 @@ import type { ModelCategory } from "./llm";
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  resetProviderHealthForTests();
 });
 
 describe("streamText — OpenRouter tool-less vision fallback", () => {

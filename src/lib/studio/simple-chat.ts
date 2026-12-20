@@ -208,6 +208,47 @@ export function isTargetlessRemark(message: string): boolean {
   return TARGETLESS_REMARK_SHAPES.some((p) => p.test(trimmed));
 }
 
+/**
+ * Ordinary conversation (2026-12-20): any short turn that is not a build,
+ * edit, project inspection, or project question. These must stay
+ * lightweight — no builder context, no project block, no Brain/memory
+ * injection, no tools. Concrete build targets and execution intents always
+ * keep the normal build path.
+ */
+export function isOrdinaryConversation(message: string): boolean {
+  const trimmed = message.trim();
+  if (!trimmed || trimmed.length > 400) return false;
+  // A concrete project/page target or filename is work, not casual chat.
+  if (REMARK_TARGET_WORDS.test(trimmed) || REMARK_FILENAME_SHAPE.test(trimmed)) {
+    return false;
+  }
+  if (detectClearEditIntent(trimmed)) return false;
+  const intent = classifyIntent(trimmed, { hasProject: true });
+  if (intent.requiresExecution || intent.requiresProject || intent.requiresPrivateData) {
+    return false;
+  }
+  // Project/file questions are answered by the deterministic project lane.
+  if (/\b(what|which|where|how many|list|show me)\b/i.test(trimmed) &&
+    /\b(project|site|page|file|files|title|hero|section|price|prices|service|services)\b/i.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
+
+/** Same explicit local/BYOK/provider-pin guard as the simple-chat lane. */
+export function isOrdinaryConversationEligible(
+  message: string,
+  body: { category?: unknown; provider?: unknown; model?: unknown },
+): boolean {
+  if (!isOrdinaryConversation(message)) return false;
+  if (body.category === "local" || body.category === "byok") return false;
+  const provider = typeof body.provider === "string" ? body.provider : undefined;
+  const model = typeof body.model === "string" ? body.model : undefined;
+  if (provider && provider !== "auto") return false;
+  if (model && model !== "auto" && body.category !== "auto") return false;
+  return true;
+}
+
 /** The one identity answer. Plain, LiTT-specific, honest about taps. */
 export function littCapabilityAnswer(): string {
   return [

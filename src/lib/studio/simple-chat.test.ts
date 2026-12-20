@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   isCapabilityQuestion,
+  isOrdinaryConversation,
+  isOrdinaryConversationEligible,
   isSimpleChatEligible,
   isSimpleChatMessage,
   isTargetlessRemark,
@@ -347,5 +349,30 @@ describe("isTargetlessRemark — walk2 D6 (2026-12-19)", () => {
     expect(isTargetlessRemark("hello, how are you today")).toBe(false);
     expect(isTargetlessRemark("thanks, that looks great")).toBe(false);
     expect(isTargetlessRemark("")).toBe(false);
+  });
+});
+
+describe("ordinary conversation classification (2026-12-20)", () => {
+  it("matches casual chat that is not work", () => {
+    for (const m of ["hello there", "tell me a joke", "what is the capital of Michigan", "how are you doing"]) {
+      expect(isOrdinaryConversation(m), m).toBe(true);
+    }
+  });
+
+  it("never steals build, edit, project, or pinned-provider work", () => {
+    for (const m of [
+      "build a landing page",
+      "change the hero text to Hello",
+      "what files are in this project",
+      "make the header blue",
+      "create a new project called Roofing",
+      "what's up with my preview",
+      "build me a website for a dog groomer",
+    ]) {
+      expect(isOrdinaryConversation(m), m).toBe(false);
+    }
+    expect(isOrdinaryConversationEligible("hello there", { category: "local" })).toBe(false);
+    expect(isOrdinaryConversationEligible("hello there", { provider: "openai" })).toBe(false);
+    expect(isOrdinaryConversationEligible("hello there", { category: "auto", model: "auto" })).toBe(true);
   });
 });

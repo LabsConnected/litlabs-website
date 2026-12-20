@@ -93,7 +93,7 @@ import {
   type ActionRun,
 } from "@/lib/action-runtime";
 import { failureReasonByMessageId } from "@/lib/studio/message-failure-reason";
-import { isCapabilityQuestion, isSimpleChatEligible, isSimpleChatMessage, isTargetlessRemark, littCapabilityAnswer, namedFreeLaneFailure, simpleChatPrompt } from "@/lib/studio/simple-chat";
+import { isCapabilityQuestion, isOrdinaryConversationEligible, isSimpleChatEligible, isSimpleChatMessage, isTargetlessRemark, littCapabilityAnswer, namedFreeLaneFailure, simpleChatPrompt } from "@/lib/studio/simple-chat";
 import { isIncompleteQuestionFragment } from "@/features/voice/lib/turn-detection";
 import {
   turnDeadlineMs,
@@ -731,6 +731,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     }
   }
 
+  // Ordinary conversation (2026-12-20): any non-task turn that missed the
+  // deterministic fast lane still runs on the V1 conversation lane, but with
+  // a compact prompt — no builder/project context, no Brain text, no recalled
+  // memory, no runtime workspace block, and the free-only chat budget. This
+  // keeps casual conversation lightweight and provider-safe.
+  const casualConversation =
+    images.length === 0 &&
+    !duplicate &&
+    isOrdinaryConversationEligible(message, body);
+
   // 5. Resolve the project this RUN operates in — one identity for the
   // whole request. `effectiveProjectId` feeds EVERYTHING below: the
   // canonical runtime context, workspace transport creation, the agent
@@ -1328,20 +1338,24 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     }
   }
 
-  // 8. Recall project-scoped memories
-  const memories = await recallMemories(message, userId, runProjectId, {
-    agentSlug,
-    agentInstanceId: runtimeAgent?.agentInstanceId || undefined,
-    memoryNamespace: runtimeAgent?.memoryNamespace,
-    conversationId: conversation.id,
-    limit: 5,
-  });
-  const memoryContext = formatMemoryContext(memories);
+  // 8. Recall project-scoped memories (skipped for ordinary conversation —
+  // casual chat must not carry builder/memory context).
+  const memories = casualConversation
+    ? []
+    : await recallMemories(message, userId, runProjectId, {
+      agentSlug,
+      agentInstanceId: runtimeAgent?.agentInstanceId || undefined,
+      memoryNamespace: runtimeAgent?.memoryNamespace,
+      conversationId: conversation.id,
+      limit: 5,
+    });
+  const memoryContext = casualConversation ? "" : formatMemoryContext(memories);
 
-  // 9. Build the prompt via the shared LiTT runtime prompt-builder.
-  // The runtime owns Kernel routing, capability translation, project
-  // context, memory context, and transcript assembly — the route only
-  // owns the revision RPC and message persistence.
+  // 9. Build the prompt. Ordinary conversation keeps the runtime kernel
+  // decision (so it can never execute) but replaces the build prompt with the
+  // compact identity-only casual prompt — no project block, no capabilities,
+  // no memory, no transcript context — and later drops the Brain/runtime
+  // blocks as well.
   const runCtx = buildRunContextFromStudio({
     userId,
     clerkId,
@@ -1353,12 +1367,20 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     agentInstanceId: runtimeAgent?.agentInstanceId ?? undefined,
     workspaceExecutionAvailable: canonicalCtx.workspaceExecutionAvailable,
   });
-
-  const built = buildPrompt(runCtx, {
+  const runtimeBuilt = buildPrompt(runCtx, {
     message: resolvedMessage,
     agentSlug,
     agentInstanceId: runtimeAgent?.agentInstanceId ?? undefined,
   }, runtimeAgent);
+  const built: ReturnType<typeof buildPrompt> = casualConversation
+    ? {
+      ...runtimeBuilt,
+      fullPrompt: simpleChatPrompt(resolvedMessage, identityContext),
+      systemPrompt: "",
+      memoryContext: "",
+      projectBlock: null,
+    }
+    : runtimeBuilt;
 
   // LiTT Brain wiring: prepend the shared Brain text to this turn's
   // system context (both lanes below, and the paused-run record, build
@@ -1366,7 +1388,9 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // null whenever the Brain is unavailable (key unset, fetch failure,
   // timeout, non-200), and the turn then proceeds exactly as before —
   // no user-visible error, no paid fallback.
-  const brainText = await getBrainContextText().catch(() => null);
+  const brainText = casualConversation
+    ? null
+    : await getBrainContextText().catch(() => null);
   const brainBlock = brainText ? brainText + "\n\n" : "";
 
   // Media-show resolution (FR-056 follow-on, 2026-12-05): a plain
@@ -1399,9 +1423,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     }
   }
 
-  const prompt = brainBlock + built.fullPrompt + "\n\n" + runtimeContextBlock +
-    (createdProjectNote ? "\n" + createdProjectNote : "") +
-    (mediaShowHit ? "\n\n" + mediaShowPromptHint(mediaShowHit) : "");
+  const prompt = casualConversation
+    ? built.fullPrompt
+    : brainBlock + built.fullPrompt + "\n\n" + runtimeContextBlock +
+      (createdProjectNote ? "\n" + createdProjectNote : "") +
+      (mediaShowHit ? "\n\n" + mediaShowPromptHint(mediaShowHit) : "");
   const agentDisplayName = built.agentDisplayName;
 
   // 10.5. Agent Loop — V2 when workspace execution is available, V1 fallback otherwise.
@@ -2889,11 +2915,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                 },
                 {
                   task: visionConversation ? "vision" : "chat",
-                  provider: visionConversation || category === "auto" ? undefined : provider,
-                  category: visionConversation && category !== "local" && category !== "byok" ? "vision" : category,
+                  provider: visionConversation || casualConversation || category === "auto" ? undefined : provider,
+                  category: casualConversation
+                    ? "free"
+                    : visionConversation && category !== "local" && category !== "byok"
+                      ? "vision"
+                      : category,
                   images: visionConversation ? images : undefined,
-                  maxTokens: 2048,
-                  modelOverride: visionConversation ? undefined : modelOverride,
+                  maxTokens: casualConversation ? 256 : 2048,
+                  ...(casualConversation ? { preferFree: true, timeoutMs: 12_000 } : {}),
+                  modelOverride: visionConversation || casualConversation ? undefined : modelOverride,
                   // One backoff retry per lane on a transient failure
                   // (429 / 5xx / network) before failing over — the
                   // simple-chat fast lane above already passes this;
@@ -2907,7 +2938,8 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                   signal: executionAbort.signal,
                   // P1: Server-side entitlement gates paid providers.
                   // Never from client input — derived from auth above.
-                  allowLittPaidProviders,
+                  // Casual conversation is always free-only.
+                  allowLittPaidProviders: casualConversation ? false : allowLittPaidProviders,
                   // Canonical metering (P0): the llm.ts failover chain
                   // emits one usage+cost event per provider attempt when
                   // this context is present.

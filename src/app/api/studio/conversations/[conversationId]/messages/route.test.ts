@@ -367,6 +367,42 @@ describe("POST /api/studio/conversations/[conversationId]/messages — SSE strea
     expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
   });
 
+  it("keeps ordinary conversation lightweight - compact prompt, no builder context, free-only", async () => {
+    vi.mocked(buildPrompt).mockReturnValueOnce({
+      fullPrompt: "FULL_BUILDER_PROMPT_SENTINEL",
+      systemPrompt: "SYSTEM_SENTINEL",
+      agentDisplayName: "LiTT",
+      kernelResult: { decision: { routing: { requiresExecution: false, mode: "think" } } },
+    } as any);
+    vi.mocked(runAgentLoop).mockImplementation(async (_msg, _proj, prompt) => ({
+      enrichedPrompt: prompt,
+      ranTools: false,
+      toolExecutions: [],
+    }) as any);
+    vi.mocked(streamText).mockImplementation(async (_prompt, onChunk) => {
+      onChunk("Just chatting.");
+      return { provider: "groq", model: "m", latencyMs: 5, failover: [], finishReason: "stop" } as any;
+    });
+
+    const res = await POST(makeRequest({ message: "hello there" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    await readSSE(res);
+
+    const call = vi.mocked(streamText).mock.calls[0];
+    const sentPrompt = String(call[0]);
+    const opts = call[2] as any;
+    expect(sentPrompt).not.toContain("FULL_BUILDER_PROMPT_SENTINEL");
+    expect(sentPrompt).not.toContain("SYSTEM_SENTINEL");
+    expect(sentPrompt).toMatch(/User: /);
+    expect(opts.category).toBe("free");
+    expect(opts.preferFree).toBe(true);
+    expect(opts.allowLittPaidProviders).toBe(false);
+    expect(opts.maxTokens).toBe(256);
+    expect(recallMemories).not.toHaveBeenCalled();
+  });
+
   it("emits exactly one terminal `done` event and `[DONE]` marker on successful V2 run with fallback", async () => {
     vi.mocked(createWorkspaceTransport).mockResolvedValue({
       projectId: "proj-123",
