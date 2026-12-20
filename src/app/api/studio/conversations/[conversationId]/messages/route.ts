@@ -690,7 +690,23 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             const prices = [...text.matchAll(/([A-Z][A-Za-z&' ]{3,40}?)\s+(?:from\s+)?\$(\d+)/g)].slice(0, 8).map((m) => `${m[1].trim()} $${m[2]}`);
             detail = `${title ? ` Page title: "${title}".` : ""}${prices.length ? ` Services/prices on the page: ${[...new Set(prices)].join("; ")}.` : ""}`;
           }
-          fastText = `From your project files: ${names.length} item(s) (${names.slice(0, 12).join(", ")}).${detail}`;
+          // Identity first (answer fix, 2026-12-19): this branch is
+          // the deterministic answer for project questions, and for
+          // "What is this project?" it used to reply with ONLY the
+          // file inventory — the resolved project's name/description
+          // (which buildProjectContextBlock already carries for the
+          // model path) never reached it. Lead with the identity the
+          // resolver has on record and demote the file list to
+          // supporting detail. A project shape with no resolved name
+          // keeps the exact previous wording — never invent a
+          // description the resolver does not have.
+          const identityProject = await resolveProject(userId, conversation.projectId).catch(() => null);
+          const identityName = identityProject?.projectName?.trim() ?? "";
+          const identityDescription = (identityProject?.projectDescription ?? "").trim().replace(/\.$/, "");
+          const filesSentence = `From your project files: ${names.length} item(s) (${names.slice(0, 12).join(", ")}).`;
+          fastText = identityName
+            ? `This project is "${identityName}"${identityDescription ? ` — ${identityDescription}` : ""}. ${filesSentence}${detail}`
+            : `${filesSentence}${detail}`;
         }
       } catch { fastText = null; }
     }

@@ -245,7 +245,7 @@ import { getSupabaseAdmin } from "@/lib/supabase";
 import { createWorkspaceTransport } from "@/lib/litt-intelligence/workspace-transport";
 import { detectAndExecuteTool } from "@/lib/litt-intelligence/tool-executor";
 import { buildCanonicalRuntimeContext } from "@/lib/litt-intelligence/canonical-runtime-context";
-import { buildStudioContext } from "@/lib/studio/project-resolver";
+import { buildStudioContext, resolveProject } from "@/lib/studio/project-resolver";
 import { resolveCurrentProject } from "@/lib/projects/resolve-current-project";
 import { createBlankProject } from "@/lib/projects/project-repository";
 import { getConversation, insertMessage, listMessages, updateMessageStatus } from "@/lib/studio/conversation-service";
@@ -4948,5 +4948,132 @@ describe("POST /api/studio/conversations/[conversationId]/messages — remembere
     for (const call of lastActiveMocks.writeLastActive.mock.calls) {
       expect((call[1] as { projectId: string }).projectId).not.toBe("proj-new");
     }
+  });
+});
+
+describe("POST /api/studio/conversations/[conversationId]/messages — project-question identity answer (answer fix, 2026-12-19)", () => {
+  // Larry's re-walk failure (Dec 19): in the home project, "What is
+  // this project?" got back ONLY a file inventory — "From your project
+  // files: 79 item(s) (.cache, .clerk, ...). Page title: '/ —
+  // Studio'." The deterministic project-question fast path composed
+  // its answer from the file listing alone; the resolved project's
+  // name/description never reached it. These tests pin the fix: the
+  // answer leads with the project's identity, the file list becomes
+  // supporting detail, and a project shape with no resolved name
+  // keeps the exact previous wording (never an invented description).
+  const HOME_PROJECT_ID = "proj-home-litlabs-website";
+  const routeParams = { params: Promise.resolve({ conversationId: "conv-123" }) };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetExecutionRegistryForTests();
+
+    lastActiveMocks.readLastActive.mockResolvedValue(null);
+    lastActiveMocks.writeLastActive.mockResolvedValue(true);
+
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+    vi.mocked(getConversation).mockResolvedValue({
+      id: "conv-123",
+      projectId: HOME_PROJECT_ID,
+      revision: 1,
+      activeAgentSlug: "litt",
+      ownerId: "user_123",
+    } as any);
+    vi.mocked(buildStudioContext).mockResolvedValue({} as any);
+    // Default: no resolved project (the fallback shape). Tests that
+    // exercise the identity lead override this per-test — clearAllMocks
+    // does not restore factory implementations, so pin it here.
+    vi.mocked(resolveProject).mockResolvedValue(null as any);
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: true,
+      workspaceId: "ws-home",
+      executionMode: "auto",
+    } as any);
+    vi.mocked(insertMessage).mockImplementation(async (args: any) => ({
+      message: { id: `msg-${args.role}`, ...args },
+      duplicate: false,
+      error: null,
+    }) as any);
+    vi.mocked(listMessages).mockResolvedValue([] as any);
+    vi.mocked(updateMessageStatus).mockResolvedValue(true as any);
+    actionRuntimeMocks.createActionRun.mockResolvedValue({
+      id: "action-run-123",
+      userId: "user_123",
+      projectId: HOME_PROJECT_ID,
+      conversationId: "conv-123",
+      kind: "composite",
+      status: "queued",
+    } as any);
+    actionRuntimeMocks.transitionActionRunEventActivity.mockResolvedValue({} as any);
+    actionRuntimeMocks.transitionActionRun.mockResolvedValue({} as any);
+    actionRuntimeMocks.requestActionRunCancellation.mockResolvedValue({} as any);
+
+    // The live home-project shape from the re-walk: a listing whose
+    // first entries are dot-directories plus index.html, and a page
+    // whose <title> is "/ — Studio" with no scraped prices.
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      projectId: HOME_PROJECT_ID,
+      userId: "user_123",
+      workspaceId: "ws-home",
+      listFiles: vi.fn(async () => ({
+        entries: [{ name: ".cache" }, { name: ".clerk" }, { name: "index.html" }],
+      })),
+      readFile: vi.fn(async () => ({
+        content: "<html><head><title>/ — Studio</title></head><body>Welcome</body></html>",
+      })),
+    } as any);
+  });
+
+  async function askWhatIsThisProject(): Promise<string> {
+    const res = await POST(makeRequest({ message: "What is this project?" }), routeParams);
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const done = events.filter((e) => e.type === "done");
+    expect(done).toHaveLength(1);
+    expect(done[0].assistantMessage.status).toBe("completed");
+    return done[0].assistantMessage.content as string;
+  }
+
+  it("leads with the project's name and description; the file list is supporting detail", async () => {
+    vi.mocked(resolveProject).mockResolvedValue({
+      projectId: HOME_PROJECT_ID,
+      projectName: "LabsConnected/litlabs-website",
+      projectDescription: "The LiTTree LabStudios website and Studio app.",
+    } as any);
+
+    const content = await askWhatIsThisProject();
+
+    expect(content).toBe(
+      'This project is "LabsConnected/litlabs-website" — The LiTTree LabStudios website and Studio app. ' +
+      'From your project files: 3 item(s) (.cache, .clerk, index.html). Page title: "/ — Studio".',
+    );
+    // Identity strictly before inventory.
+    expect(content.indexOf("LabsConnected/litlabs-website")).toBeLessThan(
+      content.indexOf("From your project files"),
+    );
+  });
+
+  it("name without a description leads with the name alone — nothing invented", async () => {
+    vi.mocked(resolveProject).mockResolvedValue({
+      projectId: HOME_PROJECT_ID,
+      projectName: "Sudsy Paws of Spring Lake",
+      projectDescription: null,
+    } as any);
+
+    const content = await askWhatIsThisProject();
+
+    expect(content).toBe(
+      'This project is "Sudsy Paws of Spring Lake". ' +
+      'From your project files: 3 item(s) (.cache, .clerk, index.html). Page title: "/ — Studio".',
+    );
+  });
+
+  it("no resolved project keeps the exact previous inventory-only wording", async () => {
+    // The project-resolver mock's default: resolveProject → null.
+    const content = await askWhatIsThisProject();
+
+    expect(content).toBe(
+      'From your project files: 3 item(s) (.cache, .clerk, index.html). Page title: "/ — Studio".',
+    );
   });
 });
