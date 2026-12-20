@@ -18,6 +18,7 @@
  */
 
 import { HOST_EXECUTION_DISABLED_CODE } from "@/lib/host-execution-guard";
+import { noteHostExecAttempt } from "@/lib/studio/host-exec-notice";
 
 /**
  * Stored-refusal fix (2026-11-14): the verdict is no longer immutable
@@ -74,6 +75,13 @@ export async function attemptWorkspacePrepare(
   projectId: string,
   doFetch: () => Promise<Response>,
 ): Promise<WorkspacePrepareOutcome> {
+  // Every prepare attempt funnels through here (Files Prepare, the
+  // terminal drawer, the banner's Reconnect): record the attempt so
+  // the sandbox notice resurfaces once for this project — an attempt
+  // is the moment its explanation is relevant again (Larry,
+  // 2026-12-19). The settled short-circuit below is still an
+  // attempt: the user asked, and the verdict is what they get.
+  noteHostExecAttempt(projectId);
   if (isHostExecSettled(projectId)) return { kind: "unavailable" };
   let response: Response;
   try {
