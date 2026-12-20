@@ -37,6 +37,33 @@ describe("isSimpleChatMessage", () => {
       expect(isSimpleChatMessage(m), m).toBe(false);
     }
   });
+
+  // Larry's spoken greeting from the 2026-12-19 11:46 PM recording:
+  // "hey what's up" missed every pattern (the greeting-tail fallback
+  // bans tails containing "what"), rode the heavy V1 lane, and failed
+  // like a job. The greeting-prefixed form is a bare greeting too.
+  it("matches a greeting-prefixed what's up (Larry's recorded greeting)", () => {
+    for (const m of [
+      "hey what's up",
+      "Hey, what's up?",
+      "hi what's up",
+      "hello what's up!",
+      "yo what's up",
+    ]) {
+      expect(isSimpleChatMessage(m), m).toBe(true);
+    }
+  });
+
+  it("never steals a greeting-prefixed what's up with a topic or task attached", () => {
+    for (const m of [
+      "hey what's up with my preview",
+      "hey what's up, build me a website",
+      "yo what's up doc",
+      "hi what's up with the deploy",
+    ]) {
+      expect(isSimpleChatMessage(m), m).toBe(false);
+    }
+  });
 });
 
 describe("isSimpleChatMessage — voice attention / transport checks (2026-12-18)", () => {

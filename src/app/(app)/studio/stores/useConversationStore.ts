@@ -34,6 +34,13 @@ export interface ChatMessage {
    */
   execution?: MessageExecution | null;
   /**
+   * Server-named turn kind from the send's terminal payload ("conversation",
+   * "tool_answer", "build", …). Client-side only, not persisted: a failed
+   * conversational turn uses it to stay a conversation failure in the
+   * transcript — no run card, no work log (2026-12-20 voice-provider lane).
+   */
+  turnKind?: string;
+  /**
    * Web sources behind this answer (sources channel) — persisted on
    * the server message and re-delivered on the done payload, so the
    * Sources list renders identically live and after a reload.

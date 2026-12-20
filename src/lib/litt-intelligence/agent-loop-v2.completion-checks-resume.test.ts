@@ -18,6 +18,10 @@ vi.mock("@/lib/action-runtime/tool-runtime", async (original) => ({
 // without any network access.
 vi.mock("@/lib/site-enrich/resolver", () => ({
   resolveSlotImage: vi.fn(async () => null),
+  // Run-6: enrich consults the candidate list first; no stock
+  // candidates exist in these fixtures, so the list is empty and
+  // the single-pick path above carries the run.
+  resolveSlotCandidates: vi.fn(async () => []),
 }));
 
 const runAllProjectChecksMock = vi.fn();

@@ -46,6 +46,13 @@ export interface ChatMessage {
    */
   execution?: MessageExecution;
   /**
+   * Server-named turn kind from the send's terminal payload ("conversation",
+   * "tool_answer", "build", …). Client-side only, not persisted. A failed
+   * conversational turn renders no failure bubble and no work log — the
+   * composer's error is the single surface (2026-12-20 voice-provider lane).
+   */
+  turnKind?: string;
+  /**
    * Raw per-run tool activity records (tool calls, build checks, checkpoints).
    * Rendered ONLY behind the run's collapsed "Details" expander — these are
    * factual records and must never be presented as the run's result.

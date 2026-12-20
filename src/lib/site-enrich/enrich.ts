@@ -33,7 +33,8 @@ import type { WorkspaceTransport } from "@/lib/litt-intelligence/workspace-trans
 import { inspectAssetBuffer } from "@/lib/visual-builds/security";
 import type { AssetInspection, AssetPlacement } from "@/lib/visual-builds/types";
 import { createProjectImageRegistrar, type ProjectImageRegistrar } from "./registration";
-import { resolveSlotImage, type ProviderAttempt, type ResolvedImage } from "./resolver";
+import { resolveSlotCandidates, resolveSlotImage, type ProviderAttempt, type ResolvedImage } from "./resolver";
+import { verifyImageForSubject } from "./gallery-verification";
 import { tokenize } from "./relevance";
 import {
   stampImageBlueprint,
@@ -81,6 +82,22 @@ export interface EnrichReport {
    */
   assetsRegistered: number;
   registrationFailures: string[];
+  /**
+   * Gallery verification (2026-12-19): placements rejected because
+   * the provider's own description of the photo did not match the
+   * label the slot carries on the page — one entry per rejected
+   * candidate ("<slot subject>: <reason>"). A slot whose candidates
+   * all mismatch resolves to nothing and is ALSO named in
+   * unresolvedPlaceholders by the existing slot handling.
+   */
+  galleryRejections: string[];
+  /**
+   * Placements that carry NO provider description (the LoremFlickr
+   * lane), so the gallery check could not verify them against their
+   * label. Named so run evidence never dresses an unchecked photo
+   * up as a checked one.
+   */
+  galleryUnverified: string[];
   /**
    * sha256 of the final bytes enrichment wrote per file (2026-12-12
    * settlement read-back staleness): the agent loop records these as
@@ -653,6 +670,8 @@ export async function enrichStaticSiteVisuals(
     unresolvedPlaceholders: [],
     assetsRegistered: 0,
     registrationFailures: [],
+    galleryRejections: [],
+    galleryUnverified: [],
     finalContentHashes: {},
     blueprintErrors: [],
   };
@@ -834,7 +853,65 @@ export async function enrichStaticSiteVisuals(
       // images) — hash the saved bytes and retry once with a bumped seed
       // and varied keywords; a still-identical image counts as a failure
       // so the slot falls back to the honest placeholder.
-      let attempt = await downloadViaProviders(keywords, keywords.slice(0, 30), signal);
+      // Run-6 yield fix (2026-12-20): verify-then-download. The
+      // resolver's candidate LIST (every recall-accepted photo, not
+      // just its single pick) is checked against this slot's label
+      // FIRST — verification reads metadata, so it costs no download
+      // — and only a verified candidate is downloaded. The old flow
+      // downloaded the resolver's one pick, verified it, and on a
+      // mismatch re-resolved from scratch: at most three candidates
+      // per slot ever faced the placement bar, and run 6's grooming
+      // build starved on exactly that bound (one usable photo
+      // total). Mismatches found here are recorded as gallery
+      // rejections exactly as the post-download check records them;
+      // when no candidate verifies, the legacy resolve flow below
+      // runs unchanged (its broader/topic fallbacks and its own
+      // placement check still apply, and an unverifiable LoremFlickr
+      // photo is still placed as unverified, never as verified).
+      let attempt: Awaited<ReturnType<typeof downloadViaProviders>> = null;
+      const candidates = await resolveSlotCandidates(
+        keywords,
+        seed,
+        signal,
+        providerAttempts,
+        new Set(usedImageUrls),
+      ).catch(() => [] as ResolvedImage[]);
+      if (candidates.length > 0 && !signal.aborted) {
+        const verifiedList: ResolvedImage[] = [];
+        for (const c of candidates) {
+          const v = verifyImageForSubject(keywords, c.signals);
+          if (v.verdict === "verified") {
+            verifiedList.push(c);
+          } else if (v.verdict === "mismatch") {
+            const note = `${keywords}: ${v.reasons[0] ?? "provider description did not match the label"}`;
+            if (!report.galleryRejections.includes(note)) report.galleryRejections.push(note);
+          }
+        }
+        for (const c of verifiedList.slice(0, 4)) {
+          if (signal.aborted) break;
+          if (usedImageUrls.has(c.url)) continue;
+          let saved: InsertAssetResult | null = null;
+          try {
+            saved = await insertAssetFromUrl(c.url, { nameHint: keywords.slice(0, 30), signal }, transport);
+          } catch {
+            saved = null;
+          }
+          if (saved?.success && saved.sitePath) {
+            usedImageUrls.add(c.url);
+            attempt = {
+              resolved: c,
+              saved,
+              sitePath: saved.sitePath,
+              hash: await contentHash(saved.sitePath),
+            };
+            break;
+          }
+          providerAttempts.push({ provider: c.provider, status: "failed" });
+        }
+      }
+      if (!attempt) {
+        attempt = await downloadViaProviders(keywords, keywords.slice(0, 30), signal);
+      }
       if (!attempt) {
         // Broader retry: long slot subjects ("groomer brushing fluffy
         // dog in salon") relevance-reject everywhere; the head nouns
@@ -869,6 +946,61 @@ export async function enrichStaticSiteVisuals(
         attempt = await downloadViaProviders(varied, varied.slice(0, 30), signal);
         hash = attempt?.hash ?? null;
         if (!attempt) break;
+      }
+      // Gallery verification (Larry ruling 2026-12-19, run 5): the
+      // winning candidate is checked against the slot's ORIGINAL
+      // subject — the label it will carry on the page — using the
+      // provider's own description. The fallback acquisitions above
+      // (broader keywords, bare topic) score against those degraded
+      // strings inside the resolver, so a photo that merely matches
+      // "dog grooming" in general could previously land in a slot
+      // labelled "groomer brushing fluffy dog". A verified mismatch
+      // is swapped for another candidate (bounded: two swaps, the
+      // rejected URL is already in usedImageUrls so it cannot be
+      // re-picked); a slot whose candidates all mismatch is left
+      // out. A candidate with NO provider description (LoremFlickr)
+      // cannot be checked — it is placed, but named in
+      // galleryUnverified, never counted as verified.
+      for (let swap = 0; attempt && swap <= 2; swap++) {
+        const verification = verifyImageForSubject(keywords, attempt.resolved.signals);
+        if (verification.verdict === "verified") break;
+        if (verification.verdict === "unverifiable") {
+          const note = `${keywords}: placed without verification (${attempt.resolved.provider} returned no description)`;
+          if (!report.galleryUnverified.includes(note)) report.galleryUnverified.push(note);
+          break;
+        }
+        report.galleryRejections.push(
+          `${keywords}: ${verification.reasons[0] ?? "provider description did not match the label"}`,
+        );
+        if (attempt.saved.path) {
+          try {
+            await transport.deleteFile(attempt.saved.path);
+          } catch {
+            // Transport without deleteFile — the rejected bytes stay
+            // unreferenced; the slot still gets no mismatched photo.
+          }
+        }
+        if (swap === 2) {
+          attempt = null;
+          hash = null;
+          break;
+        }
+        seed += 31;
+        attempt = await downloadViaProviders(keywords, keywords.slice(0, 30), signal);
+        hash = attempt?.hash ?? null;
+        if (hash && usedHashes.has(hash)) {
+          // The swap landed on bytes already on the page — a repeat
+          // is not a swap. Drop it and fail the slot honestly.
+          if (attempt?.saved.path) {
+            try {
+              await transport.deleteFile(attempt.saved.path);
+            } catch {
+              // See above — unreferenced duplicate is acceptable.
+            }
+          }
+          attempt = null;
+          hash = null;
+        }
       }
       if (hash && usedHashes.has(hash)) {
         seed += 1;

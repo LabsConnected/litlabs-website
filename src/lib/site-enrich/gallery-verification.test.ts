@@ -1,0 +1,118 @@
+import { describe, expect, it } from "vitest";
+import {
+  labelCoverage,
+  selectVerifiedCandidate,
+  verifyImageForSubject,
+} from "./gallery-verification";
+
+/**
+ * Gallery verification (Larry ruling 2026-12-19, run 5): a photo is
+ * checked against the label it will carry on the page, using the
+ * provider's OWN description of the photo. A mismatch is swapped or
+ * the slot is left out; a photo with no description is unverifiable
+ * and is never reported as verified. Fixtures are the run-5 shapes.
+ */
+
+const LABEL = "groomer brushing fluffy dog";
+
+describe("verifyImageForSubject", () => {
+  it("verifies a photo whose provider description matches its label", () => {
+    const v = verifyImageForSubject(LABEL, {
+      altText: "Dog groomer brushing a fluffy dog in a bright salon",
+    });
+    expect(v.verdict).toBe("verified");
+  });
+
+  it("rejects the run-5 woman-with-puppies photo under a brushing label", () => {
+    // This photo's description covers "groom" and "dog" but shows
+    // neither the brushing nor the groomed dog the label names —
+    // it passed the resolver's recall bar and shipped in run 5.
+    const v = verifyImageForSubject(LABEL, {
+      altText: "Woman holding three puppies at a dog grooming salon",
+    });
+    expect(v.verdict).toBe("mismatch");
+  });
+
+  it("rejects a photo with no dog at all under a dog label", () => {
+    const v = verifyImageForSubject(LABEL, {
+      altText: "Empty country road lined with trees at dusk",
+    });
+    expect(v.verdict).toBe("mismatch");
+  });
+
+  it("rejects a landscape under a grooming label (Openverse-shaped signals)", () => {
+    const v = verifyImageForSubject(LABEL, {
+      title: "Foggy winter forest landscape",
+      tags: ["fog", "trees", "winter"],
+    });
+    expect(v.verdict).toBe("mismatch");
+  });
+
+  it("verifies an Openverse-shaped candidate whose title and tags match", () => {
+    const v = verifyImageForSubject(LABEL, {
+      title: "Dog groomer brushing fluffy dog",
+      tags: ["dog", "grooming", "salon"],
+    });
+    expect(v.verdict).toBe("verified");
+  });
+
+  it("calls a candidate with no provider description unverifiable — never verified", () => {
+    expect(verifyImageForSubject(LABEL, undefined).verdict).toBe("unverifiable");
+    expect(verifyImageForSubject(LABEL, {}).verdict).toBe("unverifiable");
+    // The LoremFlickr shape: the only "signal" is a URL built from
+    // the query itself — the query grading its own homework is not
+    // evidence about the photo.
+    expect(
+      verifyImageForSubject(LABEL, {
+        url: "https://loremflickr.com/1600/900/dog,grooming?lock=3",
+      }).verdict,
+    ).toBe("unverifiable");
+  });
+
+  it("labelCoverage measures how much of the label the description carries", () => {
+    expect(
+      labelCoverage(LABEL, { altText: "Dog groomer brushing a fluffy dog" }),
+    ).toBe(1);
+    const partial = labelCoverage(LABEL, {
+      altText: "Woman holding three puppies at a dog grooming salon",
+    });
+    expect(partial).toBeLessThan(0.6);
+    expect(labelCoverage(LABEL, { altText: "Empty country road" })).toBe(0);
+  });
+});
+
+describe("selectVerifiedCandidate — bounded swap-or-omit", () => {
+  const road = { id: "road", signals: { altText: "Empty country road lined with trees" } };
+  const puppies = {
+    id: "puppies",
+    signals: { altText: "Woman holding three puppies at a dog grooming salon" },
+  };
+  const brushing = {
+    id: "brushing",
+    signals: { altText: "Dog groomer brushing a fluffy dog in a salon" },
+  };
+  const noDescription = { id: "nodesc", signals: undefined };
+
+  it("swaps past mismatches to the first candidate that verifies", () => {
+    const { picked, verdicts } = selectVerifiedCandidate(LABEL, [road, puppies, brushing]);
+    expect(picked?.id).toBe("brushing");
+    expect(verdicts.map((v) => v.verdict)).toEqual(["mismatch", "mismatch", "verified"]);
+  });
+
+  it("omits the slot when no candidate verifies", () => {
+    const { picked } = selectVerifiedCandidate(LABEL, [road, puppies]);
+    expect(picked).toBeNull();
+  });
+
+  it("never dresses an unverifiable candidate up as the verified pick", () => {
+    const { picked, verdicts } = selectVerifiedCandidate(LABEL, [noDescription]);
+    expect(picked).toBeNull();
+    expect(verdicts[0].verdict).toBe("unverifiable");
+  });
+
+  it("respects the attempt bound", () => {
+    const { picked, verdicts } = selectVerifiedCandidate(LABEL, [road, puppies, brushing], 2);
+    expect(picked).toBeNull();
+    expect(verdicts).toHaveLength(2);
+  });
+});

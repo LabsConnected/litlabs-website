@@ -137,6 +137,23 @@ function countMatches(haystack: string, needles: string[]): number {
 }
 
 /** Short excerpt around the first occurrence of `needle` in `content`. */
+/**
+ * The visible-text projection of a markup file: every tag collapses
+ * to a single space, so text split across sibling elements ("<span>
+ * Monday – Friday</span><span>9 AM – 5 PM</span>") reads as the
+ * continuous phrase a visitor sees. Detection that depends on phrase
+ * ADJACENCY (opening-hours claims) must run on this projection — on
+ * raw markup the tags sit between the words and the phrase never
+ * matches (run 6, 2026-12-20: invented hours shipped as real facts
+ * while bare-token prices were caught). Shared with the placeholder
+ * settlement, whose locator runs the same patterns over an
+ * index-mapped form of this projection so detection and substitution
+ * can never drift apart.
+ */
+export function visibleTextProjection(content: string): string {
+  return content.replace(/<!--[\s\S]*?-->|<[^>]*>/g, " ");
+}
+
 function excerpt(content: string, needle: string, radius = 40): string {
   const idx = content.toLowerCase().indexOf(needle.toLowerCase());
   if (idx < 0) return needle.slice(0, 140);
@@ -438,10 +455,22 @@ export function validateNoFabricatedContent(input: {
 
       // 11. Invented opening hours (FR-093): closed-day / open-daily /
       //     weekday time-range claims not traceable to provided facts.
+      //     Run-6 correction (2026-12-20): the claims are matched on the
+      //     VISIBLE-TEXT projection (tags collapsed to single spaces),
+      //     not the raw markup. Generated hours rows put the day and
+      //     the time in separate elements ("<span>Monday – Friday</span>
+      //     <span>9 AM – 5 PM</span>"), so on raw HTML the weekday and
+      //     the time range are never adjacent and the patterns below
+      //     matched nothing — run 6 shipped invented hours as real
+      //     facts while prices (bare tokens in the raw bytes) were
+      //     caught. The projection also admits the day-first closed
+      //     form ("Sunday Closed") the old patterns never covered.
+      const hoursText = visibleTextProjection(visibleContent);
       const hoursMatch =
-        visibleContent.match(/\bclosed\s+(?:on\s+)?(?:mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b/i) ??
-        visibleContent.match(/\bopen\s+(?:daily|7\s*days|seven\s+days)\b/i) ??
-        visibleContent.match(/\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s*[-\u2013]\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))?\s*:?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\s*[-\u2013]\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i);
+        hoursText.match(/\bclosed\s+(?:on\s+)?(?:mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b/i) ??
+        hoursText.match(/\bopen\s+(?:daily|7\s*days|seven\s+days)\b/i) ??
+        hoursText.match(/\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s*[-\u2013]\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))?\s*:?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\s*[-\u2013]\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i) ??
+        hoursText.match(/\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\s*:?\s*closed\b/i);
       if (hoursMatch) {
         const claim = hoursMatch[0].trim().toLowerCase().replace(/\s+/g, " ");
         const weekday = claim.match(/monday|tuesday|wednesday|thursday|friday|saturday|sunday/)?.[0] ?? "";

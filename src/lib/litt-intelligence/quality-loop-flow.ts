@@ -1108,6 +1108,7 @@ export function noteStaticVisualAudit(
   placeholderRefs: string[],
   brokenRefs: string[] = [],
   coverageFindings: string[] = [],
+  coverageWarnings: string[] = [],
 ): void {
   try {
     if (session.state.isStaticWorkspace !== true) return;
@@ -1137,7 +1138,23 @@ export function noteStaticVisualAudit(
         ),
       ),
     ];
-    session.state.visualAudit = { placeholderRefs: refs, brokenRefs: broken, coverageFindings: coverage };
+    // Run-6 settlement: coverage WARNINGS (1–2 distinct photos, or a
+    // gap on a page this run did not create) are recorded beside the
+    // blocking findings but never join them — the finale surfaces
+    // them as a closing-text flag and the verdict ignores them.
+    const coverageWarn = [
+      ...new Set(
+        (coverageWarnings ?? []).filter(
+          (r): r is string => typeof r === "string" && r.length > 0,
+        ),
+      ),
+    ];
+    session.state.visualAudit = {
+      placeholderRefs: refs,
+      brokenRefs: broken,
+      coverageFindings: coverage,
+      coverageWarnings: coverageWarn,
+    };
     if (refs.length > 0 || broken.length > 0) {
       const problems: string[] = [];
       if (refs.length > 0) {
@@ -1544,6 +1561,12 @@ export interface QualityFinale {
   designPasses: number;
   /** Observations that could never be filed (future stages stayed open). */
   unfiledObservations: number;
+  /**
+   * Run-6 settlement: thin-coverage findings settled as flags (the
+   * run completed; the gap is named in the closing text). Never a
+   * verdict input — present so the caller can word the flag.
+   */
+  coverageWarnings: string[];
 }
 
 /**
@@ -1683,6 +1706,9 @@ export function finalizeQualityLoop(
     stages: summarizeLoop(state),
     designPasses: state.designPasses,
     unfiledObservations: session.observations.length,
+    // Run-6 settlement: warnings ride OUT of the finale as a flag for
+    // the closing text — they are not in the verdict, by design.
+    coverageWarnings: state.visualAudit?.coverageWarnings ?? [],
   };
 }
 
