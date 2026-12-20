@@ -55,7 +55,15 @@ import {
   fabricationFailureMessage,
   providedFactsText,
   NO_INVENTED_FACTS_PROMPT,
+  type FabricationViolation,
 } from "@/lib/publish/fabrication-guard";
+import {
+  isPlaceholderScannablePath,
+  placeholderFlagsNote,
+  settleFabricationWithPlaceholders,
+  verifiedFilesNote,
+  type FactSubstitution,
+} from "@/lib/publish/placeholder-settlement";
 import { designSpecPromptForRun, loadProjectDesignSpec } from "./design-spec-flow";
 import { studioLog } from "@/lib/studio/logger";
 import { DEPLOY_ONLY_PROMPT_NOTE, DEPLOY_TOOL_IDS, NO_DEPLOY_PROMPT_NOTE, deployOnlyRefusalError, instructionRequestsDeploy, isBlockedInDeployOnlyRun, isDeployOnlyInstruction, isDeployTool, noDeployRefusalError } from "./deploy-intent";
@@ -2304,6 +2312,108 @@ async function providedFactsForFabricationCheck(
 }
 
 /**
+ * Run-5 placeholder settlement (Larry ruling 2026-12-19): when the
+ * fabrication guard's violations are ALL fact gaps (an unverified
+ * price, opening hours, phone, email or address — facts a first
+ * brief normally does not carry), settle them by writing marked
+ * placeholders back over the invented values instead of failing
+ * the run. The pure settlement (placeholder-settlement.ts) proves
+ * via its own guard recheck that the substitution clears the
+ * fact-gap classes before a single byte is written here; a blocked
+ * settlement (any fabricated proof/copy, or a fact gap the
+ * substitution cannot clear) writes nothing and the caller fails
+ * the run on the remaining violations, exactly as before.
+ *
+ * Returns the substitutions actually written (empty when not
+ * applied) and the violations that still block.
+ */
+async function applyPlaceholderSettlement(opts: {
+  candidatePaths: string[];
+  transport: WorkspaceTransport;
+  writtenHashes: Map<string, string>;
+  providedFacts?: string;
+  violations: FabricationViolation[];
+}): Promise<{ applied: boolean; substitutions: FactSubstitution[]; remainingViolations: FabricationViolation[] }> {
+  const files: { path: string; content: string }[] = [];
+  for (const path of opts.candidatePaths) {
+    if (!isPlaceholderScannablePath(path)) continue;
+    try {
+      const { content } = await readFileFresh(opts.transport, path, opts.writtenHashes);
+      if (content) files.push({ path, content });
+    } catch {
+      // Unreadable — the settlement renders no opinion for this file.
+    }
+  }
+  if (files.length === 0) {
+    return { applied: false, substitutions: [], remainingViolations: opts.violations };
+  }
+  const settlement = settleFabricationWithPlaceholders({
+    files,
+    violations: opts.violations,
+    providedFacts: opts.providedFacts,
+  });
+  if (settlement.status !== "placeholder-completed") {
+    return {
+      applied: false,
+      substitutions: [],
+      remainingViolations:
+        settlement.remainingViolations.length > 0 ? settlement.remainingViolations : opts.violations,
+    };
+  }
+  for (const changed of settlement.changedFiles) {
+    await opts.transport.writeFile(changed.path, changed.content);
+    opts.writtenHashes.set(changed.path, contentHashOf(changed.content));
+  }
+  return {
+    applied: true,
+    substitutions: settlement.substitutions,
+    remainingViolations: [],
+  };
+}
+
+/**
+ * Verified written-file evidence for the closing text (run-5
+ * criterion: the completion message states the file count from
+ * VERIFIED file state, never from the model's own claim). A
+ * candidate path counts only when real workspace state confirms it
+ * exists: the volume listing (the Files panel's own read path), or
+ * a direct read-back when the listing cannot see it. Any failure
+ * degrades to fewer verified files — never to an invented count.
+ */
+async function verifiedWrittenFilePaths(
+  transport: WorkspaceTransport,
+  candidatePaths: string[],
+): Promise<string[]> {
+  const wanted = [...new Set(candidatePaths.map((p) => p.replace(/\\/g, "/").replace(/^\/+/, "")).filter(Boolean))];
+  if (wanted.length === 0) return [];
+  const onDisk = new Set<string>();
+  const collect = async (dir: string, depth: number): Promise<void> => {
+    if (depth > 4 || onDisk.size > 2000) return;
+    const res = await transport.listFiles(dir).catch(() => null);
+    for (const e of res?.entries ?? []) {
+      const p = dir ? `${dir}/${e.name}` : e.name;
+      if (e.type === "file") onDisk.add(p);
+      else if (e.type === "directory" || e.type === "folder") await collect(p, depth + 1);
+    }
+  };
+  await collect("", 0).catch(() => undefined);
+  const verified: string[] = [];
+  for (const path of wanted) {
+    if (onDisk.has(path) || onDisk.has(`public/${path}`)) {
+      verified.push(path);
+      continue;
+    }
+    try {
+      await transport.readFile(path);
+      verified.push(path);
+    } catch {
+      // Not readable and not listed — not verified, not counted.
+    }
+  }
+  return verified;
+}
+
+/**
  * ACC-07 Item 2 — automatic project checks at build completion.
  *
  * When a run lands successful mutations in a project workspace, all
@@ -3040,6 +3150,7 @@ async function maybeEnrichStaticSiteVisuals(
       `placeholders=${report.placeholdersUsed} changed=${JSON.stringify(report.filesChanged)} ` +
       `hashes=${JSON.stringify(Object.fromEntries(Object.entries(report.finalContentHashes).map(([f, h]) => [f, h.slice(0, 12)])))} ` +
       `unresolved=${JSON.stringify(report.unresolvedPlaceholders.slice(0, 6))} ` +
+      `galleryRejected=${report.galleryRejections.length} galleryUnverified=${report.galleryUnverified.length} ` +
       `providersUsed=${JSON.stringify(report.providersUsed)} providersFailed=${JSON.stringify(report.providersFailed)}`,
     );
     // Leftover-slot guard (2026-12-12 dog proof): enrichment that
@@ -6498,6 +6609,9 @@ async function runAgentLoopV2Inner(
   // gaps ride the closing text as a loud note (the build still
   // counts — Larry's checks ruling) via completenessNote below.
   let completenessNote: string | undefined;
+  // Run-5: fact-gap placeholder flags from the fabrication settlement
+  // below; rides the closing text when the build completes.
+  let placeholderNote: string | undefined;
   if (!cancelled && !failedHonestly) {
     const specForChecks = await loadProjectDesignSpec(cfg.qualityLoop?.projectId, cfg.qualityLoop?.userId);
     const headerCheck = await checkHeaderNav({
@@ -6575,21 +6689,43 @@ async function runAgentLoopV2Inner(
   // failed HERE — before the customer sees a "ready" preview —
   // instead of first surfacing at the publish door.
   if (!cancelled && !failedHonestly) {
+    const fabricationFacts = await providedFactsForFabricationCheck(cfg);
     const fabricationCheck = await checkFabricatedContent({
       candidatePaths: successfulMutationPaths(toolCallLog),
       readFile: (path) => readFileFresh(transport, path, writtenHashes),
-      providedFacts: await providedFactsForFabricationCheck(cfg),
+      providedFacts: fabricationFacts,
     });
     if (fabricationCheck.applies) {
+      let fabricationViolations = fabricationCheck.violations;
+      if (fabricationViolations.length > 0) {
+        await diagLocalLog(`fabrication violations=${JSON.stringify(fabricationViolations.map((v) => `${v.section}: ${v.message} [matched: ${v.matched}]`)).slice(0, 900)}`);
+        // Run-5 settlement (Larry ruling 2026-12-19): violations that
+        // are ALL fact gaps (unverified price / hours / phone / email
+        // / address) settle by placeholder substitution and the build
+        // finishes with flags; anything else still fails honestly.
+        const placeholderSettlement = await applyPlaceholderSettlement({
+          candidatePaths: successfulMutationPaths(toolCallLog),
+          transport,
+          writtenHashes,
+          providedFacts: fabricationFacts,
+          violations: fabricationViolations,
+        });
+        if (placeholderSettlement.applied) {
+          placeholderNote = placeholderFlagsNote(placeholderSettlement.substitutions);
+          await diagLocalLog(`fabrication placeholder settlement: ${JSON.stringify(placeholderSettlement.substitutions.map((s) => `${s.kind}: ${s.original} -> ${s.placeholder}`)).slice(0, 900)}`);
+          fabricationViolations = [];
+        } else {
+          fabricationViolations = placeholderSettlement.remainingViolations;
+        }
+      }
       localProgress.emit({
         type: "build_result",
         check: "Fabricated content",
-        passed: fabricationCheck.violations.length === 0,
-        ...(fabricationCheck.violations.length > 0 ? { errorCount: fabricationCheck.violations.length } : {}),
+        passed: fabricationViolations.length === 0,
+        ...(fabricationViolations.length > 0 ? { errorCount: fabricationViolations.length } : {}),
       });
-      if (fabricationCheck.violations.length > 0) {
-        await diagLocalLog(`fabrication violations=${JSON.stringify(fabricationCheck.violations.map((v) => `${v.section}: ${v.message} [matched: ${v.matched}]`)).slice(0, 900)}`);
-        failedHonestly = fabricationFailureMessage(fabricationCheck.violations);
+      if (fabricationViolations.length > 0) {
+        failedHonestly = fabricationFailureMessage(fabricationViolations);
         finalText = failedHonestly;
       }
     }
@@ -6868,10 +7004,27 @@ async function runAgentLoopV2Inner(
   // Cancellation honesty: a cancelled run whose in-flight mutation
   // could not be confirmed stopped says so in its closing text —
   // never a clean-stop claim the execution layer cannot prove.
+  // Run-5 honest completion (Larry ruling 2026-12-19): a completed
+  // build's closing text carries the loop's OWN verified facts —
+  // the written-file count from workspace evidence (never the
+  // model's claim) and any fact-gap placeholder flags — appended
+  // like the other settlement notes.
+  let buildFactsNote: string | undefined;
+  if (settlement.outcome === "completed" && toolCallLog.some((t) => t.success && t.mutating)) {
+    const verifiedPaths = await verifiedWrittenFilePaths(transport, successfulMutationPaths(toolCallLog));
+    const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote].filter(
+      (part): part is string => typeof part === "string" && part.length > 0,
+    );
+    if (factParts.length > 0) buildFactsNote = factParts.join("\n\n");
+  }
+  const finalTextWithFactsNote =
+    settlement.outcome === "completed" && buildFactsNote
+      ? `${finalTextWithChecksNote}\n\n${buildFactsNote}`
+      : finalTextWithChecksNote;
   const finalTextWithCleanupNote =
     cancelled && cleanupPending
-      ? `${finalTextWithChecksNote}\n\n${CLEANUP_PENDING_NOTE}`
-      : finalTextWithChecksNote;
+      ? `${finalTextWithFactsNote}\n\n${CLEANUP_PENDING_NOTE}`
+      : finalTextWithFactsNote;
   // Round 14: "finished" is emitted BEFORE the after-run checkpoint,
   // and the checkpoint is time-bounded — settlement must never wait
   // on a sandbox transport operation (createAfterRunCheckpointBounded).
@@ -10638,6 +10791,9 @@ async function resumeAgentLoopV2Inner(
   // Design Intelligence Tranche 1 — header/nav, design-contract and
   // completeness judges, identical to the initial loop.
   let completenessNote: string | undefined;
+  // Run-5: fact-gap placeholder flags from the fabrication settlement
+  // below; rides the closing text when the build completes.
+  let placeholderNote: string | undefined;
   if (!cancelled && !failedHonestly) {
     const specForChecks = await loadProjectDesignSpec(cfg.qualityLoop?.projectId, cfg.qualityLoop?.userId);
     const headerCheck = await checkHeaderNav({
@@ -10712,21 +10868,43 @@ async function resumeAgentLoopV2Inner(
   // in the resumed run's writes settle it honestly failed here, not
   // at the publish door.
   if (!cancelled && !failedHonestly) {
+    const fabricationFacts = await providedFactsForFabricationCheck(cfg);
     const fabricationCheck = await checkFabricatedContent({
       candidatePaths: successfulMutationPaths(toolCallLog),
       readFile: (path) => readFileFresh(transport, path, writtenHashes),
-      providedFacts: await providedFactsForFabricationCheck(cfg),
+      providedFacts: fabricationFacts,
     });
     if (fabricationCheck.applies) {
+      let fabricationViolations = fabricationCheck.violations;
+      if (fabricationViolations.length > 0) {
+        await diagLocalLog(`fabrication violations=${JSON.stringify(fabricationViolations.map((v) => `${v.section}: ${v.message} [matched: ${v.matched}]`)).slice(0, 900)}`);
+        // Run-5 settlement (Larry ruling 2026-12-19): violations that
+        // are ALL fact gaps (unverified price / hours / phone / email
+        // / address) settle by placeholder substitution and the build
+        // finishes with flags; anything else still fails honestly.
+        const placeholderSettlement = await applyPlaceholderSettlement({
+          candidatePaths: successfulMutationPaths(toolCallLog),
+          transport,
+          writtenHashes,
+          providedFacts: fabricationFacts,
+          violations: fabricationViolations,
+        });
+        if (placeholderSettlement.applied) {
+          placeholderNote = placeholderFlagsNote(placeholderSettlement.substitutions);
+          await diagLocalLog(`fabrication placeholder settlement: ${JSON.stringify(placeholderSettlement.substitutions.map((s) => `${s.kind}: ${s.original} -> ${s.placeholder}`)).slice(0, 900)}`);
+          fabricationViolations = [];
+        } else {
+          fabricationViolations = placeholderSettlement.remainingViolations;
+        }
+      }
       localProgress.emit({
         type: "build_result",
         check: "Fabricated content",
-        passed: fabricationCheck.violations.length === 0,
-        ...(fabricationCheck.violations.length > 0 ? { errorCount: fabricationCheck.violations.length } : {}),
+        passed: fabricationViolations.length === 0,
+        ...(fabricationViolations.length > 0 ? { errorCount: fabricationViolations.length } : {}),
       });
-      if (fabricationCheck.violations.length > 0) {
-        await diagLocalLog(`fabrication violations=${JSON.stringify(fabricationCheck.violations.map((v) => `${v.section}: ${v.message} [matched: ${v.matched}]`)).slice(0, 900)}`);
-        failedHonestly = fabricationFailureMessage(fabricationCheck.violations);
+      if (fabricationViolations.length > 0) {
+        failedHonestly = fabricationFailureMessage(fabricationViolations);
         finalText = failedHonestly;
       }
     }
@@ -11014,10 +11192,27 @@ async function resumeAgentLoopV2Inner(
   // Cancellation honesty: a cancelled run whose in-flight mutation
   // could not be confirmed stopped says so in its closing text —
   // never a clean-stop claim the execution layer cannot prove.
+  // Run-5 honest completion (Larry ruling 2026-12-19): a completed
+  // build's closing text carries the loop's OWN verified facts —
+  // the written-file count from workspace evidence (never the
+  // model's claim) and any fact-gap placeholder flags — appended
+  // like the other settlement notes.
+  let buildFactsNote: string | undefined;
+  if (settlement.outcome === "completed" && toolCallLog.some((t) => t.success && t.mutating)) {
+    const verifiedPaths = await verifiedWrittenFilePaths(transport, successfulMutationPaths(toolCallLog));
+    const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote].filter(
+      (part): part is string => typeof part === "string" && part.length > 0,
+    );
+    if (factParts.length > 0) buildFactsNote = factParts.join("\n\n");
+  }
+  const finalTextWithFactsNote =
+    settlement.outcome === "completed" && buildFactsNote
+      ? `${finalTextWithChecksNote}\n\n${buildFactsNote}`
+      : finalTextWithChecksNote;
   const finalTextWithCleanupNote =
     cancelled && cleanupPending
-      ? `${finalTextWithChecksNote}\n\n${CLEANUP_PENDING_NOTE}`
-      : finalTextWithChecksNote;
+      ? `${finalTextWithFactsNote}\n\n${CLEANUP_PENDING_NOTE}`
+      : finalTextWithFactsNote;
   // Round 14: "finished" before the bounded after-run checkpoint —
   // identical to the initial loop's tail (see there).
   localProgress.emit({
