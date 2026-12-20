@@ -1535,6 +1535,17 @@ export async function enrichStaticSiteVisuals(
       // it on the report — the closing text flags the removal
       // instead of the page silently carrying a dead section.
       {
+        // The two most frequent subject tokens: a verification
+        // label a real provider description can actually cover
+        // (the placement bar then requires BOTH tokens — coverage
+        // 1.0 of a 2-token label — so this is not a lower bar,
+        // it is a coverable one).
+        const gallerySubject = () =>
+          (stockKeywordsFromHtml(html) || topic)
+            .split(/\s+/)
+            .filter(Boolean)
+            .slice(0, 2)
+            .join(" ") || topic;
         const emptyGalleries = findGallerySections(html, (inner) =>
           countLocalPhotos(inner, fileDir, false),
         ).filter((s) => s.photoCount === 0);
@@ -1542,17 +1553,7 @@ export async function enrichStaticSiteVisuals(
         // Last-to-first: edits below a section never shift the
         // spans of the sections above it.
         for (const section of [...emptyGalleries].reverse()) {
-          // The two most frequent subject tokens: a verification
-          // label a real provider description can actually cover
-          // (the placement bar then requires BOTH tokens — coverage
-          // 1.0 of a 2-token label — so this is not a lower bar,
-          // it is a coverable one).
-          const subject =
-            (stockKeywordsFromHtml(html) || topic)
-              .split(/\s+/)
-              .filter(Boolean)
-              .slice(0, 2)
-              .join(" ") || topic;
+          const subject = gallerySubject();
           const want = Math.max(
             2,
             MIN_REAL_PHOTOS - countLocalPhotos(html, fileDir, true),
@@ -1589,6 +1590,65 @@ export async function enrichStaticSiteVisuals(
               report.removedEmptySections.push(label);
             }
             changed = true;
+          }
+        }
+        // Run 8 (2026-12-20): the empty-gallery fill above never
+        // fired live because run 8's gallery was not empty — it
+        // carried ONE photo while the page held exactly two photos
+        // total (the page was authored with two image slots and
+        // both placed). Nothing in the pipeline ADDED a slot: the
+        // phase-4 floor appends its own gallery instead of growing
+        // the authored one, and its provider queries run on the
+        // long synthetic keyword string whose recall head-noun rule
+        // rejects every metadata candidate, leaving only the
+        // unverifiable lane or the last-resort topic fallback. So
+        // when the page is still below the real-photo minimum and
+        // an authored gallery exists with at least one photo, top
+        // THAT gallery up in place with the same clean subject
+        // resolves the empty fill uses — hero + a multi-photo
+        // gallery, no duplicates (resolveImage dedupes by URL and
+        // bytes), no placeholders, the verification bar unchanged.
+        // A gallery that cannot be topped up keeps its photos; the
+        // top-up never removes anything.
+        if (countLocalPhotos(html, fileDir, true) < MIN_REAL_PHOTOS) {
+          const topUpSection = findGallerySections(html, (inner) =>
+            countLocalPhotos(inner, fileDir, false),
+          ).find((s) => s.photoCount > 0);
+          if (topUpSection) {
+            const subject = gallerySubject();
+            const want =
+              MIN_REAL_PHOTOS - countLocalPhotos(html, fileDir, true);
+            const topUpImgs: string[] = [];
+            for (let i = 0; i < want; i++) {
+              const placed = await resolveImage(
+                subject,
+                overallSignal,
+                {
+                  page: file,
+                  slotKind: "gallery",
+                  sectionKey: "gallery",
+                  purpose: null,
+                  aspectRatio: null,
+                  focalX: 0.5,
+                  focalY: 0.5,
+                },
+                subject,
+              );
+              if (!placed) break;
+              topUpImgs.push(
+                galleryFillImg(
+                  placed.sitePath,
+                  subject,
+                  topUpSection.photoCount + topUpImgs.length + 1,
+                  placed.assetId,
+                ),
+              );
+            }
+            if (topUpImgs.length > 0) {
+              html = insertIntoGallerySection(html, topUpSection, topUpImgs.join(""));
+              galleryFilled = true;
+              changed = true;
+            }
           }
         }
         if (galleryFilled && opts.projectId) {

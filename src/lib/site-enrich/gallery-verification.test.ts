@@ -91,6 +91,35 @@ describe("verifyImageForSubject", () => {
     ).toBe("verified");
   });
 
+  it("rejects the run-8 vet-exam photo under bare animal labels", () => {
+    // Run 8 (2026-12-20): this exact provider description shipped
+    // in a grooming gallery as verified. Under a grooming label the
+    // scorer's vet rule caught it, but the slot's verification
+    // subject had degenerated to a bare animal label and coverage
+    // counted the shared token "puppy" as a full match.
+    const vet = { altText: "veterinarian examining puppy" };
+    for (const label of ["puppy", "dog", "dog puppy", "puppy's first haircut", "happy groomed dogs"]) {
+      expect(verifyImageForSubject(label, vet).verdict).toBe("mismatch");
+    }
+  });
+
+  it("stands the vet-domain rule down when the label itself names the domain", () => {
+    // A vet clinic's own page: the label asks for the exam photo.
+    const v = verifyImageForSubject("veterinarian examining puppy", {
+      altText: "veterinarian examining puppy",
+    });
+    expect(v.verdict).toBe("verified");
+  });
+
+  it("does not over-tighten: a grooming photo still verifies under a bare animal label", () => {
+    expect(
+      verifyImageForSubject("puppy", { altText: "Puppy wrapped in a towel after a bath" }).verdict,
+    ).toBe("verified");
+    expect(
+      verifyImageForSubject("dog", { altText: "Happy dog after its grooming appointment" }).verdict,
+    ).toBe("verified");
+  });
+
   it("labelCoverage measures how much of the label the description carries", () => {
     expect(
       labelCoverage(LABEL, { altText: "Dog groomer brushing a fluffy dog" }),

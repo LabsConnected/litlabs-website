@@ -58,6 +58,12 @@ import {
 } from "./headline-edit";
 import { checkSiteCompleteness, siteCompletenessNote } from "./site-completeness";
 import {
+  applyServicesCompletion,
+  briefServicesNote,
+  extractBriefServices,
+  inspectBriefServices,
+} from "./brief-services";
+import {
   checkFabricatedContent,
   fabricationFailureMessage,
   providedFactsText,
@@ -2441,6 +2447,97 @@ export async function settleHeadlineEdit(opts: {
     }
   }
   return { failure: headlineEditFailureMessage(requested) };
+}
+
+/**
+ * Run-8 brief-services judge (2026-12-20): when the user's brief
+ * plainly enumerates the services they offer, judge the PERSISTED
+ * page against the BRIEF's own list — the comparison runs 7 and 8
+ * never had, which is how "flea baths" silently vanished twice
+ * while the closing presented the page's shorter list as the
+ * brief's. Missing items are completed from the brief's own words
+ * (clone the section's own service card), written, re-read, and
+ * re-inspected; whatever is still missing is NAMED in the closing
+ * note, and page services the brief never listed are reported as
+ * additions, never as brief items. The note joins the closing
+ * facts; the run itself is not failed on a services gap (the
+ * site-completeness precedent: build counts, gap stated) — but the
+ * gap is never silent again. Stands down entirely when the
+ * message carries no clear offer list.
+ */
+export async function settleBriefServices(opts: {
+  userMessage: string;
+  transport: WorkspaceTransport;
+  writtenHashes: Map<string, string>;
+  candidatePaths: string[];
+}): Promise<{ note?: string; passed?: boolean }> {
+  const brief = extractBriefServices(opts.userMessage);
+  if (!brief) return {};
+  const htmlPaths = opts.candidatePaths.filter((p) => /\.html?$/i.test(p));
+  if (htmlPaths.length === 0) return {};
+  for (const path of htmlPaths) {
+    let content = "";
+    try {
+      content = (await readFileFresh(opts.transport, path, opts.writtenHashes)).content;
+    } catch {
+      continue;
+    }
+    if (!content) continue;
+    const inspection = inspectBriefServices(content, brief);
+    if (!inspection.applies) continue;
+    if (inspection.missing.length === 0) {
+      return {
+        note: briefServicesNote({
+          briefNames: inspection.briefNames,
+          stillMissing: [],
+          additions: inspection.additions,
+          completedNames: [],
+        }),
+        passed: true,
+      };
+    }
+    // Complete from the brief's own words, then prove it on a
+    // fresh re-read — the note claims only what the re-read shows.
+    const completedNames: string[] = [];
+    const completed = applyServicesCompletion(content, inspection.missing);
+    if (completed && completed !== content) {
+      try {
+        await opts.transport.writeFile(path, completed);
+        opts.writtenHashes.set(path, contentHashOf(completed));
+        const reread = (await readFileFresh(opts.transport, path, opts.writtenHashes)).content;
+        const after = inspectBriefServices(reread, brief);
+        if (after.applies) {
+          for (const item of inspection.missing) {
+            if (!after.missing.some((m) => m.name === item.name)) {
+              completedNames.push(item.name);
+            }
+          }
+          return {
+            note: briefServicesNote({
+              briefNames: after.briefNames,
+              stillMissing: after.missing,
+              additions: after.additions,
+              completedNames,
+            }),
+            passed: after.missing.length === 0,
+          };
+        }
+      } catch {
+        // Completion could not be written or re-verified — fall
+        // through to the loud naming note below.
+      }
+    }
+    return {
+      note: briefServicesNote({
+        briefNames: inspection.briefNames,
+        stillMissing: inspection.missing,
+        additions: inspection.additions,
+        completedNames: [],
+      }),
+      passed: false,
+    };
+  }
+  return {};
 }
 
 /**
@@ -6944,6 +7041,30 @@ async function runAgentLoopV2Inner(
     }
   }
 
+  // Run-8 brief-services judge — beside the headline judge: the
+  // persisted page is checked against the brief's own service
+  // list, missing brief items are completed from the brief's
+  // words, and the verified note (present / completed / still
+  // missing named / additions named as additions) joins the
+  // closing facts below.
+  let servicesNote: string | undefined;
+  if (!cancelled && !failedHonestly) {
+    const servicesSettlement = await settleBriefServices({
+      userMessage,
+      transport,
+      writtenHashes,
+      candidatePaths: successfulMutationPaths(toolCallLog),
+    });
+    if (servicesSettlement.passed !== undefined) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Brief services",
+        passed: servicesSettlement.passed,
+      });
+    }
+    if (servicesSettlement.note) servicesNote = servicesSettlement.note;
+  }
+
   // ACC-07 Item 2 — automatic checks: a build that landed mutations
   // runs all seven project checks before it may settle (see
   // runCompletionChecks). A failed check settles the run honestly
@@ -7226,7 +7347,7 @@ async function runAgentLoopV2Inner(
       ? coverageFlagsNote(qualityFinale.coverageWarnings)
       : "";
     if (settlement.outcome === "completed" || verifiedPaths.length > 0) {
-      const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote, headlineNote].filter(
+      const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote, headlineNote, servicesNote].filter(
         (part): part is string => typeof part === "string" && part.length > 0,
       );
       if (factParts.length > 0) buildFactsNote = factParts.join("\n\n");
@@ -11161,6 +11282,28 @@ async function resumeAgentLoopV2Inner(
     }
   }
 
+  // Run-8 brief-services judge — identical to the initial loop:
+  // persisted page vs the brief's own list, completion from the
+  // brief's words, still-missing items named, additions named as
+  // additions.
+  let servicesNote: string | undefined;
+  if (!cancelled && !failedHonestly) {
+    const servicesSettlement = await settleBriefServices({
+      userMessage: resumeUserMessage,
+      transport,
+      writtenHashes,
+      candidatePaths: successfulMutationPaths(toolCallLog),
+    });
+    if (servicesSettlement.passed !== undefined) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Brief services",
+        passed: servicesSettlement.passed,
+      });
+    }
+    if (servicesSettlement.note) servicesNote = servicesSettlement.note;
+  }
+
   // ACC-07 Item 2 — automatic checks, identical to the initial loop:
   // a resumed build that landed mutations runs all seven project
   // checks before it may settle; a failed check settles it honestly
@@ -11450,7 +11593,7 @@ async function resumeAgentLoopV2Inner(
     const coverageNote = qualityFinale
       ? coverageFlagsNote(qualityFinale.coverageWarnings)
       : "";
-    const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote, headlineNote].filter(
+    const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote, headlineNote, servicesNote].filter(
       (part): part is string => typeof part === "string" && part.length > 0,
     );
     if (factParts.length > 0) buildFactsNote = factParts.join("\n\n");
