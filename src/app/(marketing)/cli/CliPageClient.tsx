@@ -60,9 +60,11 @@ export default function CliPageClient() {
             </span>
           </h1>
           <p className="mt-6 max-w-2xl text-lg leading-relaxed text-[#37463a]">
-            Install the LiTT CLI to start projects, run agents, inspect code, and run checks,
-            builds, tests, and deployment verification from the command line.
-            It connects to the same runtime as Studio, so your work stays in one place.
+            Install the LiTT CLI and work with LiTT from the command line: inspect code,
+            run health checks, typechecks, builds, tests, and deployment verification in
+            your local repo. The CLI Core is promoted and stable. Building whole
+            applications with it is experimental and still in qualification — it is
+            labeled that way until it passes.
           </p>
 
           <div className="mt-12 grid gap-8 md:grid-cols-2">
@@ -107,7 +109,7 @@ export default function CliPageClient() {
           <div className="mt-12 grid gap-6 sm:grid-cols-3">
             {[
               { title: "Own your workspace", copy: "Runs in your local repo. Files stay on your machine." },
-              { title: "Same agents as Studio", copy: "LiTT handles operation and creative in one runtime, one memory." },
+              { title: "One operator, two doors", copy: "Chat with LiTT in Studio, or work with LiTT here in your terminal — the same operator, in your local repo." },
               { title: "Built for builders", copy: "Diffs, tests, builds, deployment verification, and approvals — in one flow." },
             ].map((item) => (
               <div key={item.title} className="rounded-xl border border-[#cfdec4] bg-white p-5 shadow-[0_16px_44px_rgba(14,60,26,0.07)]">
