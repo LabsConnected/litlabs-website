@@ -11,13 +11,20 @@ import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from "vitest
  * down within the call (per-model rate limits); these tests pin the V1
  * behaviour to match:
  *   - streaming: a pre-output 429 on the requested model retries ONCE on
- *     gemini-2.5-flash-lite inside the same call;
+ *     the lite rung (gemini-flash-lite-latest by default since
+ *     2026-12-20; it was the pinned gemini-2.5-flash-lite before Google
+ *     closed the 2.5 IDs to projects without past 2.5 usage) inside the
+ *     same call;
  *   - streaming: a 429 AFTER chunks streamed does NOT restart (the
  *     prefix would duplicate) — the chain fails over as before;
- *   - streaming: non-429 failures do not step down;
- *   - non-streaming: a 429 on gemini-2.5-flash (the fallback model, so
- *     the existing primary→fallback retry cannot fire) steps down to
- *     flash-lite; a non-429 failure does not.
+ *   - streaming: failures that are neither 429 nor 404 do not step down;
+ *   - non-streaming: a 429 on the requested model is rescued by the
+ *     primary→fallback retry (the fallback default is now the distinct
+ *     lite alias, so that retry reaches the lite rung); a failure that
+ *     is neither 429 nor 404 gets the same single fallback attempt and
+ *     then fails — the lite STEPDOWN gate itself still requires
+ *     429/404 (pinned by the env-configured ladder tests in
+ *     llm-groq-ceiling.test.ts's Gemini section).
  *
  * Keys are module-level consts in llm.ts, so env is set BEFORE the
  * dynamic import, mirroring llm-retries.test.ts.
@@ -144,11 +151,11 @@ describe("streamText — Gemini 429 stepdown to flash-lite (D3)", () => {
     );
 
     expect(res.provider).toBe("gemini");
-    expect(res.model).toBe("gemini-2.5-flash-lite");
+    expect(res.model).toBe("gemini-flash-lite-latest");
     expect(chunks.join("")).toBe("lite-reply");
     expect(requestedModels).toEqual([
       "gemini-2.5-flash",
-      "gemini-2.5-flash-lite",
+      "gemini-flash-lite-latest",
     ]);
   });
 
@@ -216,15 +223,15 @@ describe("generateText — Gemini 429 stepdown to flash-lite (D3)", () => {
     });
 
     expect(res.provider).toBe("gemini");
-    expect(res.model).toBe("gemini-2.5-flash-lite");
+    expect(res.model).toBe("gemini-flash-lite-latest");
     expect(res.text).toBe("lite-ok");
     expect(requestedModels).toEqual([
       "gemini-2.5-flash",
-      "gemini-2.5-flash-lite",
+      "gemini-flash-lite-latest",
     ]);
   });
 
-  it("does not step down on a non-429 failure of gemini-2.5-flash", async () => {
+  it("does not step down on a non-429/non-404 failure of gemini-2.5-flash", async () => {
     geminiGenerateMock.mockRejectedValue(err400());
 
     const { generateText } = await import("./llm");
@@ -236,6 +243,16 @@ describe("generateText — Gemini 429 stepdown to flash-lite (D3)", () => {
       }),
     ).rejects.toThrow(/All LLM providers failed/);
 
-    expect(requestedModels).toEqual(["gemini-2.5-flash"]);
+    // Expectation updated 2026-12-20 with the mechanism change recorded:
+    // this used to be ["gemini-2.5-flash"] alone because the fallback
+    // default WAS gemini-2.5-flash (requested === fallback, so the
+    // primary→fallback retry could not fire). The fallback default is
+    // now the distinct gemini-flash-lite-latest alias, so exactly one
+    // fallback attempt fires — and the lite stepdown gate (429/404
+    // only) still does not open for a 400: two attempts, no third.
+    expect(requestedModels).toEqual([
+      "gemini-2.5-flash",
+      "gemini-flash-lite-latest",
+    ]);
   });
 });

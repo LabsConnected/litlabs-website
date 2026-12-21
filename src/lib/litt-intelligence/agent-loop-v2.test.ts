@@ -1910,9 +1910,12 @@ describe("runAgentLoopV2 — build capability guard", () => {
     });
 
     // The 4th step was routed to the next eligible registry build model —
-    // the pinned gemini-2.5-flash is the primary build pick (Nov 2026).
+    // gemini-flash-latest is the primary build pick since 2026-12-20
+    // (the pinned gemini-2.5-flash held that spot on Nov 2026 staging
+    // evidence, but Google has since closed the 2.5 IDs to projects
+    // without past 2.5 usage — the pin 404s on the production key).
     const fourthCall = vi.mocked(callLLMWithTools).mock.calls[3];
-    expect(fourthCall[3]).toMatchObject({ model: "gemini-2.5-flash" });
+    expect(fourthCall[3]).toMatchObject({ model: "gemini-flash-latest" });
 
     // A replacement provider's prose-only completion is rejected after a
     // bounded nudge because this build still has no landed write.
@@ -1956,11 +1959,12 @@ describe("runAgentLoopV2 — build capability guard", () => {
 
     expect(result.modelFailed).toBe("NO_BUILD_CAPABLE_MODEL");
     expect(result.modelFailureText).toContain("No build-capable model is available");
-    // Chain: north-mini-code → gemini-2.5-flash → gemini-flash →
-    // gemini-flash-lite → gemini-3.5-flash-lite →
-    // nemotron-3.5-lightning → nemotron-3-super →
-    // gemma-4-26b → nemotron-3-ultra → gemma-4-31b → gemini-2.5-pro →
-    // exhausted. (gemini-2.5-flash-lite demoted 2026-12-01: its provisional
+    // Chain: north-mini-code → gemini-flash → gemini-flash-lite →
+    // gemini-3.5-flash-lite → nemotron-3.5-lightning → nemotron-3-super →
+    // gemma-4-26b → nemotron-3-ultra → gemma-4-31b → gemini-2.5-flash →
+    // gemini-2.5-pro → exhausted. (Order updated 2026-12-20: the pinned
+    // gemini-2.5-flash was demoted behind the aliases — it 404s on the
+    // production key. gemini-2.5-flash-lite demoted 2026-12-01: its provisional
     // build promotion failed its proof run — deploy-first on an empty
     // workspace — so it no longer enters the build chain. The gemini lite
     // tier joined 2026-12-01 for the production-ineligible 2.5 generation.)
@@ -2060,7 +2064,9 @@ describe("runAgentLoopV2 — build capability guard", () => {
     expect(incompatible).toHaveLength(1);
     expect(incompatible[0]).toMatchObject({ canonicalId: "openrouter-north-mini-code" });
     const fourthCall = vi.mocked(callLLMWithTools).mock.calls[3];
-    expect(fourthCall[3]).toMatchObject({ model: "gemini-2.5-flash" });
+    // Switched-to build model is gemini-flash-latest since the
+    // 2026-12-20 demotion of the pinned gemini-2.5-flash.
+    expect(fourthCall[3]).toMatchObject({ model: "gemini-flash-latest" });
 
     // The switched model emitted a file write and it actually executed.
     expect(writeFile).toHaveBeenCalledTimes(1);

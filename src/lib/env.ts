@@ -80,8 +80,12 @@ const optionalAISchema = z.object({
   CLOUDFLARE_AI_API_TOKEN: z.string().optional(),
   CLOUDFLARE_IMAGE_MODEL: z.string().optional(),
   SUPERMEMORY_API_KEY: z.string().optional(),
-  GEMINI_PRIMARY_MODEL: z.string().optional().default("gemini-2.5-flash"),
-  GEMINI_FALLBACK_MODEL: z.string().optional().default("gemini-2.5-flash"),
+  // Defaults are the self-healing "-latest" aliases (changed
+  // 2026-12-20): the pinned gemini-2.5-flash 404s "no longer available
+  // to new users" on projects without past 2.5 usage — including this
+  // project's key (prod probe 2026-12-01; production logs 2026-12-20).
+  GEMINI_PRIMARY_MODEL: z.string().optional().default("gemini-flash-latest"),
+  GEMINI_FALLBACK_MODEL: z.string().optional().default("gemini-flash-lite-latest"),
   OPENROUTER_MODEL: z.string().optional(),
   GROQ_MODEL: z.string().optional(),
   MISTRAL_API_KEY: z.string().optional(),

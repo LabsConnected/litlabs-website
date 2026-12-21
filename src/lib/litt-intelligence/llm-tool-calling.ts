@@ -2556,10 +2556,18 @@ export async function callLLMWithTools(
   const estimatedRequestTokens =
     Math.ceil(
       (req.systemPrompt.length +
+        // The wire request carries each message's tool_calls arguments
+        // and preserved Gemini parts IN ADDITION to its text content —
+        // count them on every call, not only file-generation ones
+        // (2026-12-20: on chat-path calls they were counted as 0, so a
+        // transcript whose assistant turns are mostly files.write
+        // arguments estimated at a few dozen tokens while the wire
+        // payload was ~9.3K chars for a single write/read-back pair —
+        // the Groq ceiling guard waved the request through to a live
+        // 413). max() mirrors the old file-generation accounting: a
+        // message carries one wire encoding or the other, not both.
         messages.reduce((n, m) => n + (m.content?.length ?? 0) +
-          (options?.fileGenerationBudget
-            ? Math.max(JSON.stringify(m.tool_calls ?? []).length, JSON.stringify(m.parts ?? []).length)
-            : 0), 0) +
+          Math.max(JSON.stringify(m.tool_calls ?? []).length, JSON.stringify(m.parts ?? []).length), 0) +
         JSON.stringify(toOpenRouterTools(tools)).length) /
         4,
     ) + declaredMaxTokens;

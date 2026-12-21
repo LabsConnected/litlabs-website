@@ -115,10 +115,13 @@ function seedRecords(): Map<string, ModelRecord> {
       provider: "gemini",
       canonicalId: "gemini-flash",
       // Alias, not a versioned slug: self-heals as Google rotates versions.
-      // Demoted behind the pinned gemini-2.5-flash (Nov 2026): the alias
-      // timed out at 60s on staging while the pinned model served the same
-      // window — the verified model is the primary pick, the alias is the
-      // self-healing fallback if Google deprecates the pin.
+      // Was demoted behind the pinned gemini-2.5-flash in Nov 2026 (the
+      // alias timed out at 60s on staging while the pin served) — that
+      // ordering is REVERSED as of 2026-12-20: Google now limits the 2.5
+      // models to projects that actively used them in the past, and on
+      // the production key the pin 404s while this alias serves (prod
+      // probe 2026-12-01; production logs 2026-12-20). The alias is the
+      // primary pick again; the pin sits at the back of the ladder.
       providerModelId: "gemini-flash-latest",
       enabled: true,
       capabilities: {
@@ -147,10 +150,18 @@ function seedRecords(): Map<string, ModelRecord> {
         contextWindow: 1_048_576,
         fileGenerationOutput: { initialTokens: 8_192, retryCeilingTokens: 32_768 },
       },
-      // Priority 10 — the version-pinned model verified serving agent
-      // tool-calls on staging (2026-11-08): gemini-2.5-flash completed
-      // build + modify runs while gemini-flash-latest timed out at 60s.
-      priority: 10,
+      // Priority 28 — DEMOTED 2026-12-20 (was 10). The Nov 2026 staging
+      // evidence that made this pin the primary pick (verified serving
+      // agent tool-calls 2026-11-08 while the alias timed out) was
+      // gathered on a key whose project had 2.5 access. Google has
+      // since limited the 2.5 models to projects that actively used
+      // them in the past: on the production key this model returns 404
+      // "no longer available to new users" (prod probe 2026-12-01;
+      // production logs 2026-12-20 21:04 + 21:57 ET). It stays enabled
+      // at the back of the ladder — a project WITH grandfathered 2.5
+      // access can still be pinned here by env — but no default path
+      // leads with a model the production key cannot call.
+      priority: 28,
       healthState: "unknown",
     },
     {
