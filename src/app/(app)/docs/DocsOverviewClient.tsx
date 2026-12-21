@@ -118,29 +118,30 @@ export default function DocsOverviewClient() {
         >
           Studio
         </Link>{" "}
-        is the main workspace. It has three areas:
+        is the main workspace. It has one layout — the Hybrid Board:
+        chat on the left, the Board on the right.
       </DocP>
       <TermList
         terms={[
           {
-            term: "LiTT panel (left)",
+            term: "Chat (left)",
             definition:
-              "Chat with LiTT and the specialist agents, plus a Live tab that shows what the agent is doing right now.",
+              "Your conversation with LiTT, in a fixed column that is always on screen. There are no Chat/Browser tabs and no Live Site card.",
           },
           {
-            term: "Workspace (center)",
+            term: "Board (right)",
             definition:
-              "The working surface with tabs for Plan, Canvas, Code, Preview, and Media. This is where the project takes shape.",
+              "Where the tools live: Preview, Images, Files, Code, Browser, Terminal, and Deploy open here as panels, summoned from one compact toolbar. LiTT's plan is the Dashboard, inside the Code tool.",
           },
           {
-            term: "Tools (right)",
+            term: "On a phone",
             definition:
-              "A contextual panel for Files, Components, Terminal, and the activity timeline — everything LiTT touches, visible.",
+              "Chat comes first, full width. The Board opens as a sheet, with Chat, Static View (the preview), and Files on the bottom bar and the rest under More.",
           },
         ]}
       />
       <DocP>
-        The full tour — every tab, drawer, and control — is in the{" "}
+        The full tour — every tool and control — is in the{" "}
         <Link
           href="/docs/studio"
           className="font-bold underline decoration-dotted underline-offset-4"
@@ -163,20 +164,19 @@ export default function DocsOverviewClient() {
 
       <DocH2 id="chat-agents">Chat & agents</DocH2>
       <DocP>
-        You drive LiTT by chatting. Pick a specialist for the job —{" "}
-        <InlineCode>LiTT</InlineCode>,{" "}
-        <InlineCode>Coder</InlineCode>{" "}(engineering), <InlineCode>Writer</InlineCode>,{" "}
-        <InlineCode>Researcher</InlineCode>, <InlineCode>Marketer</InlineCode>,{" "}
-        <InlineCode>Analyst</InlineCode>, <InlineCode>Nova</InlineCode>,{" "}
-        <InlineCode>Forge</InlineCode>, <InlineCode>Echo</InlineCode>{" "}— or use{" "}
-        <InlineCode>LiTT Auto</InlineCode>, which routes your request
-        automatically. You can also choose the underlying model, including
-        your own API keys, with live provider health shown in the selector.
+        You drive LiTT by chatting — and LiTT is who you talk to. There
+        is no specialist picker: for specialized work, LiTT can hand
+        parts of a job to internal workers behind the scenes. From the
+        selector in the chat header menu you can pick a LiTT mode or a
+        specific model — including models on your own API keys (the
+        “Your keys — BYOK” section) — with live provider health
+        (available, degraded, locked) shown right in the selector.
       </DocP>
 
       <DocH2 id="preview">Preview</DocH2>
       <DocP>
-        The <strong>Preview</strong>{" "}tab runs your active project so you can
+        The <strong>Preview</strong>{" "}tool on the Board (its panel is
+        titled Static View) runs your active project so you can
         see and click through it while LiTT works. Preview starts
         automatically for the active project, and if it ever fails to start
         you can retry it from the preview panel. Preview is a working copy
@@ -193,10 +193,11 @@ export default function DocsOverviewClient() {
 
       <DocH2 id="terminal">Terminal</DocH2>
       <DocP>
-        Studio includes a real terminal connected to your project&apos;s
-        environment. LiTT uses it to install dependencies, run builds and
-        tests, and inspect the project — and you can open it yourself any
-        time you want to run a command by hand.
+        The Terminal tool (Terminal / Logs) shows the work in your
+        project&apos;s sandbox: the commands LiTT runs to install
+        dependencies, build, and test, their output, and the project
+        logs — so you can always see what ran. Running commands in your
+        own terminal is the LiTT CLI&apos;s job.
       </DocP>
 
       <DocH2 id="build-edit">Build & edit workflow</DocH2>

@@ -68,10 +68,10 @@ export default function MarketplaceDocsClient() {
 
       <DocH2 id="using">Using installed capabilities</DocH2>
       <DocP>
-        Once capabilities become installable, installed ones will show up
-        where they&apos;re used — including the agent selector in Studio
-        chat. Pick the specialist for the job the same way you&apos;d pick
-        a built-in agent like Coder or Writer.
+        Once capabilities become installable, installed ones will be
+        available to LiTT in Studio — LiTT uses them while it works for
+        you. You don&apos;t pick specialists in Studio: LiTT is who you
+        talk to, and it brings the right capability to the job.
       </DocP>
 
       <DocH2 id="pricing">Pricing</DocH2>

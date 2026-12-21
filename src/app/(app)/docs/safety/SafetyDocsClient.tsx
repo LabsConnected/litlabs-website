@@ -129,13 +129,14 @@ litt --mode auto    # proceed autonomously`}
       <DocList
         items={[
           <>
-            <strong>LiTT Auto</strong>{" "}routes your request automatically —
+            <strong>LiTT modes</strong>{" "}route your request automatically —
             you describe the goal and LiTT picks how to handle it.
           </>,
           <>
-            <strong>Specific agents and models</strong>{" "}let you take control:
-            pick a specialist agent, and pick the underlying model —
-            including your own API keys — with live provider health
+            <strong>Specific models</strong>{" "}let you take control: open
+            the selector from the chat header menu and pick the underlying
+            model — including models on your own API keys (the “Your
+            keys — BYOK” section) — with live provider health
             (available, degraded, locked) shown in the selector.
           </>,
         ]}
