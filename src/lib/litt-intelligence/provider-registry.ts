@@ -563,6 +563,18 @@ const TRANSIENT_COOLDOWN_MS = 60_000;
 const DEGRADE_THRESHOLD = 2;
 /** Model-scope failures skip that model for a while, provider unaffected. */
 const MODEL_COOLDOWN_MS = 10 * 60_000;
+/**
+ * A model_unavailable verdict (HTTP 404/400 — "model not found", "no
+ * longer available to new users") is not a transient state: the provider
+ * has stated the model does not exist for this credential, and retrying
+ * it minutes later cannot succeed. The proportionate bench below let
+ * exactly that recur in run 10 (2026-12-21): gemini-2.5-flash 404'd,
+ * served a 60s bench, and led the next builder attempt with the same
+ * 404 while the turn burned two 45s timeouts behind it. The bench is
+ * therefore effectively the remainder of the process — a restart
+ * (deploy) re-probes exactly once, and the fresh verdict re-benches.
+ */
+const MODEL_UNAVAILABLE_BENCH_MS = 365 * 24 * 60 * 60_000;
 
 const providerHealth = new Map<string, ProviderHealth>();
 // "provider:model" → bench state. `failures` counts CONSECUTIVE failures
@@ -664,10 +676,24 @@ export function recordModelFailure(
   provider: string,
   model: string,
   retryAfterMs?: number,
+  failureClass?: FailureClass,
 ): void {
   const key = `${provider}:${model}`;
   const now = Date.now();
   const prior = modelCooldowns.get(key);
+  // Definitive verdict, definitive bench: a model_unavailable failure
+  // (the provider states this model does not exist for the credential)
+  // benches the model for the remainder of the process — see
+  // MODEL_UNAVAILABLE_BENCH_MS. This check precedes the Retry-After
+  // branch: no stated wait can make a nonexistent model exist.
+  if (failureClass === "model_unavailable") {
+    modelCooldowns.set(key, {
+      until: now + MODEL_UNAVAILABLE_BENCH_MS,
+      failures: (prior?.failures ?? 0) + 1,
+      lastFailureAt: now,
+    });
+    return;
+  }
   // A provider-stated retry delay is authoritative (Google daily-quota 429s
   // carry "retry in 9h48m…" hints): honour it up to the same cap the
   // provider path uses so a saturated model isn't re-probed every 10 min —
@@ -1022,7 +1048,21 @@ export function planBasicRoutes(
       // eligible under the cost policy (free OR models, direct providers).
       const idx = models.indexOf(hint.model);
       if (idx >= 0) models.splice(idx, 1);
-      if (def.provider === "openrouter" && requirements.tools && hint.model === "openrouter/free") {
+      if (isModelCoolingDown(def.provider, hint.model)) {
+        // A benched model must not be resurrected by a hint. The bench
+        // includes the process-lifetime model_unavailable bench, and a
+        // hint that leads with a dead model costs the lane its first
+        // attempt on every call until the bench expires (run 10,
+        // 2026-12-21: the conversation hint "gemini-2.5-flash" led two
+        // builder attempts even though that model 404s on this key —
+        // the registry priority demotion never governed this path,
+        // because within a provider the def ladder plus this unshift
+        // are the only ordering there is). Drop the hint like the
+        // other ineligible-hint paths below; the provider's own ladder
+        // order stands. (The executor would skip the benched model
+        // anyway — dropping it here keeps the plan itself truthful.)
+        droppedModelHint = opts.model;
+      } else if (def.provider === "openrouter" && requirements.tools && hint.model === "openrouter/free") {
         // An explicit hint must not resurrect the auto-router the tools
         // filter just removed — it cannot emit tool calls. Surface the
         // drop so the caller can report it instead of silently swapping.
