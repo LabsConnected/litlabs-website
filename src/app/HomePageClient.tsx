@@ -48,8 +48,10 @@ import "@/app/homepage-mockup.css";
    - No fabricated screenshots, no invented metrics, no fake
      testimonials. The showcase captures are real captures of
      the live sites they link to.
-   - Unqualified features are not claimed: the CLI section
-     ships as "coming soon" until CLI qualification passes.
+   - The CLI story is the verified one: the CLI is published
+     on npm (@litlabs1/litt-cli) and its Core is promoted and
+     stable; application generation is experimental and is
+     labeled as such wherever it is mentioned.
    - Prices: platform tiers live in src/config/plans.ts and
      /pricing; Business Services prices are Larry's locked
      offers ($50 / $150 / $20-mo / $400).
@@ -581,7 +583,7 @@ function ShowcaseSection() {
   );
 }
 
-/* ── 6. LiTT CLI — coming soon until it qualifies ────────── */
+/* ── 6. LiTT CLI — published; Core promoted, app generation experimental ── */
 
 function CliSection() {
   return (
@@ -592,21 +594,22 @@ function CliSection() {
             <span className="hm-mono text-[11px] font-bold uppercase tracking-[0.22em] text-[var(--hm-green)]">
               LiTT CLI
             </span>
-            <MpPill tone="purple">Coming soon</MpPill>
+            <MpPill tone="purple">Available now</MpPill>
           </div>
           <h2 className="mt-3 text-[clamp(1.85rem,5vw,3rem)] font-bold leading-[0.98] tracking-tight">
             Take LiTT with you.
           </h2>
           <p className="mt-3 text-base leading-relaxed text-[#B9B9C0]">
-            AI-powered development in your terminal. Work local, stay in flow. The CLI is in qualification
-            now — it ships when it passes, and until then this section makes no feature claims.
+            AI-powered development in your terminal. Work local, stay in flow. The CLI is published on
+            npm and installable today, and its Core is promoted and stable. Building whole applications
+            with it is still experimental — that part is labeled honestly until it qualifies.
           </p>
         </div>
         <Link
           href="/cli"
           className="hm-btn-ghost inline-flex items-center gap-2 rounded-full border border-white/20 px-5 py-3 font-bold"
         >
-          Read the CLI docs <ArrowRight size={18} />
+          Get the CLI <ArrowRight size={18} />
         </Link>
       </div>
     </section>

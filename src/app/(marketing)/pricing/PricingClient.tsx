@@ -493,6 +493,38 @@ export default function PricingClient() {
             </article>
           ))}
         </div>
+
+        <div style={{ marginTop: 40 }}>
+          <p className={styles.eyebrow}>Worked examples</p>
+          <h3 style={{ margin: "8px 0 16px", fontSize: "1.35rem", fontWeight: 900 }}>
+            What common work costs, in LiTTBits.
+          </h3>
+          <div className={styles.rulesGrid}>
+            {[
+              {
+                title: "A typical small site build",
+                copy: "About 10 LiTTBits. That is the estimate the Starter plan itself publishes — a real build, start to finish.",
+              },
+              {
+                title: "A build that fails",
+                copy: "0 LiTTBits. Failed builds cost nothing — you are never charged for work that did not land.",
+              },
+              {
+                title: "A 5-second video clip",
+                copy: "Starting at about 79 LiTTBits. Video is metered usage; Draft, Quality, and Video with Audio are priced from there.",
+              },
+            ].map((item) => (
+              <article key={item.title} className={styles.ruleCard}>
+                <h3>{item.title}</h3>
+                <p>{item.copy}</p>
+              </article>
+            ))}
+          </div>
+          <p style={{ marginTop: 16, fontSize: "0.95rem", opacity: 0.75 }}>
+            More rates — a single image, a long session, terminal time — will be added here as they
+            are published. If a rate is not listed, we have not set it yet; we do not guess.
+          </p>
+        </div>
       </section>
 
       <section className={styles.protectionSection}>
