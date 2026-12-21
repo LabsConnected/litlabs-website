@@ -253,6 +253,16 @@ describe("run 9 — no-gallery floor", () => {
     const html = transport.files.get("index.html")!;
     expect(distinctLocalPhotos(html).size).toBe(2);
     expect(/<section[^>]*class="litt-gallery"/i.test(html)).toBe(true);
-    expect(report.floorShortfall).toEqual({ needed: 2, placed: 1 });
+    // Run 11 (2026-12-21): the record now ALSO carries the
+    // gallery-scoped shortfall — the gallery the floor created
+    // holds 1 of the 3 photos a gallery must carry, and since
+    // Larry's run-11 package the floor record names that in its
+    // own right instead of the page-wide pair implying the
+    // gallery was fine. The page-wide pair is unchanged.
+    expect(report.floorShortfall).toEqual({
+      needed: 2,
+      placed: 1,
+      gallery: { minimum: 3, photos: 1 },
+    });
   });
 });

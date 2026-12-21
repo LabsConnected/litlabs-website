@@ -29,6 +29,11 @@ import "server-only";
 import { createHash } from "crypto";
 import { parse } from "parse5";
 import { insertAssetFromUrl, type InsertAssetResult } from "@/lib/litt-intelligence/tool-handlers-v2";
+import {
+  BRIEF_GALLERY_MIN_PHOTOS,
+  inspectBriefGallery,
+  isGallerySection,
+} from "@/lib/litt-intelligence/brief-sections";
 import type { WorkspaceTransport } from "@/lib/litt-intelligence/workspace-transport";
 import { inspectAssetBuffer } from "@/lib/visual-builds/security";
 import type { AssetInspection, AssetPlacement } from "@/lib/visual-builds/types";
@@ -149,14 +154,37 @@ export interface EnrichReport {
    * owed. The caller surfaces it in the run's status so a short
    * page is named as short in the run's own evidence — run 9's
    * floor placed nothing and nothing anywhere said so.
+   *
+   * Run 11 (2026-12-21, Larry's approved package): the optional
+   * `gallery` component carries the GALLERY-scoped shortfall.
+   * The pair above is page-wide and can be fully satisfied while
+   * the gallery itself sits short (run 10: hero + 2-in-gallery
+   * = 3 page-wide, gallery at 2 of the 3 it should carry). It is
+   * set when the entry page HAS a gallery section and the
+   * gallery ended the pass below the in-gallery minimum:
+   * `minimum` is that minimum (the judge's
+   * BRIEF_GALLERY_MIN_PHOTOS, the same count as MIN_REAL_PHOTOS)
+   * and `photos` is the distinct verified photos the gallery
+   * actually carries, counted by the finale judge's own
+   * inspection of the final page — so this record and the
+   * closing's gallery verdict can never disagree. The caller
+   * surfaces it in the run's status; the finale judge names it
+   * in the closing.
    */
-  floorShortfall?: { needed: number; placed: number };
+  floorShortfall?: {
+    needed: number;
+    placed: number;
+    gallery?: { minimum: number; photos: number };
+  };
 }
 
 const MAX_IMAGES_PER_RUN = 8;
 // Golden acceptance requires ≥3 real photos >8 KB on the deployed entry
 // page. Images persisted below this size (icons, tiny thumbs) are real
-// assets but do not count toward the floor.
+// assets but do not count toward the floor. This is also the
+// IN-GALLERY minimum (run 11): the finale judge's
+// BRIEF_GALLERY_MIN_PHOTOS is the same count, scoped to the
+// gallery section — one number, two scopes, no drift.
 const MIN_REAL_PHOTOS = 3;
 const MIN_REAL_PHOTO_BYTES = 8000;
 
@@ -779,13 +807,15 @@ function sectionHeadingText(inner: string): string {
   return decodeHtmlEntities(m[1].replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
 }
 
-function isGallerySection(openTag: string, inner: string): boolean {
-  const cls = tagAttr(openTag, "class") ?? "";
-  const id = tagAttr(openTag, "id") ?? "";
-  if (/(?:^|[\s_-])gallery(?:[\s_-]|$)/i.test(`${cls} ${id}`)) return true;
-  const heading = sectionHeadingText(inner).toLowerCase();
-  return /^(our\s+)?(photo\s+)?gallery$/.test(heading);
-}
+// Gallery-section IDENTIFICATION is the finale judge's
+// isGallerySection (brief-sections.ts), imported above — one
+// shared definition since run 11 (2026-12-21). This module used
+// to carry its own copy (class and id tested together, the
+// judge's class-or-id); the copies could disagree about edge
+// shapes, so the section the floor filled was not provably the
+// section the judge counted. findGallerySections below supplies
+// the spans; the predicate that decides "is a gallery" is the
+// judge's.
 
 /**
  * Every gallery section in the document, with its photo count as
@@ -1380,6 +1410,103 @@ export async function enrichStaticSiteVisuals(
       return seen.size;
     };
 
+    // Gallery top-up (run 11, 2026-12-21 — Larry's approved
+    // package): when the page HAS a gallery section, the gallery
+    // ITSELF is topped up to the in-gallery minimum
+    // (MIN_REAL_PHOTOS distinct verified photos inside it) — the
+    // page-wide count no longer carries it. Run 10's page (hero
+    // + 2 in the gallery = 3 page-wide) met every page-wide
+    // count in the pipeline while the gallery the brief asked
+    // for sat at 2, and the run-8 top-up this succeeds was gated
+    // on the page-wide count, so it never fired. The target is
+    // the union of distinct photos across the page's gallery
+    // sections — the finale judge's own count (brief-sections)
+    // over the shared section identification — and new photos
+    // go into the gallery carrying the most photos.
+    // Verified-or-nothing is unchanged: every photo resolves
+    // through the same verified chain under the distilled
+    // subject, a photo the gallery already carries is never
+    // duplicated into it (resolveImage dedupes by URL and bytes
+    // within the pass; the carried-paths guard covers photos
+    // that were already on the page), and when verified supply
+    // runs out the gallery keeps what it has — the shortfall is
+    // recorded on the report from the final page (phase 4's
+    // end) and named by the finale judge. An EMPTY gallery is
+    // not topped up here: it is the integrity fill's business
+    // (fill or remove, phase 3.5), and a section that survives
+    // the fill non-empty is topped up by the caller's next pass
+    // through this helper.
+    const topUpGalleryToMinimum = async (
+      pageHtml: string,
+      file: string,
+      dir: string,
+      signal: AbortSignal,
+    ): Promise<{ html: string; added: number }> => {
+      const sections = findGallerySections(pageHtml, (inner) =>
+        countLocalPhotos(inner, dir, false),
+      );
+      if (sections.length === 0) return { html: pageHtml, added: 0 };
+      const galleryInners = sections.map((s) => pageHtml.slice(s.start, s.end));
+      const inGallery = countLocalPhotos(galleryInners.join("\n"), dir, false);
+      if (inGallery === 0 || inGallery >= MIN_REAL_PHOTOS) {
+        return { html: pageHtml, added: 0 };
+      }
+      const target = sections.reduce((a, b) => (b.photoCount > a.photoCount ? b : a));
+      // Resolved paths the gallery already carries — a resolve
+      // landing on one of them is a duplicate, refused.
+      const carriedPaths = new Set<string>();
+      for (const inner of galleryInners) {
+        for (const r of extractImageRefs(inner)) {
+          const src = r.src?.trim() ?? "";
+          if (!src || /^(https?:|data:|blob:)/i.test(src)) continue;
+          const rel = src.replace(/^\.\//, "").replace(/^\//, "").split(/[?#]/)[0];
+          if (!rel || /\.svg$/i.test(rel)) continue;
+          if (refExistsInFileSet(rel, dir, fileSet)) {
+            carriedPaths.add(dir ? resolveRefAgainstDir(rel, dir) : rel);
+          }
+        }
+      }
+      const subject = distilledPhotoSubject(pageHtml, topic);
+      const want = MIN_REAL_PHOTOS - inGallery;
+      const imgs: string[] = [];
+      let attempts = 0;
+      while (imgs.length < want && attempts < want + 3 && !signal.aborted) {
+        attempts += 1;
+        const placed = await resolveImage(
+          subject,
+          signal,
+          {
+            page: file,
+            slotKind: "gallery",
+            sectionKey: "gallery",
+            purpose: null,
+            aspectRatio: null,
+            focalX: 0.5,
+            focalY: 0.5,
+          },
+          subject,
+          subject,
+        );
+        if (!placed) break;
+        const placedPath = placed.sitePath.replace(/^\//, "");
+        if (carriedPaths.has(placedPath)) continue;
+        carriedPaths.add(placedPath);
+        imgs.push(
+          galleryFillImg(
+            placed.sitePath,
+            subject,
+            target.photoCount + imgs.length + 1,
+            placed.assetId,
+          ),
+        );
+      }
+      if (imgs.length === 0) return { html: pageHtml, added: 0 };
+      return {
+        html: insertIntoGallerySection(pageHtml, target, imgs.join("")),
+        added: imgs.length,
+      };
+    };
+
     for (const file of htmlFiles) {
       // Directory of the page being repaired ("" at the root) — phase
       // 3 judges local refs against it as well as root-relative, so a
@@ -1787,67 +1914,29 @@ export async function enrichStaticSiteVisuals(
             changed = true;
           }
         }
-        // Run 8 (2026-12-20): the empty-gallery fill above never
-        // fired live because run 8's gallery was not empty — it
-        // carried ONE photo while the page held exactly two photos
-        // total (the page was authored with two image slots and
-        // both placed). Nothing in the pipeline ADDED a slot: the
-        // phase-4 floor appends its own gallery instead of growing
-        // the authored one, and its provider queries run on the
-        // long synthetic keyword string whose recall head-noun rule
-        // rejects every metadata candidate, leaving only the
-        // unverifiable lane or the last-resort topic fallback. So
-        // when the page is still below the real-photo minimum and
-        // an authored gallery exists with at least one photo, top
-        // THAT gallery up in place with the same clean subject
-        // resolves the empty fill uses — hero + a multi-photo
-        // gallery, no duplicates (resolveImage dedupes by URL and
-        // bytes), no placeholders, the verification bar unchanged.
-        // A gallery that cannot be topped up keeps its photos; the
-        // top-up never removes anything.
-        if (
-          opts.placementScope !== "authored" &&
-          countLocalPhotos(html, fileDir, true) < MIN_REAL_PHOTOS
-        ) {
-          const topUpSection = findGallerySections(html, (inner) =>
-            countLocalPhotos(inner, fileDir, false),
-          ).find((s) => s.photoCount > 0);
-          if (topUpSection) {
-            const subject = gallerySubject();
-            const want =
-              MIN_REAL_PHOTOS - countLocalPhotos(html, fileDir, true);
-            const topUpImgs: string[] = [];
-            for (let i = 0; i < want; i++) {
-              const placed = await resolveImage(
-                subject,
-                overallSignal,
-                {
-                  page: file,
-                  slotKind: "gallery",
-                  sectionKey: "gallery",
-                  purpose: null,
-                  aspectRatio: null,
-                  focalX: 0.5,
-                  focalY: 0.5,
-                },
-                subject,
-                subject,
-              );
-              if (!placed) break;
-              topUpImgs.push(
-                galleryFillImg(
-                  placed.sitePath,
-                  subject,
-                  topUpSection.photoCount + topUpImgs.length + 1,
-                  placed.assetId,
-                ),
-              );
-            }
-            if (topUpImgs.length > 0) {
-              html = insertIntoGallerySection(html, topUpSection, topUpImgs.join(""));
-              galleryFilled = true;
-              changed = true;
-            }
+        // Run 8 (2026-12-20) built the in-place top-up this call
+        // succeeds: run 8's gallery was not empty — it carried ONE
+        // photo while the page held exactly two photos total, and
+        // nothing in the pipeline ADDED a slot (the phase-4 floor
+        // appended its own gallery instead of growing the authored
+        // one). Run 11 (2026-12-21, Larry's approved package)
+        // re-scopes it: the run-8 top-up was gated on the
+        // PAGE-WIDE count and sized by the page-wide deficit, so
+        // run 10's page (hero + 2 in the gallery = 3 page-wide)
+        // never triggered it and the gallery the brief asked for
+        // stayed at 2. The helper now tops the GALLERY itself up
+        // to the in-gallery minimum whenever the page has one —
+        // page-wide state no longer gates or sizes it. A gallery
+        // that cannot be topped up keeps its photos; the top-up
+        // never removes anything, and the shortfall is recorded
+        // on the report from the final page and named at the
+        // finale by the brief-gallery judge.
+        if (opts.placementScope !== "authored") {
+          const topped = await topUpGalleryToMinimum(html, file, fileDir, overallSignal);
+          if (topped.added > 0) {
+            html = topped.html;
+            galleryFilled = true;
+            changed = true;
           }
         }
         if (galleryFilled && opts.projectId) {
@@ -1924,6 +2013,27 @@ export async function enrichStaticSiteVisuals(
         report.suppressedPlacements += rawNeeded;
       }
       const needed = opts.placementScope === "authored" ? 0 : rawNeeded;
+      // Run 11 (2026-12-21): the floor's photos all land in a
+      // gallery — the page's own, or the one this phase appends —
+      // and since fix 1 the brief's gallery is judged on the photos
+      // INSIDE the section, not the page-wide count. Run 9's floor
+      // created a gallery carrying only the page-wide deficit (2
+      // photos under a satisfied 3-photo page) and the gallery sat
+      // short while the run reported the floor met. So the buy goal
+      // covers the in-gallery minimum too: when an authored gallery
+      // exists, its current distinct count is credited; the created
+      // case starts from zero. The extra photo is bought in the
+      // same concurrent batches under the same single base budget —
+      // never as a sequential afterthought against a second clock.
+      const floorEntryDir = entry.includes("/") ? entry.slice(0, entry.lastIndexOf("/")) : "";
+      const authoredGalleryForGoal = findGallerySections(html, (inner) =>
+        countLocalPhotos(inner, floorEntryDir, false),
+      )[0];
+      // The span's photoCount is the caller's counter applied to
+      // its inner HTML — the same count the insertion below acts
+      // on (the floor fills the first gallery in document order).
+      const galleryHave = authoredGalleryForGoal ? authoredGalleryForGoal.photoCount : 0;
+      const buyGoal = Math.max(needed, BRIEF_GALLERY_MIN_PHOTOS - galleryHave);
       if (needed > 0) {
         // The floor runs under its OWN fresh deadline, not whatever is
         // left of overallSignal: phases 1–3 share that clock, and on
@@ -2005,7 +2115,7 @@ export async function enrichStaticSiteVisuals(
           .map((e) => e.name)
           .sort();
         for (const name of spareNames) {
-          if (imgs.length >= needed) break;
+          if (imgs.length >= buyGoal) break;
           const sitePath = `assets/images/${name}`;
           if (sitePath === PLACEHOLDER_SVG_PATH || /\.svg$/i.test(name)) continue;
           if (referenced.has(sitePath) || smallImages.has(sitePath)) continue;
@@ -2099,10 +2209,10 @@ export async function enrichStaticSiteVisuals(
         //     dedupe inside resolveImage remain the other layers, as
         //     before.)
         let floorAttempts = 0;
-        const maxFloorAttempts = needed * 4;
+        const maxFloorAttempts = buyGoal * 4;
         const writtenPaths = new Set<string>();
-        while (imgs.length < needed && floorAttempts < maxFloorAttempts && !floorSignal.aborted) {
-          const owed = needed - imgs.length;
+        while (imgs.length < buyGoal && floorAttempts < maxFloorAttempts && !floorSignal.aborted) {
+          const owed = buyGoal - imgs.length;
           const budgetRoom = budget - (report.imagesResolved + report.imagesFailed);
           const batchSize = Math.min(owed, maxFloorAttempts - floorAttempts, budgetRoom);
           if (batchSize <= 0) break;
@@ -2164,6 +2274,18 @@ export async function enrichStaticSiteVisuals(
                 ? html.replace(/<\/body>/i, `${section}</body>`)
                 : html + section;
           }
+          // Run 11 (2026-12-21): the floor's photos land in a
+          // gallery — the page's own, or the one just appended —
+          // and that gallery is held to the in-gallery minimum,
+          // not merely the page-wide count this phase sized by.
+          // Run 9's created gallery carried only the page-wide
+          // deficit (2 photos under a satisfied 3-photo page)
+          // and the brief's gallery sat short. Top the gallery
+          // itself up while verified supply lasts; a shortfall
+          // is recorded from the final page below and named by
+          // the finale judge.
+          const topped = await topUpGalleryToMinimum(html, entry, entryDir, floorSignal);
+          if (topped.added > 0) html = topped.html;
           // Floor photos are placements too: they enter the page
           // under the same blueprint contract as builder slots.
           if (opts.projectId) {
@@ -2227,6 +2349,31 @@ export async function enrichStaticSiteVisuals(
             .map((r) => resolveRefAgainstDir(r, entryDir)),
         }
       : rawAudit;
+    // Run 11 (2026-12-21): the gallery-scoped shortfall record,
+    // taken from the FINAL entry page by the finale judge's own
+    // inspection — the same count the closing is judged by, so
+    // the run's evidence and its closing can never disagree.
+    // Recorded only in full placement scope (an authored-scope
+    // edit run promised no photos and reports suppressed
+    // placements instead) and only when a gallery section
+    // exists and ended below the in-gallery minimum. A page-wide
+    // floorShortfall already recorded keeps its pair; this
+    // attaches the gallery component to it, or creates the
+    // record to carry the component when the page-wide floor
+    // owed nothing (run 10's shape exactly).
+    if (opts.placementScope !== "authored") {
+      const galleryFinal = inspectBriefGallery(finalHtml, postFiles, entryDir);
+      if (galleryFinal.hasGallerySection && !galleryFinal.passed) {
+        report.floorShortfall = {
+          needed: report.floorShortfall?.needed ?? 0,
+          placed: report.floorShortfall?.placed ?? 0,
+          gallery: {
+            minimum: BRIEF_GALLERY_MIN_PHOTOS,
+            photos: galleryFinal.distinctPhotos,
+          },
+        };
+      }
+    }
     // Whatever placeholder references survive every repair phase are
     // named on the report: the artifact is honest (the placeholder
     // renders, never a broken <img>), but the run must not be able to

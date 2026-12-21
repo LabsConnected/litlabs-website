@@ -63,6 +63,7 @@ import {
   sectionsFromBrief,
 } from "./brief-sections";
 import {
+  applyServiceDescriptionRepairs,
   applyServicesCompletion,
   briefServicesNote,
   extractBriefServices,
@@ -2579,6 +2580,52 @@ export async function settleBriefServices(opts: {
         }
       }
     }
+    // Run 11 (2026-12-21): description completeness, the third
+    // settle direction. A card can be present by name and still
+    // say nothing — run 10's Flea Baths card was a heading plus
+    // a price placeholder, the third build to ship that shape
+    // unjudged. The inspection names description-less cards;
+    // brief-covered ones are repaired in place with a plain,
+    // general description of what the service is (generic
+    // service terms only — never an invented price, duration,
+    // product or promise about this business); an addition's
+    // copy is not this run's to write. A card that cannot be
+    // repaired stays exactly as it is and is NAMED in the note,
+    // and `passed` requires no description-less card left
+    // standing on the final re-read.
+    const repairedDescriptions: string[] = [];
+    let stillEmptyDescriptions: string[] = currentInspection.emptyDescriptions;
+    if (!writeFailed && currentInspection.emptyDescriptions.length > 0) {
+      const repairable = currentInspection.emptyDescriptions.filter(
+        (name) => !currentInspection.additions.includes(name),
+      );
+      if (repairable.length > 0) {
+        try {
+          // Re-read fresh: the removal step above does not
+          // thread its result through `current`, and the repair
+          // must build on the page as it actually stands.
+          const base = (await readFileFresh(opts.transport, path, opts.writtenHashes)).content;
+          const repair = applyServiceDescriptionRepairs(base, new Set(repairable));
+          if (repair && repair.repairedNames.length > 0 && repair.html !== base) {
+            await opts.transport.writeFile(path, repair.html);
+            opts.writtenHashes.set(path, contentHashOf(repair.html));
+            const reread = (await readFileFresh(opts.transport, path, opts.writtenHashes)).content;
+            const after = inspectBriefServices(reread, brief);
+            if (after.applies) {
+              for (const name of repair.repairedNames) {
+                if (!after.emptyDescriptions.includes(name)) {
+                  repairedDescriptions.push(name);
+                }
+              }
+              currentInspection = after;
+              stillEmptyDescriptions = after.emptyDescriptions;
+            }
+          }
+        } catch {
+          writeFailed = true;
+        }
+      }
+    }
     // Split the surviving additions for the note: cards the
     // run-start inventory proves were already the user's are
     // reported as pre-existing and deliberately kept; the rest
@@ -2602,6 +2649,7 @@ export async function settleBriefServices(opts: {
           stillMissing: inspection.missing,
           ...splitAdditions(inspection.additions),
           completedNames: [],
+          emptyDescriptions: inspection.emptyDescriptions,
         }),
         passed: false,
       };
@@ -2613,10 +2661,13 @@ export async function settleBriefServices(opts: {
         ...splitAdditions(currentInspection.additions),
         completedNames,
         removedNames,
+        repairedDescriptions,
+        emptyDescriptions: stillEmptyDescriptions,
       }),
       passed:
         currentInspection.missing.length === 0 &&
-        currentInspection.additions.length === 0,
+        currentInspection.additions.length === 0 &&
+        stillEmptyDescriptions.length === 0,
     };
   }
   return {};
@@ -3678,6 +3729,21 @@ async function maybeEnrichStaticSiteVisuals(
           `The photo floor could not fill the page to the usual minimum: ` +
           `${report.floorShortfall.placed} of ${report.floorShortfall.needed} photo(s) were placed ` +
           `with verified photos — the page is short of photos.`,
+      });
+    }
+    if (report.floorShortfall?.gallery) {
+      // Run 11: the gallery-scoped shortfall — the page-wide
+      // count above can be fully satisfied while the gallery
+      // itself sits short (run 10: hero + 2-in-gallery). Stated
+      // in plain status as it happens and judged again at the
+      // finale by the brief-gallery judge, whose count this
+      // record shares.
+      localProgress.emit({
+        type: "status",
+        summary:
+          `The gallery could not be filled to the usual minimum: it carries ` +
+          `${report.floorShortfall.gallery.photos} of the ${report.floorShortfall.gallery.minimum} ` +
+          `photo(s) it should carry with verified photos — the gallery is short of photos.`,
       });
     }
     if (qualitySession) {

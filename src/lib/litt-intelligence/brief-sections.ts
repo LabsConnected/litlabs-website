@@ -88,39 +88,93 @@ export function briefRequestsAnySection(text: string): boolean {
 // enrichment floor (site-enrich) is what creates and fills the
 // gallery during the run; this judge is the honesty layer behind
 // it, so a floor that placed nothing can no longer close quietly.
+//
+// Run 10 (2026-12-21, live 903f6b5c): the judge shipped with a
+// PAGE-WIDE photo count, so run 10's page — gallery holding 2
+// verified photos, 1 hero elsewhere, 3 page-wide — PASSED, and
+// the build closed unqualified over a gallery below the minimum
+// the brief asked for. The count is now scoped to the gallery
+// section itself, which is what the note text always claimed
+// ("photos placed ON IT").
+//
+// Run 11 (2026-12-21, Larry's approved package): the floor now
+// tops the gallery itself up to this same minimum during the
+// run (site-enrich), so the judge and the floor measure the
+// gallery by ONE standard and share ONE section identification
+// (isGallerySection below). The floor's page-wide minimum is
+// unchanged as a page-wide measure; the gallery minimum is this
+// module's, and both layers now honour it.
 
-/** The photo minimum the enrichment floor builds to — the same
- *  MIN_REAL_PHOTOS the floor and the acceptance walk use. */
+/** The photo minimum the brief's gallery itself must carry —
+ *  the same count as the enrichment floor's MIN_REAL_PHOTOS,
+ *  but scoped to the gallery section: the floor's page-wide
+ *  minimum measures the PAGE, while the brief asked for a
+ *  GALLERY, so this judge measures the gallery — and since
+ *  run 11 the floor tops the gallery up to this same count,
+ *  so the two layers can no longer disagree about what the
+ *  gallery holds. Run 10 (2026-12-21, live 903f6b5c) proved
+ *  the two are not the same measurement: a page with 2 photos
+ *  in its gallery and 1 hero elsewhere met every page-wide
+ *  count in the pipeline while the gallery the brief asked
+ *  for sat below the minimum. */
 export const BRIEF_GALLERY_MIN_PHOTOS = 3;
 
 export interface BriefGalleryInspection {
   /** A gallery section exists on the page (class/id naming it, or
    *  a gallery heading — the enrichment pass's own test). */
   hasGallerySection: boolean;
-  /** Distinct local raster photos on the page that resolve to
-   *  real workspace files — the floor's counting standard. */
+  /** Distinct local raster photos INSIDE the gallery section(s)
+   *  that resolve to real workspace files — the floor's existence
+   *  standard, scoped to the gallery the brief asked for. Photos
+   *  elsewhere on the page (hero, services) do not count: run
+   *  10's page-wide count let a hero photo carry a short gallery
+   *  to a pass. */
   distinctPhotos: number;
   /** The brief's gallery is on the page at the photo minimum. */
   passed: boolean;
 }
 
-function gallerySectionExists(html: string): boolean {
+/**
+ * The ONE gallery-section identification, shared by this judge
+ * and the enrichment floor (site-enrich/enrich.ts imports it):
+ * a <section> is a gallery when its class or id names it, or its
+ * first heading is a gallery heading. Run 11 (2026-12-21): the
+ * floor and the judge previously carried divergent copies of
+ * this test (the floor tested class and id together, this judge
+ * class-or-id), so a section one side filled the other side
+ * could fail to see. There is now exactly one definition: the
+ * section the floor tops up is the section the judge counts.
+ */
+export function isGallerySection(attrs: string, inner: string): boolean {
+  const cls = attrs.match(/\bclass\s*=\s*["']([^"']*)["']/i)?.[1] ?? "";
+  const id = attrs.match(/\bid\s*=\s*["']([^"']*)["']/i)?.[1] ?? "";
+  if (
+    /(?:^|[\s_-])gallery(?:[\s_-]|$)/i.test(cls) ||
+    /(?:^|[\s_-])gallery(?:[\s_-]|$)/i.test(id)
+  ) {
+    return true;
+  }
+  const head = inner.match(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/i);
+  const heading = head
+    ? head[1].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().toLowerCase()
+    : "";
+  return /^(our\s+)?(photo\s+)?gallery$/.test(heading);
+}
+
+/** The inner HTML of every gallery section on the page — the
+ *  scope the photo count is taken over. */
+function gallerySectionInners(html: string): string[] {
+  const inners: string[] = [];
   const sectionRe = /<section\b([^>]*)>([\s\S]*?)<\/section>/gi;
   let m: RegExpExecArray | null;
   while ((m = sectionRe.exec(html)) !== null) {
-    const attrs = m[1];
-    const clsId =
-      attrs.match(/\bclass\s*=\s*["']([^"']*)["']/i)?.[1] ??
-      attrs.match(/\bid\s*=\s*["']([^"']*)["']/i)?.[1] ??
-      "";
-    if (/(?:^|[\s_-])gallery(?:[\s_-]|$)/i.test(clsId)) return true;
-    const head = m[2].match(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/i);
-    const heading = head
-      ? head[1].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().toLowerCase()
-      : "";
-    if (/^(our\s+)?(photo\s+)?gallery$/.test(heading)) return true;
+    if (isGallerySection(m[1], m[2])) inners.push(m[2]);
   }
-  return false;
+  return inners;
+}
+
+function gallerySectionExists(html: string): boolean {
+  return gallerySectionInners(html).length > 0;
 }
 
 /**
@@ -135,18 +189,27 @@ export function inspectBriefGallery(
   fileSet: ReadonlySet<string>,
   pageDir = "",
 ): BriefGalleryInspection {
+  const inners = gallerySectionInners(html);
   const seen = new Set<string>();
-  for (const m of html.matchAll(/<img\b[^>]*?\bsrc\s*=\s*["']([^"']*)["']/gi)) {
-    const src = m[1].trim();
-    if (!src || /^(https?:|data:|blob:)/i.test(src) || /placeholder/i.test(src)) continue;
-    const rel = src.replace(/^\.\//, "").replace(/^\//, "").split(/[?#]/)[0];
-    if (!rel || /\.svg$/i.test(rel)) continue;
-    const resolved = pageDir ? `${pageDir}/${rel}` : rel;
-    if (fileSet.has(resolved) || fileSet.has(rel) || fileSet.has(`public/${rel}`)) {
-      seen.add(resolved);
+  // Run 10 correction: the count is taken over the gallery
+  // section(s) only. The run-9 judge counted every resolving
+  // <img> on the page, so a hero photo outside the gallery
+  // counted toward the gallery's minimum — run 10's gallery
+  // held 2 photos, the page held 3, and the judge passed a
+  // gallery the brief's own standard calls short.
+  for (const inner of inners) {
+    for (const m of inner.matchAll(/<img\b[^>]*?\bsrc\s*=\s*["']([^"']*)["']/gi)) {
+      const src = m[1].trim();
+      if (!src || /^(https?:|data:|blob:)/i.test(src) || /placeholder/i.test(src)) continue;
+      const rel = src.replace(/^\.\//, "").replace(/^\//, "").split(/[?#]/)[0];
+      if (!rel || /\.svg$/i.test(rel)) continue;
+      const resolved = pageDir ? `${pageDir}/${rel}` : rel;
+      if (fileSet.has(resolved) || fileSet.has(rel) || fileSet.has(`public/${rel}`)) {
+        seen.add(resolved);
+      }
     }
   }
-  const hasGallerySection = gallerySectionExists(html);
+  const hasGallerySection = inners.length > 0;
   return {
     hasGallerySection,
     distinctPhotos: seen.size,
