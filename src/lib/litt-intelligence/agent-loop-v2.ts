@@ -58,6 +58,11 @@ import {
 } from "./headline-edit";
 import { checkSiteCompleteness, siteCompletenessNote } from "./site-completeness";
 import {
+  briefGalleryNote,
+  inspectBriefGallery,
+  sectionsFromBrief,
+} from "./brief-sections";
+import {
   applyServicesCompletion,
   briefServicesNote,
   extractBriefServices,
@@ -66,6 +71,7 @@ import {
 } from "./brief-services";
 import {
   captureRunStartSnapshot,
+  confineFileWideClaims,
   serviceProvenanceForPage,
   settleRunScopeDiff,
   type RunStartSnapshot,
@@ -2617,6 +2623,60 @@ export async function settleBriefServices(opts: {
 }
 
 /**
+ * Run-9 brief-sections judge — the gallery counterpart of
+ * settleBriefServices, in the same shape: when the brief asked
+ * for a gallery (sectionsFromBrief — the one parser of the
+ * brief's section words), the PERSISTED entry page is judged for
+ * a gallery section and the photo minimum, and the verified note
+ * joins the closing facts. The judge mutates nothing: creating
+ * and filling the gallery is the enrichment floor's job during
+ * the run; this settlement is what stops a build whose floor
+ * placed nothing from closing with an unqualified "Done" (run
+ * 9's exact failure). Stands down (returns {}) whenever the
+ * brief requested no gallery or no mutated HTML page is
+ * readable — edit runs, whose messages name no gallery, never
+ * meet it.
+ */
+export async function settleBriefSections(opts: {
+  userMessage: string;
+  transport: WorkspaceTransport;
+  writtenHashes: Map<string, string>;
+  candidatePaths: string[];
+}): Promise<{ note?: string; passed?: boolean }> {
+  if (!sectionsFromBrief(opts.userMessage).gallery) return {};
+  const htmlPaths = opts.candidatePaths.filter((p) => /\.html?$/i.test(p));
+  if (htmlPaths.length === 0) return {};
+  // The workspace file inventory — a photo counts toward the
+  // gallery only when its reference resolves to a real file
+  // (the floor's existence standard). Bounded walk, same shape
+  // as verifiedWrittenFilePaths below.
+  const fileSet = new Set<string>();
+  const collect = async (dir: string, depth: number): Promise<void> => {
+    if (depth > 4 || fileSet.size > 2000) return;
+    const res = await opts.transport.listFiles(dir).catch(() => null);
+    for (const e of res?.entries ?? []) {
+      const p = dir ? `${dir}/${e.name}` : e.name;
+      if (e.type === "file") fileSet.add(p);
+      else if (e.type === "directory" || e.type === "folder") await collect(p, depth + 1);
+    }
+  };
+  await collect("", 0).catch(() => undefined);
+  for (const path of htmlPaths) {
+    let content = "";
+    try {
+      content = (await readFileFresh(opts.transport, path, opts.writtenHashes)).content;
+    } catch {
+      continue;
+    }
+    if (!content) continue;
+    const pageDir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    const inspection = inspectBriefGallery(content, fileSet, pageDir);
+    return { note: briefGalleryNote(inspection), passed: inspection.passed };
+  }
+  return {};
+}
+
+/**
  * Verified written-file evidence for the closing text (run-5
  * criterion: the completion message states the file count from
  * VERIFIED file state, never from the model's own claim). A
@@ -3605,6 +3665,19 @@ async function maybeEnrichStaticSiteVisuals(
         summary:
           `This change did not ask for image changes, so no photos were added: the page still has ` +
           `${report.suppressedPlacements} fewer photo(s) than the usual minimum, unchanged by this run.`,
+      });
+    }
+    if (report.floorShortfall && report.floorShortfall.placed < report.floorShortfall.needed) {
+      // Run 9: the real-photo floor ran and verified supply ran
+      // out — stated in plain status as it happens (and judged
+      // again at the finale by the brief-sections judge), never
+      // left for an outside walk to discover.
+      localProgress.emit({
+        type: "status",
+        summary:
+          `The photo floor could not fill the page to the usual minimum: ` +
+          `${report.floorShortfall.placed} of ${report.floorShortfall.needed} photo(s) were placed ` +
+          `with verified photos — the page is short of photos.`,
       });
     }
     if (qualitySession) {
@@ -7350,6 +7423,30 @@ async function runAgentLoopV2Inner(
     if (servicesSettlement.note) servicesNote = servicesSettlement.note;
   }
 
+  // Run-9 brief-sections judge — beside the services judge: the
+  // brief's requested gallery against the persisted page (section
+  // present? photo minimum met?), so a build that shipped no
+  // gallery over a brief that asked for one carries the gap in
+  // its build_result and its closing instead of an unqualified
+  // "Done".
+  let galleryNote: string | undefined;
+  if (!cancelled && !failedHonestly) {
+    const gallerySettlement = await settleBriefSections({
+      userMessage,
+      transport,
+      writtenHashes,
+      candidatePaths: successfulMutationPaths(toolCallLog),
+    });
+    if (gallerySettlement.passed !== undefined) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Brief gallery",
+        passed: gallerySettlement.passed,
+      });
+    }
+    if (gallerySettlement.note) galleryNote = gallerySettlement.note;
+  }
+
   // Run-scope diff (independent review of round 3, item 6): the
   // before/after evidence layer behind the placement scope. A
   // build run reports its full change set as expected scope; a
@@ -7359,6 +7456,7 @@ async function runAgentLoopV2Inner(
   // as a build_result check only when unrelated changes exist,
   // so clean runs keep their existing check shape.
   let scopeNote: string | undefined;
+  let scopeConfinedElements: string[] | undefined;
   if (!cancelled && !failedHonestly && runStartSnapshot) {
     const scopeSettlement = await settleRunScopeDiff({
       snapshot: runStartSnapshot,
@@ -7368,6 +7466,7 @@ async function runAgentLoopV2Inner(
       }),
       mutationPaths: successfulMutationPaths(toolCallLog),
     });
+    scopeConfinedElements = scopeSettlement.confinedElements;
     if (scopeSettlement.unrelated) {
       localProgress.emit({
         type: "build_result",
@@ -7614,14 +7713,22 @@ async function runAgentLoopV2Inner(
     buildVerificationFailure ?? (settlement.completedWithWarning && !completedDeployment
       ? settlement.completedWithWarning
       : gatedFinalText);
+  // Run 9 (edit prose vs scope check): when the scope evidence
+  // proves the change was confined to named elements, a file-wide
+  // replacement claim in the closing prose is corrected to the
+  // verified fact before the text settles — the closing may not
+  // claim a breadth its own change-scope data refutes.
+  const claimCheckedFinalText = scopeConfinedElements?.length
+    ? confineFileWideClaims(settledFinalText, scopeConfinedElements)
+    : settledFinalText;
   // Round 14: generated images render inline in the settled text —
   // appended here, by the loop, only on a completed settlement.
   // ACC-05 item 3: the same guarantee for a completed deployment's
   // stable public URL.
   const finalTextWithChatImages =
     settlement.outcome === "completed"
-      ? ensureStableUrlInFinalText(appendChatImagesToFinalText(settledFinalText, chatImages), completedDeployment)
-      : settledFinalText;
+      ? ensureStableUrlInFinalText(appendChatImagesToFinalText(claimCheckedFinalText, chatImages), completedDeployment)
+      : claimCheckedFinalText;
   // ACC-06a item 1: a completed run whose page colors were
   // runtime-decided carries the unverifiable note in its closing
   // text — stated plainly, never hidden, never a failure.
@@ -7660,7 +7767,7 @@ async function runAgentLoopV2Inner(
       ? coverageFlagsNote(qualityFinale.coverageWarnings)
       : "";
     if (settlement.outcome === "completed" || verifiedPaths.length > 0) {
-      const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote, headlineNote, servicesNote, scopeNote].filter(
+      const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote, headlineNote, servicesNote, galleryNote, scopeNote].filter(
         (part): part is string => typeof part === "string" && part.length > 0,
       );
       if (factParts.length > 0) buildFactsNote = factParts.join("\n\n");
@@ -11635,10 +11742,32 @@ async function resumeAgentLoopV2Inner(
     if (servicesSettlement.note) servicesNote = servicesSettlement.note;
   }
 
+  // Run-9 brief-sections judge — identical to the initial loop:
+  // the brief's requested gallery against the persisted page,
+  // the gap named in the build_result and the closing.
+  let galleryNote: string | undefined;
+  if (!cancelled && !failedHonestly) {
+    const gallerySettlement = await settleBriefSections({
+      userMessage: resumeUserMessage,
+      transport,
+      writtenHashes,
+      candidatePaths: successfulMutationPaths(toolCallLog),
+    });
+    if (gallerySettlement.passed !== undefined) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Brief gallery",
+        passed: gallerySettlement.passed,
+      });
+    }
+    if (gallerySettlement.note) galleryNote = gallerySettlement.note;
+  }
+
   // Run-scope diff — identical to the initial loop: build runs
   // report their full change set; targeted runs get unrelated
   // changes named in the closing.
   let scopeNote: string | undefined;
+  let scopeConfinedElements: string[] | undefined;
   if (!cancelled && !failedHonestly && runStartSnapshot) {
     const scopeSettlement = await settleRunScopeDiff({
       snapshot: runStartSnapshot,
@@ -11648,6 +11777,7 @@ async function resumeAgentLoopV2Inner(
       }),
       mutationPaths: successfulMutationPaths(toolCallLog),
     });
+    scopeConfinedElements = scopeSettlement.confinedElements;
     if (scopeSettlement.unrelated) {
       localProgress.emit({
         type: "build_result",
@@ -11904,14 +12034,20 @@ async function resumeAgentLoopV2Inner(
     buildVerificationFailure ?? (settlement.completedWithWarning && !completedDeployment
       ? settlement.completedWithWarning
       : gatedFinalText);
+  // Run 9 (edit prose vs scope check) — identical to the initial
+  // loop: a proven-confined change corrects any file-wide claim
+  // in the closing prose to the verified fact.
+  const claimCheckedFinalText = scopeConfinedElements?.length
+    ? confineFileWideClaims(settledFinalText, scopeConfinedElements)
+    : settledFinalText;
   // Round 14: generated images render inline in the settled text —
   // appended here, by the loop, only on a completed settlement.
   // ACC-05 item 3: the same guarantee for a completed deployment's
   // stable public URL.
   const finalTextWithChatImages =
     settlement.outcome === "completed"
-      ? ensureStableUrlInFinalText(appendChatImagesToFinalText(settledFinalText, chatImages), completedDeployment)
-      : settledFinalText;
+      ? ensureStableUrlInFinalText(appendChatImagesToFinalText(claimCheckedFinalText, chatImages), completedDeployment)
+      : claimCheckedFinalText;
   // ACC-06a item 1: same pass-with-note composition as the initial
   // loop — a completed resumed run carries the unverifiable note.
   const finalTextWithContrastNote =
@@ -11947,7 +12083,7 @@ async function resumeAgentLoopV2Inner(
     const coverageNote = qualityFinale
       ? coverageFlagsNote(qualityFinale.coverageWarnings)
       : "";
-    const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote, headlineNote, servicesNote, scopeNote].filter(
+    const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote, headlineNote, servicesNote, galleryNote, scopeNote].filter(
       (part): part is string => typeof part === "string" && part.length > 0,
     );
     if (factParts.length > 0) buildFactsNote = factParts.join("\n\n");

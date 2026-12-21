@@ -930,8 +930,18 @@ describe("enrichStaticSiteVisuals", () => {
     // still counts the resolves that ultimately failed.
     expect(report.imagesFailed).toBe(0);
     expect(html).toContain("litt-gallery");
-    expect(html).toContain('src="assets/images/g10.jpg"');
-    expect(html).toContain('src="assets/images/g11.jpg"');
+    // Run 9 (2026-12-20): the landing ordinals moved from g10/g11
+    // to g12/g13. The floor no longer gives each batch item its
+    // own suffixed query (that synthetic string starved run 9's
+    // floor outright); both items now draw from ONE candidate
+    // pool under the distilled subject, and in-flight arbitration
+    // advances each item past candidates a sibling holds or
+    // failed — two extra failed downloads are spent on that
+    // arbitration before the streak breaks. The contract this
+    // test pins is unchanged: past the old cap, both owed photos
+    // still land and no resolve is counted failed.
+    expect(html).toContain('src="assets/images/g12.jpg"');
+    expect(html).toContain('src="assets/images/g13.jpg"');
   });
 
   it("tops the photo floor up from unreferenced workspace images before any network resolve", async () => {

@@ -35,7 +35,7 @@
 import { createHash } from "node:crypto";
 
 import { extractPageServiceCards, extractPageServices } from "./brief-services";
-import { visibleText } from "./headline-edit";
+import { pageHeadlineText, pageTitleText, visibleText } from "./headline-edit";
 
 /** The slice of the workspace transport the snapshot needs —
  *  structural, so tests can fake it without the full interface. */
@@ -267,10 +267,20 @@ function imgSrcs(html: string): string[] {
 function sectionLabels(html: string): string[] {
   const labels: string[] = [];
   for (const m of html.matchAll(/<section\b([^>]*)>([\s\S]*?)<\/section>/gi)) {
+    // Identity before label: a section carrying a class/id IS
+    // that section whatever its heading says — a headline edit
+    // inside a classed hero section is a heading change, not a
+    // section swap (run 9: the region diff read the h1's old and
+    // new text as a section removed and a section appeared, so a
+    // plain headline edit could never prove confinement). The
+    // heading is the label only for sections with no class/id.
+    const attrLabel = m[1].match(/\b(?:id|class)\s*=\s*["']([^"']+)["']/i)?.[1] ?? "";
+    if (attrLabel) {
+      labels.push(attrLabel);
+      continue;
+    }
     const head = m[2].match(/<h[1-4]\b[^>]*>([\s\S]*?)<\/h[1-4]>/i);
-    const label = head
-      ? visibleText(head[1])
-      : (m[1].match(/\b(?:id|class)\s*=\s*["']([^"']+)["']/i)?.[1] ?? "");
+    const label = head ? visibleText(head[1]) : "";
     if (label) labels.push(label);
   }
   return labels;
@@ -342,6 +352,64 @@ function capList(names: string[], cap = 8): string {
 }
 
 /**
+ * The named page elements whose VISIBLE text changed between two
+ * states of one page — the granularity a closing may truthfully
+ * claim for a targeted edit (run 9's edit defect, 2026-12-20):
+ * the model's prose claimed its patch had replaced the headline
+ * "across the file" / "throughout the file" while the verified
+ * diff showed the change confined to the <h1> (and the <title>
+ * that mirrors it). Region findings (photos/sections/services)
+ * do not see a text change inside an element; this does.
+ */
+export function pageElementChanges(beforeHtml: string, afterHtml: string): string[] {
+  const changed: string[] = [];
+  if (pageHeadlineText(beforeHtml) !== pageHeadlineText(afterHtml)) {
+    changed.push("the main heading");
+  }
+  if (pageTitleText(beforeHtml) !== pageTitleText(afterHtml)) {
+    changed.push("the page title");
+  }
+  return changed;
+}
+
+/** Phrases that claim a change landed file-wide / page-wide. A
+ *  targeted edit's closing may use them only when the scope data
+ *  shows a change of that breadth — a single search/replace patch
+ *  physically replaces one occurrence (apply-patch-content.ts),
+ *  so the claim is false for the confined edits it usually
+ *  decorates. */
+const FILE_WIDE_CLAIM =
+  /\b(?:across|throughout|all\s+through|everywhere\s+in)\s+the\s+(?:file|page|site)\b|\b(?:the\s+)?(?:whole|entire)\s+(?:file|page)\b|\bfile-wide\b|\bpage-wide\b|\b(?:every|all)\s+occurrences?\b/i;
+const CHANGE_VERB = /\b(?:replac|chang|updat|edit|modif|rewrit|reword)/i;
+
+/**
+ * Make a closing's claims match the verified change set: when
+ * the run's scope evidence proves the change was confined to
+ * named elements, any sentence claiming a file-wide replacement
+ * is replaced with the verified fact. Sentences without a
+ * file-wide claim are untouched, and when the evidence does not
+ * prove confinement the text is returned unchanged — the
+ * correction never fires on evidence it does not hold.
+ */
+export function confineFileWideClaims(text: string, confinedElements: string[]): string {
+  if (!text || confinedElements.length === 0) return text;
+  if (!FILE_WIDE_CLAIM.test(text)) return text;
+  const verified =
+    `The verified change was confined to ${confinedElements.join(" and ")} — ` +
+    `the rest of the file is unchanged.`;
+  const sentences = text.split(/(?<=[.!?])\s+/);
+  let replaced = false;
+  const out = sentences.map((sentence) => {
+    if (FILE_WIDE_CLAIM.test(sentence) && CHANGE_VERB.test(sentence)) {
+      replaced = true;
+      return verified;
+    }
+    return sentence;
+  });
+  return replaced ? out.join(" ") : text;
+}
+
+/**
  * The finale scope settlement: re-inventory the workspace, diff
  * against the run-start snapshot, and compose the closing note.
  * Full scope (a build) reports its full change set as expected
@@ -355,7 +423,7 @@ export async function settleRunScopeDiff(opts: {
   transport: SnapshotTransport;
   scope: "full" | "authored";
   mutationPaths: string[];
-}): Promise<{ note?: string; unrelated: boolean }> {
+}): Promise<{ note?: string; unrelated: boolean; confinedElements?: string[] }> {
   let after: RunStartSnapshot | null = null;
   try {
     after = await captureRunStartSnapshot(opts.transport);
@@ -391,6 +459,7 @@ export async function settleRunScopeDiff(opts: {
       findings.push(`file ${path} ${verb}`);
     }
   }
+  const elementChanges: string[] = [];
   for (const path of diff.changed) {
     if (!/\.html?$/i.test(path)) continue;
     const beforeHtml = opts.snapshot.htmlContents.get(path);
@@ -399,8 +468,25 @@ export async function settleRunScopeDiff(opts: {
     for (const finding of regionFindings(pageRegionChanges(beforeHtml, afterHtml), beforeHtml)) {
       findings.push(`${path}: ${finding}`);
     }
+    for (const element of pageElementChanges(beforeHtml, afterHtml)) {
+      if (!elementChanges.includes(element)) elementChanges.push(element);
+    }
   }
-  if (findings.length === 0) return { unrelated: false };
+  if (findings.length === 0) {
+    // Confinement evidence (run 9's edit defect): no unrelated
+    // file changed, no page region moved, and the visible-text
+    // change is confined to named elements — the evidence the
+    // finale uses to correct any file-wide claim in the closing
+    // prose (confineFileWideClaims). Absent that proof, no
+    // confinement is claimed.
+    const confinedElements =
+      changedFiles.length > 0 &&
+      changedFiles.every((p) => mutationSet.has(normalizeWorkspacePath(p))) &&
+      elementChanges.length > 0
+        ? elementChanges
+        : undefined;
+    return { unrelated: false, ...(confinedElements ? { confinedElements } : {}) };
+  }
   return {
     note:
       `Change-scope check: this run was a targeted change, but the saved files changed beyond what was asked — ` +

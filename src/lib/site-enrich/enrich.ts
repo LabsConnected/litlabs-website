@@ -142,6 +142,15 @@ export interface EnrichReport {
    * unresolvedPlaceholders so the quality loop cannot clean-pass.
    */
   blueprintErrors: string[];
+  /**
+   * Real-photo floor shortfall (run 9, 2026-12-20): set when the
+   * floor owed photos (the entry page sat below MIN_REAL_PHOTOS in
+   * full placement scope) and verified supply placed fewer than
+   * owed. The caller surfaces it in the run's status so a short
+   * page is named as short in the run's own evidence — run 9's
+   * floor placed nothing and nothing anywhere said so.
+   */
+  floorShortfall?: { needed: number; placed: number };
 }
 
 const MAX_IMAGES_PER_RUN = 8;
@@ -689,6 +698,57 @@ export function stockKeywordsFromHtml(html: string, limit = 6): string {
   return picked.length >= 3 ? picked.join(" ") : "";
 }
 
+/** Animal tokens that anchor a photo subject (mirrors the anchor
+ *  vocabulary in relevance.ts / gallery-verification.ts). */
+const PHOTO_SUBJECT_ANIMALS = new Set([
+  "dog", "puppy", "cat", "kitten", "pet", "horse", "bird", "fish",
+]);
+
+/**
+ * The distilled two-token photo subject for the gallery fill and
+ * the real-photo floor — ONE distillation for every placement the
+ * pipeline invents (run 9, 2026-12-20). Place-name tokens are
+ * stripped first (run 8 repeat: "groom lake" chased the scenery
+ * word), then the subject is cut to two tokens a real provider
+ * description can actually cover at the placement bar. The cut
+ * prefers ACTIVITY + ANIMAL: raw frequency alone paired "groom"
+ * with "bath" on run 9's page (the services list repeats bath
+ * words), and a subject whose two tokens rarely co-occur in one
+ * alt text ("groom" AND "bath") starves verification even with
+ * healthy providers — while the page's animal is the anchor the
+ * placement rule itself demands in every photo. When an animal
+ * token is among the distilled keywords but outside the first
+ * two, it takes the second seat.
+ */
+/** Quantifiers, possessives and function words that survive the
+ *  frequency tokenizer but can never be a photo subject — the
+ *  coffee-roastery page distilled "coffee all" ("all coffee, all
+ *  roasted fresh"), a label no stock description covers. Filtered
+ *  only here, where tokens become a verification label; the
+ *  shared keyword string keeps its existing shape for its other
+ *  callers. */
+const SUBJECT_FILLER_TOKENS = new Set([
+  "all", "our", "your", "their", "every", "each", "any", "both",
+  "more", "most", "other", "another", "such", "own", "same",
+  "per", "via", "also", "just",
+]);
+
+export function distilledPhotoSubject(html: string, fallback: string): string {
+  const distilled =
+    stripPlaceTokens(stockKeywordsFromHtml(html)) || stripPlaceTokens(fallback);
+  const tokens = distilled
+    .split(/\s+/)
+    .filter((t) => t && !SUBJECT_FILLER_TOKENS.has(t.toLowerCase()));
+  if (tokens.length === 0) return fallback;
+  const head = tokens.slice(0, 2);
+  if (head.some((t) => PHOTO_SUBJECT_ANIMALS.has(t.toLowerCase()))) {
+    return head.join(" ");
+  }
+  const animal = tokens.find((t) => PHOTO_SUBJECT_ANIMALS.has(t.toLowerCase()));
+  if (animal && head.length > 0) return [head[0], animal].join(" ");
+  return head.join(" ") || fallback;
+}
+
 // ─── Gallery sections (run-7 gallery integrity) ─────────────────────
 //
 // Run 7 shipped a Gallery section as a heading over an EMPTY band:
@@ -970,6 +1030,17 @@ export async function enrichStaticSiteVisuals(
     // the whole provider pool and the fill starved on an empty
     // candidate list.
     const placedImageUrls = new Set<string>();
+    // URLs a resolve has picked and is downloading RIGHT NOW
+    // (run 9): concurrent batch items resolving under one shared
+    // query hold the same candidate list, and both picked its
+    // first candidate before either recorded the pick — the
+    // duplicate download burned budget and inflated the resolved
+    // count past what was placed. Picks register here
+    // synchronously (check-and-add with no await between), and a
+    // failed download releases the URL so later retry batches can
+    // pick it again — the registry arbitrates IN-FLIGHT picks
+    // only, never permanent exclusion.
+    const inFlightImageUrls = new Set<string>();
     const providerAttempts: ProviderAttempt[] = [];
     // One resolve = one persisted image. A provider can pass the URL probe
     // and still fail the download (HTTP 5xx, non-image payload, oversize),
@@ -998,6 +1069,16 @@ export async function enrichStaticSiteVisuals(
           seed += 1;
           continue;
         }
+        // In-flight arbitration (run 9): a concurrent sibling may
+        // hold this exact URL mid-download — skip to the next
+        // candidate instead of downloading it twice. Register
+        // synchronously before the download await; release on
+        // failure so a later retry can pick the URL again.
+        if (inFlightImageUrls.has(resolved.url)) {
+          seed += 1;
+          continue;
+        }
+        inFlightImageUrls.add(resolved.url);
         let saved: InsertAssetResult | null = null;
         try {
           saved = await insertAssetFromUrl(resolved.url, { nameHint, signal }, transport);
@@ -1008,6 +1089,7 @@ export async function enrichStaticSiteVisuals(
           usedImageUrls.add(resolved.url);
           return { resolved, saved, sitePath: saved.sitePath, hash: await contentHash(saved.sitePath) };
         }
+        inFlightImageUrls.delete(resolved.url);
         failedUrls.add(resolved.url);
         const failures = (providerFailures.get(resolved.provider) ?? 0) + 1;
         providerFailures.set(resolved.provider, failures);
@@ -1085,12 +1167,25 @@ export async function enrichStaticSiteVisuals(
         for (const c of verifiedList.slice(0, 4)) {
           if (signal.aborted) break;
           if (placedImageUrls.has(c.url)) continue;
+          // In-flight arbitration (run 9): register the pick
+          // BEFORE the download await — concurrent batch items
+          // resolving under one shared query (the floor's single
+          // distilled subject) hold the SAME candidate list, and
+          // both picked its first candidate before either
+          // recorded the pick. The check-and-register is
+          // synchronous, so a sibling reaching this loop skips
+          // the held URL and takes the next verified candidate.
+          // A failed download releases the URL: later retry
+          // batches may pick it again.
+          if (inFlightImageUrls.has(c.url)) continue;
+          inFlightImageUrls.add(c.url);
           let saved: InsertAssetResult | null = null;
           try {
             saved = await insertAssetFromUrl(c.url, { nameHint: keywords.slice(0, 30), signal }, transport);
           } catch {
             saved = null;
           }
+          if (!saved?.success) inFlightImageUrls.delete(c.url);
           if (saved?.success && saved.sitePath) {
             usedImageUrls.add(c.url);
             attempt = {
@@ -1623,24 +1718,18 @@ export async function enrichStaticSiteVisuals(
       // it on the report — the closing text flags the removal
       // instead of the page silently carrying a dead section.
       {
-        // The two most frequent subject tokens: a verification
-        // label a real provider description can actually cover
-        // (the placement bar then requires BOTH tokens — coverage
-        // 1.0 of a 2-token label — so this is not a lower bar,
-        // it is a coverable one). Place-name tokens are stripped
-        // BEFORE the two-token cut (run 8 repeat, 2026-12-20):
-        // the repeat's distilled subject was "groom lake" — the
-        // business's town (Spring Lake) flooded the frequency
-        // distillation — and the fill chased the scenery word
-        // until an unverifiable landscape landed in the gallery.
-        // "dog groom" is what the page's photos are OF; the town
-        // is only where the business sits.
-        const gallerySubject = () =>
-          (stripPlaceTokens(stockKeywordsFromHtml(html)) || topic)
-            .split(/\s+/)
-            .filter(Boolean)
-            .slice(0, 2)
-            .join(" ") || topic;
+        // The distilled two-token subject (distilledPhotoSubject:
+        // place tokens stripped before the cut, activity + animal
+        // preferred) — a verification label a real provider
+        // description can actually cover (the placement bar then
+        // requires BOTH tokens — coverage 1.0 of a 2-token label —
+        // so this is not a lower bar, it is a coverable one). Run 8
+        // repeat's subject was "groom lake" before the strip — the
+        // business's town flooded the frequency distillation and
+        // the fill chased the scenery word until an unverifiable
+        // landscape landed in the gallery. "dog groom" is what the
+        // page's photos are OF; the town is only where it sits.
+        const gallerySubject = () => distilledPhotoSubject(html, topic);
         // Placement scope (run 8 repeat): in "authored" scope
         // neither the empty-gallery fill nor the top-up below runs
         // — both INVENT placements the page never asked for, and
@@ -1853,27 +1942,38 @@ export async function enrichStaticSiteVisuals(
         const title = decodeHtmlEntities(html.match(/<title[^>]*>([^<]{3,120})<\/title>/i)?.[1] ?? "").trim();
         const h1 = decodeHtmlEntities(html.match(/<h1[^>]*>([^<]{3,120})<\/h1>/i)?.[1] ?? "").trim();
         const base = `${title} ${h1}`.trim() || topic;
-        // Floor keywords for provider queries: title/h1 lead with the
-        // site's brand name, which stock providers can never match —
-        // "Ember Roast — Premium Coffee Roastery" relevance-rejected
-        // every Openverse candidate, pollinations' 1-image/45s free cap
-        // starved the concurrent batch, and the 2026-11-30 golden runs
-        // shipped 1/3 photos. Body copy repeats the actual subject
-        // matter, so query providers with the page's most frequent
-        // content tokens instead; fall back to title/h1 when the page
-        // carries too little text to measure.
-        const floorKeywords = stockKeywordsFromHtml(html) || base;
-        // The label floor photos are verified against: the page's
-        // top subject tokens, distilled. The full floorKeywords
-        // string plus a vary suffix ("dog gentle groom lake spring
-        // detail") is a QUERY device — as a verification label it
-        // demands a provider description covering location words
-        // and suffix words no stock alt text carries, which is how
-        // run 7's floor starved onto the unverifiable lane even with
-        // healthy providers.
-        const floorSubject =
-          stripPlaceTokens(floorKeywords).split(/\s+/).filter(Boolean).slice(0, 2).join(" ") || topic;
-        const vary = ["", " detail", " texture", " interior"];
+        // The floor's subject: the distilled two-token subject
+        // (distilledPhotoSubject — body-copy frequency with place
+        // tokens stripped and the page's animal anchored in).
+        // Title/h1 lead with the site's brand name, which stock
+        // providers can never match ("Ember Roast — Premium Coffee
+        // Roastery" relevance-rejected every Openverse candidate in
+        // the 2026-11-30 golden runs); body copy repeats the actual
+        // subject matter, and `base` (title/h1) is only the fallback
+        // when the page carries too little text to distill.
+        //
+        // Run 9 (2026-12-20) — the floor resolved under the long
+        // synthetic frequency string plus vary suffixes
+        // ("dog groom bath haircut … detail"): a QUERY device the
+        // resolver's relevance gate scores candidates AGAINST, so
+        // the coverage denominator was every token in the string
+        // and the head-noun rule keyed on the suffix word — every
+        // metadata candidate was rejected at selection, only the
+        // keyword-agnostic LoremFlickr lane ever returned a
+        // candidate, and verified-or-nothing (run 8 repeat) refused
+        // it. The floor placed nothing, created no gallery, and
+        // said nothing. The gallery fill (phase 3.5) already
+        // resolves under the clean subject; the floor now does the
+        // same — the subject alone for every batch item, with the
+        // avoid set diversifying candidates exactly as the fill
+        // does. Query VARIANTS are poison here: a one-token
+        // variant ("ember") resolves photos whose descriptions
+        // cover only half the two-token verification label, so
+        // they resolve, fail placement, and burn the budget the
+        // floor needed (the pre-existing floor tests caught
+        // exactly that regression in this lane).
+        const floorSubject = distilledPhotoSubject(html, base);
+        const floorQueries = [floorSubject].filter(Boolean);
         const imgs: string[] = [];
         const galleryImg = (sitePath: string, n: number, assetId?: string | null) => {
           const alt = `${title || h1 || "Site"} — photo ${n}`.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
@@ -2012,7 +2112,7 @@ export async function enrichStaticSiteVisuals(
             floorAttempts += 1;
             const attemptIndex = batchBase + k;
             batch.push(
-              resolveImage(`${floorKeywords}${vary[attemptIndex % vary.length]}`.trim(), floorSignal, {
+              resolveImage(floorQueries[attemptIndex % floorQueries.length] ?? floorSubject, floorSignal, {
                 page: entry,
                 slotKind: "gallery",
                 sectionKey: "gallery",
@@ -2029,6 +2129,13 @@ export async function enrichStaticSiteVisuals(
             writtenPaths.add(result.url);
             imgs.push(galleryImg(result.sitePath, imgs.length + 1, result.assetId));
           }
+        }
+        // Run 9: a short floor is a fact the run must carry, not a
+        // silence — the finale's brief-sections judge names it in
+        // the closing from the persisted page, and the caller
+        // surfaces this count in the run's status as it happens.
+        if (imgs.length < needed) {
+          report.floorShortfall = { needed, placed: imgs.length };
         }
         if (imgs.length > 0) {
           // Fill the page's OWN gallery section when one exists
