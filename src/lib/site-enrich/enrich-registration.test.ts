@@ -24,12 +24,17 @@ vi.mock("./resolver", () => ({
   // Run-6: enrich also asks for the candidate list; these fixtures
   // exercise the single-pick path, so the list is empty.
   resolveSlotCandidates: async () => [],
-  resolveSlotImage: async () => {
+  resolveSlotImage: async (query: string) => {
     h.resolveCounter += 1;
     return {
       url: `https://images.example/photo-${h.resolveCounter}.jpg`,
       provider: "pexels",
       attribution: "Photo by A. Photographer (Pexels)",
+      // Run 8 repeat: placement requires a verifiable candidate —
+      // a resolved photo with NO provider description is refused
+      // on every path now, so the mock carries one (echoing the
+      // query, as a matching Pexels result's alt would).
+      signals: { altText: query },
     };
   },
 }));

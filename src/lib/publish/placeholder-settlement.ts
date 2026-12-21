@@ -221,9 +221,29 @@ function locateFactReplacements(
           traceable(claim) ||
           (weekday !== "" && facts.includes(weekday) && /\d/.test(facts));
         if (traced) continue;
-        const start = projection.starts[m.index ?? 0];
+        let start = projection.starts[m.index ?? 0];
         const end = projection.ends[(m.index ?? 0) + m[0].length - 1];
         if (start === undefined || end === undefined) continue;
+        // Run 8 repeat (secondary, 2026-12-20): keep the day
+        // label. The weekday-range and weekday-closed patterns
+        // OPEN with the weekday the claim is about; replacing the
+        // whole span consumed the label too, leaving the repeat's
+        // Hours section as three identical "[Your opening hours]"
+        // cells with no day structure at all. Advance the
+        // replacement start past the weekday prefix (and its
+        // colon) so the settled row keeps its label: "Monday -
+        // Friday: [Your opening hours]", "Sunday [Your opening
+        // hours]". The closed-on/open-daily patterns do not start
+        // with a weekday and keep the whole-span replacement.
+        const dayPrefix = m[0].match(
+          /^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s*[-–]\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))?(?:\s*:)?\s+/i,
+        );
+        if (dayPrefix && dayPrefix[0].length < m[0].length) {
+          const advanced = projection.starts[(m.index ?? 0) + dayPrefix[0].length];
+          if (advanced !== undefined && advanced > start && advanced < end) {
+            start = advanced;
+          }
+        }
         push(start, end, "hours", m[0]);
       }
     }

@@ -334,11 +334,18 @@ describe("run 7 reproduction — photo placement", () => {
   it("fills an authored gallery that has no slots at all, instead of appending a second gallery", async () => {
     const page = `<!doctype html><html><head><title>Gentle Grooming &amp; Spa for Spring Lake Dogs</title></head><body>
 <section class="hero"><h1>Gentle Grooming &amp; Spa for Spring Lake Dogs</h1>
-<p>Dog grooming in Spring Lake. Gentle dog baths, haircuts and nail care for your dog.</p>
+<p>Dog grooming in Spring Lake. Our dog grooming studio grooms every dog — dog grooming for baths, haircuts and nail care.</p>
 <img data-litt-image="dog grooming" alt="Dog grooming"></section>
 <section class="gallery"><h2>Gallery</h2><div class="gallery-grid"></div></section>
 <footer><p>Gentle Grooming, Spring Lake</p></footer>
 </body></html>`;
+    // Copy note (run 8 repeat): the page's distilled fill subject
+    // must be one a provider description can cover ("dog groom").
+    // The earlier copy distilled to "dog gentle" — an adjective no
+    // stock description carries — and the fill only ever succeeded
+    // through the unverifiable LoremFlickr lane, which the repeat
+    // fix refuses on every path. The mechanism this test pins
+    // (in-place fill, no second gallery) is unchanged.
     const transport = makeTransport({ "index.html": page });
     vi.stubGlobal("fetch", pexelsRealisticStub());
 

@@ -225,6 +225,28 @@ describe("placeholder settlement — run 6 split-element hours", () => {
   });
 });
 
+describe("placeholder settlement — run 8 repeat day labels", () => {
+  it("settles invented hours rows but keeps their day labels", () => {
+    // The repeat's Hours section rendered three identical
+    // "[Your opening hours]" cells with no day labels: the
+    // whole-span substitution consumed the weekday prefix along
+    // with the invented times. Settlement must mark the invented
+    // TIMES, not erase which days the rows are about.
+    const { result } = settle(INVENTED_PAGE);
+    const page = result.changedFiles[0].content;
+    expect(page).toContain("Monday–Friday: [Your opening hours]");
+    expect(page).toContain("Saturday: [Your opening hours]");
+    expect(page).not.toMatch(/9am\s*–\s*5pm/);
+    expect(page).not.toMatch(/9am\s*–\s*3pm/);
+    // The settled page still passes the guard clean.
+    const recheck = validateNoFabricatedContent({
+      files: result.changedFiles,
+      providedFacts: FACTS,
+    });
+    expect(recheck.violations).toEqual([]);
+  });
+});
+
 describe("closing-text composers", () => {
   it("coverageFlagsNote names the photo gap as a flag, not a failure", () => {
     const note = coverageFlagsNote([
