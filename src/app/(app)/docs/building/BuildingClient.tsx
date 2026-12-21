@@ -71,7 +71,7 @@ export default function BuildingClient() {
             title: "Preview",
             body: (
               <>
-                You open the <strong>Preview</strong>{" "}tab and click through
+                You open the <strong>Preview</strong>{" "}tool on the Board and click through
                 the running project. This is the moment of truth: does it
                 look right, does it behave right?
               </>
@@ -171,11 +171,11 @@ export default function BuildingClient() {
       <DocList
         items={[
           <>
-            <strong>Preview tab</strong>{" "}— click through the running project
+            <strong>Preview tool</strong>{" "}— click through the running project
             yourself. If it works here, the build is real.
           </>,
           <>
-            <strong>Code tab</strong>{" "}— read the actual files. Every edit is
+            <strong>Code tool</strong>{" "}— read the actual files. Every edit is
             visible; nothing is hidden behind the chat.
           </>,
           <>
@@ -183,8 +183,9 @@ export default function BuildingClient() {
             which commands ran, in order.
           </>,
           <>
-            <strong>Terminal</strong>{" "}— run your own checks. The
-            CLI&apos;s{" "}
+            <strong>Terminal</strong>{" "}— watch the commands LiTT runs and
+            their output in Terminal / Logs. For checks in your own
+            terminal, the CLI&apos;s{" "}
             <InlineCode>litt check</InlineCode>{" "}verification works on the
             same project files.
           </>,

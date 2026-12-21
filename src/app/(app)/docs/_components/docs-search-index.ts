@@ -39,7 +39,7 @@ export const DOCS_SEARCH_INDEX: DocsSearchEntry[] = [
     "page": "What LiTT is",
     "group": "Getting Started",
     "title": "Studio",
-    "text": "Studio is the main workspace. It has three areas:"
+    "text": "Studio is the main workspace. It has one layout — the Hybrid Board: chat on the left, the Board on the right."
   },
   {
     "href": "/docs#projects",
@@ -53,21 +53,21 @@ export const DOCS_SEARCH_INDEX: DocsSearchEntry[] = [
     "page": "What LiTT is",
     "group": "Getting Started",
     "title": "Chat & agents",
-    "text": "You drive LiTT by chatting. Pick a specialist for the job — LiTT , Coder (engineering), Writer , Researcher , Marketer , Analyst , Nova , Forge , Echo — or use LiTT Auto , which…"
+    "text": "You drive LiTT by chatting — and LiTT is who you talk to. There is no specialist picker: for specialized work, LiTT can hand parts of a job to internal workers behind the scenes. From the…"
   },
   {
     "href": "/docs#preview",
     "page": "What LiTT is",
     "group": "Getting Started",
     "title": "Preview",
-    "text": "The Preview tab runs your active project so you can see and click through it while LiTT works. Preview starts automatically for the active project, and if it ever fails to start…"
+    "text": "The Preview tool on the Board (its panel is titled Static View) runs your active project so you can see and click through it while LiTT works. Preview starts automatically for the active project, and if it ever fails to start…"
   },
   {
     "href": "/docs#terminal",
     "page": "What LiTT is",
     "group": "Getting Started",
     "title": "Terminal",
-    "text": "Studio includes a real terminal connected to your project's environment. LiTT uses it to install dependencies, run builds and tests, and inspect the project — and you can open it…"
+    "text": "The Terminal tool (Terminal / Logs) shows the work in your project's sandbox: the commands LiTT runs to install dependencies, build, and test, their output, and the project logs — so you can always…"
   },
   {
     "href": "/docs#build-edit",
@@ -144,91 +144,91 @@ export const DOCS_SEARCH_INDEX: DocsSearchEntry[] = [
     "page": "Studio Guide",
     "group": "Studio",
     "title": "Studio Guide",
-    "text": "Studio is where you and LiTT build together. Three areas — the LiTT panel, the workspace, and the tools panel — stay in sync around one active project."
+    "text": "Studio is where you build with LiTT. Chat sits on the left; the Board sits on the right. You describe what you want in chat, and LiTT plans the work, edits real files, runs checks, and shows you the result on the Board. On a phone, chat comes…"
   },
   {
     "href": "/docs/studio#layout",
     "page": "Studio Guide",
     "group": "Studio",
-    "title": "The three areas",
-    "text": "The Studio interface: LiTT chat, Plan, Canvas, Code, Preview, Media, Files, Terminal, and activity."
+    "title": "The layout: chat + Board",
+    "text": "There is one Studio layout — the Hybrid Board. It never switches modes:"
   },
   {
-    "href": "/docs/studio#chat",
+    "href": "/docs/studio#chat-and-agents",
     "page": "Studio Guide",
     "group": "Studio",
-    "title": "LiTT chat",
-    "text": "Chat is the primary control surface. You describe outcomes in plain language; LiTT responds with plans, file edits, terminal commands, and verification. Conversations are kept per…"
+    "title": "Chat: LiTT, models, and your keys",
+    "text": "In Studio you talk to LiTT — one assistant who runs the whole job. For specialized work, LiTT can hand parts of a job to internal workers behind the scenes; you never pick them, and there is no specialist picker. Your…"
   },
   {
-    "href": "/docs/studio#plan",
+    "href": "/docs/studio#dashboard",
     "page": "Studio Guide",
     "group": "Studio",
-    "title": "Plan",
-    "text": "Before building, LiTT lays out the steps it intends to take. The Plan tab shows that breakdown — what will be created, changed, and verified. Review it, ask for changes, or let…"
-  },
-  {
-    "href": "/docs/studio#canvas",
-    "page": "Studio Guide",
-    "group": "Studio",
-    "title": "Canvas",
-    "text": "Canvas is the visual working surface — a place to arrange ideas, mock up layouts, and explore directions visually before they become files. Use it when you're thinking in pictures…"
-  },
-  {
-    "href": "/docs/studio#code",
-    "page": "Studio Guide",
-    "group": "Studio",
-    "title": "Code",
-    "text": "The Code tab shows your project's actual files. Every edit LiTT makes lands here as a real file change you can read, and you can switch between a file tree, an editor view, and an…"
+    "title": "Dashboard",
+    "text": "LiTT's plan for your project is the Dashboard : the steps LiTT intends to take, in order. It lives inside the Code tool, next to the files it will touch. While work runs, the Jobs window tracks live progress — plan steps,…"
   },
   {
     "href": "/docs/studio#preview",
     "page": "Studio Guide",
     "group": "Studio",
     "title": "Preview",
-    "text": "Preview runs the active project so you can see and interact with it. Studio mounts exactly one preview per active project — it starts automatically, and if it ever fails to start…"
+    "text": "The Preview tool (its panel is titled Static View ) runs your actual project so you can click through it exactly as a visitor would. Studio keeps exactly one preview per project — you will never have two competing copies…"
   },
   {
-    "href": "/docs/studio#media",
+    "href": "/docs/studio#images",
     "page": "Studio Guide",
     "group": "Studio",
-    "title": "Media",
-    "text": "Media collects what LiTT generates for the project: images, video, music, and audio artifacts. Anything created during the build — a hero image, a product video, a jingle — shows…"
+    "title": "Images & media",
+    "text": "The Images tool is the Board's Media panel: your project's images, video, and music in one place, with thumbnails, a built-in viewer and player, and a composer for attaching assets into the conversation so LiTT can use them."
   },
   {
     "href": "/docs/studio#files",
     "page": "Studio Guide",
     "group": "Studio",
-    "title": "Files & Components",
-    "text": "The Files drawer browses the project's file tree — everything LiTT created or changed, organized the way a developer would expect. Components surfaces the reusable pieces.…"
+    "title": "Files",
+    "text": "The Files tool shows your project's real file tree. Every file LiTT creates or edits is here — nothing about your project is hidden behind the chat."
+  },
+  {
+    "href": "/docs/studio#code",
+    "page": "Studio Guide",
+    "group": "Studio",
+    "title": "Code",
+    "text": "The Code tool puts the file explorer and the code editor beside the page it is building, with a divider you can drag. The Dashboard (LiTT's plan) and Canvas & Design are views inside the Code tool — they are not separate workspaces."
+  },
+  {
+    "href": "/docs/studio#browser",
+    "page": "Studio Guide",
+    "group": "Studio",
+    "title": "Browser",
+    "text": "The Browser tool is an embedded web view inside Studio, for checking a reference page or a live site without leaving your project. Browsing is a Board tool — chat itself has no browser tab."
   },
   {
     "href": "/docs/studio#terminal",
     "page": "Studio Guide",
     "group": "Studio",
     "title": "Terminal",
-    "text": "The Terminal drawer is a real terminal connected to your project's environment. LiTT uses it to install dependencies, run builds and tests, and inspect the project — every command…"
-  },
-  {
-    "href": "/docs/studio#activity",
-    "page": "Studio Guide",
-    "group": "Studio",
-    "title": "Activity",
-    "text": "The activity timeline is the project's log: missions sent, plans made, files edited, commands run, previews started, deployments prepared. When something surprises you, the…"
+    "text": "The Terminal tool (titled Terminal / Logs ) shows the commands LiTT runs in your project's sandbox, their output, and the project logs — so you can always see what ran. You don't type shell commands into Studio; for terminal work…"
   },
   {
     "href": "/docs/studio#deploy-button",
     "page": "Studio Guide",
     "group": "Studio",
-    "title": "The Deploy button",
-    "text": "The Deploy button in the Studio header opens the preview/deploy flow for the active project. Deploying is the deliberate step that prepares your project to go live — and it may…"
+    "title": "Deploy",
+    "text": "The Deploy button in the Board toolbar opens the Deploy tool, which sends the real deploy request for the active project and reports the result honestly — including the Checks results for the project. Deploying is a deliberate step:…"
   },
   {
-    "href": "/docs/studio#mobile",
+    "href": "/docs/studio#also-on-the-board",
     "page": "Studio Guide",
     "group": "Studio",
-    "title": "Studio on mobile",
-    "text": "On smaller screens Studio collapses into the same three areas with the LiTT panel available as an overlay sheet. All the same tabs — Plan, Canvas, Code, Preview, Media — and the…"
+    "title": "Also on the Board",
+    "text": "The project's health checks in one panel — the same results the Deploy tool reports before anything ships."
+  },
+  {
+    "href": "/docs/studio#on-your-phone",
+    "page": "Studio Guide",
+    "group": "Studio",
+    "title": "Studio on your phone",
+    "text": "On a phone, Studio is chat-first: the conversation takes the full width, and the Board comes to you as a sheet. A bottom bar gives you Chat, Static View (the preview), and Files at one tap; the rest of the Board tools are in the More…"
   },
   {
     "href": "/docs/building",
@@ -284,7 +284,7 @@ export const DOCS_SEARCH_INDEX: DocsSearchEntry[] = [
     "page": "Preview & Deployment",
     "group": "Studio",
     "title": "How preview works",
-    "text": "The Preview tab runs your active project in a live runtime so you can click through it exactly as a visitor would. Studio mounts exactly one preview per active project — you'll…"
+    "text": "The Preview tool on the Board (titled Static View) runs your active project in a live runtime so you can click through it exactly as a visitor would. Studio mounts exactly one preview per active project — you'll…"
   },
   {
     "href": "/docs/preview-deploy#preview-states",
@@ -298,7 +298,7 @@ export const DOCS_SEARCH_INDEX: DocsSearchEntry[] = [
     "page": "Preview & Deployment",
     "group": "Studio",
     "title": "Deployment",
-    "text": "When the preview looks right, the Deploy action in the Studio header prepares your project to go live. Deployment is separate from preview on purpose: it's the moment you decide…"
+    "text": "When the preview looks right, the Deploy tool on the Board prepares your project to go live. Deployment is separate from preview on purpose: it's the moment you decide…"
   },
   {
     "href": "/docs/preview-deploy#cli-deploy",
@@ -396,7 +396,7 @@ export const DOCS_SEARCH_INDEX: DocsSearchEntry[] = [
     "page": "Marketplace",
     "group": "Platform",
     "title": "Using installed capabilities",
-    "text": "Once capabilities become installable, installed ones will show up where they're used — including the agent selector in Studio chat. Pick the specialist for the job the same way…"
+    "text": "Once capabilities become installable, installed ones will be available to LiTT in Studio — LiTT uses them while it works for you. You don't pick specialists in Studio: LiTT is who…"
   },
   {
     "href": "/docs/marketplace#pricing",
@@ -480,7 +480,7 @@ export const DOCS_SEARCH_INDEX: DocsSearchEntry[] = [
     "page": "Troubleshooting",
     "group": "Help",
     "title": "Terminal disconnected",
-    "text": "If the terminal shows as disconnected or never starts, open the Terminal drawer and reconnect it from there. The terminal is only the visible console — LiTT installs dependencies,…"
+    "text": "If the terminal view shows as disconnected or never starts, close the Terminal tool and open it again from the Board toolbar. The panel is the visible window onto the commands LiTT…"
   },
   {
     "href": "/docs/troubleshooting#deployment-approval",

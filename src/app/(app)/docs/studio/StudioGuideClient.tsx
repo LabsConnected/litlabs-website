@@ -1,11 +1,8 @@
 "use client";
 
-import Link from "next/link";
-import { useTheme } from "@/context/ThemeContext";
 import {
   DocH1,
   DocH2,
-  DocH3,
   DocIntro,
   DocP,
   DocList,
@@ -14,202 +11,196 @@ import {
   TermList,
 } from "../_components/DocPrimitives";
 
+/**
+ * /docs/studio — the Studio guide. Describes the shipped Hybrid Board
+ * only: chat is a fixed column on the left, the Board is on the right,
+ * and the Board's tools open as panels summoned from one toolbar.
+ * Anything the shipped UI does not have (mode toggles, workspace tabs,
+ * a specialist picker) is not documented here.
+ */
 export default function StudioGuideClient() {
-  const { resolvedColors: T } = useTheme();
-
-  const link = (href: string, label: string) => (
-    <Link
-      href={href}
-      className="font-bold underline decoration-dotted underline-offset-4"
-      style={{ color: T.accentColor }}
-    >
-      {label}
-    </Link>
-  );
-
   return (
     <>
-      <p
-        className="mb-3 text-xs font-bold uppercase tracking-[0.28em]"
-        style={{ color: T.accentColor }}
-      >
-        Studio
+      <p className="mb-3 text-xs font-bold uppercase tracking-[0.28em] opacity-60">
+        Guide
       </p>
-      <DocH1>Studio Guide</DocH1>
+      <DocH1>Studio</DocH1>
       <DocIntro>
-        Studio is where you and LiTT build together. Three areas — the LiTT
-        panel, the workspace, and the tools panel — stay in sync around one
-        active project.
+        Studio is where you build with LiTT. Chat sits on the left; the
+        Board sits on the right. You describe what you want in chat, and
+        LiTT plans the work, edits real files, runs checks, and shows you
+        the result on the Board. On a phone, chat comes first and the
+        Board opens over it when you need it.
       </DocIntro>
 
-      <DocH2 id="layout">The three areas</DocH2>
-      <TermList
-        terms={[
-          {
-            term: "LiTT panel (left)",
-            definition:
-              "Your conversation with LiTT. The Chat tab is where you type missions and follow-ups; the Live tab shows what the agent is doing right now — which step it's on and what it's touching.",
-          },
-          {
-            term: "Workspace (center)",
-            definition:
-              "The main working surface, organized into tabs: Plan, Canvas, Code, Preview, and Media. This is where the project takes visible shape.",
-          },
-          {
-            term: "Tools (right)",
-            definition:
-              "Contextual panels: Files and Components for browsing the project, Terminal for running commands, and the activity timeline showing everything that has happened.",
-          },
-        ]}
-      />
-      <Callout kind="note" title="One active project">
-        Everything in Studio follows the active project — chat, preview, and
-        terminal all operate on the same project. Switch projects and all
-        three areas switch with it.
-      </Callout>
-
-      <DocH2 id="chat">LiTT chat</DocH2>
+      <DocH2 id="layout">The layout: chat + Board</DocH2>
       <DocP>
-        Chat is the primary control surface. You describe outcomes in plain
-        language; LiTT responds with plans, file edits, terminal commands,
-        and verification. Conversations are kept per project, so you can pick
-        up where you left off.
-      </DocP>
-      <DocH3>Choosing who you talk to</DocH3>
-      <DocP>
-        The composer has a selector with two sections — agents and models:
+        There is one Studio layout — the Hybrid Board. It never switches
+        modes:
       </DocP>
       <DocList
         items={[
           <>
-            <strong>LiTT Auto</strong>{" "}— autonomous mode. Describe the goal
-            and LiTT routes the work automatically. Start here if you&apos;re
-            not sure which specialist to pick.
+            <strong>Chat (left).</strong>{" "}Your conversation with LiTT is a
+            fixed column, always on screen. It is not a panel and it never
+            gets covered by Board tools.
           </>,
           <>
-            <strong>Specialists</strong>{" "}— <InlineCode>LiTT</InlineCode>{" "}(your
-            main operator), <InlineCode>Coder</InlineCode>{" "}(engineering and
-            implementation), <InlineCode>Writer</InlineCode>{" "}(content and
-            copy), <InlineCode>Researcher</InlineCode>{" "}(research and
-            synthesis), <InlineCode>Marketer</InlineCode>{" "}(marketing and
-            growth), <InlineCode>Analyst</InlineCode>{" "}(data and analytics),{" "}
-            <InlineCode>Nova</InlineCode>{" "}(business partner),{" "}
-            <InlineCode>Forge</InlineCode>{" "}(technical partner),{" "}
-            <InlineCode>Echo</InlineCode>{" "}(creative partner).
+            <strong>Board (right).</strong>{" "}The tools LiTT works with —
+            Preview, Images, Files, Code, Browser, Terminal, and Deploy —
+            open here as panels. One compact toolbar of buttons summons
+            them; open the ones you need, close the ones you don&apos;t.
           </>,
           <>
-            <strong>Models</strong>{" "}— pick the underlying model for the
-            conversation, including your own API keys. Each provider shows
-            live health: available, degraded, or locked.
+            <strong>No tabs, no modes.</strong>{" "}There are no Chat/Browser
+            tabs, no Live Site card, and no layout toggle. What you see is
+            the one Studio layout, on every device.
           </>,
         ]}
       />
-      <DocP>
-        If a model or provider fails mid-conversation, Studio tells you what
-        happened instead of silently degrading — see {link("/docs/troubleshooting", "Troubleshooting")}.
-      </DocP>
 
-      <DocH2 id="plan">Plan</DocH2>
+      <DocH2 id="chat-and-agents">Chat: LiTT, models, and your keys</DocH2>
       <DocP>
-        Before building, LiTT lays out the steps it intends to take. The{" "}
-        <strong>Plan</strong>{" "}tab shows that breakdown — what will be
-        created, changed, and verified. Review it, ask for changes, or let
-        LiTT proceed. Big missions go smoother when the plan is right, so
-        this is the cheapest place to steer.
+        In Studio you talk to <strong>LiTT</strong>{" "}— one assistant who
+        runs the whole job. For specialized work, LiTT can hand parts of a
+        job to internal workers behind the scenes; you never pick them,
+        and there is no specialist picker. Your conversation is always
+        with LiTT.
       </DocP>
-
-      <DocH2 id="canvas">Canvas</DocH2>
       <DocP>
-        <strong>Canvas</strong>{" "}is the visual working surface — a place to
-        arrange ideas, mock up layouts, and explore directions visually
-        before they become files. Use it when you&apos;re thinking in
-        pictures rather than code.
+        To change how LiTT works, open the selector from the chat header
+        menu (on a phone, from the Tools sheet). From there you can:
       </DocP>
+      <DocList
+        items={[
+          <>
+            <strong>Pick a LiTT mode or a specific model.</strong>{" "}Leave it
+            on a LiTT mode and LiTT routes the work itself, or choose a
+            named model when you want one.
+          </>,
+          <>
+            <strong>Use your own keys (BYOK).</strong>{" "}The selector has a
+            “Your keys — BYOK” section: add your own provider key and run
+            on it instead of the built-in providers.
+          </>,
+          <>
+            <strong>See provider health.</strong>{" "}Each provider shows its
+            live state in the selector — available, degraded, or locked —
+            so a failure is never a mystery.
+          </>,
+          <>
+            <strong>Set how much LiTT asks first.</strong>{" "}Plan mode is
+            read-only, Act mode asks for your approval before changes, and
+            Auto mode approves safe steps on its own. See{" "}
+            <InlineCode>Safety &amp; Approvals</InlineCode>{" "}for the
+            details.
+          </>,
+        ]}
+      />
 
-      <DocH2 id="code">Code</DocH2>
+      <DocH2 id="dashboard">Dashboard</DocH2>
       <DocP>
-        The <strong>Code</strong>{" "}tab shows your project&apos;s actual files.
-        Every edit LiTT makes lands here as a real file change you can read,
-        and you can switch between a file tree, an editor view, and an app
-        preview of the running project. If you know how to code, this is
-        where you audit exactly what the agent did.
+        LiTT&apos;s plan for your project is the <strong>Dashboard</strong>:
+        the steps LiTT intends to take, in order. It lives inside the
+        Code tool, next to the files it will touch. While work runs, the{" "}
+        <strong>Jobs</strong>{" "}window tracks live progress — plan steps,
+        checks, approvals waiting on you, and what changed.
       </DocP>
 
       <DocH2 id="preview">Preview</DocH2>
       <DocP>
-        <strong>Preview</strong>{" "}runs the active project so you can see and
-        interact with it. Studio mounts exactly one preview per active
-        project — it starts automatically, and if it ever fails to start the
-        preview panel offers a retry. Preview is your iteration sandbox: it
-        is not the same as a production deployment. Full details in{" "}
-        {link("/docs/preview-deploy", "Preview & Deployment")}.
+        The Preview tool (its panel is titled <strong>Static View</strong>)
+        runs your actual project so you can click through it exactly as a
+        visitor would. Studio keeps exactly one preview per project — you
+        will never have two competing copies running. On a phone, the
+        preview can sit as a small floating window above the chat so you
+        can keep typing while you watch it.
       </DocP>
 
-      <DocH2 id="media">Media</DocH2>
+      <DocH2 id="images">Images &amp; media</DocH2>
       <DocP>
-        <strong>Media</strong>{" "}collects what LiTT generates for the project:
-        images, video, music, and audio artifacts. Anything created during
-        the build — a hero image, a product video, a jingle — shows up here,
-        ready to use in the project or download.
+        The Images tool is the Board&apos;s <strong>Media</strong>{" "}panel:
+        your project&apos;s images, video, and music in one place, with
+        thumbnails, a built-in viewer and player, and a composer for
+        attaching assets into the conversation so LiTT can use them.
       </DocP>
 
-      <DocH2 id="files">Files & Components</DocH2>
+      <DocH2 id="files">Files</DocH2>
       <DocP>
-        The <strong>Files</strong>{" "}drawer browses the project&apos;s file
-        tree — everything LiTT created or changed, organized the way a
-        developer would expect. <strong>Components</strong>{" "}surfaces the
-        reusable pieces. Together they answer “what is actually in my
-        project right now?”
+        The Files tool shows your project&apos;s real file tree. Every
+        file LiTT creates or edits is here — nothing about your project
+        is hidden behind the chat.
+      </DocP>
+
+      <DocH2 id="code">Code</DocH2>
+      <DocP>
+        The Code tool puts the file explorer and the code editor beside
+        the page it is building, with a divider you can drag. The
+        Dashboard (LiTT&apos;s plan) and Canvas &amp; Design are views
+        inside the Code tool — they are not separate workspaces.
+      </DocP>
+
+      <DocH2 id="browser">Browser</DocH2>
+      <DocP>
+        The Browser tool is an embedded web view inside Studio, for
+        checking a reference page or a live site without leaving your
+        project. Browsing is a Board tool — chat itself has no browser
+        tab.
       </DocP>
 
       <DocH2 id="terminal">Terminal</DocH2>
       <DocP>
-        The <strong>Terminal</strong>{" "}drawer is a real terminal connected to
-        your project&apos;s environment. LiTT uses it to install
-        dependencies, run builds and tests, and inspect the project — every
-        command is visible to you. You can also type your own commands any
-        time: installing a package, running a script, or checking what
-        changed. If the terminal shows as disconnected, reconnect it from
-        the drawer — see {link("/docs/troubleshooting", "Troubleshooting")}.
+        The Terminal tool (titled <strong>Terminal / Logs</strong>) shows
+        the commands LiTT runs in your project&apos;s sandbox, their
+        output, and the project logs — so you can always see what ran.
+        You don&apos;t type shell commands into Studio; for terminal work
+        in your own hands, that is the LiTT CLI — see the CLI guide.
       </DocP>
 
-      <DocH2 id="activity">Activity</DocH2>
+      <DocH2 id="deploy-button">Deploy</DocH2>
       <DocP>
-        The <strong>activity timeline</strong>{" "}is the project&apos;s log:
-        missions sent, plans made, files edited, commands run, previews
-        started, deployments prepared. When something surprises you, the
-        timeline shows exactly what led to it.
+        The <strong>Deploy button</strong>{" "}in the Board toolbar opens the
+        Deploy tool, which sends the real deploy request for the active
+        project and reports the result honestly — including the Checks
+        results for the project. Deploying is a deliberate step: Studio
+        asks for your approval first, and nothing ships without you.
       </DocP>
 
-      <DocH2 id="deploy-button">The Deploy button</DocH2>
+      <DocH2 id="also-on-the-board">Also on the Board</DocH2>
+      <TermList
+        terms={[
+          {
+            term: "Checks",
+            definition:
+              "The project's health checks in one panel — the same results the Deploy tool reports before anything ships.",
+          },
+          {
+            term: "Jobs",
+            definition:
+              "Every run LiTT is doing for you: plan steps, progress, approvals waiting on you, and the changes each run made.",
+          },
+          {
+            term: "Activity",
+            definition:
+              "The running timeline of what happened in the project — which files changed and which commands ran, in order.",
+          },
+        ]}
+      />
+
+      <DocH2 id="on-your-phone">Studio on your phone</DocH2>
       <DocP>
-        The <strong>Deploy</strong>{" "}button in the Studio header opens the
-        preview/deploy flow for the active project. Deploying is the
-        deliberate step that prepares your project to go live — and it may
-        ask for your approval before anything publishes. What “deployed”
-        means, and how it differs from preview, is covered in{" "}
-        {link("/docs/preview-deploy", "Preview & Deployment")}.
+        On a phone, Studio is chat-first: the conversation takes the full
+        width, and the Board comes to you as a sheet. A bottom bar gives
+        you Chat, Static View (the preview), and Files at one tap; the
+        rest of the Board tools are in the More sheet. Tools open
+        full-width, stacked — the same Studio, arranged for a small
+        screen.
       </DocP>
 
-      <DocH2 id="mobile">Studio on mobile</DocH2>
-      <DocP>
-        On smaller screens Studio collapses into the same three areas with
-        the LiTT panel available as an overlay sheet. All the same tabs —
-        Plan, Canvas, Code, Preview, Media — and the terminal drawer work the
-        same way; only the layout adapts.
-      </DocP>
-
-      <Callout kind="tip" title="Learn by doing">
-        The fastest way to learn Studio is the{" "}
-        <Link
-          href="/docs/quick-start"
-          className="font-bold underline decoration-dotted underline-offset-4"
-          style={{ color: T.accentColor }}
-        >
-          Quick Start
-        </Link>
-        : build one small project end to end and you&apos;ll have touched
-        every area on this page.
+      <Callout kind="tip" title="Start with chat">
+        You never have to open a Board tool to get work done. Describe
+        what you want in chat — LiTT opens the tools it needs on the
+        Board as it works.
       </Callout>
     </>
   );
