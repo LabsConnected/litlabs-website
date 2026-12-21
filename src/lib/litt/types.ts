@@ -195,8 +195,8 @@ export type Unsubscribe = () => void;
 
 /**
  * RealtimeVoiceProvider — the provider-agnostic voice interface.
- * Adapters: OpenAIRealtimeProvider, InworldRealtimeProvider,
- * BrowserSpeechFallback, TextOnlyFallback.
+ * Adapters: OpenAIRealtimeProvider, BrowserSpeechFallback,
+ * TextOnlyFallback.
  */
 export interface RealtimeVoiceProvider {
   id: string;

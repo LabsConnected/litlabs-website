@@ -4,8 +4,8 @@
  * MicMixerPanel.tsx — Mic & Mixer control surface.
  *
  * Owns:
- *   - Input device picker (writes the shared `litt:voice:deviceId` key that
- *     both VoiceSessionContext.selectDevice() and useInworldSession read)
+ *   - Input device picker (writes the shared `litt:voice:deviceId` key
+ *     that VoiceSessionContext.selectDevice() reads)
  *   - Input gain / output volume sliders (live via useMixerStore)
  *   - Mute toggle + live input level meter
  *   - Output test tone routed at the current output volume

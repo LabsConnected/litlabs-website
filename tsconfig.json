@@ -54,8 +54,6 @@
     "**/Zoo-Code/**",
     "terminal-server",
     "**/terminal-server/**",
-    "voice-server",
-    "**/voice-server/**",
     "work",
     "**/work/**",
     "OmniRoute",

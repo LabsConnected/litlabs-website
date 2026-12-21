@@ -10,7 +10,7 @@ import "@testing-library/jest-dom";
  * Pinned here:
  *  1. The same spoken turn delivered twice sends exactly once — on
  *     both voice handlers (dictation/conversation and the turn
- *     handler the Inworld path dispatches through).
+ *     handler spoken turns dispatch through).
  *  2. A successful voice turn clears an earlier failure banner.
  */
 

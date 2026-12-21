@@ -5,8 +5,8 @@
  */
 
 // Existing Twilio toll-free trial number. Public business caller ID, not a
-// credential — safe to keep as a plain constant, same treatment as the
-// existing INWORLD_LITT_VOICE name elsewhere in this codebase.
+// credential — safe to keep as a plain constant, the same treatment this
+// codebase gives other public voice-configuration names.
 export const DEX_TOLL_FREE_CALLER_ID = "+18772838063";
 
 // Stays false until toll-free verification completes (owner requirement).

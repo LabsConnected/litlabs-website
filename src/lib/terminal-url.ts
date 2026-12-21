@@ -3,7 +3,7 @@ import "server-only";
 import { LOCAL_TERMINAL_URL } from "./terminal-url-client";
 
 /**
- * Centralized terminal-server and voice-server URL resolution.
+ * Centralized terminal-server URL resolution.
  *
  * Each function checks environment variables in priority order. There is NO
  * implicit production fallback: when nothing is configured the result is ""
@@ -135,33 +135,4 @@ export function getTerminalInternalUrlSource(): TerminalInternalUrlSource {
   return resolveTerminalInternalUrl().source;
 }
 
-/**
- * Resolve the voice-server base URL, or "" if it isn't configured.
- *
- * Deliberately has NO hardcoded fallback: the voice-proxy that was
- * previously guessed here (voice-proxy-production-3f9c.up.railway.app) lives
- * in a separate Railway project from the website and cannot be assumed to
- * share VOICE_AUTH_SECRET — connecting to it produces a WebSocket close code
- * 4001 that looks like an auth failure. Callers must treat "" as "voice is
- * not configured", not synthesize a guessed URL.
- *
- * Resolution order:
- *   1. VOICE_PUBLIC_URL              — canonical env var (preferred)
- *   2. NEXT_PUBLIC_VOICE_WS_URL      — browser-side WebSocket URL (ws:// → http://)
- */
-export function getVoiceServerUrl(): string {
-  // 1. Canonical env var
-  if (process.env.VOICE_PUBLIC_URL) {
-    return process.env.VOICE_PUBLIC_URL.replace(/\/$/, "");
-  }
 
-  // 2. Browser-side WebSocket URL — strip ws(s):// → http(s)://
-  if (process.env.NEXT_PUBLIC_VOICE_WS_URL) {
-    return process.env.NEXT_PUBLIC_VOICE_WS_URL
-      .replace(/^wss:/, "https:")
-      .replace(/^ws:/, "http:")
-      .replace(/\/$/, "");
-  }
-
-  return "";
-}

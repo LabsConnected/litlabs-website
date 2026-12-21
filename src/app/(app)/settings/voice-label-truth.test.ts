@@ -8,7 +8,13 @@ import path from "node:path";
 //   2. The AI-models card advertised "Groq Whisper" transcription —
 //      /api/media/transcribe runs Gemini (gemini-3.5-flash).
 //   3. The LiveKit block claimed LiveKit is "the preferred transport
-//      for Studio voice sessions" — Studio voice is Inworld-only.
+//      for Studio voice sessions" — it is a separate feature's
+//      transport; Studio voice is the browser's built-in speech.
+// A fourth lie joined the list later: the page presented a hosted
+// cloud voice provider as the Studio voice engine, with a status
+// block and a proxy connection test. That provider was removed from
+// the product entirely (Larry, 2026-12-20) — its name must not
+// reappear on this surface.
 // These tests scan the settings sources so the lies cannot creep back.
 
 const settingsDir = __dirname;
@@ -35,5 +41,9 @@ describe("settings voice labels tell the truth", () => {
       "preferred transport for Studio voice sessions",
     );
     expect(settingsSurface).not.toContain("preferred realtime transport");
+  });
+
+  it("never names the removed cloud voice provider (Larry, 2026-12-20)", () => {
+    expect(settingsSurface.toLowerCase()).not.toContain("inworld");
   });
 });

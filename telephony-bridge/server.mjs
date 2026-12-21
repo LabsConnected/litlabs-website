@@ -1,7 +1,7 @@
 import { createServer } from "http";
 
 // Phase 2A: prepared scaffolding only. This service is NOT deployed to
-// Railway and has NO Twilio or Inworld wiring. It exists so the service's
+// Railway and has NO Twilio wiring. It exists so the service's
 // shape (health check, port handling) is reviewable before any real
 // provisioning happens. Do not add Twilio credentials or call-handling
 // logic here without separate, explicit authorization — see
@@ -18,7 +18,6 @@ const server = createServer((req, res) => {
         status: "ok",
         phase: "2A-staging-prep",
         twilioWired: false,
-        inworldWired: false,
         timestamp: new Date().toISOString(),
       }),
     );

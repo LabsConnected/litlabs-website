@@ -22,19 +22,6 @@ import { MockRecognition, installMockRecognition } from "./mock-recognition";
  */
 
 const mocks = vi.hoisted(() => {
-  const inworld = {
-    speakText: vi.fn(async () => {}),
-    pauseMic: vi.fn(),
-    resumeMic: vi.fn(),
-    startListening: vi.fn(async () => {}),
-    stopListening: vi.fn(),
-    disconnect: vi.fn(),
-    interrupt: vi.fn(),
-    getVadState: vi.fn((): string => "idle"),
-    getLastSpeechDurationMs: vi.fn(() => 0),
-    getPeakLevel: vi.fn(() => 0),
-    didLastTtsPlayAudio: vi.fn(() => false),
-  };
   const state = {
     activeAgent: "litt",
     audioLevel: 0,
@@ -44,12 +31,8 @@ const mocks = vi.hoisted(() => {
   const useVoiceStore = (sel?: (s: typeof state) => unknown) =>
     sel ? sel(state) : state;
   (useVoiceStore as { getState?: () => typeof state }).getState = () => state;
-  return { inworld, state, useVoiceStore };
+  return { state, useVoiceStore };
 });
-
-vi.mock("@/features/voice/hooks/useInworldSession", () => ({
-  useInworldSession: () => mocks.inworld,
-}));
 
 vi.mock("@/features/voice/store/useVoiceStore", () => ({
   useVoiceStore: mocks.useVoiceStore,
@@ -113,7 +96,6 @@ describe("scenario 2 — permission denial is a named state with the recovery me
     expect(getSession().errorMessage).toMatch(/address bar/);
     expect(getSession().errorMessage).toMatch(/Permissions/);
     expect(getSession().errorMessage).toMatch(/reload the page/);
-    expect(mocks.inworld.startListening).not.toHaveBeenCalled();
   });
 });
 
@@ -251,7 +233,6 @@ describe("unsupported browser — the dedicated state is reachable", () => {
 
     expect(getSession().voiceState).toBe("unsupported");
     expect(getSession().errorMessage).toMatch(/isn't supported/i);
-    expect(mocks.inworld.startListening).not.toHaveBeenCalled();
   });
 });
 

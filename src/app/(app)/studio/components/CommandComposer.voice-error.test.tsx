@@ -51,13 +51,14 @@ vi.mock("@/features/voice/store/useVoiceStore", () => ({
 
 import CommandComposer from "./CommandComposer";
 
-// The self-diagnosing message useInworldSession builds for a double-4001
-// (VOICE_AUTH_SECRET mismatch between the web service and voice-server).
-const DIAGNOSIS_4001 =
-  "Voice can't connect: the website and the voice server (voice.example) are using " +
-  "different credentials — the server rejected a freshly issued token. Fix: set the " +
-  "same VOICE_AUTH_SECRET (32+ characters) on the web service and the voice-server " +
-  "service in Railway, then redeploy both.";
+// A long self-diagnosing failure message of the kind the session context
+// surfaces verbatim in errorMessage: an authentication failure whose text
+// names its own fix.
+const DIAGNOSIS_AUTH =
+  "Voice can't connect: the sign-in session and the voice service are using " +
+  "different credentials — the service rejected a freshly issued session token. " +
+  "Fix: sign in again so a fresh token is issued, then try the microphone " +
+  "once more.";
 
 function renderComposer() {
   return render(
@@ -72,9 +73,9 @@ describe("CommandComposer — voice failure surfaces on the mic button", () => {
     voice.voiceAvailable = true;
   });
 
-  it("auth/4001 failure: button is labelled unavailable and carries the diagnosis as its title", () => {
+  it("auth failure with a self-diagnosis: button is labelled unavailable and carries the diagnosis as its title", () => {
     voice.voiceState = "error";
-    voice.errorMessage = DIAGNOSIS_4001;
+    voice.errorMessage = DIAGNOSIS_AUTH;
     voice.voiceAvailable = false;
     renderComposer();
 

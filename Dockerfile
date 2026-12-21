@@ -34,7 +34,6 @@ COPY packages/litt-models/package.json ./packages/litt-models/
 COPY packages/litt-shell/package.json ./packages/litt-shell/
 COPY packages/litt-companion/package.json ./packages/litt-companion/
 COPY terminal-server/package.json ./terminal-server/
-COPY voice-server/package.json ./voice-server/
 COPY cli/package.json ./cli/
 
 # Install all workspace dependencies.
@@ -59,7 +58,6 @@ COPY --from=deps /app/packages/litt-cli/node_modules ./packages/litt-cli/node_mo
 COPY --from=deps /app/packages/litt-shell/node_modules ./packages/litt-shell/node_modules
 COPY --from=deps /app/packages/litt-companion/node_modules ./packages/litt-companion/node_modules
 COPY --from=deps /app/terminal-server/node_modules ./terminal-server/node_modules
-COPY --from=deps /app/voice-server/node_modules ./voice-server/node_modules
 COPY --from=deps /app/cli/node_modules ./cli/node_modules
 
 # Copy source code

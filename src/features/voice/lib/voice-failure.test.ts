@@ -100,12 +100,12 @@ describe("classifyVoiceFailure — our own thrown transport errors", () => {
     expect(failure.message).not.toMatch(/audio context/i);
   });
 
-  it("the long self-diagnosing 4001 message keeps its text (kind auth)", () => {
+  it("the long self-diagnosing auth message keeps its text (kind auth)", () => {
     const diagnosis =
-      "Voice can't connect: the website and the voice server (voice.example) are using " +
-      "different credentials — the server rejected a freshly issued token. Fix: set the " +
-      "same VOICE_AUTH_SECRET (32+ characters) on the web service and the voice-server " +
-      "service in Railway, then redeploy both.";
+      "Voice can't connect: the sign-in session and the voice service are using " +
+      "different credentials — the service rejected a freshly issued session token. " +
+      "Fix: sign in again so a fresh token is issued, then try the microphone " +
+      "once more.";
     const failure = classifyVoiceFailure(new Error(diagnosis));
     expect(failure.kind).toBe("auth");
     expect(failure.message).toBe(diagnosis);

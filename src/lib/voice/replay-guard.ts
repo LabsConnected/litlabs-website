@@ -14,7 +14,7 @@ const DEFAULT_WINDOW_MS = 5 * 60 * 1000;
  * reprocessed, so duplicate delivery of the same signed request can never
  * cause duplicate effects (two authorize attempts, two recorded attempts,
  * two dials). State is process-local — acceptable for a single-instance
- * deployment, same caveat class as voice-server/server.mjs's in-memory
+ * deployment, same caveat class as any in-memory per-process guard's
  * session tracking. A multi-instance deployment would need a shared store.
  */
 export function createReplayGuard(opts?: { now?: () => number; windowMs?: number }): ReplayGuard {

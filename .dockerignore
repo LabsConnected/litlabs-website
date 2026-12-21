@@ -21,14 +21,12 @@ packages/litt-cli/dist
 packages/litt-models/dist
 packages/litt-shell/dist
 terminal-server/dist
-voice-server/dist
 # Test artifacts
 test-results/
 playwright-report/
 coverage/
 # Docker / Railway configs for other services (not needed in web build)
 terminal-server/Dockerfile
-voice-server/Dockerfile
 worker/Dockerfile
 n8n/Dockerfile
 docker/

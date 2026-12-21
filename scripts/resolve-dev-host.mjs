@@ -1,10 +1,10 @@
 /**
  * Network bind-address resolution for the root Next.js `dev` script.
  *
- * Self-contained (not shared with terminal-server/network-bind.ts or
- * voice-server/network-bind.mjs) — same rationale as voice-server: this is
- * a small, stable, security-critical ~60 lines and each of the three
- * services/scripts that need it has its own build/runtime boundary.
+ * Self-contained (not shared with terminal-server/network-bind.ts) —
+ * same rationale: this is a small, stable, security-critical ~60 lines
+ * and each service/script that needs it has its own build/runtime
+ * boundary.
  *
  * Precedence (first match wins):
  *   1. Railway runtime   -> "0.0.0.0". Detected via RAILWAY_ENVIRONMENT_ID /
