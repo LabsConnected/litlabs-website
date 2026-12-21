@@ -293,18 +293,28 @@ describe("enrichStaticSiteVisuals", () => {
     const transport = makeTransport({
       "index.html": `<html><body><img data-litt-image="coffee beans roast" alt="Beans"></body></html>`,
     });
-    mockInsertAssetFromUrl.mockResolvedValue({
-      success: true,
-      path: "assets/images/coffee-beans.jpg",
-      sitePath: "assets/images/coffee-beans.jpg",
+    // Per-call distinct paths: a real provider never lands every
+    // photo on one identical path, and the run-11 gallery minimum
+    // counts DISTINCT photos inside the gallery — a fixed-path mock
+    // makes that count unreachable and the floor's retry arithmetic
+    // meaningless. First call is the slot's own photo.
+    let insertN = 0;
+    mockInsertAssetFromUrl.mockImplementation(async () => {
+      insertN += 1;
+      const p = insertN === 1 ? "assets/images/coffee-beans.jpg" : `assets/images/floor-${insertN}.jpg`;
+      return { success: true, path: p, sitePath: p };
     });
     vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
       isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
-    // 1 slot + 2 real-photo floor injections.
-    expect(report.imagesResolved).toBe(3);
+    // 1 slot + 3 floor photos: 2 owed page-wide, and — run 11 — the
+    // gallery the floor creates is itself held to the 3-photo
+    // in-gallery minimum, so the floor buys the third photo for the
+    // gallery it is about to append (the pre-run-11 count was 3
+    // total, with the created gallery carrying only 2).
+    expect(report.imagesResolved).toBe(4);
     expect(html).toContain('src="assets/images/coffee-beans.jpg"');
     expect(html).not.toContain("data-litt-image");
     expect(report.audit?.slotCount ?? 0).toBe(0);
@@ -736,11 +746,15 @@ describe("enrichStaticSiteVisuals", () => {
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
-    // 1 existing photo → 2 resolved injections to reach the floor.
-    expect(report.imagesResolved).toBe(2);
+    // 1 existing photo → 2 resolved injections to reach the page-wide
+    // floor, plus — run 11 — a third: the gallery this phase creates
+    // is held to the 3-photo in-gallery minimum, so it is born
+    // carrying 3, not the 2 the page-wide deficit alone would buy.
+    expect(report.imagesResolved).toBe(3);
     expect(html).toContain("litt-gallery");
     expect(html).toContain('src="assets/images/g1.jpg"');
     expect(html).toContain('src="assets/images/g2.jpg"');
+    expect(html).toContain('src="assets/images/g3.jpg"');
     expect(html).toContain("</body>");
   });
 
@@ -923,7 +937,10 @@ describe("enrichStaticSiteVisuals", () => {
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
-    expect(report.imagesResolved).toBe(2);
+    // Run 11: the floor buys 3 here, not 2 — 2 owed page-wide plus
+    // the third photo the created gallery's in-gallery minimum
+    // demands, all in the same retry-until-they-land pass.
+    expect(report.imagesResolved).toBe(3);
     // Download failures retry the same real-photo provider with a
     // fresh seed inside the resolve (no generator lane behind it),
     // and a missed slot retries once with topic keywords; the floor
@@ -940,11 +957,17 @@ describe("enrichStaticSiteVisuals", () => {
     // arbitration before the streak breaks. The contract this
     // test pins is unchanged: past the old cap, both owed photos
     // still land and no resolve is counted failed.
-    expect(html).toContain('src="assets/images/g12.jpg"');
+    // Run 11 (2026-12-21): the batch is 3 wide now (the created
+    // gallery's minimum photo rides the same pass), so the
+    // arbitration arithmetic moved the landing ordinals again —
+    // g10/g11/g13. The pinned contract is unchanged: past the old
+    // cap, every owed photo lands and no resolve is counted failed.
+    expect(html).toContain('src="assets/images/g10.jpg"');
+    expect(html).toContain('src="assets/images/g11.jpg"');
     expect(html).toContain('src="assets/images/g13.jpg"');
   });
 
-  it("tops the photo floor up from unreferenced workspace images before any network resolve", async () => {
+  it("tops the photo floor up from unreferenced workspace images first, before any network resolve", async () => {
     // Acceptance run 42744941482, iteration 4: the build took the
     // image.generate path, whose auto-insert persisted generated images
     // under assets/images — but the model's HTML referenced only one of
@@ -969,8 +992,9 @@ describe("enrichStaticSiteVisuals", () => {
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
-    // 1 referenced photo + 2 workspace top-ups = the floor of 3, with
-    // zero network resolves/downloads spent on the topped-up count.
+    // 1 referenced photo + 2 workspace top-ups = the page-wide floor
+    // of 3, with zero network resolves/downloads spent on the
+    // topped-up count — the spares are spent FIRST, as before.
     expect(html).toContain("litt-gallery");
     expect(html).toContain('src="assets/images/gen-a.jpg"');
     expect(html).toContain('src="assets/images/gen-b.jpg"');
@@ -978,8 +1002,18 @@ describe("enrichStaticSiteVisuals", () => {
     expect(html).not.toContain("icon.svg");
     expect(html.match(/hero\.jpg/g)).toHaveLength(1);
     expect(report.imagesResolved).toBe(0);
-    expect(mockInsertAssetFromUrl).not.toHaveBeenCalled();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    // Run 11 (2026-12-21): the created gallery holds only the 2
+    // spares, one short of the 3-photo in-gallery minimum, and the
+    // disk has no third spare to give — so the floor DOES spend
+    // network attempts on the gallery's third photo (the pre-run-11
+    // assertions that fetch/insert are never called pinned the
+    // page-wide-only floor). The attempts reach the download step
+    // on the keyword-agnostic lane and are refused as unverifiable,
+    // so nothing lands, and the shortfall is recorded in gallery
+    // scope for the closing to name.
+    expect(fetchSpy).toHaveBeenCalled();
+    expect(mockInsertAssetFromUrl).toHaveBeenCalled();
+    expect(report.floorShortfall?.gallery).toEqual({ minimum: 3, photos: 2 });
   });
 
   it("queries the photo floor with body-content keywords, not the brand-heavy title", async () => {
@@ -1086,10 +1120,15 @@ describe("enrichStaticSiteVisuals", () => {
       const report = await enrichStaticSiteVisuals(transport as never, {});
       const elapsed = Date.now() - start;
       const html = transport.files.get("index.html")!;
-      expect(report.imagesResolved).toBe(2);
+      // Run 11: the batch buys 3, not 2 — the third photo is the
+      // created gallery's in-gallery minimum — still in ONE
+      // concurrent batch inside the same single base budget, which
+      // is the contract this test pins.
+      expect(report.imagesResolved).toBe(3);
       expect(html).toContain("litt-gallery");
       expect(html).toContain('src="assets/images/f1.jpg"');
       expect(html).toContain('src="assets/images/f2.jpg"');
+      expect(html).toContain('src="assets/images/f3.jpg"');
       expect(elapsed).toBeLessThan(300);
     } finally {
       delete process.env.ENRICH_TOTAL_TIMEOUT_MS;
@@ -1139,7 +1178,7 @@ describe("enrichStaticSiteVisuals", () => {
   });
 
   it("settles the floor batch when the deadline aborts in-flight resolutions", async () => {
-    // Cancellation: the floor deadline fires while both batch
+    // Cancellation: the floor deadline fires while the batch
     // resolutions are still in flight. The batch must settle — no
     // dangling promises, no unhandled rejections (vitest fails the run
     // on those) — and enrichment must return its report having
@@ -1188,7 +1227,10 @@ describe("enrichStaticSiteVisuals", () => {
       // Settled by the deadline (~200ms), not by the 500ms stub.
       expect(elapsed).toBeLessThan(400);
       expect(report.imagesResolved).toBe(0);
-      expect(report.imagesFailed).toBe(2);
+      // Run 11: the batch is 3 wide (2 page-wide + the created
+      // gallery's minimum photo), so the deadline settles 3 failed
+      // resolutions, not 2 — the abort semantics are unchanged.
+      expect(report.imagesFailed).toBe(3);
       // Only completed inserts may reach filesChanged — the aborted
       // batch completed none, so nothing was written at all.
       expect(report.filesChanged).toEqual([]);
@@ -1310,6 +1352,13 @@ describe("responsive floor (applyResponsiveFloor)", () => {
       "assets/images/b.jpg": photo,
       "assets/images/c.jpg": photo,
     });
+    // Providers down, fast and deterministic: this test's subject
+    // is the responsive floor, and since run 11 the photo floor
+    // attempts network resolves for the gallery minimum on this
+    // page — unstubbed, those are real network calls whose latency
+    // is not this test's business (they blew its timeout).
+    mockInsertAssetFromUrl.mockResolvedValue({ success: false, error: "HTTP 503" });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 503, headers: new Map() })));
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const written = transport.files.get("index.html") ?? "";
     expect(report.responsiveRepairs).toBeGreaterThanOrEqual(5);

@@ -32,6 +32,16 @@
  *   item's own words, and keep only the "[Your price]" placeholder
  *   line when the sibling cards carry one — no invented copy beyond
  *   the brief's own words, no duplicated photos or blueprint slots.
+ * - Description completeness (run 11, 2026-12-21): presence by
+ *   name was not the whole judgement — run 10's Flea Baths card
+ *   was a heading plus a price placeholder, "present" on three
+ *   builds while saying nothing. inspectBriefServices now also
+ *   reports description-less cards (PageServiceCard.description),
+ *   and applyServiceDescriptionRepairs writes a plain, general
+ *   description of what the service IS into brief-covered cards
+ *   that lack one — generic service terms only, never an
+ *   invented fact about the business (genericServiceDescription).
+ *   A card that cannot be repaired is named in the closing.
  *
  * The agent loop runs the judge at the finale against the persisted
  * page (read back fresh), completes what it can, re-reads, and the
@@ -305,6 +315,79 @@ export interface PageServiceCard {
   cardHtml: string;
   /** serviceCardFingerprint(cardHtml). */
   fingerprint: string;
+  /** The card's descriptive text: visible text inside the card
+   *  outside the heading, with price furniture removed — a
+   *  "[Your price]" placeholder or a bare price is not a
+   *  description. "" when the card carries no descriptive text
+   *  (run 11, 2026-12-21: run 10's Flea Baths card was a heading
+   *  plus a price placeholder and nothing anywhere judged it). */
+  description: string;
+}
+
+/** A card's descriptive text, or "" when it has none: the
+ *  card's visible text outside its heading element, minus
+ *  bracketed placeholders and bare prices — the furniture a
+ *  heading-only card hides behind. Two or more real words make
+ *  a description; anything less is a label, not a description. */
+function cardDescriptionText(cardHtml: string, headingHtml: string): string {
+  const body = cardHtml.replace(headingHtml, " ");
+  const text = visibleText(body)
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\$\s?\d[\d.,]*/g, " ")
+    .replace(/\byour price\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const words = text.split(/\s+/).filter((w) => /[a-z]/i.test(w));
+  return words.length >= 2 ? text : "";
+}
+
+interface DetailedServiceCard extends PageServiceCard {
+  /** True when the heading sits inside an isolable card element
+   *  (div/li/article) — false when the card IS the bare heading
+   *  element, the shape no automatic edit may restructure. */
+  isolable: boolean;
+  /** Offset (in services-container inner-HTML space) just past
+   *  the heading element — where a repaired description goes. */
+  headingEnd: number;
+}
+
+/** Span-aware card extraction over the services container, the
+ *  one walk behind extractPageServiceCards (public shape) and
+ *  applyServiceDescriptionRepairs (which needs the spans). */
+function extractDetailedServiceCards(html: string): {
+  container: ServicesContainer;
+  cards: DetailedServiceCard[];
+} | null {
+  const container = findServicesContainer(html);
+  if (!container) return null;
+  const inner = html.slice(container.innerStart, container.innerEnd);
+  const headings = [...inner.matchAll(/<h[34]\b[^>]*>([\s\S]*?)<\/h[34]>/gi)];
+  const spans = elementSpans(inner).filter(
+    (s) => s.tag === "div" || s.tag === "li" || s.tag === "article",
+  );
+  const headingCountIn = (span: TagSpan) =>
+    headings.filter((h) => (h.index ?? 0) >= span.start && (h.index ?? 0) < span.end)
+      .length;
+  const cards: DetailedServiceCard[] = [];
+  for (const h of headings) {
+    const name = visibleText(h[1]);
+    if (!name) continue;
+    const at = h.index ?? 0;
+    const card = spans
+      .filter((s) => s.start <= at && at < s.end)
+      .filter((s) => headingCountIn(s) === 1)
+      .sort((a, b) => a.end - a.start - (b.end - b.start))[0];
+    const cardHtml = card ? inner.slice(card.start, card.end) : h[0];
+    cards.push({
+      name,
+      cardHtml,
+      fingerprint: serviceCardFingerprint(cardHtml),
+      description: cardDescriptionText(cardHtml, h[0]),
+      isolable: !!card,
+      headingEnd: at + h[0].length,
+    });
+  }
+  return { container, cards };
 }
 
 /**
@@ -320,29 +403,14 @@ export interface PageServiceCard {
  * introduced from one that was already the user's.
  */
 export function extractPageServiceCards(html: string): PageServiceCard[] | null {
-  const container = findServicesContainer(html);
-  if (!container) return null;
-  const inner = html.slice(container.innerStart, container.innerEnd);
-  const headings = [...inner.matchAll(/<h[34]\b[^>]*>([\s\S]*?)<\/h[34]>/gi)];
-  const spans = elementSpans(inner).filter(
-    (s) => s.tag === "div" || s.tag === "li" || s.tag === "article",
-  );
-  const headingCountIn = (span: TagSpan) =>
-    headings.filter((h) => (h.index ?? 0) >= span.start && (h.index ?? 0) < span.end)
-      .length;
-  const cards: PageServiceCard[] = [];
-  for (const h of headings) {
-    const name = visibleText(h[1]);
-    if (!name) continue;
-    const at = h.index ?? 0;
-    const card = spans
-      .filter((s) => s.start <= at && at < s.end)
-      .filter((s) => headingCountIn(s) === 1)
-      .sort((a, b) => a.end - a.start - (b.end - b.start))[0];
-    const cardHtml = card ? inner.slice(card.start, card.end) : h[0];
-    cards.push({ name, cardHtml, fingerprint: serviceCardFingerprint(cardHtml) });
-  }
-  return cards;
+  const detailed = extractDetailedServiceCards(html);
+  if (!detailed) return null;
+  return detailed.cards.map(({ name, cardHtml, fingerprint, description }) => ({
+    name,
+    cardHtml,
+    fingerprint,
+    description,
+  }));
 }
 
 export interface BriefServicesInspection {
@@ -355,6 +423,12 @@ export interface BriefServicesInspection {
   /** Page services no brief item accounts for — additions, which
    *  reporting must name as additions, never as brief items. */
   additions: string[];
+  /** Page service cards (as displayed) whose body carries no
+   *  descriptive text — a heading plus at most price furniture
+   *  (run 11, 2026-12-21). Presence by name was the whole of the
+   *  old judgement, so run 10's heading-only Flea Baths card
+   *  passed as fully present on three separate builds. */
+  emptyDescriptions: string[];
 }
 
 /** Judge a persisted page against the brief's own service list. */
@@ -365,7 +439,14 @@ export function inspectBriefServices(
   const pageServices = extractPageServices(html);
   const briefNames = brief.map((b) => b.name);
   if (pageServices === null) {
-    return { applies: false, briefNames, presentNames: [], missing: [...brief], additions: [] };
+    return {
+      applies: false,
+      briefNames,
+      presentNames: [],
+      missing: [...brief],
+      additions: [],
+      emptyDescriptions: [],
+    };
   }
   const presentNames: string[] = [];
   const missing: BriefService[] = [];
@@ -379,7 +460,14 @@ export function inspectBriefServices(
   const additions = pageServices.filter(
     (name) => !brief.some((item) => briefItemCoveredBy(item, name)),
   );
-  return { applies: true, briefNames, presentNames, missing, additions };
+  const cards = extractPageServiceCards(html) ?? [];
+  const emptyDescriptions: string[] = [];
+  for (const card of cards) {
+    if (card.description === "" && !emptyDescriptions.includes(card.name)) {
+      emptyDescriptions.push(card.name);
+    }
+  }
+  return { applies: true, briefNames, presentNames, missing, additions, emptyDescriptions };
 }
 
 function escapeHtmlText(text: string): string {
@@ -387,6 +475,109 @@ function escapeHtmlText(text: string): string {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
+}
+
+/**
+ * A plain, general description of what a service IS (run 11,
+ * 2026-12-21, Larry's requirement): written only from the
+ * service's own name and generic service terms — a flea bath is
+ * a bath with flea-treatment shampoo; de-shedding removes loose
+ * fur. NEVER a fact about THIS business: no prices, no
+ * durations, no products or brands, no guarantees, no policies,
+ * nothing the brief did not say. The templates are definitional
+ * (what the named service is, in the trade's ordinary terms)
+ * and the fallback merely restates the name as an offering.
+ * Returns null when the name carries no service vocabulary at
+ * all — the caller then leaves the card untouched and the
+ * settlement names the gap instead of inventing copy.
+ */
+export function genericServiceDescription(name: string): string | null {
+  const tokens = new Set(serviceTokens(name));
+  if (tokens.size === 0) return null;
+  const display = name.trim();
+  if (tokens.has("flea") && tokens.has("bath")) {
+    return "A flea bath is a bath with flea-treatment shampoo — it washes fleas away and leaves your dog's coat clean.";
+  }
+  if (tokens.has("shedd") || tokens.has("shed")) {
+    return `${display} removes loose, shedding fur from your dog's coat.`;
+  }
+  if (tokens.has("nail")) {
+    return `${display} keeps your dog's nails trimmed back to a comfortable length.`;
+  }
+  if (tokens.has("puppy") && tokens.has("groom")) {
+    return "A puppy groom is a first groom for young dogs — a gentle bath, brush and tidy-up.";
+  }
+  if (tokens.has("haircut") || tokens.has("cut")) {
+    return "A haircut trims and styles your dog's coat to a neat, even length.";
+  }
+  if (tokens.has("teeth") || tokens.has("tooth") || tokens.has("dental")) {
+    return `${display} brushes your dog's teeth.`;
+  }
+  if (tokens.has("groom")) {
+    return "A groom bathes, brushes and trims your dog's coat.";
+  }
+  if (tokens.has("bath")) {
+    return "A bath washes your dog's coat with shampoo and warm water.";
+  }
+  if (tokens.has("brush")) {
+    return "A brush-out works through your dog's coat, removing tangles and loose fur.";
+  }
+  if (tokens.has("wash")) {
+    return `${display} washes your dog's coat with shampoo and warm water.`;
+  }
+  return `${display} for your dog.`;
+}
+
+/**
+ * Repair description-less service cards in place (run 11,
+ * 2026-12-21): for each named card whose body carries no
+ * descriptive text, write genericServiceDescription's plain
+ * definition in as a paragraph directly under the card's
+ * heading. The repair is deliberately narrow — it only ADDS a
+ * description paragraph inside an isolable card element, for a
+ * card the caller named (the settlement names brief-covered
+ * cards only: an addition's copy is not this run's to write).
+ * A card whose heading sits in no isolable card element, or
+ * whose name no generic description can be written for, is
+ * left exactly as it is and reported in unrepairedNames — the
+ * settlement names it in the closing rather than the page
+ * being restructured around a bare heading. Returns null when
+ * the page has no services container or no named card is
+ * description-less.
+ */
+export function applyServiceDescriptionRepairs(
+  html: string,
+  names: ReadonlySet<string>,
+): { html: string; repairedNames: string[]; unrepairedNames: string[] } | null {
+  const detailed = extractDetailedServiceCards(html);
+  if (!detailed) return null;
+  const { container, cards } = detailed;
+  const targets = cards.filter((c) => names.has(c.name) && c.description === "");
+  if (targets.length === 0) return null;
+  const repairedNames: string[] = [];
+  const unrepairedNames: string[] = [];
+  const edits: { at: number; insert: string }[] = [];
+  for (const card of targets) {
+    const description = card.isolable ? genericServiceDescription(card.name) : null;
+    if (!description) {
+      unrepairedNames.push(card.name);
+      continue;
+    }
+    edits.push({
+      at: card.headingEnd,
+      insert: `<p>${escapeHtmlText(description)}</p>`,
+    });
+    repairedNames.push(card.name);
+  }
+  let inner = html.slice(container.innerStart, container.innerEnd);
+  // Last-to-first: an insertion never shifts the offsets of the
+  // insertions still to come above it.
+  for (const e of [...edits].sort((a, b) => b.at - a.at)) {
+    inner = inner.slice(0, e.at) + e.insert + inner.slice(e.at);
+  }
+  const out =
+    html.slice(0, container.innerStart) + inner + html.slice(container.innerEnd);
+  return { html: out, repairedNames, unrepairedNames };
 }
 
 /**
@@ -577,6 +768,17 @@ export function briefServicesNote(args: {
    *  and deliberately left in place — never removed, never
    *  lumped in with this run's own additions. */
   preExistingAdditions?: string[];
+  /** Brief-covered cards that stood description-less on the
+   *  saved page and were repaired by the loop with a plain,
+   *  general description of the service (run 11, 2026-12-21) —
+   *  stated plainly as the loop's repair, like completedNames. */
+  repairedDescriptions?: string[];
+  /** Cards STILL description-less on the final re-read —
+   *  unrepaired (no isolable card, no definable name) or not
+   *  this run's to write (additions). Named, never passed over:
+   *  a closing that calls the services complete over a
+   *  heading-only card is run 10's failure repeating. */
+  emptyDescriptions?: string[];
 }): string {
   const parts: string[] = [];
   if (args.completedNames.length > 0) {
@@ -621,6 +823,22 @@ export function briefServicesNote(args: {
         `${args.preExistingAdditions.length === 1 ? "it is" : "they are"} not in your brief's list, but ` +
         `${args.preExistingAdditions.length === 1 ? "it" : "they"} did not come from this run, so ` +
         `${args.preExistingAdditions.length === 1 ? "it was" : "they were"} not removed.`,
+    );
+  }
+  if (args.repairedDescriptions && args.repairedDescriptions.length > 0) {
+    parts.push(
+      `Description repair: ${args.repairedDescriptions.join(", ")} had a service heading with no ` +
+        `description under it on the saved page; a plain description of what the service is was ` +
+        `written in — general service terms only, no prices, times, products or promises about ` +
+        `this business — and the repair was confirmed by re-reading the saved page.`,
+    );
+  }
+  if (args.emptyDescriptions && args.emptyDescriptions.length > 0) {
+    parts.push(
+      `Still without a description: ${args.emptyDescriptions.join(", ")} — the saved page shows ` +
+        `${args.emptyDescriptions.length === 1 ? "that service" : "those services"} with a heading ` +
+        `and no description under it, and one could not be added automatically. The gap is ` +
+        `stated, not passed over.`,
     );
   }
   return parts.join(" ");

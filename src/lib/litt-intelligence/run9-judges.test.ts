@@ -52,12 +52,19 @@ const RUN9_PAGE = `<!doctype html><html><head><title>Spring Lake Dog Grooming</t
 </body></html>`;
 
 /** The same page after the fixed floor: a created gallery
- *  section carrying two verified photos (3 distinct total). */
+ *  section carrying three verified photos — the gallery itself
+ *  at the minimum the brief asked for. (Run 10 correction,
+ *  2026-12-21: this fixture originally carried TWO gallery
+ *  photos plus the hero and was asserted as "at the minimum" —
+ *  that page-wide arithmetic is exactly what let run 10's
+ *  2-photo gallery pass the judge live. The gallery now carries
+ *  the minimum itself.) */
 const FIXED_PAGE = RUN9_PAGE.replace(
   "<footer>",
   `<section class="litt-gallery" aria-label="Gallery"><div>
 <img src="assets/images/salon.jpg" alt="Spring Lake Dog Grooming — photo 1">
 <img src="assets/images/happy.jpg" alt="Spring Lake Dog Grooming — photo 2">
+<img src="assets/images/table.jpg" alt="Spring Lake Dog Grooming — photo 3">
 </div></section>
 <footer>`,
 );
@@ -107,7 +114,10 @@ describe("run 9 defect 2 — the brief-gallery judge", () => {
       new Set(["index.html", "assets/images/hero.jpg"]),
     );
     expect(inspection.hasGallerySection).toBe(false);
-    expect(inspection.distinctPhotos).toBe(1);
+    // Run 10 correction: the count is the gallery's own — with no
+    // gallery section there are no gallery photos to count (the
+    // hero outside a gallery never counted toward it).
+    expect(inspection.distinctPhotos).toBe(0);
     expect(inspection.passed).toBe(false);
     expect(briefGalleryNote(inspection)).toContain("no gallery section");
   });
@@ -120,6 +130,7 @@ describe("run 9 defect 2 — the brief-gallery judge", () => {
         "assets/images/hero.jpg",
         "assets/images/salon.jpg",
         "assets/images/happy.jpg",
+        "assets/images/table.jpg",
       ]),
     );
     expect(inspection.hasGallerySection).toBe(true);
@@ -134,7 +145,12 @@ describe("run 9 defect 2 — the brief-gallery judge", () => {
     );
     const inspection = inspectBriefGallery(
       short,
-      new Set(["index.html", "assets/images/hero.jpg", "assets/images/salon.jpg"]),
+      new Set([
+        "index.html",
+        "assets/images/hero.jpg",
+        "assets/images/salon.jpg",
+        "assets/images/table.jpg",
+      ]),
     );
     expect(inspection.hasGallerySection).toBe(true);
     expect(inspection.distinctPhotos).toBe(2);
@@ -170,6 +186,7 @@ describe("run 9 defect 2 — the brief-gallery judge", () => {
       "assets/images/hero.jpg": "jpeg",
       "assets/images/salon.jpg": "jpeg",
       "assets/images/happy.jpg": "jpeg",
+      "assets/images/table.jpg": "jpeg",
     });
     const result = await settleBriefSections({
       userMessage: BRIEF,
