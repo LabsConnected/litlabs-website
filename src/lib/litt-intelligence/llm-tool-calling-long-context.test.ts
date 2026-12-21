@@ -253,9 +253,13 @@ describe("long-context routing — staging iter-3 reproduction", () => {
       const u = String(url);
       if (u.includes("generativelanguage")) {
         geminiCalls++;
-        // Pass 1: 503 high-demand. Pass 2 (whole-plan retry): recovered.
+        // Pass 1: the whole Gemini ladder 503s (since the run-10 fix a
+        // single model's 503 steps down within the lane, so one 503 no
+        // longer ends the pass). Pass 2 (whole-plan retry): recovered —
+        // the two models benched by pass 1's stepdown are skipped and
+        // the ladder's last model serves the 4th call.
         return Promise.resolve(
-          geminiCalls === 1
+          geminiCalls <= 3
             ? makeErrorResponse(503, { error: { code: 503, message: "high demand", status: "UNAVAILABLE" } })
             : makeGeminiSuccessResponse("gemini recovered on retry"),
         );
@@ -277,8 +281,8 @@ describe("long-context routing — staging iter-3 reproduction", () => {
 
     expect(result.provider).toBe("gemini");
     expect(result.text).toBe("gemini recovered on retry");
-    // Pass 1 gemini 503 + pass 2 gemini success.
-    expect(geminiCalls).toBe(2);
+    // Pass 1: three ladder 503s. Pass 2 (whole-plan retry): one success.
+    expect(geminiCalls).toBe(4);
   });
 
   it("still refuses the whole-plan retry when a permanent auth failure is present", async () => {
@@ -303,8 +307,10 @@ describe("long-context routing — staging iter-3 reproduction", () => {
       }),
     ).rejects.toThrow(/All model routes failed/);
 
-    // auth_invalid must not burn a second pass.
-    expect(callsTo("generativelanguage")).toHaveLength(1);
+    // auth_invalid must not burn a second pass: one full Gemini ladder
+    // pass (3 models — since the run-10 fix a 503 steps down within
+    // the lane; a second pass would be 6), one OpenRouter attempt.
+    expect(callsTo("generativelanguage")).toHaveLength(3);
     expect(callsTo("openrouter.ai")).toHaveLength(1);
   });
 

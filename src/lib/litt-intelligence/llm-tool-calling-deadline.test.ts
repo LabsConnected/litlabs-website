@@ -287,11 +287,17 @@ describe("callLLMWithTools — deadline/budget contract (real Gemini behavior)",
     vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
     mockFetch.mockResolvedValue(makeOpenRouterSuccess("openrouter/free", "Recovered by OR."));
 
-    const { model, generateContentMock } = makeMockModel(["hang"]);
+    // Since the run-10 fix (2026-12-21) the first model's timeout steps
+    // down within the Gemini lane before OpenRouter is tried: the
+    // ladder's remaining models answer fast 429s here, the lane
+    // exhausts, and THEN OpenRouter continues — the golden-run property
+    // (a timeout is not terminal) is unchanged.
+    const { model, generateContentMock } = makeMockModel(["hang", "429", "429"]);
     _setGeminiModelFactory(() => model);
 
-    // 120s deadline → Gemini attempt gets the full 60s route timeout
-    // (not deadline-constrained), then OR continues with budget to spare.
+    // 120s deadline → the first Gemini attempt gets the full 60s route
+    // timeout (not deadline-constrained), the stepdown fails fast, then
+    // OR continues with budget to spare.
     const promise = callLLMWithTools(
       "You are LiTT.",
       [{ role: "user", content: "Hello" }],
@@ -305,8 +311,12 @@ describe("callLLMWithTools — deadline/budget contract (real Gemini behavior)",
     const result = await promise;
     expect(result.provider).toBe("openrouter");
     expect(result.text).toBe("Recovered by OR.");
-    expect(generateContentMock).toHaveBeenCalledTimes(1);
-    expect(getProviderHealth("gemini").state).toBe("degraded");
+    expect(generateContentMock).toHaveBeenCalledTimes(3);
+    // Health end-state: the timeout benched only its model; the lane's
+    // LAST failure was the third model's 429, and a provider-scope
+    // rate_limited verdict puts the provider in cooldown (the original
+    // single-attempt shape ended on the timeout itself → "degraded").
+    expect(getProviderHealth("gemini").state).toBe("cooldown");
     expect(vi.getTimerCount()).toBe(0);
   });
 
