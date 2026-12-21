@@ -331,7 +331,14 @@ describe("item 6 — run-scope diff: unrelated changes are named, builds report 
       scope: "authored",
       mutationPaths: ["index.html"],
     });
-    expect(result).toEqual({ unrelated: false });
+    expect(result.unrelated).toBe(false);
+    expect(result.note).toBeUndefined();
+    // Run 9 (defect 3) widened the return: a clean targeted edit
+    // now ALSO returns its confinement evidence (the elements the
+    // verified diff shows changed) so the finale can correct a
+    // file-wide claim in the closing prose. The no-note /
+    // not-unrelated contract this test pinned is unchanged.
+    expect(result.confinedElements).toEqual(["the main heading"]);
   });
 
   it("an edit run that creates an unrelated file gets it named", async () => {

@@ -127,8 +127,14 @@ describe("provider-router", () => {
   });
 
   it("resolveGeminiVisionModel falls back to the registry vision model for non-gemini models", () => {
-    expect(resolveGeminiVisionModel({ message: "hi", requestedModel: "gpt-4o" })).toBe("gemini-2.5-flash");
-    expect(resolveGeminiVisionModel({ message: "hi" })).toBe("gemini-2.5-flash");
+    // Pinned value updated 2026-12-20 (chat-provider 413/404 fix): the
+    // registry's highest-priority vision model is now the serving alias
+    // gemini-flash-latest — the pinned gemini-2.5-flash was demoted
+    // because it 404s ("no longer available to new users") on this
+    // project's Gemini key. resolveGeminiVisionModel tracks the registry
+    // by design, so the expectation moves with it.
+    expect(resolveGeminiVisionModel({ message: "hi", requestedModel: "gpt-4o" })).toBe("gemini-flash-latest");
+    expect(resolveGeminiVisionModel({ message: "hi" })).toBe("gemini-flash-latest");
   });
 });
 

@@ -176,9 +176,11 @@ describe("P0 R2 — resumed build guard switches models instead of failing", () 
       stepsObserved: 3,
       reason: "no_file_write_calls_in_window",
     });
-    // The next step was routed to the next eligible build model.
+    // The next step was routed to the next eligible build model —
+    // gemini-flash-latest since the 2026-12-20 demotion of the pinned
+    // gemini-2.5-flash (closed to this project's key; see model-registry).
     const fourthCall = vi.mocked(callLLMWithTools).mock.calls[3];
-    expect(fourthCall[3]).toMatchObject({ model: "gemini-2.5-flash" });
+    expect(fourthCall[3]).toMatchObject({ model: "gemini-flash-latest" });
     // The run did NOT die with the old zero-write honest failure: the
     // switched model wrote the page and the run completed.
     expect(result.failedHonestly).toBeUndefined();
