@@ -6,6 +6,12 @@ on:
     - cron: "0 9 * * 1-5"
   workflow_dispatch:
 
+# Least privilege: this job only calls an HTTP endpoint; it never needs
+# repository write access. (Added 2026-12-21 — the file previously had no
+# permissions block and inherited the repository default.)
+permissions:
+  contents: read
+
 jobs:
   digest:
     runs-on: ubuntu-latest

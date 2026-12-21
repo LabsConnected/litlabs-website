@@ -74,13 +74,13 @@ jobs:
           fi
 
       - name: Checkout at requested SHA
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.sha }}
           fetch-depth: 1
 
       - name: Install Railway CLI
-        run: npm install -g @railway/cli
+        run: npm install -g @railway/cli@5.91.2 # pinned 2026-12-21 (was unpinned latest; this binary runs with Railway tokens in scope)
 
       - name: Diagnose Railway token scope
         env:

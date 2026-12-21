@@ -7,12 +7,19 @@ on:
   # via workflow_dispatch. Rollback of this gate: restore the push block.
   workflow_dispatch:
 
+# Least privilege: deployment runs through the Railway CLI with
+# RAILWAY_TOKEN; the GitHub token only needs to read the checkout.
+# (Added 2026-12-21 — the file previously had no permissions block and
+# inherited the repository default.)
+permissions:
+  contents: read
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Check RAILWAY_TOKEN
         id: check_token
@@ -28,7 +35,7 @@ jobs:
 
       - name: Install Railway CLI
         if: steps.check_token.outputs.has_token == 'true'
-        run: npm install -g @railway/cli
+        run: npm install -g @railway/cli@5.91.2 # pinned 2026-12-21 (was unpinned latest; this binary runs with Railway tokens in scope)
 
       - name: Set deployed commit metadata
         if: steps.check_token.outputs.has_token == 'true'
