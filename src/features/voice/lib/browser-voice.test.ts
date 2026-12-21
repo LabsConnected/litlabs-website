@@ -103,6 +103,29 @@ describe("spokenForm (local, no paid summary)", () => {
     expect(out.length).toBeLessThanOrEqual(50);
     expect(out.endsWith("word")).toBe(true);
   });
+
+  it("cuts boundary-less text at a clause boundary, not mid-thought (Dec 21 cutoff)", () => {
+    // No sentence punctuation at all — a flattened list / run-on.
+    // The old code cut at the last whole word inside the cap, which
+    // is mid-thought; a comma is a natural breath and ends the
+    // spoken form at a clause instead.
+    const out = spokenForm(
+      "alpha bravo charlie, delta echo foxtrot, golf hotel india juliet",
+      40,
+    );
+    expect(out).toBe("alpha bravo charlie,");
+  });
+
+  it("speaks a long first sentence whole — a sentence is never chopped (Dec 21 cutoff)", () => {
+    // A story's opening sentence runs past the 220-char spoken cap.
+    // Whatever else is trimmed, the sentence itself must land whole:
+    // stopping inside it is the "cut off mid-sentence" defect.
+    const first =
+      "Marcus had been spinning records since he was fifteen years old, playing house parties and school dances all over Grand Haven, and every weekend he told himself the same thing: one day his name would be on the club flyer in lights.";
+    expect(first.length).toBeGreaterThan(220);
+    const out = spokenForm(`${first} The crowd went wild.`, 220);
+    expect(out).toBe(first);
+  });
 });
 
 describe("chunkForSpeech", () => {
@@ -126,6 +149,22 @@ describe("chunkForSpeech", () => {
       expect(chunk.length).toBeLessThanOrEqual(120);
     }
     expect(chunks.join(" ")).toBe(text);
+  });
+
+  it("splits one oversized sentence at clause boundaries — no chunk over the cap (Dec 21 cutoff)", () => {
+    // One 700+ char sentence used to become ONE oversized utterance,
+    // the exact shape Chrome's speechSynthesis silently stops
+    // mid-way. Every chunk must now respect the cap, and the split
+    // must be lossless under a single-space join.
+    const sentence =
+      Array.from({ length: 30 }, () => "alpha bravo charlie delta").join(", ") + ".";
+    expect(sentence.length).toBeGreaterThan(700);
+    const chunks = chunkForSpeech(sentence, 220);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect(chunk.length).toBeLessThanOrEqual(220);
+    }
+    expect(chunks.join(" ")).toBe(sentence);
   });
 });
 

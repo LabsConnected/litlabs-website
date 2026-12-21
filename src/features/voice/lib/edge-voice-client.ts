@@ -30,6 +30,20 @@ function playTimeoutMs(text: string): number {
   );
 }
 
+/**
+ * The full time one chunk may legitimately take from the session's
+ * point of view: the Edge fetch (bounded by EDGE_FETCH_TIMEOUT_MS)
+ * plus the playback allowance above, plus slack for the blob/object
+ * URL setup. The session's speech watchdog re-arms with this budget
+ * per chunk (Dec 21 voice-cutoff lane): a single whole-reply timer
+ * sized on character count alone fired during healthy multi-chunk
+ * playback — each chunk's fetch latency is real elapsed time the
+ * character math never counted — and cut speech off mid-reply.
+ */
+export function speechChunkBudgetMs(text: string): number {
+  return EDGE_FETCH_TIMEOUT_MS + playTimeoutMs(text) + 2_000;
+}
+
 export function stopEdgeVoice(): void {
   currentFetchAbort?.abort();
   currentFetchAbort = null;
@@ -180,8 +194,21 @@ export async function speakVoicePreset(
   await routeThroughAnalyser(audio);
   await new Promise<void>((resolve, reject) => {
     let settled = false;
+    // Android audio-focus changes (the recognizer opening, a system
+    // sound) can suspend the shared AudioContext mid-playback; an
+    // element routed through it then goes silent while its clock
+    // keeps running — speech that "cuts out" with no error anywhere.
+    // Resume the context whenever it drops out from under a playing
+    // element for the life of this playback.
+    const onContextStateChange = () => {
+      if (speakingContext && speakingContext.state !== "running") {
+        void speakingContext.resume().catch(() => undefined);
+      }
+    };
+    speakingContext?.addEventListener?.("statechange", onContextStateChange);
     const cleanup = () => {
       clearTimeout(timer);
+      speakingContext?.removeEventListener?.("statechange", onContextStateChange);
       if (settleCurrentPlay === settleFromStop) settleCurrentPlay = null;
     };
     const settleFromStop = () => {

@@ -149,7 +149,16 @@ export function classifyRecognitionError(
 // while the full text stays on screen.
 // ---------------------------------------------------------------------------
 
-/** First sentences of `text`, capped near `maxChars` without cutting a word. */
+/**
+ * First sentences of `text`, capped near `maxChars` without cutting a
+ * word — and never cutting a sentence in half. A sentence is the
+ * atomic unit of speech: when the first sentence alone overruns the
+ * cap it is still spoken whole (the Dec 21 "it's cutting off" defect
+ * was a spoken reply that stopped mid-thought — a word-boundary cut
+ * of a boundary-less reply, or an ending so abrupt it read as a
+ * failure). Only text with no sentence boundary at all falls back to
+ * a clause-boundary cut, then a word-boundary cut.
+ */
 export function spokenForm(text: string, maxChars: number): string {
   const trimmed = text.trim();
   if (trimmed.length <= maxChars) return trimmed;
@@ -161,12 +170,49 @@ export function spokenForm(text: string, maxChars: number): string {
     if (out.length >= maxChars) break;
   }
   if (!out) {
-    // No sentence boundary inside the cap — cut at the last whole word.
+    // No complete sentence fits the cap because the text carries no
+    // sentence punctuation at all (a flattened list, a run-on). Cut
+    // at the last clause boundary inside the cap — a comma or
+    // semicolon is a natural breath — before falling back to the
+    // last whole word.
     const cut = trimmed.slice(0, maxChars);
+    const clause = Math.max(
+      cut.lastIndexOf(", "),
+      cut.lastIndexOf("; "),
+      cut.lastIndexOf(" — "),
+    );
+    if (clause > maxChars * 0.4) return cut.slice(0, clause + 1).trim();
     const lastSpace = cut.lastIndexOf(" ");
     out = (lastSpace > 0 ? cut.slice(0, lastSpace) : cut).trim();
   }
   return out.trim();
+}
+
+/**
+ * Split one oversized sentence into pieces of at most `maxChars`,
+ * cutting at clause boundaries first, then word boundaries. Lossless
+ * under a single-space join for any text whose boundaries are spaces.
+ * A single sentence longer than the chunk cap used to become one
+ * oversized utterance — exactly the shape Chrome's speechSynthesis
+ * silently stops mid-way (~15s bug) on the raw browser-voice path.
+ */
+function splitOversizedSentence(sentence: string, maxChars: number): string[] {
+  const pieces: string[] = [];
+  let rest = sentence.trim();
+  while (rest.length > maxChars) {
+    const window = rest.slice(0, maxChars);
+    const clause = Math.max(
+      window.lastIndexOf(", "),
+      window.lastIndexOf("; "),
+      window.lastIndexOf(" — "),
+    );
+    let cut = clause > maxChars * 0.4 ? clause + 1 : window.lastIndexOf(" ");
+    if (cut <= 0) cut = maxChars;
+    pieces.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) pieces.push(rest);
+  return pieces;
 }
 
 /**
@@ -178,14 +224,27 @@ export function chunkForSpeech(text: string, maxChunkChars = 220): string[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
   const sentences = trimmed.match(/[^.!?]+[.!?]+["')\]]*\s*/g) ?? [trimmed];
+  // No chunk may exceed the cap — an oversized single sentence is
+  // split at clause/word boundaries first (splitOversizedSentence),
+  // so the queue never holds an utterance long enough to trip
+  // Chrome's silent-stop bug.
+  const pieces = sentences.flatMap((sentence) =>
+    sentence.length > maxChunkChars
+      ? splitOversizedSentence(sentence, maxChunkChars)
+      : [sentence],
+  );
   const chunks: string[] = [];
   let current = "";
-  for (const sentence of sentences) {
-    if (current && current.length + sentence.length > maxChunkChars) {
+  for (const piece of pieces) {
+    // Split pieces were trimmed, so a piece joined onto a chunk that
+    // does not end in whitespace needs its separating space back.
+    const separator = current && !/\s$/.test(current) ? " " : "";
+    if (current && current.length + separator.length + piece.length > maxChunkChars) {
       chunks.push(current.trim());
-      current = "";
+      current = piece;
+    } else {
+      current += separator + piece;
     }
-    current += sentence;
   }
   if (current.trim()) chunks.push(current.trim());
   return chunks.length > 0 ? chunks : [trimmed];
