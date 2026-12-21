@@ -4,10 +4,9 @@
  * VoiceSessionContext — Studio chat voice on the browser's built-in speech.
  *
  * Larry's ruling (2026-12-11): chat voice is FREE browser speech, not the
- * paid cloud path. The old path — Inworld STT/TTS over the voice-server
- * proxy, OpenAI tts-1 fallback, gpt-4o-mini spoken summaries — billed per
- * minute and needed always-on voice servers. That infrastructure is left
- * untouched; Studio chat no longer uses it.
+ * paid cloud path. The old paid cloud voice path billed per minute and
+ * needed always-on voice servers; it was removed from the codebase
+ * entirely (Larry, 2026-12-20) — this file is the only voice system.
  *
  * - Input: Web Speech API recognition (see browser-voice.ts). Tap mic,
  *   talk, interim words show live; a short silence endpoint stops the
@@ -64,8 +63,6 @@ import {
 import { speakVoicePreset, stopEdgeVoice } from "@/features/voice/lib/edge-voice-client";
 import { useVoiceStore } from "@/features/voice/store/useVoiceStore";
 import { createInitialTimingMetrics, computeLatencies, type VoiceTimingMetrics } from "@/features/voice/types";
-import { useInworldSession, type TranscriptMetadata } from "@/features/voice/hooks/useInworldSession";
-import { validateTranscript, type RejectionReason, type TranscriptValidationResult } from "@/features/voice/lib/transcript-validation";
 import { isIncompleteUtterance, normalizeTranscriptForDedup } from "@/features/voice/lib/turn-detection";
 import { VOICE_GATE_CONFIG } from "@/features/voice/lib/voice-gate-config";
 import { readAutoSendEnabled, readTtsEnabled } from "@/features/voice/lib/voice-prefs";
@@ -122,13 +119,9 @@ export interface VoiceDiagnostics {
   lastTranscript: string | null;
   lastError: string | null;
   turnNumber: number;
-  /** Current VAD state (client-side voice activity detection). */
-  vadState: string;
-  /** Last speech duration detected by VAD (ms). */
-  lastSpeechDurationMs: number;
-  /** Last transcript rejection reason (or "accepted"). */
-  lastRejectionReason: RejectionReason | "accepted" | null;
-  /** Last rejection explanation. */
+  /** Last transcript disposition (or "accepted"). */
+  lastRejectionReason: string | null;
+  /** Last disposition explanation. */
   lastRejectionExplanation: string | null;
   /** Active MediaStream track count. */
   activeStreamCount: number;
@@ -232,8 +225,6 @@ const defaultDiagnostics: VoiceDiagnostics = {
   lastTranscript: null,
   lastError: null,
   turnNumber: 0,
-  vadState: "idle",
-  lastSpeechDurationMs: 0,
   lastRejectionReason: null,
   lastRejectionExplanation: null,
   activeStreamCount: 0,
@@ -334,7 +325,9 @@ export function VoiceSessionProvider({
   const [voiceState, setVoiceState] = useState<VoiceState>("idle");
   const [voiceOutputState, setVoiceOutputState] = useState<VoiceOutputState>("idle");
   const [voiceInputState, setVoiceInputState] = useState<VoiceInputState>("idle");
-  const [voiceTransportConnected, setVoiceTransportConnected] = useState(false);
+  // Browser voice has no server transport to connect, so this stays false;
+  // the field remains in the context contract for existing consumers.
+  const voiceTransportConnected = false;
   const [transcript, setTranscript] = useState("");
   const [micLevel, setMicLevel] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -443,10 +436,6 @@ export function VoiceSessionProvider({
   const autoSendEnabledRef = useRef(autoSendEnabled);
   const turnNumberRef = useRef(0);
   const pendingTranscriptRef = useRef<string | null>(null);
-  const lastValidationResultRef = useRef<TranscriptValidationResult | null>(null);
-  /** Ref to inworldSession.resumeMic — set after inworldSession is created.
-   * Used by inworldOnResponseCompleteRef which is defined before inworldSession. */
-  const resumeMicRef = useRef<() => void>(() => {});
   /** Callback that writes finalized transcripts directly into the composer. */
   const onTranscriptCompleteRef = useRef<((text: string) => void) | null>(null);
   /** Recording timer interval. */
@@ -478,9 +467,8 @@ export function VoiceSessionProvider({
   /** True when the user tapped Stop — onend flushes whatever exists,
    *  even a fragment that still reads unfinished. */
   const dictationFlushRef = useRef(false);
-  /** Last delivered turn (normalized) + when — shared by BOTH delivery
-   *  paths (browser recognition and the Inworld transcript handler) so
-   *  one spoken turn can never be delivered twice. */
+  /** Last delivered turn (normalized) + when — the delivery dedup guard
+   *  so one spoken turn can never be delivered twice. */
   const lastDeliveryRef = useRef<{ text: string; at: number } | null>(null);
   /**
    * Consecutive silent turns inside a voice conversation (2026-12-18).
@@ -492,7 +480,7 @@ export function VoiceSessionProvider({
    */
   const conversationSilentTurnsRef = useRef(0);
   /** startVoice, reachable from the recognition onend closure defined
-   *  before it (same pattern as resumeMicRef above). */
+   *  before it. */
   const startVoiceRef = useRef<(options?: { conversation?: boolean }) => Promise<void>>(
     async () => {},
   );
@@ -537,8 +525,8 @@ export function VoiceSessionProvider({
   /**
    * Claim the delivery of a turn's text. Returns false when the same
    * normalized words were already delivered inside the dedup window —
-   * whichever path asks second (browser onend vs the Inworld final
-   * transcript) is the duplicate and must not deliver again.
+   * whichever run asks second is the duplicate and must not deliver
+   * again.
    */
   const claimDelivery = useCallback((text: string): boolean => {
     const normalized = normalizeTranscriptForDedup(text);
@@ -581,19 +569,6 @@ export function VoiceSessionProvider({
     });
   }, []);
 
-  // --- Inworld session (primary voice provider) ---
-  const inworldOnTranscriptRef = useRef<(text: string, final: boolean, metadata?: TranscriptMetadata) => void>(() => {});
-  const inworldOnAgentTextRef = useRef<(delta: string) => void>(() => {});
-  const inworldOnErrorRef = useRef<(msg: string) => void>(() => {});
-  const inworldOnResponseCompleteRef = useRef<() => void>(() => {});
-  const inworldOnCloseRef = useRef<(msg: string) => void>(() => {});
-  // Sync Inworld connection state. Declared with the other session
-  // refs (it used to sit below the session hook): the B-04 close
-  // handler registered in the effect above reads/writes it, and the
-  // react-hooks immutability rule rejects writes to a ref first used
-  // in an effect before its declaration point.
-  const inworldConnectedRef = useRef(false);
-
   // ---------------------------------------------------------------------------
   // dispatchTurn — invoke the registered turn handler for a transcript.
   //
@@ -635,227 +610,18 @@ export function VoiceSessionProvider({
     }
   }, [updateDiagnostics]);
 
-  useEffect(() => {
-    inworldOnTranscriptRef.current = (text: string, final: boolean, metadata?: TranscriptMetadata) => {
-      if (final) {
-        const trimmed = text.trim();
-        console.debug("[Voice Pipeline] transcript received", { final, text: trimmed.slice(0, 80), metadata });
-
-        // Stale callback check: ignore transcripts from previous sessions
-        if (metadata?.sessionGeneration !== undefined && metadata.sessionGeneration !== sessionGenerationRef.current) {
-          console.debug("[Voice Pipeline] ignoring stale transcript", {
-            transcriptGen: metadata.sessionGeneration,
-            currentGen: sessionGenerationRef.current,
-          });
-          return;
-        }
-
-        if (!trimmed || !activeRef.current) return;
-
-        // ── Transcript validation gate ──
-        // Reject filler, noise, empty, duplicate, during-TTS transcripts
-        const validation = validateTranscript(trimmed, {
-          previousTranscript: submittedTranscriptRef.current || null,
-          ttsPlaying: voiceOutputStateRef.current === "speaking",
-          speechDurationMs: metadata?.speechDurationMs,
-        });
-        lastValidationResultRef.current = validation;
-
-        updateDiagnostics({
-          lastTranscript: trimmed.slice(0, 60),
-          lastRejectionReason: validation.reason,
-          lastRejectionExplanation: validation.explanation,
-          lastSpeechDurationMs: metadata?.speechDurationMs ?? 0,
-        });
-
-        if (!validation.accepted) {
-          console.debug("[Voice Pipeline] transcript rejected", validation);
-          // Don't auto-send — write into the composer as an editable draft
-          // instead. Only content-free rejections (empty / filler-only) are
-          // dropped outright. A "no_speech_detected" rejection is NOT
-          // dropped: the STT engine produced a real, non-filler transcript,
-          // and only the client-side VAD duration metadata failed the gate.
-          // That metadata is unreliable on the push-to-talk Stop path (it
-          // is written solely by VAD speech-end callbacks), so discarding
-          // the user's actual words here made real speech vanish with no
-          // trace — the production "I hit Stop and nothing happens" bug.
-          // The draft fallback keeps the anti-ghost property (nothing is
-          // auto-sent) without silently destroying real transcripts.
-          if (validation.reason !== "empty" && validation.reason !== "filler_only") {
-            if (onTranscriptCompleteRef.current) {
-              onTranscriptCompleteRef.current(trimmed);
-              setVoiceState("idle");
-              voiceStateRef.current = "idle";
-            } else {
-              setPendingTranscriptState(trimmed);
-              setVoiceState("transcript_ready");
-              voiceStateRef.current = "transcript_ready";
-            }
-          }
-          return;
-        }
-
-        // Transcript accepted
-        const acceptedText = validation.transcript;
-        // Cross-path duplicate guard (2026-12-19): the browser
-        // recognition path may already have delivered these exact
-        // words for this same spoken turn — one turn, one delivery.
-        if (!claimDelivery(acceptedText)) {
-          console.debug("[Voice Pipeline] duplicate delivery suppressed", { transcript: acceptedText.slice(0, 80) });
-          setVoiceState("idle");
-          voiceStateRef.current = "idle";
-          return;
-        }
-        submittedTranscriptRef.current = acceptedText;
-        setTranscript(acceptedText);
-        turnNumberRef.current += 1;
-        updateDiagnostics({
-          turnNumber: turnNumberRef.current,
-          lastTranscript: acceptedText.slice(0, 60),
-          lastRejectionReason: "accepted",
-          lastRejectionExplanation: "Transcript accepted.",
-        });
-        setTiming({ recordingEndedAt: Date.now(), transcriptionCompletedAt: Date.now(), aiResponseStartedAt: Date.now() });
-
-        if (autoSendEnabledRef.current) {
-          // Auto-send: send immediately
-          console.debug("[Voice Pipeline] auto-send enabled, sending transcript", { transcript: acceptedText.slice(0, 80) });
-          setVoiceState("sending");
-          voiceStateRef.current = "sending";
-          dispatchTurn(acceptedText);
-          setTiming({ aiResponseCompletedAt: Date.now() });
-        } else if (onTranscriptCompleteRef.current) {
-          // Unified composer: write transcript directly into the composer textarea
-          console.debug("[Voice Pipeline] writing transcript into composer", { transcript: acceptedText.slice(0, 80) });
-          onTranscriptCompleteRef.current(acceptedText);
-          setVoiceState("idle");
-          voiceStateRef.current = "idle";
-        } else {
-          // Fallback: show as editable draft (legacy pending transcript panel)
-          console.debug("[Voice Pipeline] showing editable draft (legacy)", { transcript: acceptedText.slice(0, 80) });
-          setPendingTranscriptState(acceptedText);
-          setVoiceState("transcript_ready");
-          voiceStateRef.current = "transcript_ready";
-        }
-      } else {
-        // Interim transcript — show visually but NEVER send
-        setTranscript(text);
-      }
-    };
-    inworldOnAgentTextRef.current = (_delta: string) => {
-      // STT-only mode: Inworld's agent text is dropped. The canonical
-      // assistant response comes from /api/gemini/chat via onSend.
-    };
-    inworldOnErrorRef.current = (msg: string) => {
-      setVoiceState("error");
-      voiceStateRef.current = "error";
-      // A failed microphone/transport start must not claim that TTS or audio
-      // playback failed. Keep the independent output path usable.
-      if (
-        voiceOutputStateRef.current === "connecting" ||
-        voiceOutputStateRef.current === "speaking"
-      ) {
-        setVoiceOutputState("error");
-        voiceOutputStateRef.current = "error";
-      }
-      setVoiceInputState("error");
-      voiceInputStateRef.current = "error";
-      setErrorMessage(msg);
-      updateDiagnostics({ lastError: msg });
-    };
-    inworldOnCloseRef.current = (msg: string) => {
-      // B-04: the transport closed mid-session (the hook has already
-      // stopped capture/playback). If a turn was live, surface it —
-      // sitting on "Listening" over a dead mic was the failure. If
-      // nothing was live, just record the transport truth silently.
-      const wasActive =
-        micActiveRef.current ||
-        voiceStateRef.current === "listening" ||
-        voiceStateRef.current === "user_speaking" ||
-        voiceStateRef.current === "processing" ||
-        voiceStateRef.current === "sending" ||
-        voiceOutputStateRef.current === "connecting" ||
-        voiceOutputStateRef.current === "speaking";
-      micActiveRef.current = false;
-      inworldConnectedRef.current = false;
-      setVoiceTransportConnected(false);
-      if (!wasActive) {
-        updateDiagnostics({ transportConnected: false, micActive: false });
-        return;
-      }
-      if (
-        voiceOutputStateRef.current === "connecting" ||
-        voiceOutputStateRef.current === "speaking"
-      ) {
-        setVoiceOutputState("error");
-        voiceOutputStateRef.current = "error";
-      }
-      setVoiceInputState("error");
-      voiceInputStateRef.current = "error";
-      setVoiceState("error");
-      voiceStateRef.current = "error";
-      setErrorMessage(msg);
-      updateDiagnostics({ lastError: msg, transportConnected: false, micActive: false });
-    };
-    inworldOnResponseCompleteRef.current = () => {
-      // Inworld's auto-response finished. In STT-only mode we ignore this —
-      // TTS is handled by Inworld's speakText which has its own response.done.
-      setVoiceOutputState("idle");
-      voiceOutputStateRef.current = "idle";
-      // No hands-free resume — push-to-talk only.
-      // Resume mic after cooldown (echo isolation)
-      if (VOICE_GATE_CONFIG.echo.pauseMicDuringTts) {
-        resumeMicRef.current();
-      }
-      if (voiceStateRef.current === "assistant_speaking" || voiceStateRef.current === "processing") {
-        setVoiceState("idle");
-        voiceStateRef.current = "idle";
-      }
-    };
-  });
-
-  const inworldSession = useInworldSession({
-    onTranscript: (text: string, final: boolean, metadata?: TranscriptMetadata) => inworldOnTranscriptRef.current(text, final, metadata),
-    onAgentText: (delta: string) => inworldOnAgentTextRef.current(delta),
-    onError: (msg: string) => inworldOnErrorRef.current(msg),
-    onResponseComplete: () => inworldOnResponseCompleteRef.current(),
-    onClose: (msg: string) => inworldOnCloseRef.current(msg),
-  });
-
-  // Keep resumeMicRef in sync so inworldOnResponseCompleteRef can call it
-  // without accessing inworldSession before it's declared.
-  useEffect(() => {
-    resumeMicRef.current = inworldSession.resumeMic;
-  }, [inworldSession.resumeMic]);
-
-  // Sync Inworld mic level to context micLevel for waveform visualization
-  const inworldAudioLevel = useVoiceStore((s) => s.audioLevel);
-  useEffect(() => {
-    if (inworldConnectedRef.current) {
-      setMicLevel(inworldAudioLevel);
-    }
-  }, [inworldAudioLevel]);
-
   // Keep voiceStateRef in sync
   useEffect(() => { voiceStateRef.current = voiceState; }, [voiceState]);
   useEffect(() => { voiceInputStateRef.current = voiceInputState; }, [voiceInputState]);
   useEffect(() => { voiceOutputStateRef.current = voiceOutputState; }, [voiceOutputState]);
 
-  // Keep a ref to inworldSession so the diagnostics effect doesn't depend on
-  // its identity (useInworldSession returns a new object every render, which
-  // would cause an infinite setState loop if used as a useEffect dependency).
-  const inworldSessionRef = useRef(inworldSession);
-  useEffect(() => { inworldSessionRef.current = inworldSession; });
-
   // Sync diagnostics from state
   useEffect(() => {
     updateDiagnostics({
-      transportConnected: inworldConnectedRef.current,
       micActive: micActiveRef.current,
       voicePhase: voiceState,
       inputState: voiceInputState,
       outputState: voiceOutputState,
-      vadState: inworldSessionRef.current.getVadState(),
       sessionGeneration: sessionGenerationRef.current,
       activeStreamCount: streamRef.current?.getTracks().length ?? 0,
     });
@@ -1378,10 +1144,10 @@ export function VoiceSessionProvider({
             }
           }
           resetTurnAccumulation();
-          // One spoken turn = one delivery: if the other delivery
-          // path (Inworld) already delivered these exact words for
-          // this turn, this run is the duplicate — drop it quietly.
-          // State is left alone: the first delivery's flow owns it.
+          // One spoken turn = one delivery: if these exact words
+          // were already delivered for this turn, this run is the
+          // duplicate — drop it quietly. State is left alone: the
+          // first delivery's flow owns it.
           if (!claimDelivery(mergedText)) {
             updateDiagnostics({ micActive: false });
             return;
@@ -1534,37 +1300,9 @@ export function VoiceSessionProvider({
       return;
     }
     const wasSpeaking = voiceOutputStateRef.current === "speaking";
-    // Capture whether the VAD heard any speech during this hold BEFORE
-    // stopListening() tears the VAD down. Two signals: a measured speech
-    // duration from an endpointed utterance, or the VAD currently sitting
-    // in speech_detected (user stopped mid-utterance). Read defensively —
-    // older test doubles may not implement getLastSpeechDurationMs.
-    const lastSpeechMs =
-      typeof inworldSession.getLastSpeechDurationMs === "function"
-        ? inworldSession.getLastSpeechDurationMs()
-        : 0;
-    const heardSpeech =
-      lastSpeechMs > 0 || inworldSession.getVadState() === "speech_detected";
-    // Peak level is measured on the raw capture stream, independent of
-    // the VAD gate: it separates "the mic delivered real sound but the
-    // gate/transcription missed it" from genuine silence. The VAD speech
-    // metadata alone is unreliable on this Stop path (see the transcript
-    // handler's note), and blaming the user's microphone when the mic
-    // demonstrably delivered audio sends them chasing the wrong fix.
-    const peakLevel =
-      typeof inworldSession.getPeakLevel === "function"
-        ? inworldSession.getPeakLevel()
-        : 0;
-    const heardAudio = peakLevel >= VOICE_GATE_CONFIG.vad.silenceRmsThreshold;
-    if (inworldConnectedRef.current) {
-      // Stop the mic and commit the audio buffer so Inworld can finish STT.
-      // Do NOT disconnect the WebSocket — the STT response
-      // (conversation.item.input_audio_transcription.completed) arrives
-      // AFTER input_audio_buffer.commit, and disconnecting here kills it.
-      inworldSession.stopListening();
-    }
-    // Do NOT set activeRef.current = false here — the transcript handler
-    // checks activeRef and would silently drop the STT result.
+    // No recognizer is live (it already ended, or never started): there
+    // is nothing to stop. Settle the state machine truthfully instead of
+    // leaving it wherever it was.
     micActiveRef.current = false;
     micStartInProgressRef.current = false;
     setVoiceInputState("idle");
@@ -1573,21 +1311,18 @@ export function VoiceSessionProvider({
       setVoiceState("assistant_speaking");
       voiceStateRef.current = "assistant_speaking";
     } else {
-      // Transition to "processing" — waiting for STT to complete.
-      // The transcript handler will either auto-send (if autoSendEnabled)
-      // or show an editable draft (transcript_ready state).
+      // Transition to "processing" — a transcript may still be in
+      // flight from the recognizer that just ended.
       setVoiceState("processing");
       voiceStateRef.current = "processing";
     }
     setMicLevel(0);
-    updateDiagnostics({ micActive: false, transportConnected: inworldConnectedRef.current });
+    updateDiagnostics({ micActive: false });
 
-    // Safety timeout: if STT doesn't produce a transcript within 8s,
-    // transition back to idle so the user isn't stuck in "processing".
-    // If the VAD never heard speech during the hold, say so — a silent
-    // return to idle left users with "I talked, hit Stop, nothing
-    // happened" and no hint that the microphone captured silence (wrong
-    // or dead input device, muted mixer, level under the VAD threshold).
+    // Safety timeout: if no transcript lands within 8s, transition back
+    // to idle so the user isn't stuck in "processing" — and say why, so
+    // a silent hold doesn't read as "I talked, hit Stop, nothing
+    // happened" with no hint the microphone captured nothing.
     const gen = sessionGenerationRef.current;
     window.setTimeout(() => {
       if (
@@ -1595,22 +1330,14 @@ export function VoiceSessionProvider({
         voiceStateRef.current === "processing"
       ) {
         console.debug("[Voice] STT timeout — returning to idle");
-        if (!heardSpeech && heardAudio) {
-          // The mic captured real sound but no transcript came back —
-          // that is a detection/transcription miss, not a dead mic.
-          setErrorMessage(
-            "I heard sound but couldn't make out any words — try speaking a little louder or closer to the microphone, then tap the mic and try again.",
-          );
-        } else if (!heardSpeech) {
-          setErrorMessage(
-            "I didn't hear anything — check that the right microphone is selected and not muted, then tap the mic and try again.",
-          );
-        }
+        setErrorMessage(
+          "I didn't hear anything — check that the right microphone is selected and not muted, then tap the mic and try again.",
+        );
         setVoiceState("idle");
         voiceStateRef.current = "idle";
       }
     }, 8_000);
-  }, [clearDictationSilenceTimer, inworldSession, updateDiagnostics]);
+  }, [clearDictationSilenceTimer, updateDiagnostics]);
 
   // ---------------------------------------------------------------------------
   // toggleMute
@@ -1695,24 +1422,20 @@ export function VoiceSessionProvider({
     if (typeof window !== "undefined" && window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
-    if (inworldConnectedRef.current) {
-      inworldSession.interrupt();
-    }
     setVoiceOutputState("idle");
     voiceOutputStateRef.current = "idle";
     if (voiceStateRef.current === "assistant_speaking") {
       setVoiceState("idle");
       voiceStateRef.current = "idle";
     }
-  }, [clearSpeechWatchdog, inworldSession]);
+  }, [clearSpeechWatchdog]);
 
   // ---------------------------------------------------------------------------
   // speakText — spoken replies via the browser's built-in speechSynthesis.
-  // Free, no servers (Larry, 2026-12-11): the old chain — Inworld TTS,
-  // OpenAI /api/voice/tts fallback, gpt-4o-mini spoken summaries — billed
-  // per minute and is no longer used for Studio chat. Long replies speak
-  // their first sentences locally; the full text stays on screen. Only
-  // runs when the user turned spoken replies on (default OFF).
+  // Free, no servers (Larry, 2026-12-11): the old paid cloud speech chain
+  // billed per minute and is no longer used for Studio chat. Long replies
+  // speak their first sentences locally; the full text stays on screen.
+  // Only runs when the user turned spoken replies on (default OFF).
   // ---------------------------------------------------------------------------
 
   const speakText = useCallback(
@@ -2083,9 +1806,6 @@ export function VoiceSessionProvider({
       }
       recognitionRef.current = null;
     }
-    if (inworldConnectedRef.current) {
-      inworldSession.stopListening();
-    }
     micActiveRef.current = false;
     micStartInProgressRef.current = false;
     activeRef.current = false;
@@ -2100,7 +1820,7 @@ export function VoiceSessionProvider({
     setTranscript("");
     setMicLevel(0);
     updateDiagnostics({ micActive: false });
-  }, [clearDictationSilenceTimer, inworldSession, setConversation, updateDiagnostics, resetTurnAccumulation]);
+  }, [clearDictationSilenceTimer, setConversation, updateDiagnostics, resetTurnAccumulation]);
 
   const exitConversation = useCallback(() => {
     conversationSilentTurnsRef.current = 0;
@@ -2192,10 +1912,6 @@ export function VoiceSessionProvider({
       activeRef.current = false;
       micActiveRef.current = false;
       micStartInProgressRef.current = false;
-      if (inworldConnectedRef.current) {
-        inworldSession.disconnect();
-        inworldConnectedRef.current = false;
-      }
       cleanup();
       clearDictationSilenceTimer();
       clearSpeechWatchdog();

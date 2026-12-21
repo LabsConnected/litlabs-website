@@ -102,7 +102,7 @@ export interface ProjectRuntimeState {
   writeAccess: boolean;
 
   // ─── Voice (separate from execution) ─────────────────────────────
-  /** Inworld env vars are set (server-side check) */
+  /** Server voice check passed (browser voice + LiveKit health) */
   voiceConfigured: boolean;
   /** Live voice WebSocket session is active (client-side transport) */
   voiceSessionConnected: boolean;

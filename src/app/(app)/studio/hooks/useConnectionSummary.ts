@@ -11,9 +11,10 @@ import { deriveTerminalHealth, type TerminalHealth } from "@/lib/studio/terminal
 import { resolveStudioProjectId } from "../lib/first-run-handoff";
 
 export interface VoiceHealthState {
-  /** Inworld env vars are set (server-side check) */
+  /** Server-side voice check passed (/api/voice/health). Studio chat
+   *  voice is browser speech — no server provider to configure. */
   configured: boolean;
-  /** Token service actually works (tested by /api/voice/health) */
+  /** Server-side voice service status from /api/voice/health */
   tokenService: "healthy" | "error" | "unknown";
   /** Voice is available to use (configured + token service healthy) */
   available: boolean;
@@ -213,7 +214,7 @@ export function useConnectionSummary(options?: { disabled?: boolean }) {
             : "No services connected.";
       }
 
-      // Voice health — server-side check of Inworld configuration + token service
+      // Voice health — server-side check (browser voice + LiveKit status)
       if (voiceRes.status === "fulfilled" && voiceRes.value.ok) {
         const voiceData = await voiceRes.value.json();
         next.voiceHealth = {

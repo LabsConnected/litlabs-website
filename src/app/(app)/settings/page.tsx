@@ -14,7 +14,7 @@ import { brand } from "@/lib/design/litt-tokens";
 const clerkConfigured = Boolean(process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY);
 import {
   LayoutGrid, User, Palette, Sparkles, Briefcase,
-  Cpu, Mic, Plug, Zap, Coins, Shield, Gauge,
+  Cpu, Mic, Plug, Coins, Shield, Gauge,
   ChevronRight, Check, Loader2,
   RotateCcw, Camera, Volume2,
   Monitor, Moon, Sun,
@@ -1037,37 +1037,17 @@ function VoiceCameraSection({ T }: { T: ReturnType<typeof useTheme>["resolvedCol
   const [cameraStatus, setCameraStatus] = useState<"unknown" | "available" | "denied" | "error" | "unsupported">("unknown");
   const [voicePreviewing, setVoicePreviewing] = useState<string | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
-  const [inworldStatus, setInworldStatus] = useState<{
-    configured: boolean;
-    apiKey: boolean;
-    littVoice: boolean;
-    sparkVoice: boolean;
-    wsUrl: boolean;
-  } | null>(null);
   const [livekitStatus, setLivekitStatus] = useState<{
     configured: boolean;
     url: boolean;
     apiKey: boolean;
     apiSecret: boolean;
   } | null>(null);
-  const [connectionTest, setConnectionTest] = useState<{
-    state: "idle" | "testing" | "ok" | "fail";
-    message: string;
-    latencyMs?: number;
-  }>({ state: "idle", message: "" });
-
   useEffect(() => {
     fetch("/api/voice/health", { cache: "no-store" })
       .then(async (res) => {
         const data = await res.json().catch(() => ({}));
         if (data.details) {
-          setInworldStatus({
-            configured: data.configured ?? false,
-            apiKey: data.details.apiKey ?? false,
-            littVoice: data.details.littVoice ?? false,
-            sparkVoice: data.details.sparkVoice ?? false,
-            wsUrl: data.details.wsUrl ?? false,
-          });
           if (data.details.livekit) {
             setLivekitStatus({
               configured: data.details.livekit.configured ?? false,
@@ -1201,101 +1181,6 @@ function VoiceCameraSection({ T }: { T: ReturnType<typeof useTheme>["resolvedCol
     }
   }, []);
 
-  const testConnection = useCallback(async () => {
-    setConnectionTest({ state: "testing", message: "Connecting to voice proxy…" });
-    const startTime = Date.now();
-    try {
-      // 1. Get auth token
-      const tokenRes = await fetch("/api/voice/token", { cache: "no-store" });
-      if (!tokenRes.ok) {
-        setConnectionTest({ state: "fail", message: `Auth failed (${tokenRes.status})` });
-        return;
-      }
-      const { token } = await tokenRes.json();
-      if (!token) {
-        setConnectionTest({ state: "fail", message: "No voice token returned" });
-        return;
-      }
-
-      // 2. Open WebSocket to the proxy
-      const wsUrl = process.env.NEXT_PUBLIC_VOICE_WS_URL;
-      if (!wsUrl) {
-        setConnectionTest({ state: "fail", message: "NEXT_PUBLIC_VOICE_WS_URL not set" });
-        return;
-      }
-      const fullUrl = wsUrl + (wsUrl.includes("?") ? "&" : "?") + `token=${encodeURIComponent(token)}`;
-
-      await new Promise<void>((resolve, reject) => {
-        const ws = new WebSocket(fullUrl);
-        const timeout = setTimeout(() => {
-          ws.close();
-          reject(new Error("Connection timed out (10s)"));
-        }, 10_000);
-
-        let gotSessionCreated = false;
-
-        ws.onopen = () => {
-          setConnectionTest({ state: "testing", message: "WebSocket open — waiting for Inworld session…" });
-        };
-
-        ws.onmessage = (event) => {
-          try {
-            const data = JSON.parse(event.data);
-            if (data.type === "session.created") {
-              gotSessionCreated = true;
-              setConnectionTest({ state: "testing", message: "Session created — configuring voice…" });
-              // Send a minimal session.update to verify the full round-trip
-              ws.send(JSON.stringify({
-                type: "session.update",
-                session: {
-                  type: "realtime",
-                  model: "inworld/models/gemma-4-26b-a4b-it",
-                  instructions: "You are a test. Reply with: ok.",
-                  output_modalities: ["audio"],
-                  audio: {
-                    input: { format: { type: "audio/pcm", rate: 24000 }, transcription: { model: "assemblyai/u3-rt-pro" }, turn_detection: { type: "semantic_vad", eagerness: "low", create_response: false, interrupt_response: false } },
-                    output: { format: { type: "audio/pcm", rate: 24000 }, model: "inworld-tts-2", voice: "inworld_tts_pro" },
-                  },
-                },
-              }));
-            } else if (data.type === "session.updated" && gotSessionCreated) {
-              const latency = Date.now() - startTime;
-              clearTimeout(timeout);
-              ws.close(1000, "Test complete");
-              setConnectionTest({ state: "ok", message: "Voice connection verified end-to-end", latencyMs: latency });
-              resolve();
-            } else if (data.type === "error") {
-              clearTimeout(timeout);
-              ws.close();
-              reject(new Error(data.message || data.error || "Inworld session error"));
-            }
-          } catch {
-            // Non-JSON — ignore
-          }
-        };
-
-        ws.onerror = () => {
-          clearTimeout(timeout);
-          reject(new Error("WebSocket error"));
-        };
-
-        ws.onclose = (event) => {
-          clearTimeout(timeout);
-          if (!gotSessionCreated) {
-            reject(new Error(`Connection closed (code ${event.code}) before session was created`));
-          } else {
-            resolve();
-          }
-        };
-      });
-    } catch (err) {
-      setConnectionTest({
-        state: "fail",
-        message: err instanceof Error ? err.message : "Connection test failed",
-      });
-    }
-  }, []);
-
   const resetVoice = useCallback(() => {
     if (typeof window !== "undefined") {
       try { localStorage.removeItem("litt-voice-browser-selection"); } catch { /* non-fatal */ }
@@ -1388,7 +1273,7 @@ function VoiceCameraSection({ T }: { T: ReturnType<typeof useTheme>["resolvedCol
       <SettingsCard title="Agent voice" description="LiTT voice identity" icon={<Volume2 size={16} />}>
         <div className="space-y-3">
           <p className="text-[10px] text-zinc-500">
-            Live Studio voice sessions are powered by Inworld&apos;s realtime API. Preview plays through the same server speech service the Studio speak chain uses — your browser&apos;s built-in voice only steps in as a last resort if that service is unreachable.
+            Live Studio voice sessions run on your browser&apos;s built-in speech — free, no servers. Preview plays a sample through the server speech service, with your browser&apos;s built-in voice as the fallback if that service is unreachable.
           </p>
           {[
             { id: "litt" as const, name: "LiTT", style: "Deep · Calm · Precise", color: brand.primary.DEFAULT, sample: "Connection established. I'm scanning the project now." },
@@ -1411,76 +1296,23 @@ function VoiceCameraSection({ T }: { T: ReturnType<typeof useTheme>["resolvedCol
             </div>
           ))}
 
-          {inworldStatus && (
+          {/* LiveKit status — a separate transport for the LiTT Live
+              feature. Studio voice sessions run on the browser's
+              built-in voice and never use LiveKit; this block must not
+              claim otherwise. */}
+          {livekitStatus && (
             <div className="rounded-lg border border-black/5 bg-black/[0.04] px-3 py-2.5">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">Voice provider status (Inworld)</div>
+              <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">LiveKit (separate features — not the Studio voice transport)</div>
               <div className="mt-1.5 space-y-1 text-[10px] text-zinc-600">
-                <div>API Key: <span className={inworldStatus.apiKey ? "text-emerald-600" : "text-red-600"}>{inworldStatus.apiKey ? "Set" : "Missing"}</span></div>
-                <div>LiTT Voice: <span className={inworldStatus.littVoice ? "text-emerald-600" : "text-red-600"}>{inworldStatus.littVoice ? "Set" : "Missing"}</span></div>
-                <div>WebSocket URL: <span className={inworldStatus.wsUrl ? "text-emerald-600" : "text-red-600"}>{inworldStatus.wsUrl ? "Set" : "Missing"}</span></div>
-                {inworldStatus.configured ? (
-                  <div className="mt-1.5 text-emerald-600">Inworld realtime voice is configured and ready.</div>
+                <div>LIVEKIT_URL: <span className={livekitStatus.url ? "text-emerald-600" : "text-red-600"}>{livekitStatus.url ? "Set" : "Missing"}</span></div>
+                <div>LIVEKIT_API_KEY: <span className={livekitStatus.apiKey ? "text-emerald-600" : "text-red-600"}>{livekitStatus.apiKey ? "Set" : "Missing"}</span></div>
+                <div>LIVEKIT_API_SECRET: <span className={livekitStatus.apiSecret ? "text-emerald-600" : "text-red-600"}>{livekitStatus.apiSecret ? "Set" : "Missing"}</span></div>
+                {livekitStatus.configured ? (
+                  <div className="mt-1.5 text-emerald-600">LiveKit is configured and ready for the features that use it. Studio voice sessions run on your browser&apos;s built-in voice, not LiveKit.</div>
                 ) : (
                   <div className="mt-1.5 text-amber-600">
-                    Inworld is not configured. Set INWORLD_API_KEY and INWORLD_LITT_VOICE in the web service&apos;s Railway variables.
+                    LiveKit is not configured. Studio voice does not need it — it runs on your browser&apos;s built-in voice. Set LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET in the web service&apos;s Railway variables to enable the LiveKit-based features.
                   </div>
-                )}
-              </div>
-
-              {/* LiveKit status — a separate transport for non-Studio features.
-                  Studio voice sessions run on the Inworld transport above and
-                  never use LiveKit; this block must not claim otherwise. */}
-              {livekitStatus && (
-                <div className="mt-3 border-t border-black/5 pt-2.5">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">LiveKit (separate features — not the Studio voice transport)</div>
-                  <div className="mt-1.5 space-y-1 text-[10px] text-zinc-600">
-                    <div>LIVEKIT_URL: <span className={livekitStatus.url ? "text-emerald-600" : "text-red-600"}>{livekitStatus.url ? "Set" : "Missing"}</span></div>
-                    <div>LIVEKIT_API_KEY: <span className={livekitStatus.apiKey ? "text-emerald-600" : "text-red-600"}>{livekitStatus.apiKey ? "Set" : "Missing"}</span></div>
-                    <div>LIVEKIT_API_SECRET: <span className={livekitStatus.apiSecret ? "text-emerald-600" : "text-red-600"}>{livekitStatus.apiSecret ? "Set" : "Missing"}</span></div>
-                    {livekitStatus.configured ? (
-                      <div className="mt-1.5 text-emerald-600">LiveKit is configured and ready for the features that use it. Studio voice sessions run on the Inworld transport above, not LiveKit.</div>
-                    ) : (
-                      <div className="mt-1.5 text-amber-600">
-                        LiveKit is not configured. Studio voice does not need it — it uses Inworld above. Set LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET in the web service&apos;s Railway variables to enable the LiveKit-based features.
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Connection test button + result */}
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={testConnection}
-                  disabled={connectionTest.state === "testing"}
-                  className="rounded-lg border px-3 py-1.5 text-xs font-bold transition-all disabled:opacity-40"
-                  style={{
-                    borderColor: connectionTest.state === "ok" ? "#22c55e40" : connectionTest.state === "fail" ? "#ef444440" : `${T.accentColor}40`,
-                    color: connectionTest.state === "ok" ? "#22c55e" : connectionTest.state === "fail" ? "#ef4444" : T.accentColor,
-                  }}
-                >
-                  {connectionTest.state === "testing" ? (
-                    <span className="flex items-center gap-1.5"><Loader2 size={12} className="animate-spin" /> Testing…</span>
-                  ) : connectionTest.state === "ok" ? (
-                    <span className="flex items-center gap-1.5"><Check size={12} /> Test again</span>
-                  ) : connectionTest.state === "fail" ? (
-                    <span className="flex items-center gap-1.5"><Zap size={12} /> Retry test</span>
-                  ) : (
-                    <span className="flex items-center gap-1.5"><Zap size={12} /> Test voice connection</span>
-                  )}
-                </button>
-                {connectionTest.state !== "idle" && connectionTest.state !== "testing" && (
-                  <span
-                    className="text-[10px] font-medium"
-                    style={{ color: connectionTest.state === "ok" ? "#22c55e" : "#ef4444" }}
-                  >
-                    {connectionTest.message}
-                    {connectionTest.latencyMs ? ` (${connectionTest.latencyMs}ms)` : ""}
-                  </span>
-                )}
-                {connectionTest.state === "testing" && (
-                  <span className="text-[10px] font-medium text-zinc-500">{connectionTest.message}</span>
                 )}
               </div>
             </div>

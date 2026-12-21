@@ -565,12 +565,6 @@ importers:
         specifier: ^2.1.8
         version: 2.1.9(@types/node@20.19.43)(jsdom@25.0.1(bufferutil@4.1.0))(lightningcss@1.32.0)(terser@5.50.0)
 
-  voice-server:
-    dependencies:
-      ws:
-        specifier: ^8.21.1
-        version: 8.21.1(bufferutil@4.1.0)
-
 packages:
 
   '@adobe/css-tools@4.5.0':

@@ -694,9 +694,9 @@ export default function CommandComposer({
   // Camera snapshots from CameraTool still use the `snapshots` state directly.
 
   // Mic button state. The button itself carries the voice truth via its
-  // aria-label and title: when the session has failed — including the
-  // auth/close-4001 class, whose self-diagnosed explanation the session
-  // context puts in errorMessage — the button says "Voice unavailable"
+  // aria-label and title: when the session has failed — including
+  // failures whose self-diagnosed explanation the session context puts
+  // in errorMessage — the button says "Voice unavailable"
   // and its title carries that diagnosis, instead of the failure living
   // only in a status line (or nowhere visible at all).
   const micState = (() => {

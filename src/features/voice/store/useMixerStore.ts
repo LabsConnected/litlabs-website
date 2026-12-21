@@ -21,9 +21,8 @@ interface MixerStore extends MixerPrefs {
  * and every mutation is persisted immediately so the audio graph picks up
  * the same values on the next session.
  *
- * The voice pipeline (useInworldSession) subscribes to this store while the
- * microphone is live, so slider changes apply in real time without
- * restarting capture.
+ * The settings mic mixer panel reads and writes this store, so slider
+ * changes apply in real time without restarting capture.
  */
 export const useMixerStore = create<MixerStore>((set) => {
   const initial = loadMixerPrefs();

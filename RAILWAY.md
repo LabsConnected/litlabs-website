@@ -18,10 +18,6 @@ LiTLabs Railway Project
 │   ├── railway.json       — healthcheck at /health
 │   └── railway.worker.json — LiveKit agent worker (healthcheck at /health/live)
 │
-├── voice-server           — Inworld voice proxy (WebSocket)
-│   ├── Dockerfile         — tiny Node.js image
-│   └── railway.json       — healthcheck at /health
-│
 ├── worker                 — LiTT agent worker daemon
 │   ├── Dockerfile         — monorepo build with agent-core
 │   └── railway.json       — healthcheck at /health
@@ -66,15 +62,7 @@ Terminal + WebSocket server with LiveKit agent worker.
 **Volume:** Requires a Railway Volume mounted at `/data/littree-workspaces`
 for persistent workspace storage. Set `TERMINAL_WORKSPACE_ROOT=/data/littree-workspaces`.
 
-### 3. Voice Server
-
-Inworld voice proxy — WebSocket server that bridges browser ↔ Inworld AI.
-
-**Root directory:** `voice-server/`
-
-**Healthcheck:** `GET /health`
-
-### 4. Worker
+### 3. Worker
 
 LiTT agent worker daemon — polls Supabase for pending agent tasks.
 
@@ -84,7 +72,7 @@ LiTT agent worker daemon — polls Supabase for pending agent tasks.
 
 **Healthcheck:** `GET /health`
 
-### 5. n8n
+### 4. n8n
 
 Self-hosted n8n automation engine. Uses the official n8n Docker image.
 
@@ -92,7 +80,7 @@ Self-hosted n8n automation engine. Uses the official n8n Docker image.
 
 **Healthcheck:** `GET /healthz` (built into n8n)
 
-### 6. Deployment Digest (Railway native Cron Job)
+### 5. Deployment Digest (Railway native Cron Job)
 
 Railway Cron Jobs are configured in the Railway dashboard (not in code).
 
@@ -110,7 +98,7 @@ Railway Cron Jobs are configured in the Railway dashboard (not in code).
 **Note:** Railway Cron's minimum frequency is 5 minutes. This job runs once
 daily, so that's fine.
 
-### 7. Music Worker (persistent Railway worker)
+### 6. Music Worker (persistent Railway worker)
 
 A tiny persistent service that calls the web app's `/api/music/worker`
 endpoint every 2 minutes. Railway Cron's minimum is 5 minutes, so we use a
@@ -168,7 +156,6 @@ All production env vars must be set on the Railway web service.
 - `NEXT_PUBLIC_TERMINAL_WS_URL=wss://<terminal-server-domain>` — WebSocket URL for terminal connections
 - `NEXT_PUBLIC_TERMINAL_HTTP_URL=https://<terminal-server-domain>` — HTTP URL for terminal API
 - `TERMINAL_SERVER_INTERNAL_URL=https://<terminal-server-domain>` — server-to-server terminal URL
-- `NEXT_PUBLIC_VOICE_WS_URL=wss://<voice-server-domain>/voice` — voice WebSocket URL
 
 **Auth:**
 - `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`
@@ -260,14 +247,6 @@ All production env vars must be set on the Railway web service.
 - `OPENROUTER_API_KEY` — for LiTT code assistant
 - `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` — for LiveKit agent
 - `LIVEKIT_AGENT_NAME`
-- `PORT` — provided by Railway
-
-### Voice Server service
-
-- `INWORLD_API_KEY`
-- `INWORLD_LITT_VOICE`
-- `INWORLD_SPARK_VOICE`
-- `VOICE_AUTH_SECRET` — >= 32 chars
 - `PORT` — provided by Railway
 
 ### Worker service

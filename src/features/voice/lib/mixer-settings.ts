@@ -12,7 +12,7 @@
  * No React or Web Audio dependencies — everything here is testable in jsdom.
  *
  * @see useMixerStore.ts — zustand store built on these helpers
- * @see useInworldSession.ts — applies constraints + gains to the audio graph
+ * @see MicMixerPanel.tsx — the settings UI over these stored values
  */
 
 import { VOICE_GATE_CONFIG } from "./voice-gate-config";

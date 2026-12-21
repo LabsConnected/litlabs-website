@@ -158,9 +158,10 @@ export function translateCapabilities(caps: RawCapabilities): CapabilityTranslat
 
   // ── Voice state (INDEPENDENT of GitHub/PTY — has its own config + transport) ──
   // Voice has THREE separate sub-states:
-  //   1. Configuration: Are Inworld env vars set? (server-side check)
-  //   2. Token service: Does the token endpoint actually work? (server-side test)
-  //   3. Transport: Is the WebSocket connected? (client-side runtime state)
+  //   1. Configuration: Does the server voice check pass? (/api/voice/health —
+  //      Studio chat voice is browser speech; the check also reports LiveKit)
+  //   2. Service: Is the voice service healthy? (server-side check)
+  //   3. Transport: Is the voice session connected? (client-side runtime state)
   //   4. Microphone: Is the mic capturing audio? (client-side runtime state)
   //
   // Voice being "not connected" (transport) does NOT mean voice is "not configured".
@@ -178,22 +179,22 @@ export function translateCapabilities(caps: RawCapabilities): CapabilityTranslat
   let voiceMicState: string;
   let voiceFullState: string;
 
-  // Configuration + token service
+  // Configuration + voice service
   if (!voiceHealth || voiceHealth.tokenService === "unknown") {
     voiceConfigState = "Voice configuration status is unknown (health check not completed).";
   } else if (!voiceHealth.configured) {
-    voiceConfigState = "Voice is not configured (Inworld environment variables are missing).";
+    voiceConfigState = "Voice is not configured (the server voice check reports it unconfigured).";
   } else if (voiceHealth.tokenService === "error") {
-    voiceConfigState = "Voice is configured, but the token service is currently unavailable.";
+    voiceConfigState = "Voice is configured, but the voice service is currently unavailable.";
   } else {
-    voiceConfigState = "Voice is configured and the token service is healthy.";
+    voiceConfigState = "Voice is configured and the voice service is healthy.";
   }
 
-  // Transport (WebSocket to Inworld proxy)
+  // Transport (client-side voice session)
   if (voiceTransport) {
-    voiceTransportState = "Voice transport is connected (WebSocket to Inworld proxy is live).";
+    voiceTransportState = "Voice transport is connected (voice session is live).";
   } else {
-    voiceTransportState = "Voice transport is disconnected (WebSocket not started yet).";
+    voiceTransportState = "Voice transport is disconnected (voice session not started yet).";
   }
 
   // Microphone
@@ -228,7 +229,7 @@ export function translateCapabilities(caps: RawCapabilities): CapabilityTranslat
   } else if (voiceHealth?.available) {
     voiceFullState = "Voice is configured and available, but the transport is not connected yet. The user can start voice to connect.";
   } else if (voiceHealth?.configured) {
-    voiceFullState = "Voice is configured, but the token service is currently unavailable. GitHub and terminal status do NOT affect voice.";
+    voiceFullState = "Voice is configured, but the voice service is currently unavailable. GitHub and terminal status do NOT affect voice.";
   } else {
     voiceFullState = "Voice configuration status is unknown.";
   }

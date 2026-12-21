@@ -165,20 +165,6 @@ export async function GET(req: NextRequest) {
     connectUrl: "/settings/connections",
   });
 
-  // Voice (Inworld)
-  const inworldKey = process.env.INWORLD_API_KEY;
-  overview.push({
-    provider: "voice",
-    label: "Voice (Inworld)",
-    category: "AI",
-    status: inworldKey ? "connected" : "disconnected",
-    externalAccountName: inworldKey ? "Inworld" : null,
-    lastSyncedAt: null,
-    lastErrorMessage: inworldKey ? null : "INWORLD_API_KEY not set",
-    isConnected: !!inworldKey,
-    connectUrl: "/settings/connections",
-  });
-
   // Plugin start set (Larry, 2026-12-13): honest status only. No fake
   // connect — providers without a wired integration report disconnected
   // and route to Settings → Connections.

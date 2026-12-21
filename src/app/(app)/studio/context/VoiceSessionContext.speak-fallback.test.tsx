@@ -6,22 +6,11 @@ import { createInitialTimingMetrics } from "@/features/voice/types";
 /**
  * Browser-voice contract (Larry, 2026-12-11): Studio chat voice is free
  * browser speech. speakText must use speechSynthesis directly — never
- * the Inworld transport, never /api/voice/tts, never a health probe —
+ * a network voice service, never /api/voice/tts, never a health probe —
  * and spoken replies default OFF so nothing talks uninvited.
  */
 
 const mocks = vi.hoisted(() => {
-  const inworld = {
-    speakText: vi.fn(async () => {}),
-    pauseMic: vi.fn(),
-    resumeMic: vi.fn(),
-    startListening: vi.fn(async () => {}),
-    stopListening: vi.fn(),
-    disconnect: vi.fn(),
-    interrupt: vi.fn(),
-    didLastTtsPlayAudio: vi.fn(() => false),
-    getVadState: vi.fn(() => "idle"),
-  };
   const state = {
     activeAgent: "litt",
     audioLevel: 0,
@@ -31,12 +20,8 @@ const mocks = vi.hoisted(() => {
   const useVoiceStore = (sel?: (s: typeof state) => unknown) =>
     sel ? sel(state) : state;
   (useVoiceStore as { getState?: () => typeof state }).getState = () => state;
-  return { inworld, state, useVoiceStore };
+  return { state, useVoiceStore };
 });
-
-vi.mock("@/features/voice/hooks/useInworldSession", () => ({
-  useInworldSession: () => mocks.inworld,
-}));
 
 vi.mock("@/features/voice/store/useVoiceStore", () => ({
   useVoiceStore: mocks.useVoiceStore,
@@ -109,7 +94,6 @@ describe("speakText — free browser speech, no cloud path", () => {
     });
 
     expect(vi.mocked(window.speechSynthesis.speak)).not.toHaveBeenCalled();
-    expect(mocks.inworld.speakText).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -167,7 +151,7 @@ describe("speakText — free browser speech, no cloud path", () => {
     expect(getSession().ttsEnabled).toBe(false);
   });
 
-  it("speaks via speechSynthesis when enabled — no Inworld, no /api/voice fetch", async () => {
+  it("speaks via speechSynthesis when enabled — no /api/voice fetch", async () => {
     localStorage.setItem("litt:voice:ttsEnabled", "1");
     const fetchMock = vi.fn(async () => {
       throw new Error("no network voice calls allowed");
@@ -180,7 +164,6 @@ describe("speakText — free browser speech, no cloud path", () => {
       void getSession().speakText("Hello there");
     });
 
-    expect(mocks.inworld.speakText).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(vi.mocked(window.speechSynthesis.speak)).toHaveBeenCalledTimes(1);
     const utterance = vi.mocked(window.speechSynthesis.speak).mock

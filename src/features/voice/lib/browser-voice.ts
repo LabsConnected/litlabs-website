@@ -2,9 +2,10 @@
  * browser-voice.ts — free, built-in browser speech for Studio chat.
  *
  * Larry's ruling (2026-12-11): Studio chat voice must not ride the paid
- * cloud path (Inworld STT/TTS over the voice-server proxy, OpenAI TTS
- * fallback, gpt-4o-mini spoken summaries — all billed per minute, plus
- * always-on voice servers). The browser already ships both halves:
+ * cloud path (hosted STT/TTS over a separate voice proxy service,
+ * OpenAI TTS fallback, gpt-4o-mini spoken summaries — all billed per
+ * minute, plus always-on voice servers). The browser already ships
+ * both halves:
  *
  *   - Input:  Web Speech API recognition (SpeechRecognition /
  *             webkitSpeechRecognition) — Chrome/Edge/Safari.

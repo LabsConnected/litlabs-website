@@ -97,7 +97,7 @@ export function isInsecureVoiceOrigin(): boolean {
 }
 
 /**
- * Long messages are deliberate self-diagnoses (the double-4001 credential
+ * Long messages are deliberate self-diagnoses (the credential
  * diagnosis names its own fix) — classification may tag their kind but
  * must not replace their text with a generic line.
  */

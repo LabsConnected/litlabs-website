@@ -14,7 +14,7 @@
  * - LiTT as the single assistant (no separate creative persona)
  *
  * The companion uses the same /api/gemini/chat endpoint as Studio's ChatTool.
- * Voice uses useInworldSession via VoiceSessionProvider (same as Studio).
+ * Voice uses the browser-voice session via VoiceSessionProvider (same as Studio).
  *
  * @see src/app/studio/context/VoiceSessionContext.tsx
  * @see src/app/studio/tools/ChatTool.tsx
