@@ -2972,6 +2972,40 @@ export async function callLLMWithTools(
             continue;
           }
 
+          // Gemini transient stepdown (run 10, 2026-12-21): Gemini's
+          // free tier meters per MODEL, and its proven transient
+          // classes are model-local — the 503 body names the model
+          // ("the model is experiencing high demand") and one model's
+          // 45s timeout says nothing about its siblings' pools.
+          // Treating those classes as provider-scope abandoned the
+          // whole lane after ONE model: in run 10 gemini-flash-latest
+          // 503'd and timed out while gemini-flash-lite-latest — the
+          // ladder's second rung — was never attempted in either failed
+          // attempt; the router fell straight to OpenRouter. Mirror
+          // the per-model rate-limit doctrine above for these classes
+          // on the Gemini lane: cool the failed model and step down
+          // within the lane. The LAST model still falls through to
+          // the provider-cool path below; network failures stay
+          // provider-scope (a dead connection is not model-local
+          // evidence), and other providers keep provider-scope
+          // doctrine for these classes until evidence says otherwise.
+          const perModelTransientSkip =
+            route.adapter === "gemini" &&
+            route.perModelRateLimits === true &&
+            (failure.class === "server_error" ||
+              failure.class === "timeout") &&
+            mi < route.models.length - 1;
+          if (perModelTransientSkip) {
+            recordModelFailure(route.provider, model, undefined, failure.class);
+            recordModelAttemptOutcome(route.provider, model, false, failure.class);
+            logRoute("per_model_transient_next_model", {
+              provider: route.provider,
+              model,
+              class: failure.class,
+            });
+            continue;
+          }
+
           recordProviderFailure(route.provider, failure);
           // Registry learns the outcome for this exact model as well.
           recordModelAttemptOutcome(route.provider, model, false, failure.class);
@@ -3046,7 +3080,12 @@ export async function callLLMWithTools(
         }
 
         // Model-scope failure — cool the model, try the provider's next model.
-        recordModelFailure(route.provider, model);
+        // The failure class rides along: a model_unavailable verdict is
+        // definitive for this credential, so recordModelFailure benches
+        // the model for the remainder of the process instead of the
+        // short proportionate bench (run 10, 2026-12-21 — the benched
+        // 2.5-flash led the very next attempt once its 60s bench lapsed).
+        recordModelFailure(route.provider, model, undefined, failure.class);
         recordModelAttemptOutcome(route.provider, model, false, failure.class);
       }
     }

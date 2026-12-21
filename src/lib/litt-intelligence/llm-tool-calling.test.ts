@@ -281,9 +281,17 @@ describe("callLLMWithTools — provider selection", () => {
   it("falls back from Gemini to OpenRouter free on a provider failure", async () => {
     vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
     vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
-    mockFetch
-      .mockResolvedValueOnce(makeGeminiErrorResponse(500, "Internal error"))
-      .mockResolvedValueOnce(makeSuccessResponse("openrouter/free", "OR free response."));
+    // A "provider failure" since the run-10 fix (2026-12-21) means the
+    // whole Gemini LANE failed: a transient 500 on one model steps down
+    // to the next model in the lane first (Gemini meters per model), so
+    // every ladder model 500s here before OpenRouter is tried.
+    mockFetch.mockImplementation(async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("generativelanguage")) {
+        return makeGeminiErrorResponse(500, "Internal error");
+      }
+      return makeSuccessResponse("openrouter/free", "OR free response.");
+    });
 
     const result = await callLLMWithTools(
       "You are LiTT.",
@@ -293,6 +301,7 @@ describe("callLLMWithTools — provider selection", () => {
 
     expect(result.text).toBe("OR free response.");
     expect(result.provider).toBe("openrouter");
+    expect(callsTo("generativelanguage")).toHaveLength(3);
     // The Basic route uses only the free router/model list — never a paid slug.
     expect(lastBodyFor("openrouter").model).toMatch(/:free$|^openrouter\/free$/);
   });
@@ -871,9 +880,18 @@ describe("callLLMWithTools — failure classification and failover", () => {
     vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
     vi.stubEnv("GEMINI_TIMEOUT_MS", "30000");
     vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
-    mockFetch
-      .mockImplementationOnce(() => new Promise(() => {})) // Gemini hangs
-      .mockResolvedValueOnce(makeSuccessResponse("openrouter/free", "OR picked it up."));
+    // Since the run-10 fix (2026-12-21) a timeout on one Gemini model
+    // steps down within the lane before the next provider is tried, so
+    // the hang is scoped to flash-latest and the rest of the ladder
+    // fails fast — the lane exhausts, THEN OpenRouter continues.
+    mockFetch.mockImplementation((url: unknown) => {
+      const u = String(url);
+      if (u.includes("gemini-flash-latest")) return new Promise(() => {}); // hangs
+      if (u.includes("generativelanguage")) {
+        return Promise.resolve(makeGeminiErrorResponse(500, "Internal error"));
+      }
+      return Promise.resolve(makeSuccessResponse("openrouter/free", "OR picked it up."));
+    });
 
     vi.useFakeTimers();
     try {
@@ -882,7 +900,7 @@ describe("callLLMWithTools — failure classification and failover", () => {
       const result = await promise;
 
       expect(result.provider).toBe("openrouter");
-      expect(callsTo("generativelanguage")).toHaveLength(1);
+      expect(callsTo("generativelanguage")).toHaveLength(3);
       expect(getProviderHealth("gemini").state).toBe("degraded");
       expect(vi.getTimerCount()).toBe(0);
     } finally {
@@ -934,40 +952,76 @@ describe("callLLMWithTools — canonical model routing", () => {
     expect(callsTo("openrouter")).toHaveLength(0);
   });
 
-  it("a 503 from the primary provider is server_error: the next provider is tried", async () => {
+  it("a 503 from the primary Gemini model is server_error: the lane steps down to its next model first", async () => {
     vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
     vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
-    mockFetch
-      .mockResolvedValueOnce(makeGeminiErrorResponse(503, "Service unavailable"))
-      .mockResolvedValueOnce(makeSuccessResponse("qwen/qwen3.8-27b:free", "OR fallback response."));
+    mockFetch.mockImplementation(async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("gemini-flash-lite-latest")) {
+        return makeGeminiSuccessResponse("Lite fallback response.");
+      }
+      if (u.includes("generativelanguage")) {
+        return makeGeminiErrorResponse(503, "Service unavailable");
+      }
+      return makeSuccessResponse("qwen/qwen3.8-27b:free", "OR fallback response.");
+    });
+
+    const result = await callLLMWithTools("sys", [{ role: "user", content: "hi" }], []);
+
+    // Run-10 correction (2026-12-21): a Gemini 503 names ONE model
+    // ("the model is experiencing high demand") and Gemini meters per
+    // model, so the failure steps down INSIDE the lane — the behavior
+    // this test pinned before (one 503 abandons Gemini for OpenRouter)
+    // is the defect that left gemini-flash-lite-latest unattempted in
+    // both failed run-10 attempts.
+    expect(result.text).toBe("Lite fallback response.");
+    expect(result.provider).toBe("gemini");
+    expect(callsTo("generativelanguage")).toHaveLength(2);
+    expect(callsTo("openrouter")).toHaveLength(0);
+  });
+
+  it("a 503 from every Gemini model exhausts the lane: the next provider is tried", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
+    vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
+    mockFetch.mockImplementation(async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("generativelanguage")) {
+        return makeGeminiErrorResponse(503, "Service unavailable");
+      }
+      return makeSuccessResponse("qwen/qwen3.8-27b:free", "OR fallback response.");
+    });
 
     const result = await callLLMWithTools("sys", [{ role: "user", content: "hi" }], []);
 
     expect(result.text).toBe("OR fallback response.");
     expect(result.provider).toBe("openrouter");
-    // A 503 is provider-scope: no second model behind Gemini, the router
-    // moves straight on to OpenRouter.
-    expect(callsTo("generativelanguage")).toHaveLength(1);
+    expect(callsTo("generativelanguage")).toHaveLength(3);
     expect(callsTo("openrouter")).toHaveLength(1);
   });
 
-  it("terminates when all routes fail — exactly one attempt per provider on provider-scope failures", async () => {
+  it("terminates when all routes fail — attempts stay bounded by the plan on provider-scope failures", async () => {
     vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
     vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
     mockFetch.mockResolvedValue(makeErrorResponse(500, "down"));
 
     const plan = planBasicRoutes({ tools: false, coding: false, vision: false }, {});
+    const geminiRoute = plan.providers.find((p) => p.provider === "gemini");
+    // Bounded attempt count since the run-10 fix (2026-12-21): the
+    // Gemini lane is attempted once per ladder model (a transient 500
+    // steps down within the lane — Gemini meters per model), every
+    // other provider exactly once. The loop still cannot spin: the
+    // total is the Gemini ladder plus one attempt per other provider.
+    const expectedAttempts =
+      (geminiRoute?.models.length ?? 0) + (plan.providers.length - 1);
 
     try {
       await callLLMWithTools("sys", [{ role: "user", content: "hi" }], []);
       expect.unreachable("should have thrown");
     } catch (err) {
       expect(err).toBeInstanceOf(AllRoutesFailedError);
-      // Bounded: a 500 is provider-scope, so each provider is attempted
-      // exactly once — the loop cannot spin.
-      expect(mockFetch.mock.calls.length).toBe(plan.providers.length);
+      expect(mockFetch.mock.calls.length).toBe(expectedAttempts);
       const e = err as AllRoutesFailedError;
-      expect(e.failures).toHaveLength(plan.providers.length);
+      expect(e.failures).toHaveLength(expectedAttempts);
       expect(e.failures.every((f) => f.class === "server_error")).toBe(true);
       expect(e.userMessage).toMatch(/free/i);
     }
@@ -1539,6 +1593,11 @@ describe("callLLMWithTools — Ollama local route", () => {
     _setOllamaProbeForTests(async () => ["llama3.1:8b", "phi3:mini"]);
 
     mockFetch
+      // The whole Gemini ladder 500s (since the run-10 fix a single
+      // model's 500 steps down within the lane, so "Gemini down" is
+      // three responses), then OpenRouter's 402, then Ollama.
+      .mockResolvedValueOnce(makeGeminiErrorResponse(500, "Gemini down"))
+      .mockResolvedValueOnce(makeGeminiErrorResponse(500, "Gemini down"))
       .mockResolvedValueOnce(makeGeminiErrorResponse(500, "Gemini down"))
       .mockResolvedValueOnce(makeErrorResponse(402, "OpenRouter out of credits"))
       // /api/ps — nothing loaded yet → cold start required
@@ -2002,9 +2061,13 @@ describe("cross-provider transcript round-trip", () => {
       }),
     ];
 
-    // Turn 2: Gemini is now down (degraded/disabled) → OpenRouter continues
-    // with the SAME transcript including the completed tool result.
+    // Turn 2: Gemini is now down (the whole ladder 500s — since the
+    // run-10 fix a single model's 500 steps down within the lane) →
+    // OpenRouter continues with the SAME transcript including the
+    // completed tool result.
     mockFetch
+      .mockResolvedValueOnce(makeGeminiErrorResponse(500, "Gemini exploded"))
+      .mockResolvedValueOnce(makeGeminiErrorResponse(500, "Gemini exploded"))
       .mockResolvedValueOnce(makeGeminiErrorResponse(500, "Gemini exploded"))
       .mockResolvedValueOnce(makeSuccessResponse("openrouter/free", "File written."));
 
@@ -2345,9 +2408,15 @@ describe("callLLMWithTools — per-request token ceiling", () => {
 describe("callLLMWithTools — bounded whole-plan transient retry", () => {
   it("re-runs the plan once when every attempt fails transiently and the caller opted in", async () => {
     vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
-    // Pass 1: provider-scope 500. Pass 2 (after the 2s pause): Gemini
-    // recovered — degraded providers stay eligible, just ranked lower.
+    // Pass 1: the whole Gemini ladder 500s (since the run-10 fix a
+    // single model's 500 steps down within the lane, so one 500 no
+    // longer ends the pass). Pass 2 (after the 2s pause): Gemini
+    // recovered — degraded providers stay eligible, just ranked lower;
+    // the two models benched by pass 1's stepdown are skipped and the
+    // ladder's last model serves.
     mockFetch
+      .mockResolvedValueOnce(makeErrorResponse(500, "upstream boom"))
+      .mockResolvedValueOnce(makeErrorResponse(500, "upstream boom"))
       .mockResolvedValueOnce(makeErrorResponse(500, "upstream boom"))
       .mockResolvedValueOnce(makeGeminiSuccessResponse("recovered after retry"));
 
@@ -2359,7 +2428,7 @@ describe("callLLMWithTools — bounded whole-plan transient retry", () => {
     );
 
     expect(result.text).toBe("recovered after retry");
-    expect(callsTo("generativelanguage")).toHaveLength(2);
+    expect(callsTo("generativelanguage")).toHaveLength(4);
   });
 
   it("does not retry without the opt-in flag (strict single-pass callers)", async () => {
@@ -2369,7 +2438,9 @@ describe("callLLMWithTools — bounded whole-plan transient retry", () => {
     await expect(
       callLLMWithTools("sys", [{ role: "user", content: "hi" }], []),
     ).rejects.toThrow(AllRoutesFailedError);
-    expect(callsTo("generativelanguage")).toHaveLength(1);
+    // One full ladder pass (3 models), and crucially NOT a second pass
+    // (which would be 6) — the retry stays opt-in.
+    expect(callsTo("generativelanguage")).toHaveLength(3);
   });
 
   it("never retries permanent failures even when opted in", async () => {
