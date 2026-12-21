@@ -222,18 +222,33 @@ const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-4o";
 
 const GEMINI_PRIMARY_MODEL =
   process.env.GEMINI_PRIMARY_MODEL || "gemini-flash-latest";
+/**
+ * Fallback + lite defaults point at the self-healing "-latest" aliases,
+ * NOT the pinned 2.5 IDs (changed 2026-12-20). Google limits the 2.5
+ * models to projects that actively used them in the past: on this
+ * project's key, gemini-2.5-flash / gemini-2.5-flash-lite return 404
+ * "no longer available to new users" (codebase prod probe 2026-12-01,
+ * recorded in model-registry.ts; re-proven in production logs
+ * 2026-12-20 21:04 + 21:57 ET, where the pinned primary 404'd and the
+ * provider-scoped cooldown then benched the whole Gemini lane for
+ * 15 minutes). The aliases serve on the same key and track Google's
+ * current flash / flash-lite generations. Env vars still override.
+ */
 const GEMINI_FALLBACK_MODEL =
-  process.env.GEMINI_FALLBACK_MODEL || "gemini-2.5-flash";
+  process.env.GEMINI_FALLBACK_MODEL || "gemini-flash-lite-latest";
 /** Per-model quota stepdown rung — same env name + default the V2 agent
  *  lane's registry resolves (provider-registry GEMINI_LITE_MODEL). Gemini
  *  free tier meters quota per model, so flash-lite sits on a separate
- *  pool from gemini-2.5-flash and can serve while flash is saturated. */
+ *  pool from flash and can serve while flash is saturated. */
 const GEMINI_LITE_MODEL =
-  process.env.GEMINI_LITE_MODEL || "gemini-2.5-flash-lite";
+  process.env.GEMINI_LITE_MODEL || "gemini-flash-lite-latest";
 
 export const DEFAULT_MODELS: Record<LLMProvider, string> = {
   gemini: GEMINI_PRIMARY_MODEL,
-  groq: "openai/gpt-oss-120b",
+  // GROQ_MODEL env parity with the V2 provider-registry def (which has
+  // honored it all along); this stack used to hardcode the model, so an
+  // operator's Railway-side model change silently did nothing here.
+  groq: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
   "groq-whisper": "whisper-large-v3",
   openai: OPENAI_MODEL,
   /** Placeholder — the real model is picked live from /api/tags per call
@@ -607,6 +622,76 @@ function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Groq per-request token ceiling (free plan: 8,000 TPM per model)    */
+/* ------------------------------------------------------------------ */
+/**
+ * Groq's free plan caps every chat model at 8,000 tokens per minute,
+ * and a single request whose prompt + DECLARED max_tokens exceeds the
+ * cap is rejected outright with HTTP 413 "Request too large" — a
+ * request-shape rejection, not a transient failure (Groq rate-limits
+ * page, Dec 2026). Both gpt-oss models share the same 8K free cap, so
+ * no in-lane model switch avoids it. The V2 agent stack guards this
+ * with GROQ_REQUEST_TOKEN_CEILING in provider-registry; this V1 stack
+ * sent the full conversation prompt + up to 2,048 max_tokens blind, so
+ * a Studio chat turn carrying real build history 413'd on Groq
+ * (prod 2026-12-20 21:57 ET) and the whole turn rode on the last lanes.
+ *
+ * Doctrine mirrors the V2 guard: estimate with a safety-factored
+ * chars/4 heuristic, clamp the declared output to fit, and skip the
+ * lane (fail over) when the prompt alone cannot fit — never burn a
+ * guaranteed-failed attempt. Raise via GROQ_REQUEST_TOKEN_CEILING on a
+ * paid Groq plan (the Developer plan's TPM is 250,000).
+ */
+const GROQ_REQUEST_TOKEN_CEILING =
+  Number(process.env.GROQ_REQUEST_TOKEN_CEILING) || 8_000;
+/** Smallest output budget worth attempting (mirrors the V2 floor). */
+const GROQ_MIN_OUTPUT_TOKENS = 256;
+/** Assumed declared output when a caller sets no maxTokens — Groq's
+ *  own default is effectively "the rest of the window", which alone
+ *  can exceed the free cap, so an unset budget is clamped too. */
+const GROQ_ASSUMED_MAX_TOKENS = 4_096;
+
+export function estimateGroqInputTokens(
+  prompt: string,
+  systemPrompt?: string,
+): number {
+  const chars = (systemPrompt?.length ?? 0) + prompt.length;
+  // chars/4 undercounts real tokenization on dense text; the V2 stack's
+  // context safety factor (1.2) is applied here for the same reason.
+  return Math.ceil((chars / 4) * 1.2);
+}
+
+/**
+ * Effective max_tokens for a Groq attempt, or null when the estimated
+ * prompt alone leaves no room for a useful reply under the ceiling —
+ * the caller then skips Groq for this request instead of eating a 413.
+ */
+export function groqMaxTokensForRequest(
+  prompt: string,
+  systemPrompt: string | undefined,
+  requestedMaxTokens: number | undefined,
+): number | null {
+  const estimatedInput = estimateGroqInputTokens(prompt, systemPrompt);
+  const fit = GROQ_REQUEST_TOKEN_CEILING - estimatedInput;
+  if (fit < GROQ_MIN_OUTPUT_TOKENS) return null;
+  return Math.min(requestedMaxTokens ?? GROQ_ASSUMED_MAX_TOKENS, fit);
+}
+
+function groqRequestTooLargeError(
+  provider: LLMProvider,
+  estimatedInput: number,
+): ProviderError {
+  // Status 413 (not null) so the chain treats it as non-retryable and
+  // fails over immediately — replaying the identical oversized request
+  // at the same provider can never succeed.
+  return new ProviderError(
+    provider,
+    413,
+    `Groq request skipped before sending: estimated ${estimatedInput} input tokens leaves no room for a reply under the ${GROQ_REQUEST_TOKEN_CEILING}-token per-request ceiling (raise GROQ_REQUEST_TOKEN_CEILING on a paid Groq plan)`,
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /*  Provider implementations                                            */
 /* ------------------------------------------------------------------ */
 interface GenerateParams {
@@ -758,34 +843,61 @@ async function generateViaGroq(
   if (!GROQ_KEY) {
     throw new ProviderError(provider, null, "GROQ_API_KEY not set");
   }
-  const body: Record<string, unknown> = {
-    model: modelName,
-    messages: [
-      ...(p.systemPrompt ? [{ role: "system", content: p.systemPrompt }] : []),
-      { role: "user", content: p.prompt },
-    ],
-  };
-  if (p.opts.maxTokens) body.max_tokens = p.opts.maxTokens;
-  if (p.opts.temperature !== undefined) body.temperature = p.opts.temperature;
-  else if (p.task === "creative") body.temperature = 0.9;
-  else if (p.task === "precise" || p.task === "json") body.temperature = 0.2;
-  else if (p.task === "code") body.temperature = 0.1;
-  else if (p.task === "chat") body.temperature = 0.7;
-  if (p.opts.stop) body.stop = p.opts.stop;
-  if (p.task === "json") body.response_format = { type: "json_object" };
-
-  const res = await fetchWithTimeout(
-    `${GROQ_BASE}/chat/completions`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${GROQ_KEY}`,
-      },
-      body: JSON.stringify(body),
-    },
-    timeoutMs,
+  // Free-plan per-request ceiling guard (see the ceiling block above):
+  // clamp the declared output to what fits, or skip the lane entirely
+  // when the prompt alone cannot fit — a guaranteed 413 is never worth
+  // the attempt.
+  const effectiveMaxTokens = groqMaxTokensForRequest(
+    p.prompt,
+    p.systemPrompt,
+    p.opts.maxTokens,
   );
+  if (effectiveMaxTokens === null) {
+    throw groqRequestTooLargeError(
+      provider,
+      estimateGroqInputTokens(p.prompt, p.systemPrompt),
+    );
+  }
+  const buildBody = (maxTokens: number): Record<string, unknown> => {
+    const body: Record<string, unknown> = {
+      model: modelName,
+      messages: [
+        ...(p.systemPrompt ? [{ role: "system", content: p.systemPrompt }] : []),
+        { role: "user", content: p.prompt },
+      ],
+      max_tokens: maxTokens,
+    };
+    if (p.opts.temperature !== undefined) body.temperature = p.opts.temperature;
+    else if (p.task === "creative") body.temperature = 0.9;
+    else if (p.task === "precise" || p.task === "json") body.temperature = 0.2;
+    else if (p.task === "code") body.temperature = 0.1;
+    else if (p.task === "chat") body.temperature = 0.7;
+    if (p.opts.stop) body.stop = p.opts.stop;
+    if (p.task === "json") body.response_format = { type: "json_object" };
+    return body;
+  };
+  const doFetch = (maxTokens: number) =>
+    fetchWithTimeout(
+      `${GROQ_BASE}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${GROQ_KEY}`,
+        },
+        body: JSON.stringify(buildBody(maxTokens)),
+      },
+      timeoutMs,
+    );
+
+  let res = await doFetch(effectiveMaxTokens);
+  if (res.status === 413 && effectiveMaxTokens > GROQ_MIN_OUTPUT_TOKENS) {
+    // Estimator miss — the prompt tokenized larger than estimated. One
+    // in-call retry at the minimum useful output budget; if the prompt
+    // alone truly exceeds the cap this fails identically and the chain
+    // fails over. A 413 never benches the lane (only 404 does).
+    res = await doFetch(GROQ_MIN_OUTPUT_TOKENS);
+  }
 
   if (!res.ok) {
     const txt = await res.text().catch(() => "");
@@ -949,14 +1061,17 @@ async function dispatchProvider(
           throw err; // throw original
         }
       }
-      // The configured model IS gemini-2.5-flash and it failed on quota
-      // (429): step down to flash-lite within the same call before the
-      // chain fails over — the V2 lane's per-model rate-limit doctrine
-      // (a saturated model cools only itself; the lite pool is separate).
-      // Mirrors the streaming stepdown in streamViaGemini below.
+      // The configured model IS the fallback model and it failed on
+      // quota (429) or with a model-scoped 404 (the pinned 2.5 IDs are
+      // closed to projects without past 2.5 usage — see the defaults
+      // note above): step down to flash-lite within the same call
+      // before the chain fails over — the V2 lane's per-model doctrine
+      // (a saturated or unavailable model cools only itself; the lite
+      // pool is separate). Mirrors the streaming stepdown in
+      // streamViaGemini below.
       if (
         err instanceof ProviderError &&
-        err.status === 429 &&
+        (err.status === 429 || err.status === 404) &&
         modelName === GEMINI_FALLBACK_MODEL &&
         modelName !== GEMINI_LITE_MODEL
       ) {
@@ -1468,15 +1583,17 @@ export async function streamText(
 /**
  * V1 streaming Gemini stepdown (D3): candidate models for one streaming
  * attempt, in order. The requested model goes first; on a 429/quota
- * failure the SAME call steps down to flash-lite before streamText
- * fails over to the next provider — the V2 agent lane's per-model
- * rate-limit doctrine (provider-registry marks gemini
- * perModelRateLimits: a saturated model cools only itself, because the
- * free tier meters quota per model and the lite pool stays usable).
- * Proven gap: 2026-11-17 19:36 a plain chat turn exhausted the whole
- * V1 chain while the V2 lion run had succeeded at 19:12 via exactly
- * this stepdown. No lighter rung exists when the requested model IS
- * flash-lite, so the ladder is a single entry then.
+ * failure — or a model-scoped 404 (2026-12-20: the pinned 2.5 IDs are
+ * closed to projects without past 2.5 usage, so a 404 is a property of
+ * the MODEL, not the provider) — the SAME call steps down to
+ * flash-lite before streamText fails over to the next provider — the
+ * V2 agent lane's per-model rate-limit doctrine (provider-registry
+ * marks gemini perModelRateLimits: a saturated model cools only
+ * itself, because the free tier meters quota per model and the lite
+ * pool stays usable). Proven gap: 2026-11-17 19:36 a plain chat turn
+ * exhausted the whole V1 chain while the V2 lion run had succeeded at
+ * 19:12 via exactly this stepdown. No lighter rung exists when the
+ * requested model IS flash-lite, so the ladder is a single entry then.
  */
 function geminiStreamCandidates(requested: string): string[] {
   return requested === GEMINI_LITE_MODEL
@@ -1530,9 +1647,11 @@ async function streamViaGemini(
       if (p.opts.signal?.aborted) throw err;
       const providerErr = toGeminiProviderError(err);
       lastErr = providerErr;
-      if (providerErr.status !== 429 || emitted) throw providerErr;
-      // 429 before any output: step down to the next Gemini candidate
-      // within this same call instead of failing the whole provider.
+      if ((providerErr.status !== 429 && providerErr.status !== 404) || emitted)
+        throw providerErr;
+      // 429 (quota) or 404 (model closed to this project) before any
+      // output: step down to the next Gemini candidate within this
+      // same call instead of failing the whole provider.
     }
   }
   throw lastErr instanceof Error
@@ -2103,30 +2222,54 @@ async function streamViaGroq(
     throw new ProviderError(provider, null, "GROQ_API_KEY not set");
   const modelName =
     p.opts.modelOverride?.[provider] ?? DEFAULT_MODELS[provider];
-  const body: Record<string, unknown> = {
-    model: modelName,
-    stream: true,
-    messages: [
-      ...(p.systemPrompt ? [{ role: "system", content: p.systemPrompt }] : []),
-      { role: "user", content: p.prompt },
-    ],
-  };
-  if (p.opts.maxTokens) body.max_tokens = p.opts.maxTokens;
-  if (p.opts.temperature !== undefined) body.temperature = p.opts.temperature;
-
-  const res = await fetchWithTimeout(
-    `${GROQ_BASE}/chat/completions`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${GROQ_KEY}`,
-      },
-      body: JSON.stringify(body),
-    },
-    timeoutMs,
-    p.opts.signal,
+  // Free-plan per-request ceiling guard — same doctrine as
+  // generateViaGroq: clamp the declared output to fit, or skip the lane
+  // when the prompt alone cannot fit.
+  const effectiveMaxTokens = groqMaxTokensForRequest(
+    p.prompt,
+    p.systemPrompt,
+    p.opts.maxTokens,
   );
+  if (effectiveMaxTokens === null) {
+    throw groqRequestTooLargeError(
+      provider,
+      estimateGroqInputTokens(p.prompt, p.systemPrompt),
+    );
+  }
+  const buildBody = (maxTokens: number): Record<string, unknown> => {
+    const body: Record<string, unknown> = {
+      model: modelName,
+      stream: true,
+      messages: [
+        ...(p.systemPrompt ? [{ role: "system", content: p.systemPrompt }] : []),
+        { role: "user", content: p.prompt },
+      ],
+      max_tokens: maxTokens,
+    };
+    if (p.opts.temperature !== undefined) body.temperature = p.opts.temperature;
+    return body;
+  };
+  const doFetch = (maxTokens: number) =>
+    fetchWithTimeout(
+      `${GROQ_BASE}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${GROQ_KEY}`,
+        },
+        body: JSON.stringify(buildBody(maxTokens)),
+      },
+      timeoutMs,
+      p.opts.signal,
+    );
+
+  let res = await doFetch(effectiveMaxTokens);
+  if (res.status === 413 && effectiveMaxTokens > GROQ_MIN_OUTPUT_TOKENS) {
+    // Estimator miss — one in-call retry at the minimum useful output
+    // budget (see generateViaGroq); a persistent 413 fails over below.
+    res = await doFetch(GROQ_MIN_OUTPUT_TOKENS);
+  }
 
   if (!res.ok || !res.body) {
     const txt = await res.text().catch(() => "");

@@ -924,11 +924,13 @@ describe("callLLMWithTools — canonical model routing", () => {
     expect(result.text).toBe("Gemini fallback model answered.");
     expect(result.provider).toBe("gemini");
     // A 404 is model-scope: the provider is NOT disabled, its next candidate
-    // model is tried (gemini-flash-latest → gemini-2.5-flash).
+    // model is tried. The ladder's second rung is gemini-flash-lite-latest
+    // since 2026-12-20 (it was gemini-2.5-flash-lite / gemini-2.5-flash
+    // before the pinned 2.5 IDs were closed to this project's key).
     const geminiCalls = callsTo("generativelanguage");
     expect(geminiCalls).toHaveLength(2);
     expect(String(geminiCalls[0][0])).toContain("gemini-flash-latest");
-    expect(String(geminiCalls[1][0])).toContain("gemini-2.5-flash");
+    expect(String(geminiCalls[1][0])).toContain("gemini-flash-lite-latest");
     expect(callsTo("openrouter")).toHaveLength(0);
   });
 
@@ -2221,8 +2223,10 @@ describe("callLLMWithTools — per-model rate limits", () => {
     expect(result.text).toBe("Lite served.");
     const calls = callsTo("generativelanguage");
     expect(calls).toHaveLength(2);
-    // Second attempt went to the lite rung behind flash-latest.
-    expect(String(calls[1][0])).toContain("gemini-2.5-flash-lite");
+    // Second attempt went to the lite rung behind flash-latest
+    // (gemini-flash-lite-latest since 2026-12-20; the pinned
+    // gemini-2.5-flash-lite before the 2.5 IDs closed to this key).
+    expect(String(calls[1][0])).toContain("gemini-flash-lite-latest");
     // The PROVIDER stays healthy — a sibling quota pool served the call.
     expect(getProviderHealth("gemini").state).toBe("healthy");
   });
@@ -2284,6 +2288,57 @@ describe("callLLMWithTools — per-request token ceiling", () => {
 
     expect(result.provider).toBe("groq");
     expect(callsTo("api.groq.com")).toHaveLength(1);
+  });
+
+  it("counts tool_calls arguments in the ceiling estimate on chat-path calls (2026-12-20)", async () => {
+    vi.stubEnv("GROQ_API_KEY", "test-groq-key");
+    // A build transcript turn: the assistant message's TEXT is empty —
+    // its payload is a files.write tool call whose arguments carry a
+    // ~40K-char file. Before the estimator fix, non-fileGenerationBudget
+    // calls counted tool_calls as 0, estimated this request at ~4.1K
+    // tokens, and waved it through to a live Groq 413 (prod 2026-12-20
+    // 21:57 ET). Counted honestly the input alone is ~10K tokens —
+    // over the 8K ceiling before any output budget — so Groq must be
+    // EXCLUDED before any fetch. (A smaller payload would land in the
+    // clamp zone instead: output clamped to fit, attempt proceeds —
+    // that is the guard's documented behavior, not this test's case.)
+    const err = await callLLMWithTools(
+      "sys",
+      [
+        { role: "user", content: "hi" },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: {
+                name: "files_write",
+                arguments: JSON.stringify({
+                  path: "index.html",
+                  content: "x".repeat(40_000),
+                }),
+              },
+            },
+          ],
+        },
+        { role: "tool", content: "ok", tool_call_id: "call_1" },
+      ],
+      [],
+    ).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(AllRoutesFailedError);
+    const failed = err as AllRoutesFailedError;
+    expect(failed.failures.some((f) => f.provider === "groq")).toBe(false);
+    expect(
+      failed.excluded.some(
+        (e) =>
+          e.provider === "groq" &&
+          e.reason.includes("request_exceeds_route_token_ceiling"),
+      ),
+    ).toBe(true);
+    expect(callsTo("api.groq.com")).toHaveLength(0);
   });
 });
 
