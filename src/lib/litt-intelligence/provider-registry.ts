@@ -360,17 +360,24 @@ function providerDefs(requirements?: RouteRequirements): ProviderDef[] {
       perModelRateLimits: true,
       // Model IDs come from the canonical registry: env overrides are
       // validated (unknown strings rejected with a warning), otherwise the
-      // registry defaults (gemini-flash-latest alias + gemini-2.5-flash).
+      // registry defaults. The defaults are the "-latest" aliases plus
+      // gemini-3.5-flash-lite (changed 2026-12-20): the pinned 2.5 IDs
+      // (gemini-2.5-flash / gemini-2.5-flash-lite) return 404 "no longer
+      // available to new users" on the production key — Google limits
+      // the 2.5 models to projects that actively used them in the past
+      // (prod probe 2026-12-01 recorded on the gemini-flash-lite
+      // registry record; re-proven in production logs 2026-12-20).
+      // The aliases and 3.5-flash-lite served on that same probe.
       models: () => [
         resolveRegistryModel("GEMINI_PRIMARY_MODEL", "gemini-flash", {
           tools: true,
           reliableFileWriting: true,
         }).providerModelId,
-        resolveRegistryModel("GEMINI_LITE_MODEL", "gemini-2.5-flash-lite", {
+        resolveRegistryModel("GEMINI_LITE_MODEL", "gemini-flash-lite", {
           tools: true,
           reliableFileWriting: true,
         }).providerModelId,
-        resolveRegistryModel("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash", {
+        resolveRegistryModel("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite", {
           tools: true,
           reliableFileWriting: true,
         }).providerModelId,

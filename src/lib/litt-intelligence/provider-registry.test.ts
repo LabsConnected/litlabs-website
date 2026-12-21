@@ -755,10 +755,14 @@ describe("provider registry — per-model quota routing", () => {
     const plan = planBasicRoutes(TOOL_REQ);
     const gemini = plan.providers.find((p) => p.provider === "gemini");
     expect(gemini).toBeDefined();
+    // Ladder changed 2026-12-20: the pinned 2.5 IDs 404 "no longer
+    // available to new users" on the production key (Google limits 2.5
+    // models to past active users), so the rungs are the serving
+    // aliases + gemini-3.5-flash-lite from the 2026-12-01 prod probe.
     expect(gemini!.models).toEqual([
       "gemini-flash-latest",
-      "gemini-2.5-flash-lite",
-      "gemini-2.5-flash",
+      "gemini-flash-lite-latest",
+      "gemini-3.5-flash-lite",
     ]);
     expect(gemini!.perModelRateLimits).toBe(true);
   });

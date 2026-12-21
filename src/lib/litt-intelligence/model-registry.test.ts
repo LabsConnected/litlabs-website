@@ -23,14 +23,17 @@ afterEach(() => {
 });
 
 describe("model registry — eligibility", () => {
-  it("orders build models by priority: pinned gemini-2.5-flash first, -latest alias fallback", () => {
+  it("orders build models by priority: -latest alias first, pinned gemini-2.5-flash demoted", () => {
     const models = getEligibleModels({ tools: true, reliableFileWriting: true });
     const ids = models.map((m) => m.canonicalId);
-    // Nov 2026 staging evidence: gemini-flash-latest timed out at 60s while
-    // pinned gemini-2.5-flash served the same window — the verified pin is
-    // the primary build pick; the self-healing alias is the fallback.
-    expect(ids[0]).toBe("gemini-2.5-flash");
-    expect(ids[1]).toBe("gemini-flash");
+    // Ordering REVERSED 2026-12-20 (was: pin first on Nov 2026 staging
+    // evidence). Google now limits the 2.5 models to projects that
+    // actively used them in the past; on the production key the pinned
+    // gemini-2.5-flash 404s "no longer available to new users" while
+    // the aliases serve (prod probe 2026-12-01; production logs
+    // 2026-12-20). The self-healing alias leads; the pin is last.
+    expect(ids[0]).toBe("gemini-flash");
+    expect(ids[1]).toBe("gemini-flash-lite");
     // Chat-only models are NEVER build models.
     expect(ids).not.toContain("openrouter-north-mini-code");
     // nemotron-3.5-lightning is a proven writer (Nov 2026 probe: 7
@@ -58,9 +61,11 @@ describe("model registry — eligibility", () => {
     // gpt-4o does accept image input. This is capability only —
     // planBasicRoutes still withholds the LITT_PAID route from unentitled
     // runs, and selectBuildModel does the same.
+    // Order follows the 2026-12-20 demotion: the alias (20) now leads
+    // the pinned 2.5-flash (28) and 2.5-pro (30).
     expect(vision.map((m) => m.canonicalId)).toEqual([
-      "gemini-2.5-flash",
       "gemini-flash",
+      "gemini-2.5-flash",
       "gemini-2.5-pro",
       "openai-gpt-4o",
     ]);
@@ -68,8 +73,8 @@ describe("model registry — eligibility", () => {
 
   it("selectBuildModel returns the highest-priority build model", () => {
     const m = selectBuildModel();
-    expect(m?.canonicalId).toBe("gemini-2.5-flash");
-    expect(m?.providerModelId).toBe("gemini-2.5-flash");
+    expect(m?.canonicalId).toBe("gemini-flash");
+    expect(m?.providerModelId).toBe("gemini-flash-latest");
   });
 
   it("selectBuildModel withholds LITT_PAID models from unentitled runs", () => {
@@ -108,13 +113,15 @@ describe("model registry — eligibility", () => {
     // Entitlement must not reorder anything: managed OpenAI is last-resort,
     // so a free build model is still the first pick for an entitled run.
     expect(selectBuildModel(undefined, { allowLittPaidProviders: true })?.canonicalId).toBe(
-      "gemini-2.5-flash",
+      "gemini-flash",
     );
   });
 
   it("selectBuildModel honours exclusions and returns null when exhausted", () => {
     const second = selectBuildModel(["gemini-flash"]);
-    expect(second?.canonicalId).toBe("gemini-2.5-flash");
+    // Next writer after the alias is the flash-lite alias (priority 22)
+    // since the 2026-12-20 demotion of the pinned 2.5-flash (28).
+    expect(second?.canonicalId).toBe("gemini-flash-lite");
     const none = selectBuildModel([
       "gemini-flash",
       "gemini-2.5-flash",
@@ -330,7 +337,11 @@ describe("model registry — health learning", () => {
     recordHealthOutcome("gemini-flash", false, "timeout");
     eligible = getEligibleModels({ tools: true }).map((m) => m.canonicalId);
     expect(eligible).not.toContain("gemini-flash");
-    expect(selectBuildModel()?.canonicalId).toBe("gemini-2.5-flash");
+    // Next build pick after the alias is demoted: gemini-flash-lite
+    // (priority 22) since the 2026-12-20 demotion of gemini-2.5-flash
+    // to priority 28 — this expectation named 2.5-flash under the old
+    // ordering.
+    expect(selectBuildModel()?.canonicalId).toBe("gemini-flash-lite");
   });
 
   it("a success recovers a model to healthy", () => {
@@ -364,7 +375,9 @@ describe("model registry — capacity vs capability (golden 41948852260)", () =>
     }
     const ids = getEligibleModels({ tools: true, reliableFileWriting: true }).map((m) => m.canonicalId);
     expect(ids).toContain("openrouter-nemotron-3.5-lightning");
-    expect(selectBuildModel()?.canonicalId).toBe("gemini-2.5-flash");
+    // First build pick is the alias since the 2026-12-20 demotion of
+    // the pinned gemini-2.5-flash (this named 2.5-flash before).
+    expect(selectBuildModel()?.canonicalId).toBe("gemini-flash");
   });
 
   it.each(["timeout", "server_error", "network", "aborted", "budget_exhausted"] as const)(
@@ -382,8 +395,9 @@ describe("model registry — capacity vs capability (golden 41948852260)", () =>
       recordModelAttemptOutcome("gemini", "gemini-flash-latest", false, errorClass);
     }
     expect(getEligibleModels({ tools: true }).map((m) => m.canonicalId)).not.toContain("gemini-flash");
-    // Honest ordering preserved — the next build model takes the lane.
-    expect(selectBuildModel()?.canonicalId).toBe("gemini-2.5-flash");
+    // Honest ordering preserved — the next build model takes the lane
+    // (gemini-flash-lite since the 2026-12-20 demotion of 2.5-flash).
+    expect(selectBuildModel()?.canonicalId).toBe("gemini-flash-lite");
   });
 
   it("a real success still records and recovers the model", () => {
