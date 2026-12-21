@@ -55,6 +55,8 @@ import {
   headlineEditFailureMessage,
   headlineVerifiedNote,
   inspectHeadline,
+  pageHeadlineText,
+  syncImageAltWithHeadline,
 } from "./headline-edit";
 import { checkSiteCompleteness, siteCompletenessNote } from "./site-completeness";
 import {
@@ -95,6 +97,7 @@ import {
 import { designSpecPromptForRun, loadProjectDesignSpec } from "./design-spec-flow";
 import { studioLog } from "@/lib/studio/logger";
 import { DEPLOY_ONLY_PROMPT_NOTE, DEPLOY_TOOL_IDS, NO_DEPLOY_PROMPT_NOTE, deployOnlyRefusalError, instructionRequestsDeploy, isBlockedInDeployOnlyRun, isDeployOnlyInstruction, isDeployTool, noDeployRefusalError } from "./deploy-intent";
+import { TEXT_ONLY_EDIT_PROMPT_NOTE, isBlockedInTextOnlyEditRun, textOnlyEditRefusalError } from "./edit-scope";
 import { primaryFailureReason, settleRunOutcome, type RunFailureContributor } from "./run-settlement";
 import { approvalReasonWithTarget } from "./approval-target";
 import { cleanSearchText } from "./search-text";
@@ -3624,6 +3627,103 @@ export function enrichPlacementScopeForRequest(
   return "authored";
 }
 
+/**
+ * Text-only edit scope for the MODEL's tool offer (Run 11 fix,
+ * 2026-12-21; edit-scope.ts carries the blocked tool set). The
+ * placement scope above governs the deterministic enrichment pass;
+ * this governs what the model itself may propose. Run 11's headline
+ * edit: the patch landed, then the model proposed
+ * project.insert_asset — outside the approved plan, gated on its
+ * own — and the run died on its denial. A request that is a
+ * targeted text edit (edit-shaped, or carrying an explicit
+ * no-image instruction) with NO build shape and NO image work of
+ * its own is text-only: the image-placement tools are not offered
+ * in such a run and are refused if emitted anyway. Any image-work
+ * signal ("…and swap the hero photo") or build shape ("build a
+ * site, don't add photos" — enrichment's authored scope already
+ * confines placements there) takes the run out of this class, so
+ * legitimate image work keeps the full catalog.
+ */
+export function isTextOnlyEditRequest(request: string | undefined | null): boolean {
+  const text = (request ?? "").trim();
+  if (!text) return false;
+  if (isStrongBuildRequest(text)) return false;
+  // The placement-scope precedence (item 1 there): an explicit
+  // no-image instruction wins over the image-work signal its own
+  // wording carries ("don't ADD any PHOTOS" matches the add-photo
+  // pattern while meaning the opposite).
+  if (hasNegativeImageInstruction(text)) return true;
+  if (isExplicitImageWork(text) || isSectionAddingRequest(text)) return false;
+  return isEditShapedRequest(text);
+}
+
+/**
+ * The headline change an apply_patch-style call made, read off its
+ * own search/replace pairs: a pair whose search carries an <h1>
+ * and whose replace carries an <h1> with different visible text.
+ * Null for every other call — most patches touch no headline, and
+ * a pair that splits the <h1> across patches is not guessed at.
+ * Exported for unit tests.
+ */
+export function headlineChangeFromPatchInputs(
+  inputs: unknown,
+): { oldText: string; newText: string } | null {
+  const patches = (inputs as { patches?: unknown } | null)?.patches;
+  if (!Array.isArray(patches)) return null;
+  for (const p of patches as Array<{ search?: unknown; replace?: unknown }>) {
+    if (typeof p?.search !== "string" || typeof p?.replace !== "string") continue;
+    const oldText = pageHeadlineText(p.search);
+    const newText = pageHeadlineText(p.replace);
+    if (oldText && newText && oldText !== newText) return { oldText, newText };
+  }
+  return null;
+}
+
+/**
+ * Run 11 fix — hero alt sync on the model's own patch path. The
+ * finale headline judge (settleHeadlineEdit) verifies the <h1> and
+ * completes title-only edits, and applyHeadlineCompletion now syncs
+ * mirroring alts on THAT path; but a model patch that lands the
+ * <h1> itself (Run 11's shape) never passes through the completion,
+ * so its hero alt — set to the old headline by the composer — went
+ * stale in runs 10 and 11 alike. After a successful patch that
+ * changed a page's headline, image alts in the same file that read
+ * as the old headline are rewritten to the new one (the mirroring
+ * rule in headline-edit.ts; unrelated alts are untouched). Runs
+ * inside the post-mutation enrichment hook so every segment
+ * (initial, resume, deferred-approved) gets it from one site.
+ * Never throws: a sync failure degrades to the pre-fix state.
+ */
+async function maybeSyncHeadlineAltAfterPatch(
+  transport: WorkspaceTransport,
+  call: { toolId: string; inputs: unknown },
+  localProgress: ProgressEmitter,
+  writtenHashes?: Map<string, string>,
+): Promise<void> {
+  if (call.toolId !== "apply_patch" && call.toolId !== "code.refactor") {
+    return;
+  }
+  const change = headlineChangeFromPatchInputs(call.inputs);
+  if (!change) return;
+  const path = (call.inputs as { path?: unknown } | null)?.path;
+  if (typeof path !== "string" || !/\.html?$/i.test(path)) return;
+  try {
+    const { content } = await transport.readFile(path);
+    const synced = syncImageAltWithHeadline(content, change.oldText, change.newText);
+    if (!synced) return;
+    await transport.writeFile(path, synced.content);
+    writtenHashes?.set(path, contentHashOf(synced.content));
+    localProgress.emit({
+      type: "status",
+      summary:
+        `Updated ${synced.replacements} image alt text(s) in ${path} that still read as the old headline ` +
+        `("${change.oldText}") to match the new headline ("${change.newText}").`,
+    });
+  } catch {
+    // Alt sync is additive — it must never break the run.
+  }
+}
+
 async function maybeEnrichStaticSiteVisuals(
   transport: WorkspaceTransport,
   call: { toolId: string; inputs: unknown; success: boolean; readOnly: boolean; result?: unknown },
@@ -3641,6 +3741,9 @@ async function maybeEnrichStaticSiteVisuals(
       /\.html?$/i.test(typeof inputs.path === "string" ? inputs.path : "") ||
       declared.some((p) => /\.html?$/i.test(p));
     if (!htmlTouched) return;
+    // Run 11 fix: a headline patch syncs mirroring image alts in
+    // the same edit, before enrichment reads the page.
+    await maybeSyncHeadlineAltAfterPatch(transport, call, localProgress, writtenHashes);
     const { enrichStaticSiteVisuals } = await import("@/lib/site-enrich/enrich");
     const report = await enrichStaticSiteVisuals(transport, {
       topicKeywords: qualitySession?.userRequest,
@@ -5495,10 +5598,22 @@ async function runAgentLoopV2Inner(
   // Web browsing switch (Larry, 2026-12-11): off removes every web
   // tool from the offer; the execution refusal below is the hard
   // guarantee behind it, mirroring the deploy gates.
+  // ── Run 11 fix: a text-only edit offers no image-placement tools ──
+  // The headline edit's approved plan covered one file; after the
+  // patch landed, the model proposed project.insert_asset — a step
+  // outside the plan that surfaced as a surprise approval card and
+  // killed the run when denied. In a text-only edit run (see
+  // isTextOnlyEditRequest) the placement tools leave the offer, an
+  // emitted placement call is refused below, and the model is told
+  // why. Build runs and image requests are untouched.
+  const textOnlyEditRun = isTextOnlyEditRequest(userMessage);
+  const textFilteredTools = textOnlyEditRun
+    ? deployFilteredTools.filter((t) => !isBlockedInTextOnlyEditRun(t))
+    : deployFilteredTools;
   const webBrowsingOff = cfg.webBrowsingEnabled === false;
   const offeredTools = webBrowsingOff
-    ? deployFilteredTools.filter((t) => !isWebBrowsingTool(t.id))
-    : deployFilteredTools;
+    ? textFilteredTools.filter((t) => !isWebBrowsingTool(t.id))
+    : textFilteredTools;
   if (webBrowsingOff) {
     cfg.systemPrompt += "\n\n" + WEB_BROWSING_OFF_PROMPT_NOTE;
   }
@@ -5507,6 +5622,9 @@ async function runAgentLoopV2Inner(
   }
   if (deployNotRequested) {
     cfg.systemPrompt += "\n\n" + NO_DEPLOY_PROMPT_NOTE;
+  }
+  if (textOnlyEditRun) {
+    cfg.systemPrompt += "\n\n" + TEXT_ONLY_EDIT_PROMPT_NOTE;
   }
 
   // ── Observability: record what the model was offered (Part J) ──
@@ -6307,6 +6425,37 @@ async function runAgentLoopV2Inner(
           toolId: toolCall.toolId,
           success: false,
           summary: "Refused — this request did not ask to deploy or publish",
+          durationMs: 0,
+        });
+        continue;
+      }
+
+      // Run 11 fix: in a text-only edit run an image-placement call
+      // is refused outright — never checkpointed, never turned into
+      // an approval card, never executed. The offer-side filter
+      // means a well-behaved model never emits one; this is the hard
+      // guarantee behind it (Run 11's headline edit proposed
+      // project.insert_asset after its patch had already landed).
+      if (textOnlyEditRun && isBlockedInTextOnlyEditRun(toolDef)) {
+        const result: ToolCallResult = {
+          toolCallId: toolCall.toolCallId,
+          toolId: toolCall.toolId,
+          result: null,
+          success: false,
+          error: textOnlyEditRefusalError(toolCall.toolId),
+        };
+        llmMessages.push(buildToolResultMessage(result));
+        toolCallLog.push({
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — a text-only edit does not place images",
+          mutating: false,
+        });
+        localProgress.emit({
+          type: "tool_result",
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — a text-only edit does not place images",
           durationMs: 0,
         });
         continue;
@@ -8767,6 +8916,13 @@ export interface DeferredToolBatchContext {
   /** ACC-07: the owning run's build-scope authorization, so deferred
    *  in-scope calls execute without re-prompting. */
   buildScopeApproved?: boolean;
+  /**
+   * Run 11 fix: the owning run is a text-only edit — a deferred
+   * image-placement call is refused inside the batch, never turned
+   * into a nested approval gate (the batch is an alternate route
+   * and must not become a bypass around the loops' refusal).
+   */
+  textOnlyEditRun?: boolean;
 }
 
 export interface DeferredToolBatchResult {
@@ -8977,6 +9133,44 @@ export async function executeDeferredToolCalls(
         type: "approval_required",
         toolId: toolCall.toolId,
         reason: permResult.reason ?? "Permission denied",
+      });
+      continue;
+    }
+
+    // Run 11 fix: a deferred image-placement call in a text-only
+    // edit run is refused here — the batch must not become a route
+    // around the loops' refusal (a gated insert_asset captured as a
+    // deferred remainder would otherwise pause AGAIN as a nested
+    // approval card, which is the surprise Run 11 produced).
+    if (ctx.textOnlyEditRun && isBlockedInTextOnlyEditRun(toolDef)) {
+      const result: ToolCallResult = {
+        toolCallId: toolCall.toolCallId,
+        toolId: toolCall.toolId,
+        result: null,
+        success: false,
+        error: textOnlyEditRefusalError(toolCall.toolId),
+      };
+      ctx.llmMessages.push(buildToolResultMessage(result));
+      ctx.toolCallLog.push({
+        toolId: toolCall.toolId,
+        success: false,
+        summary: "Refused — a text-only edit does not place images",
+        mutating: false,
+      });
+      ctx.toolCallRecords.push({
+        toolId: toolCall.toolId,
+        inputsHash,
+        resultHash: hashResult(null),
+        step: ctx.stepsUsed,
+        success: false,
+        mutating: true,
+      });
+      ctx.localProgress.emit({
+        type: "tool_result",
+        toolId: toolCall.toolId,
+        success: false,
+        summary: "Refused — a text-only edit does not place images",
+        durationMs: 0,
       });
       continue;
     }
@@ -9602,10 +9796,20 @@ async function resumeAgentLoopV2Inner(
     : resumeDeployNotRequested
       ? resumeOfferableTools.filter((t) => !isDeployTool(t))
       : resumeOfferableTools;
+  // Run 11 fix (resume half): a text-only edit stays text-only
+  // across its approval pause — Run 11's insert_asset proposal came
+  // from the post-approval continuation, so the continuation must
+  // not re-offer the placement tools the initial half withheld.
+  // The run's own approved tool (already executed above) is the
+  // user's explicit act and is untouched; only NEW calls are gated.
+  const resumeTextOnlyEditRun = isTextOnlyEditRequest(resumeUserMessage);
+  const resumeTextFilteredTools = resumeTextOnlyEditRun
+    ? resumeDeployFilteredTools.filter((t) => !isBlockedInTextOnlyEditRun(t))
+    : resumeDeployFilteredTools;
   const resumeWebBrowsingOff = cfg.webBrowsingEnabled === false;
   const resumeOfferedTools = resumeWebBrowsingOff
-    ? resumeDeployFilteredTools.filter((t) => !isWebBrowsingTool(t.id))
-    : resumeDeployFilteredTools;
+    ? resumeTextFilteredTools.filter((t) => !isWebBrowsingTool(t.id))
+    : resumeTextFilteredTools;
   if (resumeWebBrowsingOff) {
     cfg.systemPrompt += "\n\n" + WEB_BROWSING_OFF_PROMPT_NOTE;
   }
@@ -9614,6 +9818,9 @@ async function resumeAgentLoopV2Inner(
   }
   if (resumeDeployNotRequested) {
     cfg.systemPrompt += "\n\n" + NO_DEPLOY_PROMPT_NOTE;
+  }
+  if (resumeTextOnlyEditRun) {
+    cfg.systemPrompt += "\n\n" + TEXT_ONLY_EDIT_PROMPT_NOTE;
   }
 
   const toolDefs = resumeOfferedTools.map(toToolDefinition);
@@ -10060,6 +10267,7 @@ async function resumeAgentLoopV2Inner(
       isStaticWorkspace: cfg.isStaticWorkspace,
       buildScopeApproved: buildScopeAuthorized,
       buildGuardActive: cfg.buildCapabilityGuard != null,
+      textOnlyEditRun: resumeTextOnlyEditRun,
     });
     hasInterveningMutation = deferredState.hasInterveningMutation;
     cancelled = deferredState.cancelled;
@@ -10840,6 +11048,36 @@ async function resumeAgentLoopV2Inner(
           toolId: toolCall.toolId,
           success: false,
           summary: "Refused — this request did not ask to deploy or publish",
+          durationMs: 0,
+        });
+        continue;
+      }
+
+      // Run 11 fix (resume half): a NEW image-placement call in a
+      // text-only edit run is refused before any checkpoint or
+      // approval gate — Run 11's insert_asset card came from exactly
+      // this continuation, after the approved headline patch had
+      // already landed.
+      if (resumeTextOnlyEditRun && isBlockedInTextOnlyEditRun(toolDef)) {
+        const result: ToolCallResult = {
+          toolCallId: toolCall.toolCallId,
+          toolId: toolCall.toolId,
+          result: null,
+          success: false,
+          error: textOnlyEditRefusalError(toolCall.toolId),
+        };
+        llmMessages.push(buildToolResultMessage(result));
+        toolCallLog.push({
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — a text-only edit does not place images",
+          mutating: false,
+        });
+        localProgress.emit({
+          type: "tool_result",
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — a text-only edit does not place images",
           durationMs: 0,
         });
         continue;

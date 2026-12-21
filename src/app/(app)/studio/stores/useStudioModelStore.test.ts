@@ -46,9 +46,9 @@ describe("useStudioModelStore", () => {
 
   it("selectModel updates the store", async () => {
     const { useStudioModelStore, MODELS } = await import("./useStudioModelStore");
-    const geminiModel = MODELS.find((m) => m.id === "gemini-2.5-flash")!;
+    const geminiModel = MODELS.find((m) => m.id === "gemini-flash-latest")!;
     useStudioModelStore.getState().selectModel(geminiModel);
-    expect(useStudioModelStore.getState().selectedModel.id).toBe("gemini-2.5-flash");
+    expect(useStudioModelStore.getState().selectedModel.id).toBe("gemini-flash-latest");
   });
 
   it("scope change clears provider health and fallback notice; same scope keeps them", async () => {

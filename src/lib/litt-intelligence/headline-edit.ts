@@ -22,6 +22,10 @@
  * - applyHeadlineCompletion performs the edit the run should have
  *   made: the requested text goes into the visible <h1> (and the
  *   <title> follows only when it previously mirrored the <h1>).
+ *   syncImageAltWithHeadline applies the same mirroring rule to
+ *   <img> alt text (Run 11 fix): an alt that read as the old
+ *   headline — the hero alt, typically — is updated in the same
+ *   edit instead of going stale, as runs 10 and 11 both shipped.
  *
  * The agent loop runs the judge at the finale against the PERSISTED
  * page (read back fresh from the workspace — the reload/re-read
@@ -162,6 +166,46 @@ function escapeHtmlText(text: string): string {
     .replace(/>/g, "&gt;");
 }
 
+function escapeHtmlAttr(text: string): string {
+  return escapeHtmlText(text).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+/**
+ * Sync image alt text that mirrors the headline (Run 11 fix,
+ * 2026-12-21). Composers routinely set the hero image's alt to the
+ * page headline verbatim; when the headline changed, runs 10 and 11
+ * both left the hero alt reading the OLD headline — the edit's own
+ * judge verified the <h1> and never looked at the alt. The rule is
+ * the title rule from applyHeadlineCompletion, applied to alts: an
+ * <img> alt whose visible text equals the OLD headline follows the
+ * headline to the new text; every other alt — independently worded
+ * descriptions, empty decorative alts — is the author's and stays
+ * byte-identical. Returns null when no alt mirrors the old headline.
+ */
+export function syncImageAltWithHeadline(
+  html: string,
+  oldHeadlineText: string,
+  newHeadlineText: string,
+): { content: string; replacements: number } | null {
+  const oldNorm = normalizeForCompare(oldHeadlineText);
+  const newNorm = normalizeForCompare(newHeadlineText);
+  if (!oldNorm || !newNorm || oldNorm === newNorm) return null;
+  let replacements = 0;
+  const content = html.replace(/<img\b[^>]*>/gi, (tag) => {
+    const altMatch = tag.match(/\balt\s*=\s*("([^"]*)"|'([^']*)')/i);
+    if (!altMatch) return tag;
+    const rawAlt = altMatch[2] ?? altMatch[3] ?? "";
+    if (normalizeForCompare(rawAlt) !== oldNorm) return tag;
+    replacements += 1;
+    const quote = altMatch[1].startsWith("'") ? "'" : '"';
+    return tag.replace(
+      /\balt\s*=\s*("[^"]*"|'[^']*')/i,
+      () => `alt=${quote}${escapeHtmlAttr(newHeadlineText)}${quote}`,
+    );
+  });
+  return replacements > 0 ? { content, replacements } : null;
+}
+
 /**
  * Complete a headline edit on the page: the requested text becomes
  * the first <h1>'s content. The <title> is synced ONLY when it
@@ -185,6 +229,12 @@ export function applyHeadlineCompletion(html: string, requestedText: string): st
       /(<title\b[^>]*>)[\s\S]*?(<\/title>)/i,
       (_m, open: string, close: string) => `${open}${escaped}${close}`,
     );
+  }
+  // Run 11 fix: image alts that mirrored the old headline (the hero
+  // alt, typically) follow it too — same mirroring rule as the title.
+  if (oldH1) {
+    const synced = syncImageAltWithHeadline(out, oldH1, requestedText);
+    if (synced) out = synced.content;
   }
   return out === html ? null : out;
 }

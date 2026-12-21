@@ -846,3 +846,94 @@ describe("POST /approvals/[pausedRunId] — checkpoint SHA threading (#551b1)", 
     expect(resumeInput.existingCheckpoint).toBeUndefined();
   });
 });
+
+describe("run11 defects 2+3 — rejection after completed work", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+    vi.mocked(getPausedRun).mockResolvedValue(pendingRun as any);
+    vi.mocked(resolvePausedRun).mockResolvedValue({ ...pendingRun, status: "rejected" } as any);
+    vi.mocked(getActionRun).mockResolvedValue({ id: "run-parent-1", status: "waiting_for_user" } as any);
+    vi.mocked(getAwaitingApprovalAssistantMessage).mockResolvedValue(awaitingMessage as any);
+    vi.mocked(updateMessageStatus).mockResolvedValue(true as any);
+  });
+
+  const workLandedRun = {
+    ...pendingRun,
+    toolId: "project.insert_asset",
+    toolCallId: "tc-9",
+    inputs: { projectId: "proj-123", url: "https://example.com/dog.jpg" },
+    priorToolCalls: [
+      {
+        toolId: "apply_patch",
+        success: true,
+        mutating: true,
+        summary: "Updated index.html",
+        paths: ["index.html"],
+      },
+    ],
+  };
+
+  it("settles COMPLETED (not cancelled) when approved work already landed, with a closing message naming the done work and the declined step", async () => {
+    vi.mocked(getPausedRun).mockResolvedValue({ ...workLandedRun, status: "pending" } as any);
+    vi.mocked(resolvePausedRun).mockResolvedValue({ ...workLandedRun, status: "rejected" } as any);
+
+    const res = await POST(makeRequest("rejected"), routeParams);
+    expect(res.status).toBe(200);
+
+    expect(resumeAgentLoopV2).not.toHaveBeenCalled();
+    // The denial is recorded, but the run's verdict is completed.
+    expect(transitionActionRunEventActivity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: "run-parent-1",
+        status: "completed",
+        eventType: "approval.rejected",
+        patch: expect.objectContaining({
+          currentActivity: "Approval declined — completed work kept",
+        }),
+      }),
+    );
+    expect(settleCall("cancelled")).toBeNull();
+    // The closing message summarizes what was done and what was declined.
+    expect(updateMessageStatus).toHaveBeenCalledWith(
+      "msg-assistant-1",
+      "user_123",
+      "completed",
+      expect.stringContaining("Done"),
+    );
+    const content = vi.mocked(updateMessageStatus).mock.calls.find(
+      (c) => c[2] === "completed",
+    )?.[3] as string;
+    expect(content).toContain("Updated index.html");
+    expect(content).toContain("Declined");
+    expect(content).toContain("project.insert_asset");
+  });
+
+  it("hadInterveningMutation alone (legacy record without priorToolCalls) also settles completed", async () => {
+    const legacy = { ...pendingRun, toolId: "project.insert_asset", hadInterveningMutation: true };
+    vi.mocked(getPausedRun).mockResolvedValue({ ...legacy, status: "pending" } as any);
+    vi.mocked(resolvePausedRun).mockResolvedValue({ ...legacy, status: "rejected" } as any);
+
+    const res = await POST(makeRequest("rejected"), routeParams);
+    expect(res.status).toBe(200);
+    expect(settleCall("completed")).not.toBeNull();
+    expect(settleCall("cancelled")).toBeNull();
+  });
+
+  it("a rejection with no completed work keeps the cancelled settle and still leaves a closing message", async () => {
+    const res = await POST(makeRequest("rejected"), routeParams);
+    expect(res.status).toBe(200);
+    expect(settleCall("cancelled")).not.toBeNull();
+    expect(settleCall("completed")).toBeNull();
+    expect(updateMessageStatus).toHaveBeenCalledWith(
+      "msg-assistant-1",
+      "user_123",
+      "completed",
+      expect.stringContaining("Declined"),
+    );
+    const content = vi.mocked(updateMessageStatus).mock.calls.find(
+      (c) => c[2] === "completed",
+    )?.[3] as string;
+    expect(content).toContain("Nothing was changed");
+  });
+});

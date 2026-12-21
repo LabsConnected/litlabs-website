@@ -16,12 +16,33 @@ describe("studio model catalog names match what the entries serve", () => {
     }
   });
 
-  it("the raw gemini-2.5-flash pick is named Gemini 2.5 Flash", () => {
+  it("the raw gemini pick names the serving alias it routes to", () => {
     // (LiTT alias entries like "LiTT Auto" also route here — an alias name
     // is honest for those; the RAW provider pick must name the real model.)
-    const entry = CHAT_MODELS.find((m) => m.id === "gemini-2.5-flash");
-    expect(entry?.apiModel).toBe("gemini-2.5-flash");
-    expect(entry?.name).toBe("Gemini 2.5 Flash");
+    // Run 11 fix (2026-12-21): the raw pick previously named the pinned
+    // gemini-2.5-flash, which is model_unavailable on the production key —
+    // the pick now names the serving alias, honestly.
+    const entry = CHAT_MODELS.find((m) => m.id === "gemini-flash-latest");
+    expect(entry?.apiModel).toBe("gemini-flash-latest");
+    expect(entry?.name).toBe("Gemini Flash (Latest)");
+  });
+
+  it("run11 regression: no picker entry emits the unavailable gemini-2.5-flash hint", () => {
+    // Every apiModel a Studio turn can send as its model hint must be a
+    // model that actually serves: the pinned 2.5 IDs 404 model_unavailable
+    // on the production key, so a hint naming one costs the turn its first
+    // attempt and a mid-run model switch (Run 11 edit turn, 2026-12-21).
+    for (const m of all) {
+      expect(m.apiModel, m.id).not.toBe("gemini-2.5-flash");
+      expect(m.apiModel, m.id).not.toBe("gemini-2.5-flash-lite");
+      expect(m.apiModel, m.id).not.toBe("gemini-2.5-pro");
+    }
+    // The Gemini picks that remain all name the serving alias.
+    for (const m of all) {
+      if (m.provider === "gemini" && m.apiModel) {
+        expect(m.apiModel, m.id).toBe("gemini-flash-latest");
+      }
+    }
   });
 
   it("no entry advertises the retired Groq Llama 70B", () => {

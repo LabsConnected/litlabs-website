@@ -80,7 +80,9 @@ describe("LLM Client & Studio Models Test Suite", () => {
       const balanced = resolveLittAlias("litt-balanced");
       expect(balanced).not.toBeNull();
       expect(balanced?.apiProvider).toBe("gemini");
-      expect(balanced?.apiModel).toBe("gemini-2.5-flash");
+      // Run 11 defect 5 (2026-12-21): the aliases name the serving
+      // gemini-flash-latest alias, not the unavailable gemini-2.5-flash.
+      expect(balanced?.apiModel).toBe("gemini-flash-latest");
 
       const reasoning = resolveLittAlias("litt-reasoning");
       expect(reasoning).not.toBeNull();
@@ -95,8 +97,8 @@ describe("LLM Client & Studio Models Test Suite", () => {
       expect(model).toBeDefined();
       expect(model.id).toBe("litt-auto"); // defaults to the first model in CHAT_MODELS
 
-      const realModel = getChatModel("gemini-2.5-flash");
-      expect(realModel.id).toBe("gemini-2.5-flash");
+      const realModel = getChatModel("gemini-flash-latest");
+      expect(realModel.id).toBe("gemini-flash-latest");
     });
 
     it("lists all LiTT aliases", () => {

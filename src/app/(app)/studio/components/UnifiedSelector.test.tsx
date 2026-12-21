@@ -134,7 +134,9 @@ describe("UnifiedSelectorPopover — model selector (chat-bar cleanup host)", ()
     expect(screen.getByText(/your keys — byok/i)).toBeTruthy();
     expect(screen.getByText(/free models/i)).toBeTruthy();
     // A free provider model is visible WITHOUT expanding Advanced.
-    expect(screen.getByRole("button", { name: /gemini 2\.5 flash/i })).toBeTruthy();
+    // Run 11 defect 5 (2026-12-21): the raw Gemini pick is the serving
+    // "Gemini Flash (Latest)" entry, not the unavailable 2.5 model.
+    expect(screen.getByRole("button", { name: /gemini flash \(latest\)/i })).toBeTruthy();
     // Advanced aliases stay hidden until requested.
     expect(screen.queryByRole("button", { name: /litt reasoning/i })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /advanced models/i }));

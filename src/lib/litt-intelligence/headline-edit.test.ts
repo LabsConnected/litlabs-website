@@ -3,6 +3,7 @@ import {
   applyHeadlineCompletion,
   extractHeadlineEditRequest,
   inspectHeadline,
+  syncImageAltWithHeadline,
 } from "./headline-edit";
 import { settleHeadlineEdit } from "./agent-loop-v2";
 
@@ -193,5 +194,47 @@ describe("settleHeadlineEdit — the finale judge over persisted state", () => {
     });
     expect(result).toEqual({});
     expect(transport.files.get("index.html")).toBe(TITLE_ONLY_PAGE);
+  });
+});
+
+describe("run11 defect 4 — syncImageAltWithHeadline", () => {
+  const PAGE_WITH_ALTS = `<!doctype html><html><body>
+<header><img src="assets/hero.jpg" alt="${OLD}"><h1>${OLD}</h1></header>
+<main><img src="assets/shop.jpg" alt="The grooming salon interior"><img src="assets/deco.jpg" alt=""></main>
+</body></html>`;
+
+  it("rewrites an alt that mirrors the old headline, and only that alt", () => {
+    const out = syncImageAltWithHeadline(PAGE_WITH_ALTS, OLD, REQUESTED);
+    expect(out).not.toBeNull();
+    expect(out!.replacements).toBe(1);
+    expect(out!.content).toContain(`alt="Spring Lake&#39;s Gentle Dog Grooming"`);
+    expect(out!.content).not.toContain(`alt="${OLD}"`);
+    // Independently-worded and decorative alts are byte-identical.
+    expect(out!.content).toContain('alt="The grooming salon interior"');
+    expect(out!.content).toContain('alt=""');
+  });
+
+  it("matches an entity-escaped alt and preserves single-quote style", () => {
+    const page = `<img src="h.jpg" alt='Gentle Grooming &amp; Spa for Spring Lake Dogs'>`;
+    const out = syncImageAltWithHeadline(page, OLD, REQUESTED);
+    expect(out).not.toBeNull();
+    expect(out!.content).toContain(`alt='Spring Lake&#39;s Gentle Dog Grooming'`);
+  });
+
+  it("stands down when no alt mirrors the old headline", () => {
+    const page = `<img src="h.jpg" alt="A happy groomed dog">`;
+    expect(syncImageAltWithHeadline(page, OLD, REQUESTED)).toBeNull();
+    expect(syncImageAltWithHeadline(PAGE_WITH_ALTS, OLD, OLD)).toBeNull();
+    expect(syncImageAltWithHeadline(PAGE_WITH_ALTS, "", REQUESTED)).toBeNull();
+  });
+
+  it("applyHeadlineCompletion syncs a mirroring hero alt in the same edit", () => {
+    const page = `<!doctype html><html><head><title>${OLD}</title></head><body>
+<section class="hero"><img src="assets/hero.jpg" alt="${OLD}"><h1>${OLD}</h1></section>
+</body></html>`;
+    const out = applyHeadlineCompletion(page, REQUESTED)!;
+    expect(out).toContain(`<h1>${REQUESTED}</h1>`);
+    expect(out).toContain(`alt="Spring Lake&#39;s Gentle Dog Grooming"`);
+    expect(out).not.toContain(OLD);
   });
 });
