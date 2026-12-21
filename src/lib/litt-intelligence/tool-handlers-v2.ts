@@ -1360,34 +1360,108 @@ async function registerInsertedImage(
     : { registrationError: reg.error ?? "asset registration failed" };
 }
 
+/**
+ * The project's current page HTML, for image.stock's page-context
+ * verification: a bounded walk preferring index.html, then the
+ * first HTML page by path. Null when the project has no page yet
+ * (or it cannot be read) — the caller then verifies against the
+ * query alone, with the domain-conflict rule applied to the
+ * query's own domain.
+ */
+async function readProjectPageHtml(transport: WorkspaceTransport): Promise<string | null> {
+  const found: string[] = [];
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth > 3 || found.length > 50) return;
+    let entries: Array<{ name: string; type: string }>;
+    try {
+      entries = (await transport.listFiles(dir)).entries ?? [];
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const path = dir ? `${dir}/${entry.name}` : entry.name;
+      if (entry.type === "directory" || entry.type === "folder") {
+        await walk(path, depth + 1);
+      } else if (entry.type === "file" && /\.html?$/i.test(entry.name)) {
+        found.push(path);
+      }
+    }
+  };
+  await walk("", 0);
+  if (found.length === 0) return null;
+  found.sort((a, b) =>
+    a === "index.html" ? -1 : b === "index.html" ? 1 : a.localeCompare(b),
+  );
+  try {
+    return (await transport.readFile(found[0])).content;
+  } catch {
+    return null;
+  }
+}
+
 export const handleImageStock: ToolHandler = async (inputs, transport) => {
   const query = typeof inputs.query === "string" ? inputs.query.trim() : "";
   if (query.length < 2) {
     return { success: false, error: "query is required (e.g. 'coffee beans closeup')" };
   }
   const { resolveSlotImage } = await import("@/lib/site-enrich/resolver");
-  const { verifyImageForSubject } = await import("@/lib/site-enrich/gallery-verification");
+  const { verifyImageForSubject, stripPlaceTokens } = await import("@/lib/site-enrich/gallery-verification");
+  const { stockKeywordsFromHtml } = await import("@/lib/site-enrich/enrich");
+  // Page context (independent review of round 3, item 8): round 3
+  // gated every ENRICH placement path with the page's subject, but
+  // this tool verified against the model's query alone — so a
+  // vet-domain photo matching a vet-flavoured query could still be
+  // placed into a grooming page here. The page subject is now
+  // derived from the project's persisted page exactly the way
+  // enrich derives it (stockKeywordsFromHtml over the page,
+  // place tokens stripped), and arbitrates verification the same
+  // way: subject coverage, domain conflict, animal anchor. Where
+  // the project has no page yet, the fallback is the query itself
+  // as the arbitrator — the domain-conflict rule then applies
+  // against the query's own domain (a vet query may place a vet
+  // photo; nothing cross-domain sneaks through on the query's
+  // authority either).
+  let pageSubject: string | undefined;
+  try {
+    const pageHtml = await readProjectPageHtml(transport);
+    if (pageHtml) {
+      pageSubject = stripPlaceTokens(stockKeywordsFromHtml(pageHtml) || "") || undefined;
+    }
+  } catch {
+    pageSubject = undefined;
+  }
+  const arbitrator = pageSubject ?? query;
   // Gallery verification (Larry ruling 2026-12-19, run 5): the
   // winning candidate is checked against the query — the label this
-  // photo will carry — using the provider's own description. A
+  // photo will carry — using the provider's own description,
+  // arbitrated by the project's page subject when a page exists
+  // (see the page-context block above). A
   // verified mismatch is swapped for another candidate (bounded:
   // three candidates); when every candidate's own description says
   // it shows something else, no photo is placed and the tool says
   // so, instead of handing the model a photo its caption would lie
   // about. A candidate with no description (LoremFlickr) cannot be
-  // checked: it is placed, and the result says it is unverified.
+  // checked — and since run 8 repeat (2026-12-20) it is swapped and
+  // then refused like a mismatch: the unverifiable lane was the
+  // last placement path still shipping unchecked photos (a desert
+  // landscape served for the bare place token "lake"), so the gate
+  // is verified-or-nothing on every placement path.
   const firstSeed = Math.floor(Math.random() * 1e6);
   const avoidUrls = new Set<string>();
   let resolved = await resolveSlotImage(query, firstSeed, undefined, undefined, undefined, avoidUrls);
-  let verification = resolved ? verifyImageForSubject(query, resolved.signals) : null;
+  let verification = resolved
+    ? verifyImageForSubject(query, resolved.signals, { pageSubject: arbitrator })
+    : null;
   for (
     let swap = 0;
-    resolved && verification?.verdict === "mismatch" && swap < 2;
+    resolved && verification && verification.verdict !== "verified" && swap < 2;
     swap++
   ) {
     avoidUrls.add(resolved.url);
     resolved = await resolveSlotImage(query, firstSeed + swap + 1, undefined, undefined, undefined, avoidUrls);
-    verification = resolved ? verifyImageForSubject(query, resolved.signals) : null;
+    verification = resolved
+      ? verifyImageForSubject(query, resolved.signals, { pageSubject: arbitrator })
+      : null;
   }
   if (!resolved) {
     return { success: false, error: `No stock image available for "${query}" right now` };
@@ -1397,6 +1471,14 @@ export const handleImageStock: ToolHandler = async (inputs, transport) => {
       success: false,
       error:
         `No photo could be verified for "${query}" — the candidates' own descriptions did not match it, ` +
+        `so none was placed. Try a plainer query (the main subject only).`,
+    };
+  }
+  if (verification?.verdict === "unverifiable") {
+    return {
+      success: false,
+      error:
+        `No photo could be verified for "${query}" — the available candidates carry no provider description to check, ` +
         `so none was placed. Try a plainer query (the main subject only).`,
     };
   }
@@ -1425,12 +1507,18 @@ export const handleImageStock: ToolHandler = async (inputs, transport) => {
     // What the provider says this photo actually shows — the caption
     // and alt text for it must describe THIS, not the query that
     // found it. `captionVerified` is the gallery check's verdict:
-    // true only when that description was scored against the query
-    // and matched; false when the provider returned no description
-    // to check (never dressed up as verified).
+    // a success return means the description was scored against the
+    // query and matched (unverifiable candidates fail the call
+    // above since run 8 repeat, so this is never false on success;
+    // the field stays for result-shape compatibility).
     photoDescription:
       resolved.signals?.altText ?? resolved.signals?.title ?? resolved.signals?.tags?.join(", ") ?? null,
     captionVerified: verification?.verdict === "verified",
+    // Which subject arbitrated the verification: the project's
+    // page ("page") or — only when the project has no page yet —
+    // the query itself ("query"), with the domain-conflict rule
+    // applied against the query's own domain.
+    verifiedAgainst: pageSubject ? "page" : "query",
     siteReference:
       `Reference this image in the site's HTML as <img src="${saved.sitePath}" /> — ` +
       `the file already exists in the project.`,

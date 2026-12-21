@@ -34,7 +34,11 @@ import { inspectAssetBuffer } from "@/lib/visual-builds/security";
 import type { AssetInspection, AssetPlacement } from "@/lib/visual-builds/types";
 import { createProjectImageRegistrar, type ProjectImageRegistrar } from "./registration";
 import { resolveSlotCandidates, resolveSlotImage, type ProviderAttempt, type ResolvedImage } from "./resolver";
-import { verifyImageForSubject } from "./gallery-verification";
+import {
+  descriptionDomainConflict,
+  stripPlaceTokens,
+  verifyImageForSubject,
+} from "./gallery-verification";
 import { tokenize } from "./relevance";
 import {
   stampImageBlueprint,
@@ -92,12 +96,26 @@ export interface EnrichReport {
    */
   galleryRejections: string[];
   /**
-   * Placements that carry NO provider description (the LoremFlickr
-   * lane), so the gallery check could not verify them against their
-   * label. Named so run evidence never dresses an unchecked photo
-   * up as a checked one.
+   * Placements REFUSED because the candidate carried NO provider
+   * description (the LoremFlickr lane), so the gallery check could
+   * not verify it against its label. Before run 8 repeat these were
+   * placed anyway and merely named here; the repeat proved that
+   * lane ships unchecked photos (a desert landscape for the place
+   * token "lake"), so the entries now record non-placements — the
+   * slot failed honestly instead of carrying an unchecked photo.
    */
   galleryUnverified: string[];
+  /**
+   * Photos the placement-scope guard (run 8 repeat) kept OUT of an
+   * existing page: when a run's scope is "authored" (an edit run
+   * whose request does not ask for image changes), the phases that
+   * INVENT placements — gallery fill/top-up and the real-photo
+   * floor — do not run, and this counts how many photos they would
+   * have sought (the entry page's shortfall below the photo
+   * minimum). Zero in full scope. The caller surfaces the number so
+   * the closing can state plainly that the edit added no photos.
+   */
+  suppressedPlacements: number;
   /**
    * Gallery sections removed by the gallery-integrity phase
    * (run 7, 2026-12-20): a section the page authored as a gallery
@@ -641,7 +659,11 @@ function decodeHtmlEntities(text: string): string {
     .replace(/&/g, " ");
 }
 
-function stockKeywordsFromHtml(html: string, limit = 6): string {
+/** Exported for the image.stock tool handler (tool-handlers-v2.ts),
+ *  which derives the project's page subject from the persisted
+ *  page exactly the way enrichment does — one distillation, one
+ *  gate, on every placement path. */
+export function stockKeywordsFromHtml(html: string, limit = 6): string {
   const text = decodeHtmlEntities(
     html
       .replace(/<script[\s\S]*?<\/script>/gi, " ")
@@ -789,6 +811,20 @@ export async function enrichStaticSiteVisuals(
     projectId?: string;
     userId?: string;
     workspaceId?: string;
+    /**
+     * Placement scope (run 8 repeat, 2026-12-20): "full" (default)
+     * runs every phase as before. "authored" confines the pass to
+     * the page's OWN authored markup — slot materialization and ref
+     * repair still run, but the phases that INVENT placements
+     * (gallery fill/top-up, the real-photo floor) are skipped, so a
+     * run that did not ask for image changes (a headline edit, a
+     * copy tweak) cannot add, remove, or replace photos on an
+     * existing page. The repeat's desert-road photo materialized
+     * exactly that way: the headline edit's own closing claimed a
+     * text-only change while a re-triggered enrichment topped the
+     * gallery up behind it.
+     */
+    placementScope?: "full" | "authored";
   } = {},
 ): Promise<EnrichReport> {
   const report: EnrichReport = {
@@ -806,6 +842,7 @@ export async function enrichStaticSiteVisuals(
     registrationFailures: [],
     galleryRejections: [],
     galleryUnverified: [],
+    suppressedPlacements: 0,
     removedEmptySections: [],
     finalContentHashes: {},
     blueprintErrors: [],
@@ -989,6 +1026,7 @@ export async function enrichStaticSiteVisuals(
       signal: AbortSignal = overallSignal,
       placement?: SlotPlacementInput,
       verifySubject?: string,
+      pageSubject?: string,
     ): Promise<{ sitePath: string; url: string; assetId: string | null } | null> => {
       if (signal.aborted) return null;
       // Failed resolves must not starve later slots (2026-12-12 dog
@@ -1022,8 +1060,9 @@ export async function enrichStaticSiteVisuals(
       // rejections exactly as the post-download check records them;
       // when no candidate verifies, the legacy resolve flow below
       // runs unchanged (its broader/topic fallbacks and its own
-      // placement check still apply, and an unverifiable LoremFlickr
-      // photo is still placed as unverified, never as verified).
+      // placement check still apply — and since run 8 repeat an
+      // unverifiable LoremFlickr photo is not placed at all: the
+      // gate is verified-or-nothing on every path).
       let attempt: Awaited<ReturnType<typeof downloadViaProviders>> = null;
       const candidates = await resolveSlotCandidates(
         keywords,
@@ -1035,7 +1074,7 @@ export async function enrichStaticSiteVisuals(
       if (candidates.length > 0 && !signal.aborted) {
         const verifiedList: ResolvedImage[] = [];
         for (const c of candidates) {
-          const v = verifyImageForSubject(verificationSubject, c.signals);
+          const v = verifyImageForSubject(verificationSubject, c.signals, { pageSubject });
           if (v.verdict === "verified") {
             verifiedList.push(c);
           } else if (v.verdict === "mismatch") {
@@ -1115,19 +1154,25 @@ export async function enrichStaticSiteVisuals(
       // rejected URL is already in usedImageUrls so it cannot be
       // re-picked); a slot whose candidates all mismatch is left
       // out. A candidate with NO provider description (LoremFlickr)
-      // cannot be checked — it is placed, but named in
-      // galleryUnverified, never counted as verified.
+      // cannot be checked — and since run 8 repeat (2026-12-20) it
+      // is NOT placed either: the unverifiable lane was the one
+      // path still shipping unchecked photos (a desert dirt-road
+      // landscape served for the bare place token "lake"), so an
+      // unverifiable candidate is swapped like a mismatch, named in
+      // galleryUnverified as a non-placement, and the slot fails
+      // honestly when nothing verifiable remains. The gate is now
+      // the same on every placement path: verified, or not placed.
       for (let swap = 0; attempt && swap <= 2; swap++) {
-        const verification = verifyImageForSubject(verificationSubject, attempt.resolved.signals);
+        const verification = verifyImageForSubject(verificationSubject, attempt.resolved.signals, { pageSubject });
         if (verification.verdict === "verified") break;
         if (verification.verdict === "unverifiable") {
-          const note = `${verificationSubject}: placed without verification (${attempt.resolved.provider} returned no description)`;
+          const note = `${verificationSubject}: not placed — ${attempt.resolved.provider} returned no description, so the photo could not be verified against its label`;
           if (!report.galleryUnverified.includes(note)) report.galleryUnverified.push(note);
-          break;
+        } else {
+          report.galleryRejections.push(
+            `${verificationSubject}: ${verification.reasons[0] ?? "provider description did not match the label"}`,
+          );
         }
-        report.galleryRejections.push(
-          `${verificationSubject}: ${verification.reasons[0] ?? "provider description did not match the label"}`,
-        );
         if (attempt.saved.path) {
           try {
             await transport.deleteFile(attempt.saved.path);
@@ -1305,6 +1350,15 @@ export async function enrichStaticSiteVisuals(
       // second failed attempt would double-count the fallback.
       const phase1FallbackTags = new Set<string>();
 
+      // The PAGE's actual subject, distilled from its own copy
+      // with place-name tokens stripped (run 8 repeat): every
+      // verification in this file's phases is arbitrated against
+      // it, so a photo is judged against what the PAGE is about —
+      // never only against a slot label the model happened to
+      // write, which is how a vet-exam photo kept verifying under
+      // its own vet label on a dog-grooming page.
+      const pageSubject = stripPlaceTokens(stockKeywordsFromHtml(html) || topic);
+
       // 1. Materialize <img data-litt-image="kw"> slots.
       const phase1Snapshot = html;
       const slots = extractImageRefs(html).filter((r) => r.kind === "img" && r.keywords !== null);
@@ -1313,6 +1367,8 @@ export async function enrichStaticSiteVisuals(
           slotKeywords(slot.keywords ?? "", topic),
           overallSignal,
           placementFromTag(slot.raw, file, "img", phase1Snapshot, slot.index),
+          undefined,
+          pageSubject,
         );
         const sitePath = placed?.sitePath ?? null;
         // NO REPEATS (Larry ruling 2026-12-13): a resolved photo is
@@ -1366,6 +1422,8 @@ export async function enrichStaticSiteVisuals(
           slotKeywords(String(kw), topic),
           overallSignal,
           placementFromTag(full, file, "bg", phase2Snapshot, m.index ?? 0),
+          undefined,
+          pageSubject,
         );
         const sitePath = placed?.sitePath ?? null;
         if (!sitePath) {
@@ -1443,7 +1501,37 @@ export async function enrichStaticSiteVisuals(
             : out;
         };
         const refPlacement = placementFromTag(ref.raw, file, "rehost", phase3Snapshot, ref.index);
-        if (isExternal && !isPlaceholder) {
+        // Run 8 repeat: a ref whose OWN alt text announces a
+        // different activity than the page's subject (a vet exam
+        // on a grooming page) is a mismatched slot, whatever its
+        // src state — external hotlinks were rehosted blind and
+        // healthy local refs were waved through, so the conflict
+        // was never judged at this layer. Replace it through the
+        // verified chain under the PAGE's subject; drop it when
+        // nothing verifies. The tag's label is the evidence: this
+        // fires only when the alt itself names the foreign domain.
+        const altText = ref.raw.match(/\balt\s*=\s*["']([^"']*)["']/i)?.[1] ?? "";
+        const altConflict =
+          ref.kind === "img" && !phase1FallbackTags.has(ref.raw)
+            ? descriptionDomainConflict(altText, pageSubject)
+            : null;
+        if (altConflict) {
+          const conflictLabel =
+            pageSubject.split(/\s+/).filter(Boolean).slice(0, 2).join(" ") || topic;
+          const note = `${conflictLabel}: a photo labelled "${altText}" signals a vet/medical exam ("${altConflict}") the page's subject does not name — replaced through the verified chain or removed`;
+          if (!report.galleryRejections.includes(note)) report.galleryRejections.push(note);
+          const placed = await resolveImage(conflictLabel, overallSignal, refPlacement, conflictLabel, pageSubject);
+          const sitePath = placed?.sitePath ?? null;
+          if (!sitePath) {
+            report.placeholdersUsed += 1;
+            if (!report.unresolvedPlaceholders.includes(src)) report.unresolvedPlaceholders.push(src);
+            html = html.replace(ref.raw, "");
+            changed = true;
+            continue;
+          }
+          html = html.replace(ref.raw, rewritePlaced(sitePath, placed?.assetId ?? null));
+          changed = true;
+        } else if (isExternal && !isPlaceholder) {
           // Rehost the hotlink into the project — persists in deploys.
           const rehostDownload = () =>
             insertAssetFromUrl(src, { nameHint: "external-image" }, transport);
@@ -1486,7 +1574,7 @@ export async function enrichStaticSiteVisuals(
             // honest local placeholder; the original src is always removed.
             report.imagesFailed += 1;
             const alt = ref.raw.match(/\balt\s*=\s*["']([^"']*)["']/i)?.[1] ?? "";
-            const placed = await resolveImage(alt || topic, overallSignal, refPlacement);
+            const placed = await resolveImage(alt || topic, overallSignal, refPlacement, undefined, pageSubject);
             const sitePath = placed?.sitePath ?? null;
             if (!sitePath) {
               report.placeholdersUsed += 1;
@@ -1500,7 +1588,7 @@ export async function enrichStaticSiteVisuals(
           }
         } else if (isPlaceholder || isLocalPlaceholder || relMissing) {
           const alt = ref.raw.match(/\balt\s*=\s*["']([^"']*)["']/i)?.[1] ?? "";
-          const placed = await resolveImage(alt || topic, overallSignal, refPlacement);
+          const placed = await resolveImage(alt || topic, overallSignal, refPlacement, undefined, pageSubject);
           const sitePath = placed?.sitePath ?? null;
           if (!sitePath && ref.kind === "img" && (isPlaceholder || isLocalPlaceholder)) {
             // Unresolved placeholder slot drops out (quality over
@@ -1539,15 +1627,32 @@ export async function enrichStaticSiteVisuals(
         // label a real provider description can actually cover
         // (the placement bar then requires BOTH tokens — coverage
         // 1.0 of a 2-token label — so this is not a lower bar,
-        // it is a coverable one).
+        // it is a coverable one). Place-name tokens are stripped
+        // BEFORE the two-token cut (run 8 repeat, 2026-12-20):
+        // the repeat's distilled subject was "groom lake" — the
+        // business's town (Spring Lake) flooded the frequency
+        // distillation — and the fill chased the scenery word
+        // until an unverifiable landscape landed in the gallery.
+        // "dog groom" is what the page's photos are OF; the town
+        // is only where the business sits.
         const gallerySubject = () =>
-          (stockKeywordsFromHtml(html) || topic)
+          (stripPlaceTokens(stockKeywordsFromHtml(html)) || topic)
             .split(/\s+/)
             .filter(Boolean)
             .slice(0, 2)
             .join(" ") || topic;
-        const emptyGalleries = findGallerySections(html, (inner) =>
-          countLocalPhotos(inner, fileDir, false),
+        // Placement scope (run 8 repeat): in "authored" scope
+        // neither the empty-gallery fill nor the top-up below runs
+        // — both INVENT placements the page never asked for, and
+        // an edit run must leave an existing page's photos exactly
+        // as the edit left them. The phase-4 floor records the
+        // shortfall as suppressed placements.
+        const emptyGalleries = (
+          opts.placementScope === "authored"
+            ? []
+            : findGallerySections(html, (inner) =>
+                countLocalPhotos(inner, fileDir, false),
+              )
         ).filter((s) => s.photoCount === 0);
         let galleryFilled = false;
         // Last-to-first: edits below a section never shift the
@@ -1572,6 +1677,7 @@ export async function enrichStaticSiteVisuals(
                 focalX: 0.5,
                 focalY: 0.5,
               },
+              subject,
               subject,
             );
             if (!placed) break;
@@ -1610,7 +1716,10 @@ export async function enrichStaticSiteVisuals(
         // bytes), no placeholders, the verification bar unchanged.
         // A gallery that cannot be topped up keeps its photos; the
         // top-up never removes anything.
-        if (countLocalPhotos(html, fileDir, true) < MIN_REAL_PHOTOS) {
+        if (
+          opts.placementScope !== "authored" &&
+          countLocalPhotos(html, fileDir, true) < MIN_REAL_PHOTOS
+        ) {
           const topUpSection = findGallerySections(html, (inner) =>
             countLocalPhotos(inner, fileDir, false),
           ).find((s) => s.photoCount > 0);
@@ -1632,6 +1741,7 @@ export async function enrichStaticSiteVisuals(
                   focalX: 0.5,
                   focalY: 0.5,
                 },
+                subject,
                 subject,
               );
               if (!placed) break;
@@ -1713,9 +1823,18 @@ export async function enrichStaticSiteVisuals(
         return seen.size;
       };
       let html = entryHtml;
-      const needed = entryBlueprintFailed
+      const rawNeeded = entryBlueprintFailed
         ? 0
         : MIN_REAL_PHOTOS - countPhotos(html);
+      // Placement scope (run 8 repeat): in "authored" scope the
+      // floor — a placement-inventing phase — does not run at all;
+      // the shortfall it would have covered is reported as
+      // suppressed placements so the caller can state plainly that
+      // this run added no photos.
+      if (opts.placementScope === "authored" && rawNeeded > 0) {
+        report.suppressedPlacements += rawNeeded;
+      }
+      const needed = opts.placementScope === "authored" ? 0 : rawNeeded;
       if (needed > 0) {
         // The floor runs under its OWN fresh deadline, not whatever is
         // left of overallSignal: phases 1–3 share that clock, and on
@@ -1753,7 +1872,7 @@ export async function enrichStaticSiteVisuals(
         // run 7's floor starved onto the unverifiable lane even with
         // healthy providers.
         const floorSubject =
-          floorKeywords.split(/\s+/).filter(Boolean).slice(0, 2).join(" ") || topic;
+          stripPlaceTokens(floorKeywords).split(/\s+/).filter(Boolean).slice(0, 2).join(" ") || topic;
         const vary = ["", " detail", " texture", " interior"];
         const imgs: string[] = [];
         const galleryImg = (sitePath: string, n: number, assetId?: string | null) => {
@@ -1901,7 +2020,7 @@ export async function enrichStaticSiteVisuals(
                 aspectRatio: null,
                 focalX: 0.5,
                 focalY: 0.5,
-              }, floorSubject),
+              }, floorSubject, floorSubject),
             );
           }
           const results = await Promise.all(batch);

@@ -62,7 +62,14 @@ import {
   briefServicesNote,
   extractBriefServices,
   inspectBriefServices,
+  removeUnlistedServiceCards,
 } from "./brief-services";
+import {
+  captureRunStartSnapshot,
+  serviceProvenanceForPage,
+  settleRunScopeDiff,
+  type RunStartSnapshot,
+} from "./run-scope-diff";
 import {
   checkFabricatedContent,
   fabricationFailureMessage,
@@ -2458,18 +2465,40 @@ export async function settleHeadlineEdit(opts: {
  * brief's. Missing items are completed from the brief's own words
  * (clone the section's own service card), written, re-read, and
  * re-inspected; whatever is still missing is NAMED in the closing
- * note, and page services the brief never listed are reported as
- * additions, never as brief items. The note joins the closing
+ * note, and page services the brief never listed are REMOVED when
+ * they sit in an identifiable card (run 8 repeat) and otherwise
+ * reported as additions, never as brief items. The note joins the closing
  * facts; the run itself is not failed on a services gap (the
  * site-completeness precedent: build counts, gap stated) — but the
  * gap is never silent again. Stands down entirely when the
  * message carries no clear offer list.
+ *
+ * PROVENANCE (independent review of round 3; Larry's ruling):
+ * removal is the dangerous direction, and round 3 removed on the
+ * page's say-so alone — a card the USER put on the page before
+ * this run (or an earlier build left behind) was just as
+ * removable as one this run invented. The caller now passes the
+ * run-start snapshot (run-scope-diff.ts): a card is removed ONLY
+ * when provenance is KNOWN for the page and the card is absent
+ * from the run-start inventory — demonstrably introduced by this
+ * run — and it matches no brief item under the synonym rules.
+ * Pre-existing unlisted cards are reported as pre-existing and
+ * left in place; unknown provenance (no snapshot, an unreadable
+ * page, an incomplete walk) means NO removal at all — report
+ * only. The burden of proof sits on removal, always. `passed`
+ * still judges the final page state (nothing missing, nothing
+ * unlisted present) exactly as round 3 defined it; a pre-existing
+ * card the judge deliberately kept therefore still reads as not
+ * passed, with the note saying why it stayed.
  */
 export async function settleBriefServices(opts: {
   userMessage: string;
   transport: WorkspaceTransport;
   writtenHashes: Map<string, string>;
   candidatePaths: string[];
+  /** Run-start snapshot (run-scope-diff.ts) for removal
+   *  provenance; null/absent → no removal, report only. */
+  runStart?: RunStartSnapshot | null;
 }): Promise<{ note?: string; passed?: boolean }> {
   const brief = extractBriefServices(opts.userMessage);
   if (!brief) return {};
@@ -2485,56 +2514,103 @@ export async function settleBriefServices(opts: {
     if (!content) continue;
     const inspection = inspectBriefServices(content, brief);
     if (!inspection.applies) continue;
-    if (inspection.missing.length === 0) {
+    // Settle in both directions, each step proven on a fresh
+    // re-read — the note claims only what the final re-read shows:
+    // (1) complete items the brief lists that the page dropped;
+    // (2) REMOVE cards the brief never listed — but ONLY cards
+    // this run demonstrably introduced (provenance gate in the
+    // header comment): pre-existing cards and unknown-provenance
+    // cards are reported, never removed. `passed` requires both
+    // directions clean on the final read: nothing missing, nothing
+    // unlisted still present.
+    const provenance = serviceProvenanceForPage(opts.runStart, path);
+    const completedNames: string[] = [];
+    const removedNames: string[] = [];
+    let current = content;
+    let currentInspection = inspection;
+    let writeFailed = false;
+    if (inspection.missing.length > 0) {
+      const completed = applyServicesCompletion(current, inspection.missing);
+      if (completed && completed !== current) {
+        try {
+          await opts.transport.writeFile(path, completed);
+          opts.writtenHashes.set(path, contentHashOf(completed));
+          const reread = (await readFileFresh(opts.transport, path, opts.writtenHashes)).content;
+          const after = inspectBriefServices(reread, brief);
+          if (after.applies) {
+            for (const item of inspection.missing) {
+              if (!after.missing.some((m) => m.name === item.name)) {
+                completedNames.push(item.name);
+              }
+            }
+            current = reread;
+            currentInspection = after;
+          }
+        } catch {
+          writeFailed = true;
+        }
+      }
+    }
+    if (!writeFailed && currentInspection.additions.length > 0 && provenance.known) {
+      const removal = removeUnlistedServiceCards(current, brief, {
+        preExistingNames: provenance.preExistingNames,
+        preExistingFingerprints: provenance.preExistingFingerprints,
+      });
+      if (removal && removal.html !== current) {
+        try {
+          await opts.transport.writeFile(path, removal.html);
+          opts.writtenHashes.set(path, contentHashOf(removal.html));
+          const reread = (await readFileFresh(opts.transport, path, opts.writtenHashes)).content;
+          const after = inspectBriefServices(reread, brief);
+          if (after.applies) {
+            for (const name of removal.removedNames) {
+              if (!after.additions.includes(name)) removedNames.push(name);
+            }
+            currentInspection = after;
+          }
+        } catch {
+          writeFailed = true;
+        }
+      }
+    }
+    // Split the surviving additions for the note: cards the
+    // run-start inventory proves were already the user's are
+    // reported as pre-existing and deliberately kept; the rest
+    // are this run's own additions. Unknown provenance reports
+    // everything as plain additions (round-3 wording) — the note
+    // never claims a provenance it cannot prove.
+    const splitAdditions = (names: string[]) => {
+      if (!provenance.known) return { additions: names, preExistingAdditions: [] as string[] };
+      const preExistingAdditions = names.filter((n) => provenance.preExistingNames.has(n));
+      return {
+        additions: names.filter((n) => !preExistingAdditions.includes(n)),
+        preExistingAdditions,
+      };
+    };
+    if (writeFailed) {
+      // A repair could not be written or re-verified — fall back
+      // to the loud naming note over the ORIGINAL inspection.
       return {
         note: briefServicesNote({
           briefNames: inspection.briefNames,
-          stillMissing: [],
-          additions: inspection.additions,
+          stillMissing: inspection.missing,
+          ...splitAdditions(inspection.additions),
           completedNames: [],
         }),
-        passed: true,
+        passed: false,
       };
-    }
-    // Complete from the brief's own words, then prove it on a
-    // fresh re-read — the note claims only what the re-read shows.
-    const completedNames: string[] = [];
-    const completed = applyServicesCompletion(content, inspection.missing);
-    if (completed && completed !== content) {
-      try {
-        await opts.transport.writeFile(path, completed);
-        opts.writtenHashes.set(path, contentHashOf(completed));
-        const reread = (await readFileFresh(opts.transport, path, opts.writtenHashes)).content;
-        const after = inspectBriefServices(reread, brief);
-        if (after.applies) {
-          for (const item of inspection.missing) {
-            if (!after.missing.some((m) => m.name === item.name)) {
-              completedNames.push(item.name);
-            }
-          }
-          return {
-            note: briefServicesNote({
-              briefNames: after.briefNames,
-              stillMissing: after.missing,
-              additions: after.additions,
-              completedNames,
-            }),
-            passed: after.missing.length === 0,
-          };
-        }
-      } catch {
-        // Completion could not be written or re-verified — fall
-        // through to the loud naming note below.
-      }
     }
     return {
       note: briefServicesNote({
-        briefNames: inspection.briefNames,
-        stillMissing: inspection.missing,
-        additions: inspection.additions,
-        completedNames: [],
+        briefNames: currentInspection.briefNames,
+        stillMissing: currentInspection.missing,
+        ...splitAdditions(currentInspection.additions),
+        completedNames,
+        removedNames,
       }),
-      passed: false,
+      passed:
+        currentInspection.missing.length === 0 &&
+        currentInspection.additions.length === 0,
     };
   }
   return {};
@@ -3273,6 +3349,170 @@ function noteReadBackToSession(
  * Runs only when the mutation touched an .html file; additive-only and
  * never allowed to break the run.
  */
+/**
+ * Placement scope for a run's enrichment passes (run 8 repeat,
+ * 2026-12-20). Enrichment runs after ANY successful HTML-touching
+ * mutation — build runs and edit runs alike, with no distinction —
+ * and its placement-inventing phases (gallery fill/top-up, the
+ * real-photo floor) therefore fired during the repeat's headline
+ * edit: the edit's closing claimed a text-only change while a new
+ * gallery photo (a desert-road landscape) materialized behind it.
+ * The scope is decided from the run's own request text: a request
+ * that builds a site, or that asks for image work, gets the full
+ * pass; any other request (a headline edit, a copy tweak, a price
+ * change) gets "authored" scope, where enrichment still
+ * materializes the page's own authored slots and repairs its refs
+ * but cannot add, remove, or replace photos the run never asked
+ * about. Exported for unit tests, following settleBriefServices.
+ *
+ * Independent review of round 3 (same day) found the first
+ * classifier too loose, and Larry ruled the corrections:
+ *
+ * 1. EXPLICIT NEGATIVE INSTRUCTIONS WIN. "Don't add any photos,
+ *    just fix the headline" contains image keywords and still
+ *    means text-only: negative/no-image phrasing is checked
+ *    FIRST and overrides every positive keyword and every
+ *    build-shape signal.
+ * 2. TEXT EDITS STAY TEXT-ONLY. "Make the homepage headline
+ *    shorter" matched the old build regex (make … homepage) and
+ *    got the full placement pass. The build shape now refuses a
+ *    site noun that is immediately followed by a page-PART noun
+ *    ("homepage headline" names a part of a page, not a site to
+ *    build), and edit-shaped phrasing (an edit verb working on a
+ *    headline/title/text part) resolves authored before any
+ *    image-keyword signal is consulted.
+ * 3. EXISTING PROJECTS DEFAULT TO TARGETED EDITS. The caller
+ *    threads the run-start project state in: on a project that
+ *    already had a built page, full scope requires a genuinely
+ *    build-shaped request (create/build a site or page, add a
+ *    gallery/photos section) — image words alone, or a long
+ *    request, no longer suffice anywhere, and a single-image
+ *    swap on an existing page is the model's own targeted edit,
+ *    not a licence for enrichment to invent placements.
+ */
+const PLACEMENT_PART_NOUNS =
+  "headline|title|heading|tagline|slogan|copy|text|wording|section|footer|header|" +
+  "images?|photos?|pictures?|prices?|hours|name|buttons?|links?|colors?|fonts?|logo";
+const PLACEMENT_TEXT_PARTS =
+  "headline|title|heading|tagline|slogan|copy|text|wording|typo|footer|header|" +
+  "navigation|nav|menu|prices?|hours|address|phone|email|name";
+
+/** Explicit "no image work" instructions (item 1): negative
+ *  phrasing about images, text-only declarations, and
+ *  just-the-part phrasing. Any match confines the run to
+ *  authored scope no matter what else the request says. */
+function hasNegativeImageInstruction(text: string): boolean {
+  const patterns = [
+    /\b(?:don'?t|do not|never)\b[^.!?]*\b(?:add|include|insert|put|use|change|touch|remove|replace|upload|swap)\b[^.!?]*\b(?:images?|photos?|pictures?|gallery|visuals?)\b/i,
+    /\bno\s+(?:new\s+|more\s+|additional\s+)?(?:images?|photos?|pictures?)\b/i,
+    /\bwithout\s+(?:adding|including|changing|touching|using|inserting)\b[^.!?]*\b(?:images?|photos?|pictures?)\b/i,
+    /\bleave\b[^.!?]*\b(?:images?|photos?|pictures?|gallery)\b[^.!?]*\b(?:alone|unchanged|as\s+(?:they|it)\s+is)\b/i,
+    /\bkeep\s+the\s+(?:images?|photos?|pictures?)\b[^.!?]*\b(?:as\s+they\s+are|unchanged|the\s+same)\b/i,
+    /\btext[- ]only\b/i,
+    /\bjust\s+(?:the\s+)?(?:headline|title|heading|text|copy|wording)\b/i,
+    /\bjust\s+(?:fix|change|edit|update|adjust|shorten|lengthen|rewrite|reword)\b[^.!?]*\b(?:headline|title|heading|text|copy)\b/i,
+    /\bonly\s+(?:change|fix|edit|update|adjust|touch)\b[^.!?]*\b(?:headline|title|heading|text|copy|images?|photos?)\b/i,
+  ];
+  return patterns.some((p) => p.test(text));
+}
+
+/** A site-creation request: a build verb whose object is a site
+ *  noun — where the noun is NOT immediately followed by a page
+ *  part ("make the homepage headline shorter" names a part, not
+ *  a site). Negated build phrasing ("don't build a new site")
+ *  does not count. */
+function isStrongBuildRequest(text: string): boolean {
+  if (
+    /\b(?:don'?t|do not|never)\b[^.!?]{0,40}\b(?:build|create|make|rebuild|redesign)\b[^.!?]{0,30}\b(?:website|site|web\s?page|landing|page|homepage)\b/i.test(
+      text,
+    )
+  ) {
+    return false;
+  }
+  const verbSite = new RegExp(
+    `\\b(?:build|create|make|generate|design|rebuild|redesign|launch)\\b[^.!?]*?\\b(?:website|web\\s?page|site|landing\\s?page|homepage|page)\\b(?!\\s+(?:${PLACEMENT_PART_NOUNS})\\b)`,
+    "i",
+  );
+  const newSite = new RegExp(
+    `\\bnew\\s+(?:website|web\\s?page|site|landing\\s?page|homepage)\\b(?!\\s+(?:${PLACEMENT_PART_NOUNS})\\b)`,
+    "i",
+  );
+  return verbSite.test(text) || newSite.test(text);
+}
+
+/** Edit-shaped phrasing (item 2): an edit verb working on a text
+ *  part, or a part named with a comparative edit ("headline
+ *  shorter"). Any headline/text edit phrasing lands here,
+ *  regardless of the page it names. */
+function isEditShapedRequest(text: string): boolean {
+  const verbPart = new RegExp(
+    `\\b(?:change|fix|update|edit|adjust|correct|shorten|lengthen|rewrite|reword|rename|revise|tweak|replace|remove|delete)\\b[^.!?]{0,60}?\\b(?:${PLACEMENT_TEXT_PARTS})\\b`,
+    "i",
+  );
+  const partAdjective =
+    /\b(?:headline|title|heading|tagline)\b[^.!?]{0,40}?\b(?:shorter|longer|bigger|smaller|punchier|clearer|better)\b/i;
+  const makePart = new RegExp(
+    `\\bmake\\b[^.!?]{0,40}?\\b(?:${PLACEMENT_TEXT_PARTS})\\b[^.!?]{0,30}?\\b(?:shorter|longer|better|punchier|clearer|bigger|smaller)\\b`,
+    "i",
+  );
+  return verbPart.test(text) || partAdjective.test(text) || makePart.test(text);
+}
+
+/** The request itself asks for photo work: add/replace/swap an
+ *  image, more photos, new photos. Mere MENTION of images is not
+ *  in this set — that was the round-3 defect. */
+function isExplicitImageWork(text: string): boolean {
+  return (
+    /\b(?:add|insert|include|replace|swap|change|update|upload|put|use)\b[^.!?]*\b(?:images?|photos?|pictures?|gallery|hero\s+image|banner)\b/i.test(
+      text,
+    ) ||
+    /\bmore\s+(?:photos?|images?|pictures?)\b/i.test(text) ||
+    /\bnew\s+(?:photos?|images?|pictures?)\b/i.test(text)
+  );
+}
+
+/** The request adds a gallery / photos SECTION — item 3's own
+ *  example of a genuinely build-shaped ask on an existing
+ *  project. */
+function isSectionAddingRequest(text: string): boolean {
+  return (
+    /\b(?:add|create|build|include)\b[^.!?]*\b(?:gallery|photo\s+section|photos\s+section|image\s+section)\b/i.test(
+      text,
+    ) ||
+    /\badd\b[^.!?]*\bphotos?\b[^.!?]*\b(?:to|into|in)\b[^.!?]*\bgallery\b/i.test(text)
+  );
+}
+
+export function enrichPlacementScopeForRequest(
+  request: string | undefined | null,
+  opts?: { projectState?: "fresh" | "existing" },
+): "full" | "authored" {
+  const text = (request ?? "").trim();
+  if (!text) return "authored";
+  // Item 1: an explicit no-image instruction beats every other
+  // signal in the request, build-shaped or not.
+  if (hasNegativeImageInstruction(text)) return "authored";
+  // A genuine site-creation ask gets the full placement pass.
+  if (isStrongBuildRequest(text)) return "full";
+  // Item 2: headline/text edits are targeted changes, whatever
+  // page they name and whatever image words ride along.
+  if (isEditShapedRequest(text)) return "authored";
+  if (isExplicitImageWork(text)) {
+    // Item 3: on an existing project, only section-adding image
+    // work is build-shaped; a single-image swap is a targeted
+    // edit the model performs itself, with no licence for
+    // enrichment to invent further placements behind it.
+    if (opts?.projectState === "existing" && !isSectionAddingRequest(text)) {
+      return "authored";
+    }
+    return "full";
+  }
+  // Default: targeted. Image words alone, or a long request, no
+  // longer buy the full placement pass anywhere — and doubly not
+  // on an existing project (item 3).
+  return "authored";
+}
+
 async function maybeEnrichStaticSiteVisuals(
   transport: WorkspaceTransport,
   call: { toolId: string; inputs: unknown; success: boolean; readOnly: boolean; result?: unknown },
@@ -3297,6 +3537,17 @@ async function maybeEnrichStaticSiteVisuals(
       projectId: transport.projectId,
       userId: transport.userId,
       workspaceId: transport.workspaceId,
+      // Run 8 repeat: an edit run that does not ask for image
+      // changes gets authored scope — enrichment cannot invent
+      // placements behind a text-only edit (see the helper above).
+      placementScope: enrichPlacementScopeForRequest(qualitySession?.userRequest, {
+        projectState:
+          qualitySession?.hadBuiltPageAtStart === undefined
+            ? undefined
+            : qualitySession.hadBuiltPageAtStart
+              ? "existing"
+              : "fresh",
+      }),
     });
     // Feed the audit's surviving placeholder refs into the quality
     // loop: while any remain, the run cannot earn a clean pass — the
@@ -3341,6 +3592,19 @@ async function maybeEnrichStaticSiteVisuals(
       localProgress.emit({
         type: "status",
         summary: `Visual enrichment left ${leftoverSlots.length} image slot(s) unresolved: ${[...new Set(leftoverSlots)].join(", ")}.`,
+      });
+    }
+    if (report.suppressedPlacements > 0) {
+      // Run 8 repeat: the closing must not claim a text-only change
+      // while silently implying the page is complete — when the
+      // scope guard kept enrichment from topping the page's photos
+      // up, that fact is stated in plain status where the run's
+      // narration can see it.
+      localProgress.emit({
+        type: "status",
+        summary:
+          `This change did not ask for image changes, so no photos were added: the page still has ` +
+          `${report.suppressedPlacements} fewer photo(s) than the usual minimum, unchanged by this run.`,
       });
     }
     if (qualitySession) {
@@ -5170,6 +5434,26 @@ async function runAgentLoopV2Inner(
   // guarded D4 text stream (the closing reply never streams raw).
   const writtenFiles = new Map<string, string>();
   const writtenHashes = new Map<string, string>();
+  // Run-scope evidence (independent review of round 3, 2026-12-20):
+  // the workspace inventoried BEFORE this run's mutations — file
+  // hashes, page contents, and each page's service cards. It feeds
+  // the placement classifier (existing project → targeted edits),
+  // the brief-services removal judge (a pre-existing card is never
+  // deleted), and the finale's before/after scope diff. Static
+  // workspaces only (the file judges' own domain); any failure
+  // degrades to null and every consumer stands down on missing
+  // evidence rather than guessing.
+  let runStartSnapshot: RunStartSnapshot | null = null;
+  if (cfg.isStaticWorkspace) {
+    try {
+      runStartSnapshot = await captureRunStartSnapshot(transport);
+    } catch {
+      runStartSnapshot = null;
+    }
+    if (runStartSnapshot && qualitySession) {
+      qualitySession.hadBuiltPageAtStart = runStartSnapshot.hadBuiltPage;
+    }
+  }
   const approvalPauses = { count: 0 };
   const textStream = createGuardedTextStream((text) =>
     localProgress.emit({ type: "text", text }),
@@ -7054,6 +7338,7 @@ async function runAgentLoopV2Inner(
       transport,
       writtenHashes,
       candidatePaths: successfulMutationPaths(toolCallLog),
+      runStart: runStartSnapshot,
     });
     if (servicesSettlement.passed !== undefined) {
       localProgress.emit({
@@ -7063,6 +7348,34 @@ async function runAgentLoopV2Inner(
       });
     }
     if (servicesSettlement.note) servicesNote = servicesSettlement.note;
+  }
+
+  // Run-scope diff (independent review of round 3, item 6): the
+  // before/after evidence layer behind the placement scope. A
+  // build run reports its full change set as expected scope; a
+  // targeted run gets every change outside its ask NAMED in the
+  // closing — the repeat's headline edit quietly gaining a
+  // gallery photo is exactly what this exists to catch. Emitted
+  // as a build_result check only when unrelated changes exist,
+  // so clean runs keep their existing check shape.
+  let scopeNote: string | undefined;
+  if (!cancelled && !failedHonestly && runStartSnapshot) {
+    const scopeSettlement = await settleRunScopeDiff({
+      snapshot: runStartSnapshot,
+      transport,
+      scope: enrichPlacementScopeForRequest(userMessage, {
+        projectState: runStartSnapshot.hadBuiltPage ? "existing" : "fresh",
+      }),
+      mutationPaths: successfulMutationPaths(toolCallLog),
+    });
+    if (scopeSettlement.unrelated) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Change scope",
+        passed: false,
+      });
+    }
+    if (scopeSettlement.note) scopeNote = scopeSettlement.note;
   }
 
   // ACC-07 Item 2 — automatic checks: a build that landed mutations
@@ -7347,7 +7660,7 @@ async function runAgentLoopV2Inner(
       ? coverageFlagsNote(qualityFinale.coverageWarnings)
       : "";
     if (settlement.outcome === "completed" || verifiedPaths.length > 0) {
-      const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote, headlineNote, servicesNote].filter(
+      const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote, headlineNote, servicesNote, scopeNote].filter(
         (part): part is string => typeof part === "string" && part.length > 0,
       );
       if (factParts.length > 0) buildFactsNote = factParts.join("\n\n");
@@ -9180,6 +9493,23 @@ async function resumeAgentLoopV2Inner(
   // contents this run writes, and the guarded D4 text stream.
   const writtenFiles = new Map<string, string>();
   const writtenHashes = new Map<string, string>();
+  // Run-scope evidence, resumed segment — same contract as the
+  // initial loop: inventory before this segment's mutations. (The
+  // segment's start is the honest baseline for ITS scope diff;
+  // the restored session's hadBuiltPageAtStart is refreshed from
+  // it — by resume time a page built in the first segment exists,
+  // which is the same "existing" answer.)
+  let runStartSnapshot: RunStartSnapshot | null = null;
+  if (cfg.isStaticWorkspace) {
+    try {
+      runStartSnapshot = await captureRunStartSnapshot(transport);
+    } catch {
+      runStartSnapshot = null;
+    }
+    if (runStartSnapshot && qualitySession) {
+      qualitySession.hadBuiltPageAtStart = runStartSnapshot.hadBuiltPage;
+    }
+  }
   const textStream = createGuardedTextStream((text) =>
     localProgress.emit({ type: "text", text }),
   );
@@ -11293,6 +11623,7 @@ async function resumeAgentLoopV2Inner(
       transport,
       writtenHashes,
       candidatePaths: successfulMutationPaths(toolCallLog),
+      runStart: runStartSnapshot,
     });
     if (servicesSettlement.passed !== undefined) {
       localProgress.emit({
@@ -11302,6 +11633,29 @@ async function resumeAgentLoopV2Inner(
       });
     }
     if (servicesSettlement.note) servicesNote = servicesSettlement.note;
+  }
+
+  // Run-scope diff — identical to the initial loop: build runs
+  // report their full change set; targeted runs get unrelated
+  // changes named in the closing.
+  let scopeNote: string | undefined;
+  if (!cancelled && !failedHonestly && runStartSnapshot) {
+    const scopeSettlement = await settleRunScopeDiff({
+      snapshot: runStartSnapshot,
+      transport,
+      scope: enrichPlacementScopeForRequest(resumeUserMessage, {
+        projectState: runStartSnapshot.hadBuiltPage ? "existing" : "fresh",
+      }),
+      mutationPaths: successfulMutationPaths(toolCallLog),
+    });
+    if (scopeSettlement.unrelated) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Change scope",
+        passed: false,
+      });
+    }
+    if (scopeSettlement.note) scopeNote = scopeSettlement.note;
   }
 
   // ACC-07 Item 2 — automatic checks, identical to the initial loop:
@@ -11593,7 +11947,7 @@ async function resumeAgentLoopV2Inner(
     const coverageNote = qualityFinale
       ? coverageFlagsNote(qualityFinale.coverageWarnings)
       : "";
-    const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote, headlineNote, servicesNote].filter(
+    const factParts = [verifiedFilesNote(verifiedPaths), placeholderNote, coverageNote, headlineNote, servicesNote, scopeNote].filter(
       (part): part is string => typeof part === "string" && part.length > 0,
     );
     if (factParts.length > 0) buildFactsNote = factParts.join("\n\n");

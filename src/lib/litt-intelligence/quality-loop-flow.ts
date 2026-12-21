@@ -84,6 +84,16 @@ export interface QualityLoopSession {
   inspectionNote?: string;
   /** True after a below-threshold critique — next mutations count as fixes. */
   critiqueFailed: boolean;
+  /**
+   * Whether the project already had a built page when this run
+   * started (run-scope-diff.ts run-start snapshot): the
+   * placement-scope classifier's project-state input — an
+   * existing project defaults to targeted edits (independent
+   * review of round 3, item 3). Set by the loop from the
+   * snapshot; absent → the classifier decides from request text
+   * alone.
+   */
+  hadBuiltPageAtStart?: boolean;
   /** Machine observations not yet filed into the stage machine. */
   observations: QualityLoopObservation[];
   /** True once any mutating tool succeeded — gates read-back evidence. */
@@ -113,6 +123,9 @@ export interface QualityLoopSnapshot {
   inspectionResult?: InspectionResult;
   inspectionNote?: string;
   critiqueFailed: boolean;
+  /** Run-start project state; carried across the approval pause
+   *  with the session (see QualityLoopSession). */
+  hadBuiltPageAtStart?: boolean;
   observations: QualityLoopObservation[];
   mutationSeen?: boolean;
   markerRepromptsUsed?: number;

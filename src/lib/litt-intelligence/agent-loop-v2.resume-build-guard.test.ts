@@ -187,7 +187,10 @@ describe("P0 R2 — resumed build guard switches models instead of failing", () 
     // Run-5 settlement (2026-12-19): a completed build's closing text
     // now ends with the verified file-check line (real count from
     // workspace state) — part of the expected final text below.
-    expect(result.finalText).toBe("Your bakery site is ready.\n\nFile check: the page is written and on disk — 1 file verified (index.html).");
+    // Run-scope diff (independent review of round 3, item 6): a
+    // build run also reports its full change set as expected scope,
+    // appended after the file-check line.
+    expect(result.finalText).toBe("Your bakery site is ready.\n\nFile check: the page is written and on disk — 1 file verified (index.html).\n\nFiles changed by this run: created index.html.");
     // The switch was announced in the run's own event stream.
     expect(
       result.events.some(
@@ -298,7 +301,9 @@ describe("J3 repair — resumed guard stands down once a build write has landed"
     expect(result.events.some((e) => e.type === "status" && e.summary.includes("Switching build model"))).toBe(false);
     expect(result.modelFailed).toBeUndefined();
     expect(result.failedHonestly).toBeUndefined();
-    expect(result.finalText).toBe("Your bakery site is ready.\n\nFile check: the page is written and on disk — 1 file verified (index.html).");
+    // Change-set line appended per the run-scope diff (item 6) —
+    // see the first test in this file.
+    expect(result.finalText).toBe("Your bakery site is ready.\n\nFile check: the page is written and on disk — 1 file verified (index.html).\n\nFiles changed by this run: created index.html.");
   });
 
   it("write landed BEFORE the pause (history only): polling still cannot trip the guard", async () => {
