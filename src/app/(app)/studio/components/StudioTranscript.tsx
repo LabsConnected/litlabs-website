@@ -150,6 +150,28 @@ function deriveWorkLog(
   // No evidence attached → no work was executed → no work log.
   if (!execution) return null;
 
+  // Evidence of probing is not evidence of work. A record whose
+  // every step is a failed non-mutating probe — the git-status check
+  // on a www-hosted static workspace always fails (there is no
+  // repository) — with no completed step, no deployment, and no file
+  // change documents an internal check, not the user's work.
+  // Rendering "0 of 1 steps complete — failed" for it under a chat
+  // reply that succeeded (Larry's 2026-12-21 story turn) presents
+  // that probe as failed work. No work in the record → no work log.
+  // (An EMPTY record is deliberately not this case: a build that was
+  // requested but never ran keeps its "no action taken" verdict.)
+  const attemptedWork = execution.toolCalls.some(
+    (call) => call.success || call.mutating,
+  );
+  if (
+    execution.toolCalls.length > 0 &&
+    !attemptedWork &&
+    !execution.deployment &&
+    execution.workspaceChange?.status !== "changed"
+  ) {
+    return null;
+  }
+
   const verdict = evaluateCompletion(requirementForMode(execution.mode), {
     toolCalls: execution.toolCalls,
     deployment: execution.deployment ?? null,

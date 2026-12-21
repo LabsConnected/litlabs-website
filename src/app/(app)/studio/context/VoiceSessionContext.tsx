@@ -60,7 +60,7 @@ import {
   storedVoicePreset,
   type BrowserSpeechRecognition,
 } from "@/features/voice/lib/browser-voice";
-import { speakVoicePreset, stopEdgeVoice } from "@/features/voice/lib/edge-voice-client";
+import { speakVoicePreset, speechChunkBudgetMs, stopEdgeVoice } from "@/features/voice/lib/edge-voice-client";
 import { useVoiceStore } from "@/features/voice/store/useVoiceStore";
 import { createInitialTimingMetrics, computeLatencies, type VoiceTimingMetrics } from "@/features/voice/types";
 import { isIncompleteUtterance, normalizeTranscriptForDedup } from "@/features/voice/lib/turn-detection";
@@ -303,14 +303,27 @@ const DELIVERY_DEDUP_WINDOW_MS = 3_000;
 // reply whose end event never arrives — the known Android Chrome
 // "onend never fires" case, a stalled Edge fetch/play — must not
 // wedge the session on "assistant_speaking" forever. The watchdog is
-// a backstop, not the normal path: spoken turns are capped at
-// SPOKEN_DIRECT_MAX_CHARS, and the allowance below runs well past
-// the slowest realistic speaking rate for that length. It fires at
-// most once per spoken turn; recovery is finishing the turn, never
-// an unbounded retry.
-const SPEECH_WATCHDOG_BASE_MS = 12_000;
-const SPEECH_WATCHDOG_PER_CHAR_MS = 100;
-const SPEECH_WATCHDOG_MAX_MS = 60_000;
+// a backstop, not the normal path, and it is armed PER CHUNK with
+// that chunk's own budget (edge-voice-client's speechChunkBudgetMs:
+// the fetch bound plus the playback allowance for the chunk's
+// length). The previous design ran ONE timer for the whole reply,
+// sized from character count alone; every chunk's Edge fetch
+// latency is real elapsed time that math never counted, so on a
+// multi-chunk reply the timer could fire during healthy playback
+// and cut the speech off mid-reply (Dec 21 voice-cutoff lane).
+// Recovery is finishing the turn, never an unbounded retry.
+
+/** Conversation silence bounds (Larry, 2026-12-21): the loop used
+ *  to pause the conversation on the third consecutive silent
+ *  recognizer session. Android ends a no-speech session in a few
+ *  seconds, so three sessions could burn in well under half a
+ *  minute — the conversation "paused itself" before he had a fair
+ *  chance to speak. The pause now requires BOTH the turn bound and
+ *  this much wall-clock silence, with a hard turn ceiling so a
+ *  fast-cycling recognizer still settles eventually. Resuming
+ *  stays one tap: the panel's button restarts conversation mode. */
+const CONVERSATION_SILENT_MIN_MS = 45_000;
+const CONVERSATION_SILENT_MAX_TURNS = 8;
 /** After stop(), a recognizer that never fires onend gets one manual
  *  onend after this long (audit 1.5c) — the delivered-once guard in
  *  onend makes the late real event a no-op. */
@@ -479,6 +492,11 @@ export function VoiceSessionProvider({
    * status line, never an error. Reset whenever words are heard.
    */
   const conversationSilentTurnsRef = useRef(0);
+  /** When the current run of silent conversation turns began. The
+   *  pause bound is wall-clock as well as a turn count (see
+   *  CONVERSATION_SILENT_MIN_MS): Android's short no-speech sessions
+   *  must not add up to a "fair chance" in a few seconds. */
+  const conversationSilentSinceRef = useRef<number | null>(null);
   /** startVoice, reachable from the recognition onend closure defined
    *  before it. */
   const startVoiceRef = useRef<(options?: { conversation?: boolean }) => Promise<void>>(
@@ -908,6 +926,7 @@ export function VoiceSessionProvider({
             // the moment speech is heard, not on the next mic start.
             setErrorMessage(null);
             conversationSilentTurnsRef.current = 0;
+            conversationSilentSinceRef.current = null;
             setMicStatus(`Hearing you: “${heardSoFar.slice(-90)}”`);
           }
           if (interim && voiceStateRef.current === "listening") {
@@ -1061,14 +1080,29 @@ export function VoiceSessionProvider({
               endError !== "audio-capture"
             ) {
               conversationSilentTurnsRef.current += 1;
+              if (conversationSilentSinceRef.current === null) {
+                conversationSilentSinceRef.current = Date.now();
+              }
+              const silentElapsedMs =
+                Date.now() - conversationSilentSinceRef.current;
+              // A fair chance to speak is measured in time, not just
+              // recognizer sessions (Larry, 2026-12-21): pause only
+              // once the turn bound AND the wall-clock floor are
+              // both spent — or the hard turn ceiling is reached, so
+              // a fast-cycling recognizer still settles eventually.
+              const fairChanceSpent =
+                conversationSilentTurnsRef.current >= CONVERSATION_SILENT_MAX_TURNS ||
+                (conversationSilentTurnsRef.current > 2 &&
+                  silentElapsedMs >= CONVERSATION_SILENT_MIN_MS);
               setVoiceState("idle");
               voiceStateRef.current = "idle";
               updateDiagnostics({ micActive: false });
-              if (conversationSilentTurnsRef.current <= 2) {
+              if (!fairChanceSpent) {
                 setMicStatus("Still listening — talk whenever you're ready.");
                 void startVoiceRef.current({ conversation: true });
               } else {
                 conversationSilentTurnsRef.current = 0;
+                conversationSilentSinceRef.current = null;
                 setConversation(false);
                 setMicStatus(
                   "I didn't hear anything, so I paused the conversation. Tap the mic when you're ready to talk again.",
@@ -1091,6 +1125,7 @@ export function VoiceSessionProvider({
           // Words arrived: the silent-turn count resets, and any stale
           // mic error is cleared below with the successful turn.
           conversationSilentTurnsRef.current = 0;
+          conversationSilentSinceRef.current = null;
           // Successful dictation: the error banner must not outlive
           // the turn it failed on (Larry, 2026-12-12: dictated turn
           // landed and LiTT replied, banner still showing).
@@ -1562,7 +1597,18 @@ export function VoiceSessionProvider({
       // Spoken register, computed locally: short replies as-is, long
       // replies speak their first sentences (no paid summary call).
       const agentId = useVoiceStore.getState().activeAgent;
-      const spokenText = spokenForm(sanitized, SPOKEN_DIRECT_MAX_CHARS);
+      let spokenText = spokenForm(sanitized, SPOKEN_DIRECT_MAX_CHARS);
+      // When most of a long reply stays on screen, the spoken form
+      // ends with a spoken sign-off so the ending is unmistakably
+      // deliberate. Without it, the reply simply stopped after its
+      // first sentences and the mic reopened — which is exactly
+      // what "it's cutting off" sounded like (Larry, 2026-12-21).
+      if (
+        sanitized.length > SPOKEN_DIRECT_MAX_CHARS * 2 &&
+        spokenText.length < sanitized.length
+      ) {
+        spokenText = `${spokenText} The rest is on your screen.`;
+      }
       const chunks = chunkForSpeech(spokenText);
       if (chunks.length === 0) {
         finishSpeaking();
@@ -1570,22 +1616,27 @@ export function VoiceSessionProvider({
       }
 
       // Speech watchdog (audit 1.8, death paths 2–3): if no end
-      // event ever arrives — Android's missing onend, a stalled
-      // Edge fetch or play() — the turn still finishes and the loop
-      // recovers instead of sitting on "speaking" forever. Fires at
-      // most once per reply; a normal end disarms it in
-      // finishSpeaking, a deliberate stop retires the generation.
-      clearSpeechWatchdog();
-      speechWatchdogRef.current = setTimeout(() => {
-        if (speechDone || speechGen !== speechGenerationRef.current) return;
-        console.warn("[Voice] speech watchdog — no end event arrived; finishing the turn");
-        window.speechSynthesis.cancel();
-        stopEdgeVoice();
-        finishSpeaking();
-      }, Math.min(
-        SPEECH_WATCHDOG_MAX_MS,
-        SPEECH_WATCHDOG_BASE_MS + spokenText.length * SPEECH_WATCHDOG_PER_CHAR_MS,
-      ));
+      // event ever arrives for the chunk now playing — Android's
+      // missing onend, a stalled Edge fetch or play() — the turn
+      // still finishes and the loop recovers instead of sitting on
+      // "speaking" forever. Armed PER CHUNK with that chunk's own
+      // budget (fetch bound + playback allowance): the old single
+      // whole-reply timer, sized on character count alone, never
+      // counted the per-chunk fetch latency and could fire during
+      // healthy playback, cutting speech off mid-reply. A normal
+      // end disarms it in finishSpeaking; a deliberate stop retires
+      // the generation.
+      const armSpeechWatchdog = (budgetMs: number) => {
+        clearSpeechWatchdog();
+        speechWatchdogRef.current = setTimeout(() => {
+          if (speechDone || speechGen !== speechGenerationRef.current) return;
+          console.warn("[Voice] speech watchdog — no end event arrived; finishing the turn");
+          window.speechSynthesis.cancel();
+          stopEdgeVoice();
+          finishSpeaking();
+        }, budgetMs);
+      };
+      armSpeechWatchdog(speechChunkBudgetMs(chunks[0]));
 
       // Named preset route (2026-12-18): every preset is a real named
       // neural voice — the preset path resolves an exact/same-gender
@@ -1603,6 +1654,10 @@ export function VoiceSessionProvider({
             ) {
               break;
             }
+            // Each chunk gets the watchdog budget for its own fetch
+            // + playback; the timer from the previous chunk must
+            // never outlive the chunk it was guarding.
+            armSpeechWatchdog(speechChunkBudgetMs(chunk));
             await speakVoicePreset(chunk, preset.id);
           }
           finishSpeaking(!speechCancelledRef.current);
@@ -1645,7 +1700,13 @@ export function VoiceSessionProvider({
           // 1.8): their events must not move state a newer reply
           // owns. Only the last chunk's end finishes the turn.
           if (speechGen !== speechGenerationRef.current || speechDone) return;
-          if (isLastChunk) finishSpeaking();
+          if (isLastChunk) {
+            finishSpeaking();
+          } else {
+            // The next queued chunk is now the one playing — the
+            // watchdog follows it with its own budget.
+            armSpeechWatchdog(speechChunkBudgetMs(chunks[index + 1]));
+          }
         };
         utterance.onerror = (e) => {
           if (speechGen !== speechGenerationRef.current || speechDone) return;
@@ -1661,7 +1722,11 @@ export function VoiceSessionProvider({
             // finishSpeaking(false) from EVERY canceled event,
             // including ones belonging to the previous reply,
             // tearing down state the new reply owned.
-            if (isLastChunk) finishSpeaking();
+            if (isLastChunk) {
+              finishSpeaking();
+            } else {
+              armSpeechWatchdog(speechChunkBudgetMs(chunks[index + 1]));
+            }
             return;
           }
           console.warn("[Voice] browser speech failed:", e.error);
@@ -1791,6 +1856,7 @@ export function VoiceSessionProvider({
   const cancelRecording = useCallback(() => {
     if (process.env.NODE_ENV !== "production") console.debug("[Voice] cancelRecording");
     conversationSilentTurnsRef.current = 0;
+    conversationSilentSinceRef.current = null;
     // Cancel discards the whole turn, accumulated fragments included.
     resetTurnAccumulation();
     setConversation(false);
@@ -1824,6 +1890,7 @@ export function VoiceSessionProvider({
 
   const exitConversation = useCallback(() => {
     conversationSilentTurnsRef.current = 0;
+    conversationSilentSinceRef.current = null;
     // Leaving the conversation discards any held turn fragments.
     resetTurnAccumulation();
     setConversation(false);

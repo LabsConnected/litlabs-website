@@ -539,6 +539,25 @@ describe("StudioTranscript — truthful work log", () => {
     expect(screen.getByTestId("studio-work-log").textContent).toContain("2 of 2 steps complete");
   });
 
+  it("renders NO work log under a successful chat reply whose only record is a failed probe (Dec 21 story turn)", () => {
+    // Larry asked for a story by voice; LiTT told it — and the row
+    // still carried "Work log · 0 of 1 steps complete — failed"
+    // because the turn's execution record held one failed
+    // non-mutating probe (git status, which always fails on a
+    // www-hosted static workspace: there is no repository). A probe
+    // is not work: no completed step, no mutation, no deployment,
+    // no file change — so there is no work log to show.
+    renderWith([assistant({
+      content: "Marcus had been spinning records since he was fifteen.",
+      execution: {
+        mode: "build",
+        toolCalls: [{ toolId: "git_status", success: false, mutating: false }],
+        workspaceChange: { status: "unchanged" },
+      },
+    } as Partial<ChatMessage>)]);
+    expect(screen.queryByTestId("studio-work-log")).toBeNull();
+  });
+
   it("reports a deploy request with no deployment as partial, not complete", () => {
     renderWith([assistant({
       execution: {

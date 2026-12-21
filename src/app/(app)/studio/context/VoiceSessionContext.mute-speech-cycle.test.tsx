@@ -348,9 +348,13 @@ describe("speak/listen cycle — speech finishes before the mic reopens (audit 1
       });
       expect(getSession().voiceState).toBe("assistant_speaking");
       expect(utterances).toHaveLength(1);
-      // The Android failure: the utterance's onend NEVER fires.
+      // The Android failure: the utterance's onend NEVER fires. The
+      // chunk's own backstop inside the speech client settles it
+      // (15s + 120ms/char for this chunk ≈ 16.4s); the session
+      // watchdog now arms per chunk with the full fetch+playback
+      // budget, so it is the outer bound, not the first to fire.
       await act(async () => {
-        vi.advanceTimersByTime(14_000);
+        vi.advanceTimersByTime(20_000);
       });
       expect(vi.mocked(window.speechSynthesis.cancel)).toHaveBeenCalled();
       expect(getSession().voiceState).toBe("listening");
