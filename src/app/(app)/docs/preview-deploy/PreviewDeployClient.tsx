@@ -41,7 +41,8 @@ export default function PreviewDeployClient() {
 
       <DocH2 id="how-preview-works">How preview works</DocH2>
       <DocP>
-        The <strong>Preview</strong>{" "}tab runs your active project in a live
+        The <strong>Preview</strong>{" "}tool on the Board (titled Static
+        View) runs your active project in a live
         runtime so you can click through it exactly as a visitor would.
         Studio mounts exactly one preview per active project — you&apos;ll
         never have two competing copies of the same project running.
@@ -49,7 +50,7 @@ export default function PreviewDeployClient() {
       <DocList
         items={[
           <>
-            <strong>It starts automatically.</strong>{" "}Open the Preview tab or
+            <strong>It starts automatically.</strong>{" "}Open the Preview tool or
             select a project and Studio provisions the workspace and starts
             the preview runtime on its own.
           </>,
@@ -116,8 +117,8 @@ export default function PreviewDeployClient() {
 
       <DocH2 id="deployment">Deployment</DocH2>
       <DocP>
-        When the preview looks right, the <strong>Deploy</strong>{" "}action in
-        the Studio header prepares your project to go live. Deployment is
+        When the preview looks right, the <strong>Deploy</strong>{" "}tool on
+        the Board prepares your project to go live. Deployment is
         separate from preview on purpose: it&apos;s the moment you decide
         the world should see the project.
       </DocP>

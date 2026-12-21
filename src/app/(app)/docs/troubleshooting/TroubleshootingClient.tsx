@@ -56,7 +56,7 @@ export default function TroubleshootingClient() {
           {
             term: "Check the terminal",
             definition:
-              "Open the Terminal drawer and look for error output from the dev server — a missing dependency or a port conflict usually shows up there first.",
+              "Open the Terminal tool (Terminal / Logs) and look for error output from the dev server — a missing dependency or a port conflict usually shows up there first.",
           },
           {
             term: "Ask LiTT",
@@ -68,13 +68,12 @@ export default function TroubleshootingClient() {
 
       <DocH2 id="terminal-disconnected">Terminal disconnected</DocH2>
       <DocP>
-        If the terminal shows as disconnected or never starts, open the{" "}
-        <strong>Terminal</strong>{" "}drawer and reconnect it from there. The
-        terminal is only the visible console — LiTT installs dependencies, runs
-        builds, and executes commands through the server, so chat and builds
-        keep working while it&apos;s disconnected. If reconnecting fails
-        repeatedly, refresh the page: Studio re-establishes the session and
-        your files are safe.
+        If the terminal view shows as disconnected or never starts, close
+        the <strong>Terminal</strong>{" "}tool and open it again from the Board
+        toolbar. The panel is the visible window onto the commands LiTT
+        runs in the sandbox — chat and builds keep working while it is
+        closed. If it keeps failing, refresh the page: Studio
+        re-establishes the session and your files are safe.
       </DocP>
 
       <DocH2 id="deployment-approval">Deployment waiting for approval</DocH2>
@@ -97,12 +96,12 @@ export default function TroubleshootingClient() {
           {
             term: "Check provider health",
             definition:
-              "Open the agent/model selector in the composer — each provider shows live health: available, degraded, or locked.",
+              "Open the model selector from the chat header menu (on a phone, from the Tools sheet) — each provider shows live health: available, degraded, or locked.",
           },
           {
             term: "Switch models",
             definition:
-              "Pick a different model from the selector, or switch to LiTT Auto and let it route around the problem.",
+              "Pick a different model from the selector, or pick a LiTT mode and let LiTT route around the problem.",
           },
           {
             term: "Retry the message",

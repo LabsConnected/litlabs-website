@@ -6,7 +6,7 @@ import { buildMetadata } from "@/lib/seo";
 export const metadata: Metadata = buildMetadata({
   title: "Studio Guide",
   description:
-    "Tour the LiTT Studio interface: LiTT chat and agents, Plan, Canvas, Code, Preview, Media, Files, Terminal, activity, and the Deploy button.",
+    "How the LiTT Studio works: chat on the left, the Hybrid Board on the right — Preview, Images, Files, Code, Browser, Terminal, and Deploy — plus the Dashboard, models, and your own keys.",
   path: "/docs/studio",
   index: true,
 });
