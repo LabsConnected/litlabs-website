@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { auth } from "@/lib/auth";
-import { createHmac } from "crypto";
+import { mintVoiceToken } from "@/lib/voice/voice-token";
 import { getVoiceServerUrl } from "@/lib/terminal-url";
 
 export const runtime = "nodejs";
@@ -94,19 +94,11 @@ export async function GET(req: NextRequest) {
     }, { status: 200, headers: { "Cache-Control": "no-store, max-age=0" } });
   }
 
-  // Actually test the token generation path (same logic as /api/voice/token)
+  // Actually test the token generation path (same logic as /api/voice/token).
+  // The shared helper's payload contains only sub/iat/exp — provider
+  // credentials are never placed in the token.
   try {
-    const now = Math.floor(Date.now() / 1000);
-    const ttl = 3 * 60;
-    const payload = {
-      sub: userId,
-      iat: now,
-      exp: now + ttl,
-      key: Buffer.from(apiKey!, "utf-8").toString("base64"),
-    };
-    const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
-    const sig = createHmac("sha256", authSecret!).update(encoded).digest("base64url");
-    const token = `${encoded}.${sig}`;
+    const { token } = mintVoiceToken(userId, authSecret!);
 
     // Verify the token is well-formed (non-empty, has two parts)
     if (!token || !token.includes(".")) {
