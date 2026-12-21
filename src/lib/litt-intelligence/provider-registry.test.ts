@@ -290,6 +290,25 @@ describe("provider registry — model hints", () => {
     expect(plan.providers[0].models[0]).toBe("gemini-2.5-flash");
   });
 
+  it("run11 regression: the picker hint gemini-flash-latest leads the Gemini route on a build plan", () => {
+    // Run 11 (2026-12-21): the Studio picker used to emit the pinned
+    // gemini-2.5-flash as the turn hint; that model is model_unavailable
+    // on the production key, so edit turns burned their first attempt
+    // and switched models mid-run. The picker now emits the serving
+    // alias — the plan must honour it FIRST (it is also the ladder
+    // head), with no dropped hint, on a reliable-file-writing plan.
+    vi.stubEnv("GEMINI_API_KEY", "x");
+    vi.stubEnv("LITT_DISABLE_OLLAMA", "1");
+    const plan = planBasicRoutes(
+      { tools: true, reliableFileWriting: true },
+      { model: "gemini-flash-latest" },
+    );
+    expect(plan.droppedModelHint).toBeUndefined();
+    const gemini = plan.providers.find((p) => p.provider === "gemini");
+    expect(gemini).toBeDefined();
+    expect(gemini!.models[0]).toBe("gemini-flash-latest");
+  });
+
   it("drops paid OpenRouter slugs under the Basic cost policy", () => {
     vi.stubEnv("OPENROUTER_API_KEY", "x");
     vi.stubEnv("LITT_DISABLE_OLLAMA", "1");

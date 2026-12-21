@@ -125,9 +125,12 @@ describe("loop-integrity: domain-failure normalization", () => {
     // finalize wiring added legitimate code in the same span (site now sits
     // 12,650 chars out). The invariant is unchanged: the resume execute site
     // must normalize handler failures via handlerFailureError.
+    // Widened again 2026-12-21 (Run 11 fix): the text-only-edit scope
+    // filter added its offer filter + prompt note in the same span (site
+    // now sits 20,638 chars out). Invariant unchanged.
     expect(
       AGENT_LOOP_SRC.match(
-        /resumeAgentLoopV2[\s\S]{0,20000}const handlerError = handlerFailureError\(execResult\.result\)/,
+        /resumeAgentLoopV2[\s\S]{0,22000}const handlerError = handlerFailureError\(execResult\.result\)/,
       ),
     ).not.toBeNull();
   });

@@ -40,6 +40,16 @@ export type StudioModel = {
  * When LiteLLM is installed, these aliases map directly to LiteLLM model groups.
  * Until then, they route through the existing provider chain with fallback.
  */
+/**
+ * Gemini entries name the serving alias "gemini-flash-latest", never a
+ * pinned 2.5 ID (Run 11 fix, 2026-12-21): the pinned gemini-2.5-flash
+ * returns model_unavailable on the production key (Google gates the 2.5
+ * models to projects that used them historically — see the registry's
+ * gemini-flash-lite record and PR #1353), so every turn whose picker
+ * hint named it burned its first attempt on a dead model and switched
+ * mid-run. The registry's own Gemini ladder already leads with the
+ * alias; the picker now asks for what the ladder serves.
+ */
 export const LITT_MODEL_ALIASES: StudioModel[] = [
   {
     id: "litt-auto",
@@ -53,7 +63,7 @@ export const LITT_MODEL_ALIASES: StudioModel[] = [
     recommended: true,
     description: "Best model for the task. Routes automatically.",
     apiProvider: "gemini",
-    apiModel: "gemini-2.5-flash",
+    apiModel: "gemini-flash-latest",
     bitsLabel: "~1–5 LiTTBits",
   },
   {
@@ -81,7 +91,7 @@ export const LITT_MODEL_ALIASES: StudioModel[] = [
     isLittAlias: true,
     description: "Everyday work with good quality and speed.",
     apiProvider: "gemini",
-    apiModel: "gemini-2.5-flash",
+    apiModel: "gemini-flash-latest",
     bitsLabel: "Standard LiTTBits",
   },
   {
@@ -123,7 +133,7 @@ export const LITT_MODEL_ALIASES: StudioModel[] = [
     isLittAlias: true,
     description: "Web research, summarization, and information gathering.",
     apiProvider: "gemini",
-    apiModel: "gemini-2.5-flash",
+    apiModel: "gemini-flash-latest",
     bitsLabel: "Standard LiTTBits",
   },
 ];
@@ -147,14 +157,14 @@ export const CHAT_MODELS: StudioModel[] = [
   { id: "claude-sonnet", name: "Claude Sonnet (BYOK)", provider: "anthropic", cost: "paid", speed: "medium", icon: "🔑", category: "byok", apiModel: "claude-sonnet-4-5", description: "Provider bills you directly. No LiTT model markup.", bitsLabel: "No LiTTBits" },
 
   // ── Advanced Providers — raw provider models (collapsible) ───────
-  { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", provider: "gemini", cost: "free", speed: "fast", icon: "⚡", category: "advanced", apiModel: "gemini-2.5-flash", bitsLabel: "Included" },
+  { id: "gemini-flash-latest", name: "Gemini Flash (Latest)", provider: "gemini", cost: "free", speed: "fast", icon: "⚡", category: "advanced", apiModel: "gemini-flash-latest", bitsLabel: "Included" },
   { id: "openrouter-free", name: "OpenRouter Free", provider: "openrouter", cost: "free", speed: "medium", icon: "🎁", category: "advanced", apiProvider: "openrouter-free", apiModel: "openrouter/free", bitsLabel: "Included" },
   { id: "deepseek-free", name: "Nemotron Ultra 550B", provider: "openrouter", cost: "free", speed: "medium", icon: "🐍", category: "advanced", apiProvider: "openrouter-deepseek", apiModel: "nvidia/nemotron-3-ultra-550b-a55b:free", bitsLabel: "Included" },
   { id: "llama-free", name: "Gemma 4 31B", provider: "openrouter", cost: "free", speed: "medium", icon: "🦙", category: "advanced", apiProvider: "openrouter-llama", apiModel: "google/gemma-4-31b-it:free", bitsLabel: "Included" },
   { id: "groq-llama-70b", name: "GPT-OSS 120B (Groq)", provider: "groq", cost: "free", speed: "fast", icon: "🚀", category: "advanced", apiProvider: "groq", apiModel: "openai/gpt-oss-120b", bitsLabel: "Low LiTTBits" },
   { id: "qwen-coder", name: "Nemotron Super 120B", provider: "openrouter", cost: "free", speed: "fast", icon: "⌨️", category: "advanced", apiProvider: "openrouter-qwen", apiModel: "nvidia/nemotron-3-super-120b-a12b:free", bitsLabel: "Low LiTTBits" },
-  { id: "gemini-creative", name: "Gemini Creative", provider: "gemini", cost: "free", speed: "fast", icon: "🎨", category: "advanced", apiModel: "gemini-2.5-flash", bitsLabel: "Included" },
-  { id: "gemini-vision", name: "Gemini Vision", provider: "gemini", cost: "free", speed: "fast", icon: "👁️", category: "advanced", apiModel: "gemini-2.5-flash", bitsLabel: "Included" },
+  { id: "gemini-creative", name: "Gemini Creative", provider: "gemini", cost: "free", speed: "fast", icon: "🎨", category: "advanced", apiModel: "gemini-flash-latest", bitsLabel: "Included" },
+  { id: "gemini-vision", name: "Gemini Vision", provider: "gemini", cost: "free", speed: "fast", icon: "👁️", category: "advanced", apiModel: "gemini-flash-latest", bitsLabel: "Included" },
 ];
 
 export const CODE_MODELS: StudioModel[] = [

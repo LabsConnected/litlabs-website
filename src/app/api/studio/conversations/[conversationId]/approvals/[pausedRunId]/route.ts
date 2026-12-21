@@ -263,6 +263,66 @@ async function settleResumedRunOutcome(opts: {
 }
 
 /**
+ * Run 11 fix (2026-12-21) — what a rejection settles AS, and the
+ * closing message it leaves behind.
+ *
+ * The defect: EVERY rejection settled the whole run "cancelled",
+ * even when the denied step was a late, optional extra and the
+ * run's approved work had already landed. Run 11's headline edit
+ * is the case: the apply_patch was approved, executed, and verified
+ * in the visible page — then the model proposed an unrequested
+ * project.insert_asset, the denial of THAT step cancelled the
+ * entire run, and no closing message was ever produced.
+ *
+ * The paused-run record carries the run's own evidence: the calls
+ * that executed before the pause (priorToolCalls, with success and
+ * mutating flags) and the hadInterveningMutation flag the loop set
+ * when a mutation succeeded. When that evidence shows completed
+ * work, a rejection settles the run COMPLETED — the denial is
+ * recorded (eventType stays approval.rejected) and the closing
+ * message names both what was done and what was declined. When no
+ * work landed, the rejection is the run's whole story and the
+ * historical cancelled settle stands — still with a closing
+ * message, so no denial-terminated run ends in silence.
+ */
+export function rejectionCompletedWork(record: PausedRunRecord): boolean {
+  if (record.hadInterveningMutation === true) return true;
+  return (record.priorToolCalls ?? []).some((c) => c.mutating && c.success);
+}
+
+/** Short human labels for the work that landed before the denied
+ *  step — the calls' own summaries, deduplicated and bounded. */
+export function rejectionCompletedWorkLabels(record: PausedRunRecord): string[] {
+  const labels: string[] = [];
+  for (const c of record.priorToolCalls ?? []) {
+    if (!c.mutating || !c.success) continue;
+    const label =
+      (typeof c.summary === "string" && c.summary.trim()) ||
+      (c.paths && c.paths.length > 0 ? `${c.toolId} (${c.paths.join(", ")})` : c.toolId);
+    if (label && !labels.includes(label)) labels.push(label);
+    if (labels.length >= 3) break;
+  }
+  return labels;
+}
+
+/** The run's closing message after a rejection: what was done (if
+ *  anything) and what was declined, on every denial path. */
+export function rejectionClosingMessage(record: PausedRunRecord): string {
+  if (rejectionCompletedWork(record)) {
+    const labels = rejectionCompletedWorkLabels(record);
+    const done = labels.length > 0 ? `: ${labels.join("; ")}` : "";
+    return (
+      `Done — the work approved earlier in this run was completed and is kept${done}. ` +
+      `A later step (${record.toolId}) was Declined — it was not performed, and it changed nothing.`
+    );
+  }
+  return (
+    `Declined — the gated action (${record.toolId}) was not performed. ` +
+    `Nothing was changed in this run.`
+  );
+}
+
+/**
  * POST /api/studio/conversations/[conversationId]/approvals/[pausedRunId]
  *
  * Resolve a V2 agent loop paused approval. Server-authoritative.
@@ -428,24 +488,33 @@ export async function POST(
 
   // 3. For REJECTED: no resumed execution needed — return immediately.
   // Close out the awaiting transcript message so a refresh doesn't show a
-  // gate that was already decided.
+  // gate that was already decided. Run 11 fix: the settle is no longer
+  // unconditionally "cancelled" — when the run's own record shows work
+  // approved earlier already landed (rejectionCompletedWork), denying
+  // this late step settles the run COMPLETED with the denial recorded,
+  // and the transcript gets a real closing message naming what was
+  // done and what was declined (rejectionClosingMessage). A rejection
+  // with no completed work keeps the cancelled settle, with the same
+  // closing-message guarantee.
   if (body.decision === "rejected") {
-    const awaiting = await getAwaitingApprovalAssistantMessage(conversationId, userId);
-    if (awaiting) {
-      await updateMessageStatus(
-        awaiting.id,
-        userId,
-        "completed",
-        `${awaiting.content || "Approval was required."}\n\nDeclined — the gated action was not performed.`,
-      ).catch(() => undefined);
-    }
+    const completedWork = rejectionCompletedWork(resolved);
+    await writeResumedResultToTranscript({
+      conversationId,
+      userId,
+      projectId: resolved.projectId,
+      pausedRunId,
+      status: "completed",
+      content: rejectionClosingMessage(resolved),
+    });
     await settleResumedRunOutcome({
       record: resolved,
       userId,
-      status: "cancelled",
+      status: completedWork ? "completed" : "cancelled",
       eventType: "approval.rejected",
       patch: {
-        currentActivity: "Approval declined — task cancelled",
+        currentActivity: completedWork
+          ? "Approval declined — completed work kept"
+          : "Approval declined — task cancelled",
         approvalReference: null,
       },
       logEvent: "approval:action_run_reject_settle_failed",
