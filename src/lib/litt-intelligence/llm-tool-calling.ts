@@ -2220,7 +2220,7 @@ export function deterministicComposeResponse(
   const briefDesign = designFromBrief(lastUser);
   const quoted = lastUser.match(/["“]([^"”]{3,60})["”]/)?.[1]?.trim();
   const forMatch = lastUser.match(/\bfor\s+(?:a\s+|an\s+|the\s+)?([A-Z][A-Za-z0-9&' ]{2,50}?)(?:\s+in\s+|\s+with\b|[.,]|$)/)?.[1]?.trim();
-  const title = dog ? "Spring Lake Dog Grooming" : (quoted || forMatch || "Your Website");
+  const title = quoted || forMatch || (dog ? "Spring Lake Dog Grooming" : "Your Website");
   const town = /spring lake/i.test(lastUser) ? "Spring Lake" : null;
   // Dog services come from the pets pack itself (2026-12-18): the
   // pack's demo services are the template content, pack-sourced with
