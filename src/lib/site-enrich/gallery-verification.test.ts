@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   labelCoverage,
   selectVerifiedCandidate,
+  stripPlaceTokens,
   verifyImageForSubject,
 } from "./gallery-verification";
 
@@ -165,5 +166,56 @@ describe("selectVerifiedCandidate — bounded swap-or-omit", () => {
     const { picked, verdicts } = selectVerifiedCandidate(LABEL, [road, puppies, brushing], 2);
     expect(picked).toBeNull();
     expect(verdicts).toHaveLength(2);
+  });
+});
+
+describe("run 8 repeat — place tokens, page-arbitrated domain rule, animal anchor", () => {
+  it("strips place-name tokens from subjects, keeping the real subject", () => {
+    // The repeat's distilled top-up subject, verbatim shape.
+    expect(stripPlaceTokens("groom lake")).toBe("groom");
+    expect(stripPlaceTokens("spring lake dog grooming")).toBe("dog grooming");
+    expect(stripPlaceTokens("dog grooming")).toBe("dog grooming");
+    // A subject that is ONLY a place keeps its words (fallback) —
+    // a lakeside venue's own gallery is genuinely about the place.
+    expect(stripPlaceTokens("lake")).toBe("lake");
+  });
+
+  it("verifies a grooming photo against a place-poisoned label", () => {
+    // Pre-fix: coverage of "groom lake" by this description is 0.5
+    // (no "lake") — a mismatch that starved the top-up onto the
+    // unverifiable lane. The town is not part of the subject.
+    const v = verifyImageForSubject("groom lake", {
+      altText: "A dog being groomed at a pet salon",
+    });
+    expect(v.verdict).toBe("verified");
+  });
+
+  it("the page's subject arbitrates the vet-domain stand-down", () => {
+    const vet = { altText: "veterinarian examining puppy" };
+    // The repeat: the slot label names the vet domain, but the
+    // PAGE is a dog-grooming page — mismatch, named as a conflict.
+    const onGroomingPage = verifyImageForSubject("veterinarian examining puppy", vet, {
+      pageSubject: "dog grooming",
+    });
+    expect(onGroomingPage.verdict).toBe("mismatch");
+    expect(onGroomingPage.reasons[0]).toMatch(/vet\/medical exam/);
+    // A vet clinic's own page: the stand-down is preserved.
+    const onVetPage = verifyImageForSubject("veterinarian examining puppy", vet, {
+      pageSubject: "veterinary clinic exams",
+    });
+    expect(onVetPage.verdict).toBe("verified");
+  });
+
+  it("anchors on the page's animal: an animal-free photo cannot fill an animal page's slot", () => {
+    // The label fully covers ("grooming salon") but the photo
+    // shows no dog at all — on a dog-grooming page that is not a
+    // photo of the page's subject. Pre-fix this verified.
+    const v = verifyImageForSubject(
+      "grooming salon",
+      { altText: "Grooming salon interior with chairs and mirrors" },
+      { pageSubject: "dog grooming" },
+    );
+    expect(v.verdict).toBe("mismatch");
+    expect(v.reasons[0]).toMatch(/no dog/);
   });
 });

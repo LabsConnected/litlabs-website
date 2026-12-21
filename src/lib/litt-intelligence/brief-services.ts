@@ -40,6 +40,8 @@
  * page is NAMED in the closing instead of silently omitted.
  */
 
+import { createHash } from "node:crypto";
+
 import { visibleText } from "./headline-edit";
 
 export interface BriefService {
@@ -285,6 +287,64 @@ export function extractPageServices(html: string): string[] | null {
   return names;
 }
 
+/** A stable fingerprint of one service card's markup: whitespace
+ *  is collapsed so reflow alone does not change the identity, but
+ *  any content edit does. Used for run-start provenance (below):
+ *  a card whose fingerprint matches a card that existed before
+ *  the run started is the same card, whatever the run did around
+ *  it. */
+export function serviceCardFingerprint(cardHtml: string): string {
+  return createHash("sha256").update(cardHtml.replace(/\s+/g, " ").trim()).digest("hex");
+}
+
+export interface PageServiceCard {
+  /** The card's heading text, as displayed. */
+  name: string;
+  /** The card element's outer HTML (the heading element itself
+   *  when the heading sits in no isolable card element). */
+  cardHtml: string;
+  /** serviceCardFingerprint(cardHtml). */
+  fingerprint: string;
+}
+
+/**
+ * The page's service cards with their markup: for each h3/h4
+ * heading in the services container, the smallest div/li/article
+ * holding exactly that heading — the same card isolation the
+ * completion and removal passes use. Null when the page has no
+ * identifiable services container (stand down); a heading with no
+ * isolable card still appears, carrying its heading element as
+ * its markup, so provenance inventories see every named service.
+ * The run-scope snapshot (run-scope-diff.ts) inventories these at
+ * run start so the removal judge can tell a card this run
+ * introduced from one that was already the user's.
+ */
+export function extractPageServiceCards(html: string): PageServiceCard[] | null {
+  const container = findServicesContainer(html);
+  if (!container) return null;
+  const inner = html.slice(container.innerStart, container.innerEnd);
+  const headings = [...inner.matchAll(/<h[34]\b[^>]*>([\s\S]*?)<\/h[34]>/gi)];
+  const spans = elementSpans(inner).filter(
+    (s) => s.tag === "div" || s.tag === "li" || s.tag === "article",
+  );
+  const headingCountIn = (span: TagSpan) =>
+    headings.filter((h) => (h.index ?? 0) >= span.start && (h.index ?? 0) < span.end)
+      .length;
+  const cards: PageServiceCard[] = [];
+  for (const h of headings) {
+    const name = visibleText(h[1]);
+    if (!name) continue;
+    const at = h.index ?? 0;
+    const card = spans
+      .filter((s) => s.start <= at && at < s.end)
+      .filter((s) => headingCountIn(s) === 1)
+      .sort((a, b) => a.end - a.start - (b.end - b.start))[0];
+    const cardHtml = card ? inner.slice(card.start, card.end) : h[0];
+    cards.push({ name, cardHtml, fingerprint: serviceCardFingerprint(cardHtml) });
+  }
+  return cards;
+}
+
 export interface BriefServicesInspection {
   /** False when the page has no identifiable services container —
    *  the judge renders no opinion for this page. */
@@ -391,6 +451,109 @@ export function applyServicesCompletion(
 }
 
 /**
+ * Remove service cards the brief never listed (run 8 repeat,
+ * 2026-12-20; Larry's acceptance bar): when the brief gives an
+ * explicit offer list, an unlisted service card must not stay on
+ * the page — reporting it as an "addition" was not enough when the
+ * same invented card ("Teeth brushing add-on") survived a whole
+ * fix round. A card is removed only when ALL of these hold: its
+ * heading is an addition per inspectBriefServices on this same
+ * HTML, no brief item covers the heading under the existing
+ * synonym rules (rechecked here, so a card like "Full Groom" for
+ * the brief's "haircuts" always survives), the heading sits inside
+ * an identifiable card element (the smallest div/li/article
+ * holding exactly that one heading, mirroring the completion
+ * pass), and at least one card remains afterwards. Cards whose
+ * headings cannot be isolated stay on the page and remain
+ * reportable additions. Returns null when nothing was removed.
+ *
+ * PROVENANCE GATE (independent review of round 3; Larry's ruling:
+ * never automatically delete a pre-existing user service, and
+ * remove only demonstrably AI-invented ones): when the caller
+ * supplies the run-start inventory — `preExistingNames` /
+ * `preExistingFingerprints` from extractPageServiceCards over
+ * the page as it stood BEFORE this run's mutations — a card
+ * matching either is pre-existing (user-authored or left by an
+ * earlier build) and is NEVER removed, whatever the brief says;
+ * it stays a reportable addition. Only a card absent from that
+ * inventory — demonstrably introduced during this run — is a
+ * removal candidate, and it must still pass every check above.
+ * The loop (settleBriefServices) calls for removal only when it
+ * holds trustworthy run-start provenance for the page; the
+ * burden of proof sits on removal, always.
+ */
+export function removeUnlistedServiceCards(
+  html: string,
+  brief: BriefService[],
+  opts?: {
+    preExistingNames?: ReadonlySet<string>;
+    preExistingFingerprints?: ReadonlySet<string>;
+  },
+): { html: string; removedNames: string[] } | null {
+  const inspection = inspectBriefServices(html, brief);
+  if (!inspection.applies || inspection.additions.length === 0) return null;
+  const container = findServicesContainer(html);
+  if (!container) return null;
+  const inner = html.slice(container.innerStart, container.innerEnd);
+  const headings = [...inner.matchAll(/<h[34]\b[^>]*>([\s\S]*?)<\/h[34]>/gi)];
+  if (headings.length <= 1) return null;
+  const spans = elementSpans(inner).filter(
+    (s) => s.tag === "div" || s.tag === "li" || s.tag === "article",
+  );
+  const headingCountIn = (span: TagSpan) =>
+    headings.filter((h) => (h.index ?? 0) >= span.start && (h.index ?? 0) < span.end)
+      .length;
+  const additionSet = new Set(inspection.additions);
+  const removals: { start: number; end: number; name: string }[] = [];
+  const claimedSpans = new Set<string>();
+  for (const h of headings) {
+    const name = visibleText(h[1]);
+    if (!name || !additionSet.has(name)) continue;
+    // Provenance gate: a card that was already on the page when
+    // the run started is the user's, not this run's invention —
+    // never removed, whatever the brief lists. It stays on the
+    // page as a reported addition.
+    if (opts?.preExistingNames?.has(name)) continue;
+    // Synonym safety recheck: never remove a card a brief item
+    // plausibly names, even if the inspection's addition list was
+    // computed from a different page state.
+    if (brief.some((item) => briefItemCoveredBy(item, name))) continue;
+    const at = h.index ?? 0;
+    const card = spans
+      .filter((s) => s.start <= at && at < s.end)
+      .filter((s) => headingCountIn(s) === 1)
+      .sort((a, b) => a.end - a.start - (b.end - b.start))[0];
+    if (!card) continue;
+    // Provenance gate, second form: the identical card markup
+    // existed at run start (the heading may have been re-worded
+    // since — the card itself is still the pre-existing one).
+    if (
+      opts?.preExistingFingerprints?.has(
+        serviceCardFingerprint(inner.slice(card.start, card.end)),
+      )
+    ) {
+      continue;
+    }
+    const key = `${card.start}:${card.end}`;
+    if (claimedSpans.has(key)) continue;
+    claimedSpans.add(key);
+    removals.push({ start: card.start, end: card.end, name });
+  }
+  if (removals.length === 0) return null;
+  // Never remove the last remaining card.
+  const chosen = removals.slice(0, headings.length - 1);
+  if (chosen.length === 0) return null;
+  let nextInner = inner;
+  for (const r of [...chosen].sort((a, b) => b.start - a.start)) {
+    nextInner = nextInner.slice(0, r.start) + nextInner.slice(r.end);
+  }
+  const out =
+    html.slice(0, container.innerStart) + nextInner + html.slice(container.innerEnd);
+  if (out === html) return null;
+  return { html: out, removedNames: chosen.map((r) => r.name) };
+}
+
+/**
  * The loop-verified closing note for the services check. Services
  * are reported as actually present on the re-read page; a brief
  * item that did not make the page is NAMED, never silently
@@ -398,13 +561,22 @@ export function applyServicesCompletion(
  * items from the brief. `completedNames` marks the loop's own
  * repair: the build dropped those items and the finale added them
  * from the brief's list — stated plainly, not dressed as the
- * model's work.
+ * model's work. `removedNames` marks the run 8 repeat removal pass:
+ * unlisted cards the finale took OFF the page — reported plainly
+ * as removals, while `additions` lists only additions still on the
+ * page after removal.
  */
 export function briefServicesNote(args: {
   briefNames: string[];
   stillMissing: BriefService[];
   additions: string[];
   completedNames: string[];
+  removedNames?: string[];
+  /** Additions that were already on the page before this run
+   *  started (run-start provenance): reported as pre-existing
+   *  and deliberately left in place — never removed, never
+   *  lumped in with this run's own additions. */
+  preExistingAdditions?: string[];
 }): string {
   const parts: string[] = [];
   if (args.completedNames.length > 0) {
@@ -430,10 +602,25 @@ export function briefServicesNote(args: {
         `because the page does not have ${missingNames.length === 1 ? "it" : "them"} — the gap is stated, not passed over.`,
     );
   }
+  if (args.removedNames && args.removedNames.length > 0) {
+    parts.push(
+      `Removed from the page: ${args.removedNames.join(", ")} — your brief's service list does not include ` +
+        `${args.removedNames.length === 1 ? "it" : "them"}, so ${args.removedNames.length === 1 ? "it was" : "they were"} ` +
+        `taken off the services section and the removal confirmed by re-reading the saved page.`,
+    );
+  }
   if (args.additions.length > 0) {
     parts.push(
       `Also on the page, beyond your brief's list: ${args.additions.join(", ")} — ` +
         `${args.additions.length === 1 ? "an addition" : "additions"}, not items from your brief.`,
+    );
+  }
+  if (args.preExistingAdditions && args.preExistingAdditions.length > 0) {
+    parts.push(
+      `Already on your page before this run and left in place: ${args.preExistingAdditions.join(", ")} — ` +
+        `${args.preExistingAdditions.length === 1 ? "it is" : "they are"} not in your brief's list, but ` +
+        `${args.preExistingAdditions.length === 1 ? "it" : "they"} did not come from this run, so ` +
+        `${args.preExistingAdditions.length === 1 ? "it was" : "they were"} not removed.`,
     );
   }
   return parts.join(" ");

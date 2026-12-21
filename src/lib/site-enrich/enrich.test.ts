@@ -27,8 +27,15 @@ function isOpenverse(url: string) {
 }
 
 // A tiny valid JPEG header so nothing downstream complains about content.
+// The body carries the URL's own bytes after the header: distinct
+// provider URLs are distinct photos (distinct content hashes), the
+// way real photo downloads differ — one identical body for every
+// URL made the byte-dedupe treat every photo as the same photo.
 function fakeImageResponse(url = "https://img.example/photo.jpg") {
-  const body = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+  const body = Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]),
+    Buffer.from(url),
+  ]);
   return {
     ok: true,
     status: 200,
@@ -36,6 +43,39 @@ function fakeImageResponse(url = "https://img.example/photo.jpg") {
     arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
     url,
   };
+}
+
+// Run 8 repeat (2026-12-20): placement is verified-or-nothing on
+// every path, so a candidate with no provider description (the
+// LoremFlickr lane these tests used as a dummy photo source) is
+// refused. Tests that exercise enrich's PLUMBING (materialization,
+// repair, floor counting) rather than a specific lane now source
+// their photos from this Pexels echo lane: its results carry a
+// description built from the query itself, the way a matching real
+// result's alt text covers the subject it was found for. Set
+// PEXELS_API_KEY in the test and route api.pexels.com here.
+function pexelsEchoResponse(url: string) {
+  const q = new URL(url).searchParams.get("query") ?? "photo";
+  // Query-specific photo ids: distinct queries return distinct
+  // photos, as a real index does — one fixed pool for every query
+  // made concurrent resolves collide on the same first candidate.
+  let h = 0;
+  for (let i = 0; i < q.length; i++) h = (h * 31 + q.charCodeAt(i)) >>> 0;
+  return {
+    ok: true,
+    status: 200,
+    headers: new Map([["content-type", "application/json"]]),
+    json: async () => ({
+      photos: [0, 1, 2, 3, 4, 5, 6, 7].map((i) => ({
+        src: { large2x: `https://images.pexels.com/echo-${h}-${i}.jpg` },
+        photographer: "Test",
+        alt: q,
+      })),
+    }),
+  };
+}
+function isPexels(url: string) {
+  return url.includes("api.pexels.com");
 }
 
 interface FakeTransport {
@@ -249,6 +289,7 @@ describe("resolveSlotImage", () => {
 
 describe("enrichStaticSiteVisuals", () => {
   it("materializes data-litt-image slots into project asset paths", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
     const transport = makeTransport({
       "index.html": `<html><body><img data-litt-image="coffee beans roast" alt="Beans"></body></html>`,
     });
@@ -257,7 +298,8 @@ describe("enrichStaticSiteVisuals", () => {
       path: "assets/images/coffee-beans.jpg",
       sitePath: "assets/images/coffee-beans.jpg",
     });
-    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u))));
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
@@ -269,6 +311,7 @@ describe("enrichStaticSiteVisuals", () => {
   });
 
   it("injects a hero background for data-litt-bg", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
     const transport = makeTransport({
       "index.html": `<section class="hero" data-litt-bg="espresso pour"><h1>Ember</h1></section>`,
     });
@@ -277,7 +320,8 @@ describe("enrichStaticSiteVisuals", () => {
       path: "assets/images/espresso.jpg",
       sitePath: "assets/images/espresso.jpg",
     });
-    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u))));
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
 
     await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
@@ -285,6 +329,7 @@ describe("enrichStaticSiteVisuals", () => {
   });
 
   it("repairs a broken relative ref using alt-text keywords", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
     const transport = makeTransport({
       "index.html": `<img src="assets/images/missing.jpg" alt="fresh roasted coffee">`,
     });
@@ -293,7 +338,8 @@ describe("enrichStaticSiteVisuals", () => {
       path: "assets/images/repaired.jpg",
       sitePath: "assets/images/repaired.jpg",
     });
-    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u))));
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
 
     await enrichStaticSiteVisuals(transport as never, {});
     expect(transport.files.get("index.html")).toContain('src="assets/images/repaired.jpg"');
@@ -354,6 +400,7 @@ describe("enrichStaticSiteVisuals", () => {
     // <img src="assets/images/placeholder.svg"> slots directly (no
     // data-litt-image marker). The repair pass must treat the local
     // placeholder as a slot to fill, not as an existing asset to keep.
+    process.env.PEXELS_API_KEY = "test-key";
     const transport = makeTransport({
       "index.html": `<html><body><h1>LiTT Food Court</h1><img src="assets/images/placeholder.svg" alt="street food stall"></body></html>`,
       "assets/images/placeholder.svg": "<svg></svg>",
@@ -363,7 +410,8 @@ describe("enrichStaticSiteVisuals", () => {
       path: "assets/images/repaired.jpg",
       sitePath: "assets/images/repaired.jpg",
     });
-    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u))));
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
@@ -401,6 +449,7 @@ describe("enrichStaticSiteVisuals", () => {
   });
 
   it("reports zero unresolved placeholders when every slot resolves", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
     const transport = makeTransport({
       "index.html": `<html><body><img data-litt-image="coffee beans roast" alt="Beans"></body></html>`,
     });
@@ -409,7 +458,8 @@ describe("enrichStaticSiteVisuals", () => {
       path: "assets/images/coffee-beans.jpg",
       sitePath: "assets/images/coffee-beans.jpg",
     });
-    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u))));
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
     expect(report.unresolvedPlaceholders).toEqual([]);
@@ -518,6 +568,7 @@ describe("enrichStaticSiteVisuals", () => {
   // reference, it is never left in the shipped HTML.
 
   it("replaces an external hotlink that fails rehosting (HTTP 404) instead of shipping it", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
     const transport = makeTransport({
       "index.html": `<img src="https://images.unsplash.com/photo-1447933601403-0c666a8787e1?w=1200&q=80" alt="coffee">`,
     });
@@ -527,7 +578,8 @@ describe("enrichStaticSiteVisuals", () => {
       url.includes("unsplash")
         ? { success: false, error: "HTTP 404" }
         : { success: true, path: `assets/images/r${++n}.jpg`, sitePath: `assets/images/r${n}.jpg` });
-    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u))));
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
 
     await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
@@ -537,14 +589,19 @@ describe("enrichStaticSiteVisuals", () => {
   });
 
   it("replaces an external hotlink whose payload is not an image (content-type rejection)", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
     const transport = makeTransport({
-      "index.html": `<img src="https://cdn.evil.example/track.gif" alt="x">`,
+      // The alt names the replacement's subject (run 8 repeat: the
+      // replacement resolve verifies against it — a one-letter alt
+      // carries no subject to verify against).
+      "index.html": `<img src="https://cdn.evil.example/track.gif" alt="coffee beans">`,
     });
     mockInsertAssetFromUrl.mockImplementation(async (url: string) =>
       url.includes("evil.example")
         ? { success: false, error: "Not an image content-type: text/html" }
         : { success: true, path: "assets/images/ok.jpg", sitePath: "assets/images/ok.jpg" });
-    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u))));
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
 
     await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
@@ -592,12 +649,14 @@ describe("enrichStaticSiteVisuals", () => {
       "index.html": `<style>.hero{background-image:url('https://images.unsplash.com/photo-1507135547701-434797553377?q=80&w=2070');}</style>
         <div class="hero"><h1>Ember</h1></div>`,
     });
+    process.env.PEXELS_API_KEY = "test-key";
     let n = 0;
     mockInsertAssetFromUrl.mockImplementation(async (url: string) =>
       url.includes("unsplash")
         ? { success: false, error: "Failed to download asset: HTTP 404" }
         : { success: true, path: `assets/images/r${++n}.jpg`, sitePath: `assets/images/r${n}.jpg` });
-    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u))));
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
 
     await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
@@ -607,6 +666,7 @@ describe("enrichStaticSiteVisuals", () => {
   });
 
   it("repairs a missing relative CSS url() image ref", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
     const transport = makeTransport({
       "index.html": `<div style="background: url(images/missing-hero.png) center/cover;"><h1>x</h1></div>`,
     });
@@ -615,7 +675,8 @@ describe("enrichStaticSiteVisuals", () => {
       path: "assets/images/fixed.jpg",
       sitePath: "assets/images/fixed.jpg",
     });
-    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u))));
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
 
     await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
@@ -659,6 +720,7 @@ describe("enrichStaticSiteVisuals", () => {
   });
 
   it("injects a real-photo gallery when the entry page is short of the ≥3-photo floor", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
     const transport = makeTransport({
       "index.html": `<html><head><title>Ember Roast</title></head><body>
         <h1>Ember Roast Coffee</h1><img src="assets/images/hero.jpg"></body></html>`,
@@ -669,7 +731,8 @@ describe("enrichStaticSiteVisuals", () => {
       n += 1;
       return { success: true, path: `assets/images/g${n}.jpg`, sitePath: `assets/images/g${n}.jpg`, sizeBytes: 120_000 };
     });
-    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u))));
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
@@ -682,6 +745,7 @@ describe("enrichStaticSiteVisuals", () => {
   });
 
   it("an undersized image is kept but does not count toward the photo floor", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
     const transport = makeTransport({
       "index.html": `<html><body><img src="https://cdn.example.com/tiny.png" alt="logo"></body></html>`,
     });
@@ -693,7 +757,8 @@ describe("enrichStaticSiteVisuals", () => {
       n += 1;
       return { success: true, path: `assets/images/f${n}.jpg`, sitePath: `assets/images/f${n}.jpg`, sizeBytes: 200_000 };
     });
-    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u))));
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
@@ -751,23 +816,31 @@ describe("enrichStaticSiteVisuals", () => {
     // next provider before counting as failed. The floor buys its 3
     // owed photos as one concurrent batch, so the 3 failures land one
     // per in-flight resolve (each absorbs its failure as a lane
-    // fallthrough and succeeds on the next lane) instead of
+    // fallthrough and succeeds on a later lane) instead of
     // sequentially burning one whole resolve — hence imagesFailed is 0,
     // not the 1 the old sequential loop recorded.
+    // Run 8 repeat: the success lane is the verified Pexels echo —
+    // the fallthrough lane behind it (LoremFlickr) now downloads but
+    // is refused as unverifiable, so the resolves land on their swap
+    // candidates instead of the old g4-first-success numbering; the
+    // floor outcome (3 resolved, 0 failed) is what this test pins.
+    process.env.PEXELS_API_KEY = "test-key";
     let n = 0;
     mockInsertAssetFromUrl.mockImplementation(async () => {
       n += 1;
       if (n <= 3) return { success: false, error: "HTTP 503" };
       return { success: true, path: `assets/images/g${n}.jpg`, sitePath: `assets/images/g${n}.jpg`, sizeBytes: 120_000 };
     });
-    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u))));
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
     expect(report.imagesResolved).toBe(3);
     expect(report.imagesFailed).toBe(0);
     expect(html).toContain("litt-gallery");
-    expect(html).toContain('src="assets/images/g4.jpg"');
+    const landed = [...html.matchAll(/src="assets\/images\/g\d+\.jpg"/g)];
+    expect(landed).toHaveLength(3);
   });
 
   it("gives the photo floor its own deadline when earlier phases burn the shared budget", async () => {
@@ -779,6 +852,7 @@ describe("enrichStaticSiteVisuals", () => {
     // shared deadline kills it; the floor must still resolve all of its
     // photos afterwards under a fresh deadline of its own.
     process.env.ENRICH_TOTAL_TIMEOUT_MS = "200";
+    process.env.PEXELS_API_KEY = "test-key";
     try {
       const transport = makeTransport({
         "index.html": `<html><head><title>Ember Roast</title></head><body>
@@ -801,6 +875,7 @@ describe("enrichStaticSiteVisuals", () => {
               init?.signal?.addEventListener("abort", () => reject(new Error("AbortError")), { once: true });
             });
           }
+          if (isPexels(String(url))) return Promise.resolve(pexelsEchoResponse(String(url)));
           return Promise.resolve(fakeImageResponse(String(url)));
         }),
       );
@@ -831,6 +906,7 @@ describe("enrichStaticSiteVisuals", () => {
     // is one resolve's first lane — the two photos then land on
     // downloads 10 and 11 as lane fallthroughs. The floor must keep
     // going past the old cap to get there.
+    process.env.PEXELS_API_KEY = "test-key";
     const transport = makeTransport({
       "index.html": `<html><head><title>Ember Roast</title></head><body>
         <h1>Ember Roast Coffee</h1><img src="assets/images/hero.jpg"></body></html>`,
@@ -842,7 +918,8 @@ describe("enrichStaticSiteVisuals", () => {
       if (n <= 9) return { success: false, error: "HTTP 503" };
       return { success: true, path: `assets/images/g${n}.jpg`, sitePath: `assets/images/g${n}.jpg`, sizeBytes: 120_000 };
     });
-    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u))));
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
@@ -953,6 +1030,7 @@ describe("enrichStaticSiteVisuals", () => {
     // second photo dies outright at 200ms); concurrent buying lands
     // both in ~160ms.
     process.env.ENRICH_TOTAL_TIMEOUT_MS = "200";
+    process.env.PEXELS_API_KEY = "test-key";
     try {
       const transport = makeTransport({
         // Viewport meta included so the responsive floor is a no-op
@@ -972,8 +1050,12 @@ describe("enrichStaticSiteVisuals", () => {
           // Openverse is a JSON search API, not an image lane — answer
           // it empty at once (as the resolver tests above do) so the
           // ~160ms delay below measures only the image-lane probes the
-          // floor is racing against its budget.
+          // floor is racing against its budget. The Pexels search API
+          // (run 8 repeat: the verified lane these resolves now use)
+          // answers at once for the same reason; the delay measures
+          // the photo DOWNLOADS.
           if (isOpenverse(String(url))) return Promise.resolve(openverseEmpty());
+          if (isPexels(String(url))) return Promise.resolve(pexelsEchoResponse(String(url)));
           // Every image lane answers only after ~160ms, and — exactly
           // like real fetch — dies if the caller's signal aborts first.
           return new Promise((resolvePromise, reject) => {
@@ -1013,6 +1095,7 @@ describe("enrichStaticSiteVisuals", () => {
     // the claim, all 3 owed resolves would pass the entry check while
     // the counters still read 6 (they only move as resolves settle) and
     // the pass would end at 9 entries — over budget.
+    process.env.PEXELS_API_KEY = "test-key";
     const slots = Array.from({ length: 6 }, (_, i) => `<img data-litt-image="coffee ${i}" alt="s${i}">`).join("");
     const transport = makeTransport({
       "index.html": `<html><head><title>Ember Roast</title></head><body><h1>Ember Roast</h1>${slots}</body></html>`,
@@ -1030,7 +1113,8 @@ describe("enrichStaticSiteVisuals", () => {
       };
     });
     vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
-      isOpenverse(String(u)) ? openverseEmpty() : fakeImageResponse(String(u))));
+      isPexels(String(u)) ? pexelsEchoResponse(String(u))
+      : isOpenverse(String(u)) ? openverseEmpty() : fakeImageResponse(String(u))));
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
@@ -1388,6 +1472,7 @@ describe("resolveSlotCandidates — run-6 yield", () => {
 
 describe("no AI-generated imagery in site builds (Larry ruling 2026-12-12)", () => {
   it("replaces a model-authored pollinations img instead of rehosting it", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
     const transport = makeTransport({
       "index.html": `<section class="hero"><img src="https://image.pollinations.ai/prompt/dog%20grooming?seed=1" alt="Dog grooming"></section>`,
     });
@@ -1396,7 +1481,8 @@ describe("no AI-generated imagery in site builds (Larry ruling 2026-12-12)", () 
       return { success: true, path: "assets/images/real-dog.jpg", sitePath: "assets/images/real-dog.jpg", sizeBytes: 120_000 };
     });
     vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
-      isOpenverse(String(u)) ? openverseEmpty() : fakeImageResponse(String(u))));
+      isPexels(String(u)) ? pexelsEchoResponse(String(u))
+      : isOpenverse(String(u)) ? openverseEmpty() : fakeImageResponse(String(u))));
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;

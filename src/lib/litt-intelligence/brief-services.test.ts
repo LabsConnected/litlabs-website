@@ -5,8 +5,30 @@ import {
   extractBriefServices,
   extractPageServices,
   inspectBriefServices,
+  removeUnlistedServiceCards,
 } from "./brief-services";
-import { settleBriefServices } from "./agent-loop-v2";
+import { enrichPlacementScopeForRequest, settleBriefServices } from "./agent-loop-v2";
+import type { RunStartSnapshot } from "./run-scope-diff";
+
+/**
+ * A run-start snapshot for a project with NO page yet (a fresh
+ * build): a complete walk with an empty inventory, so every card
+ * on the final page is demonstrably this run's and removal is
+ * allowed. Independent review of round 3 (Larry's ruling):
+ * settleBriefServices removes NOTHING without trustworthy
+ * run-start provenance — the two settle tests below that assert
+ * removal pass this snapshot because the runs they model are
+ * fresh builds; the no-snapshot behaviour (report only, page
+ * untouched) is pinned in run-scope-review.test.ts.
+ */
+const FRESH_RUN_START: RunStartSnapshot = {
+  complete: true,
+  fileHashes: new Map(),
+  hadBuiltPage: false,
+  pageServices: new Map(),
+  unreadablePages: new Set(),
+  htmlContents: new Map(),
+};
 
 /**
  * Run-8 services defect (2026-12-20): the brief listed six
@@ -218,6 +240,7 @@ describe("settleBriefServices — the finale judge over persisted state", () => 
       transport: transport as never,
       writtenHashes: new Map(),
       candidatePaths: ["index.html"],
+      runStart: FRESH_RUN_START,
     });
     expect(result.passed).toBe(true);
     expect(result.note).toContain("Flea baths");
@@ -256,5 +279,135 @@ describe("settleBriefServices — the finale judge over persisted state", () => 
       candidatePaths: ["index.html"],
     });
     expect(result).toEqual({});
+  });
+});
+
+describe("run 8 repeat — unlisted service cards are removed, not just reported", () => {
+  const brief = extractBriefServices(BRIEF)!;
+
+  function makeTransport(files: Record<string, string>) {
+    const map = new Map(Object.entries(files));
+    return {
+      files: map,
+      projectId: "p1",
+      workspaceId: "w1",
+      userId: "u1",
+      async listFiles(dir: string) {
+        const prefix = dir ? `${dir}/` : "";
+        const names = new Map<string, string>();
+        for (const k of map.keys()) {
+          if (dir && !k.startsWith(prefix)) continue;
+          const rest = k.slice(prefix.length);
+          const seg = rest.split("/")[0];
+          names.set(seg, rest.includes("/") ? "folder" : "file");
+        }
+        if (!dir) names.delete("");
+        return { entries: [...names].map(([name, type]) => ({ name, type })) };
+      },
+      async readFile(p: string) {
+        const c = map.get(p);
+        if (c === undefined) throw new Error(`ENOENT ${p}`);
+        return { content: c, size: c.length };
+      },
+      async writeFile(p: string, c: string) {
+        map.set(p, c);
+        return { saved: true };
+      },
+      async writeBinaryFile() {
+        return { saved: true };
+      },
+      async deleteFile(p: string) {
+        map.delete(p);
+        return { saved: true };
+      },
+    };
+  }
+
+  it("removeUnlistedServiceCards takes the invented card off run 8's page", () => {
+    // The repeat shipped "Teeth brushing add-on" as a seventh card
+    // even though round 2 already REPORTED additions. Larry's bar:
+    // when the brief lists the offers, an unlisted card is not on
+    // the page. ("Teeth Brushing" is the fixture's card heading.)
+    const removal = removeUnlistedServiceCards(RUN8_SERVICES_PAGE, brief);
+    expect(removal).not.toBeNull();
+    expect(removal!.removedNames).toEqual(["Teeth Brushing"]);
+    expect(extractPageServices(removal!.html)).toEqual([
+      "Bath & Brush",
+      "Full Groom",
+      "Puppy's First Groom",
+      "De-Shedding",
+      "Nail Trim & Grind",
+    ]);
+    const after = inspectBriefServices(removal!.html, brief);
+    expect(after.additions).toEqual([]);
+  });
+
+  it("never removes a card a brief item plausibly names (the synonym guard)", () => {
+    // "Full Groom" is the brief's "Haircuts" under the synonym
+    // rules — it is on the kept list above; assert it directly so
+    // a future tightening cannot silently start eating brief cards.
+    const removal = removeUnlistedServiceCards(RUN8_SERVICES_PAGE, brief);
+    expect(removal!.removedNames).not.toContain("Full Groom");
+    expect(removal!.html).toContain("Full Groom");
+  });
+
+  it("leaves an addition whose heading is not inside a removable card, for the note to name", () => {
+    const bare = `<!doctype html><html><body>
+<section class="services"><h2>Our Services</h2>
+<h3>Bath &amp; Brush</h3><p>[Your price]</p>
+<h3>Full Groom</h3><p>[Your price]</p>
+<h3>Teeth Brushing</h3><p>[Your price]</p>
+</section></body></html>`;
+    expect(removeUnlistedServiceCards(bare, brief)).toBeNull();
+  });
+
+  it("the note reports a removal plainly as a removal", () => {
+    const note = briefServicesNote({
+      briefNames: ["Baths", "Haircuts", "Nail trims", "De-shedding", "Puppy grooms", "Flea baths"],
+      stillMissing: [],
+      additions: [],
+      completedNames: ["Flea baths"],
+      removedNames: ["Teeth Brushing"],
+    });
+    expect(note).toContain("Removed from the page: Teeth Brushing");
+    expect(note).not.toContain("Also on the page");
+  });
+
+  it("settleBriefServices removes the unlisted card from the persisted page", async () => {
+    const transport = makeTransport({ "index.html": RUN8_SERVICES_PAGE });
+    const result = await settleBriefServices({
+      userMessage: BRIEF,
+      transport: transport as never,
+      writtenHashes: new Map(),
+      candidatePaths: ["index.html"],
+      runStart: FRESH_RUN_START,
+    });
+    expect(result.passed).toBe(true);
+    expect(result.note).toContain("Removed from the page: Teeth Brushing");
+    const persisted = transport.files.get("index.html")!;
+    expect(persisted).not.toContain("Teeth Brushing");
+    expect(persisted).toContain("<h3>Flea baths</h3>");
+    expect(persisted).toContain("Full Groom");
+  });
+});
+
+describe("run 8 repeat — enrichPlacementScopeForRequest", () => {
+  it("gives build briefs and image requests the full placement pass", () => {
+    expect(enrichPlacementScopeForRequest(BRIEF)).toBe("full");
+    expect(enrichPlacementScopeForRequest("Build a website for my bakery")).toBe("full");
+    expect(enrichPlacementScopeForRequest("Add more photos to the gallery")).toBe("full");
+    expect(enrichPlacementScopeForRequest("Replace the hero image with a puppy photo")).toBe("full");
+  });
+
+  it("confines text-only edits to authored scope", () => {
+    // The repeat's edit, verbatim shape: a headline change whose
+    // enrichment pass added a gallery photo behind its back.
+    expect(
+      enrichPlacementScopeForRequest("Change the main headline to: Spring Lake's happiest dogs start here"),
+    ).toBe("authored");
+    expect(enrichPlacementScopeForRequest("Fix the typo in the footer")).toBe("authored");
+    expect(enrichPlacementScopeForRequest("Update the prices on the services section")).toBe("authored");
+    expect(enrichPlacementScopeForRequest("")).toBe("authored");
+    expect(enrichPlacementScopeForRequest(undefined)).toBe("authored");
   });
 });
