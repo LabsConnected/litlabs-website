@@ -212,6 +212,72 @@ describe("CommandComposer — voice round 2", () => {
     expect(voice.resumeConversation).toHaveBeenCalledTimes(1);
   });
 
+  it("settlement arriving as a gate-less loadMessages replacement still speaks (Greptile P1 ordering)", async () => {
+    // The ordering Greptile flagged on PR #1361, reproduced faithfully:
+    // in production the paused message is placed in the store by the
+    // send paths BEFORE onSend returns pendingApproval — it is not
+    // emitted as a store update after arming. The approval click path
+    // then writes only to the execution store, and settlement arrives
+    // via loadMessages: a wholesale replacement whose mapped messages
+    // carry NO pendingApproval field at all (toChatMessage drops it).
+    // If the watch has not bound the message id by then, its by-gate
+    // search finds nothing and the reply is never spoken.
+    const denialText =
+      "Declined — the gated action (site.compose) was not performed. Nothing was changed in this run.";
+    const onSend = vi.fn(async () => ({
+      accepted: true,
+      persisted: true,
+      reply: "I need your approval before I build that.",
+      pendingApproval: {
+        toolId: "site.compose",
+        reason: "Build the site",
+        pausedRunId: "run-44",
+      },
+    }));
+    // The paused message is already in the store before the turn is
+    // even sent — the production arm-time state.
+    useConversationStore.setState({
+      messagesByConversationId: {
+        [CONVERSATION_ID]: [
+          assistantMessage({
+            content: "I need your approval before I build that.",
+            pendingApproval: {
+              toolId: "site.compose",
+              reason: "Build the site",
+              pausedRunId: "run-44",
+            },
+          }),
+        ],
+      },
+    });
+    render(<CommandComposer value="" onChange={vi.fn()} onSend={onSend} busy={false} />);
+
+    await act(async () => {
+      voice.transcriptComplete!("build me a dog grooming site");
+    });
+    expect(voice.speakText).toHaveBeenCalledTimes(1);
+
+    // The NEXT conversation-store update is the settlement itself, in
+    // loadMessages shape: same server id, terminal status, final
+    // content — and no pendingApproval field whatsoever. No
+    // intermediate update ever re-emits the paused snapshot.
+    act(() => {
+      useConversationStore.setState({
+        messagesByConversationId: {
+          [CONVERSATION_ID]: [
+            assistantMessage({
+              status: "completed",
+              content: denialText,
+            }),
+          ],
+        },
+      });
+    });
+    expect(voice.speakText).toHaveBeenCalledTimes(2);
+    expect(voice.speakText).toHaveBeenLastCalledWith(denialText, { voiceTurn: true });
+    expect(voice.resumeConversation).toHaveBeenCalledTimes(1);
+  });
+
   it("the approval watch stays silent if the conversation was switched away", async () => {
     const onSend = vi.fn(async () => ({
       accepted: true,

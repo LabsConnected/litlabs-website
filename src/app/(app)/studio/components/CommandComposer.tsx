@@ -414,9 +414,13 @@ export default function CommandComposer({
   // a store subscription (not a render effect) and must always call
   // the current speakText / resumeConversation.
   const speakTextRef = useRef(speakText);
-  speakTextRef.current = speakText;
+  useEffect(() => {
+    speakTextRef.current = speakText;
+  }, [speakText]);
   const resumeConversationRef = useRef(resumeConversation);
-  resumeConversationRef.current = resumeConversation;
+  useEffect(() => {
+    resumeConversationRef.current = resumeConversation;
+  }, [resumeConversation]);
   // Approval-resumed speech (voice round 2, Dec 21): a voice turn
   // that pauses for approval resolves its send at the PAUSE — only
   // the pause line is spoken there. The resumed run's real reply
@@ -441,12 +445,31 @@ export default function CommandComposer({
       // to watch, so the watch simply does not arm there. The real
       // store is a zustand store and always provides it.
       if (typeof useConversationStore.getState !== "function") return;
-      const conversationId = useConversationStore.getState().selectedConversationId;
+      const storeState = useConversationStore.getState();
+      const conversationId = storeState.selectedConversationId;
       if (!conversationId) return;
+      // Bind the paused message's id NOW, at arm time (Greptile P1 on
+      // PR #1361 — the claim was real). Both send paths place the
+      // paused message in the store — with its server id and the gate
+      // attached — BEFORE returning pendingApproval, so it is here to
+      // be found. Lazy binding inside the watch callback is not
+      // enough: the approval click path writes only to the execution
+      // store, so no conversation-store update carrying the gate is
+      // guaranteed before settlement — and settlement itself arrives
+      // via loadMessages, whose mapped messages (toChatMessage) carry
+      // NO pendingApproval at all. A watch that reaches the settled
+      // update still unbound finds nothing by gate and stays mute.
+      // The id survives that replacement (same server message), so an
+      // arm-time binding lets the watch follow the message through it.
+      const pausedMessage = (
+        storeState.messagesByConversationId[conversationId] ?? []
+      ).find(
+        (m) => m.role === "assistant" && m.pendingApproval?.pausedRunId === pausedRunId,
+      );
       voiceApprovalWatchRef.current = {
         conversationId,
         pausedRunId,
-        messageId: null,
+        messageId: pausedMessage?.id ?? null,
         armedAt: Date.now(),
       };
     },
