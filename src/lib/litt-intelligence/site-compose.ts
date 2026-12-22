@@ -1173,27 +1173,174 @@ export function parseBriefHours(brief: string): BriefHours {
   for (const m of brief.matchAll(new RegExp(`\\bclosed\\b[^.!?]{0,20}?\\b${dayAlt}\\b`, "gi"))) {
     for (const d of daySetFromLabel(m[0])) closedDays.add(d);
   }
+  // Attribute each range to the days of its own statement
+  // (round 7, PR #1362 Greptile): the previous lookback pooled
+  // every weekday named anywhere in the sentence, so a second
+  // day's range also credited the first day ("Monday 9 AM to
+  // 5 PM, and on Tuesday: 10 AM to 2 PM" gave Monday both
+  // ranges), and a range stated before its day ("9 AM to 5 PM
+  // on Monday") found no days behind it and fell back to all
+  // seven. The attribution now follows the same claim-ownership
+  // principles as the publish guard's factTimesByWeekday:
+  //  1. a range owns the day mentions it directly trails (the
+  //     run ending just before it, walked back over list/range
+  //     connectors only);
+  //  2. a range that trails no unclaimed mention owns the
+  //     mentions it precedes (the run starting just after it);
+  //  3. a forward claim is provisional on its last mention —
+  //     a range that directly trails a forward-claimed mention
+  //     takes that mention; a range that claims no mention
+  //     joins the claim of the nearest claimed range with no
+  //     mention between them (split hours).
+  // Range connectors between consecutive claimed mentions
+  // expand the days in between, and the collective words
+  // (weekdays / weekends / daily) are read from the range's
+  // own statement span. A range whose statement names no day
+  // at all keeps the long-standing fallback: it applies to
+  // every day.
+  const ranges: Array<{ start: number; end: number; open: number; close: number }> = [];
   for (const m of brief.matchAll(TIME_RANGE_RE)) {
     const a = parseTimeEndpoint(m[1]);
     const b = parseTimeEndpoint(m[2]);
     if (!a || !b) continue;
     const resolved = resolveRangeMinutes(a, b);
     if (!resolved) continue;
-    const [open, close] = resolved;
-    // The day expression belongs to the same statement: look back
-    // within the current sentence only.
-    const lookback = brief
-      .slice(Math.max(0, (m.index ?? 0) - 64), m.index ?? 0)
-      .split(/[.!?]\s/)
-      .pop() ?? "";
-    let days = daySetFromLabel(lookback);
-    if (days.size === 0) days = new Set([0, 1, 2, 3, 4, 5, 6]);
-    const key = `${open}-${close}`;
+    const start = m.index ?? 0;
+    ranges.push({ start, end: start + m[0].length, open: resolved[0], close: resolved[1] });
+  }
+  const mentions: Array<{ day: number; index: number; end: number }> = [];
+  for (const m of brief.matchAll(WEEKDAY_TOKEN_RE)) {
+    const day = WEEKDAY_INDEX[m[1].toLowerCase()];
+    if (day !== undefined) {
+      mentions.push({ day, index: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
+    }
+  }
+  const LIST_OR_RANGE_GAP = /^[\s,&]*(?:(?:and|to|through|thru|–|—|-)[\s,&]*)*$/i;
+  const RANGE_JOIN = /^\s*(?:–|—|-|to|through|thru)\s*$/i;
+  const DIRECT_TRAIL_GAP = /^[\s,:;]*$/;
+  const gapText = (from: number, to: number) => brief.slice(from, to);
+  const rangeInside = (from: number, to: number) =>
+    ranges.some((r) => r.start < to && r.end > from);
+  const owner = new Map<number, number>();
+  const claimKind = new Map<number, "trail" | "forward">();
+  const claimRun = (rangeIdx: number, run: number[], kind: "trail" | "forward") => {
+    for (const mi of run) {
+      owner.set(mi, rangeIdx);
+      claimKind.set(mi, kind);
+    }
+  };
+  ranges.forEach((range, ri) => {
+    let prevMi = -1;
+    let nextMi = -1;
+    mentions.forEach((m, mi) => {
+      if (m.end <= range.start) prevMi = mi;
+      else if (nextMi === -1) nextMi = mi;
+    });
+    if (prevMi >= 0 && !owner.has(prevMi)) {
+      const gap = gapText(mentions[prevMi].end, range.start);
+      if (DIRECT_TRAIL_GAP.test(gap)) {
+        const run = [prevMi];
+        for (let j = prevMi; j > 0 && !owner.has(j - 1); j--) {
+          if (!LIST_OR_RANGE_GAP.test(gapText(mentions[j - 1].end, mentions[j].index))) break;
+          run.unshift(j - 1);
+        }
+        claimRun(ri, run, "trail");
+        return;
+      }
+    }
+    if (
+      nextMi >= 0 &&
+      !owner.has(nextMi) &&
+      !rangeInside(range.end, mentions[nextMi].index)
+    ) {
+      const run = [nextMi];
+      for (let j = nextMi; j + 1 < mentions.length && !owner.has(j + 1); j++) {
+        if (!LIST_OR_RANGE_GAP.test(gapText(mentions[j].end, mentions[j + 1].index))) break;
+        run.push(j + 1);
+      }
+      claimRun(ri, run, "forward");
+      return;
+    }
+    if (prevMi >= 0 && claimKind.get(prevMi) === "forward") {
+      const gap = gapText(mentions[prevMi].end, range.start);
+      if (DIRECT_TRAIL_GAP.test(gap)) {
+        owner.set(prevMi, ri);
+        claimKind.set(prevMi, "trail");
+      }
+    }
+  });
+  const daysOfRange = (rangeIdx: number): Set<number> => {
+    const days = new Set<number>();
+    const owned: number[] = [];
+    mentions.forEach((m, mi) => {
+      if (owner.get(mi) === rangeIdx) owned.push(mi);
+    });
+    owned.forEach((mi, k) => {
+      days.add(mentions[mi].day);
+      const nextOwned = owned[k + 1];
+      if (nextOwned === mi + 1) {
+        const gap = gapText(mentions[mi].end, mentions[nextOwned].index);
+        if (RANGE_JOIN.test(gap)) {
+          let d = mentions[mi].day;
+          while (d !== mentions[nextOwned].day) {
+            d = (d + 1) % 7;
+            days.add(d);
+          }
+        }
+      }
+    });
+    return days;
+  };
+  const rangeDays = ranges.map((_, ri) => daysOfRange(ri));
+  const mentionInside = (from: number, to: number) =>
+    mentions.some((m) => m.index >= from && m.end <= to);
+  ranges.forEach((range, ri) => {
+    if (rangeDays[ri].size > 0) return;
+    for (let j = ri - 1; j >= 0; j--) {
+      if (rangeDays[j].size === 0) continue;
+      if (mentionInside(ranges[j].end, range.start)) break;
+      rangeDays[ri] = rangeDays[j];
+      return;
+    }
+    for (let j = ri + 1; j < ranges.length; j++) {
+      if (rangeDays[j].size === 0) continue;
+      if (mentionInside(range.end, ranges[j].start)) break;
+      rangeDays[ri] = rangeDays[j];
+      return;
+    }
+  });
+  ranges.forEach((range, ri) => {
+    const days = new Set(rangeDays[ri]);
+    // Collective words in the range's own statement span (the
+    // text between the neighbouring ranges, inside its
+    // sentence) name their day sets directly.
+    const before = brief.slice(0, range.start);
+    const lastBreak = Math.max(
+      before.lastIndexOf(". "),
+      before.lastIndexOf("! "),
+      before.lastIndexOf("? "),
+    );
+    const spanStart = Math.max(
+      ri > 0 ? ranges[ri - 1].end : 0,
+      lastBreak >= 0 ? lastBreak + 2 : 0,
+    );
+    const after = brief.slice(range.end);
+    const sentenceEndMatch = /[.!?]/.exec(after);
+    const spanEnd = Math.min(
+      ri + 1 < ranges.length ? ranges[ri + 1].start : brief.length,
+      sentenceEndMatch ? range.end + sentenceEndMatch.index + 1 : brief.length,
+    );
+    const span = brief.slice(spanStart, Math.max(spanStart, spanEnd));
+    if (/\bweekdays?\b/i.test(span)) for (const d of [0, 1, 2, 3, 4]) days.add(d);
+    if (/\bweekends?\b/i.test(span)) for (const d of [5, 6]) days.add(d);
+    if (/\b(?:daily|every day)\b/i.test(span)) for (const d of [0, 1, 2, 3, 4, 5, 6]) days.add(d);
+    if (days.size === 0) for (const d of [0, 1, 2, 3, 4, 5, 6]) days.add(d);
+    const key = `${range.open}-${range.close}`;
     for (const d of days) {
       if (!byDay.has(d)) byDay.set(d, new Set());
       byDay.get(d)!.add(key);
     }
-  }
+  });
   return { byDay, closedDays };
 }
 

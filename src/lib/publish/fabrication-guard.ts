@@ -819,102 +819,181 @@ function timedItemsIn(text: string): TimedItem[] {
   return items.sort((x, y) => x.start - y.start);
 }
 
-interface WeekdayGroup {
-  days: Set<number>;
-  start: number;
-  end: number;
-}
-
 /**
- * Weekday mentions grouped into the units a schedule sentence
- * treats as one subject. Consecutive mentions joined ONLY by
- * list connectors (commas, "&", "and") or range connectors
- * ("–", "to", "through", …) form one group, so "Monday and
- * Wednesday" and "Monday, Wednesday and Friday" are one subject
- * sharing the range that follows them; a connector that is a
- * range joiner also expands the days in between ("Monday through
- * Friday" carries all five). Any other text between two mentions
- * (a time range, a period, a verb) starts a new group.
- */
-function weekdayGroupsFrom(facts: string): WeekdayGroup[] {
-  const mentions = weekdayMentionsFrom(facts);
-  const LIST_OR_RANGE_GAP = /^[\s,&]*(?:(?:and|to|through|thru|–|—|-)[\s,&]*)*$/i;
-  const RANGE_JOIN = /^\s*(?:–|—|-|to|through|thru)\s*$/i;
-  const groups: WeekdayGroup[] = [];
-  let i = 0;
-  while (i < mentions.length) {
-    const days = new Set<number>([mentions[i].day]);
-    let j = i;
-    while (j + 1 < mentions.length) {
-      const gap = facts.slice(mentions[j].end, mentions[j + 1].index);
-      if (!LIST_OR_RANGE_GAP.test(gap)) break;
-      if (RANGE_JOIN.test(gap)) {
-        let d = mentions[j].day;
-        while (d !== mentions[j + 1].day) {
-          d = (d + 1) % 7;
-          days.add(d);
-        }
-      } else {
-        days.add(mentions[j + 1].day);
-      }
-      j++;
-    }
-    groups.push({ days, start: mentions[i].index, end: mentions[j].end });
-    i = j + 1;
-  }
-  return groups;
-}
-
-/**
- * Times the facts state FOR each weekday (rounds 5–6, PR #1362
+ * Times the facts state FOR each weekday (rounds 5–7, PR #1362
  * Greptile). Round 5 paired each claimed weekday with that day's
  * own times instead of pooling all times and days independently
- * (one day's hours traced under another day's name), but its
- * slicing cut a new segment at every weekday mention: a range
- * shared by a day list ("Open Monday and Wednesday, 9 AM to
- * 5 PM") landed only in the last day's slice, and a range stated
- * before its day ("9 AM – 5 PM on Monday and 10 AM – 2 PM on
- * Tuesday") landed in the previous day's slice. Round 6
- * attributes each time item to the weekday group it is
- * grammatically attached to:
- *  - a range FOLLOWING a group belongs to that group — including
- *    a list of days sharing one trailing range;
- *  - a range immediately PRECEDING a group through an "on"
- *    attachment ("9 AM – 5 PM on Monday") belongs to that
- *    following group, as does any range stated before the first
- *    group (the "9 AM – 5 PM, Monday through Friday" order).
- * This is the same per-day discipline the composer applies in
- * repair (parseBriefHours' byDay map).
+ * (one day's hours traced under another day's name). Round 6
+ * grouped weekday mentions and attached each range to a group,
+ * but two of its rules misfired on ordinary phrasing (round 7):
+ * a ", and on <next day>" after a completed "day + range" unit
+ * stole that range for the next day, and a comma after a
+ * completed "range + day" unit grouped the next day into the
+ * finished unit, so swapped hours passed. Round 7 replaces
+ * group-then-attach with per-range CLAIM ownership over the
+ * mention/range token stream, under three principles:
+ *  1. A range owns the day mentions it directly trails — the
+ *     run of mentions ending just before it, walked back over
+ *     list/range connectors only ("Monday and Wednesday,
+ *     9 AM to 5 PM", "Monday: 9 AM – 5 PM"). A range that
+ *     completes its own day unit is never stolen by an "on"
+ *     attachment that follows it (", and on Tuesday" opens the
+ *     next unit).
+ *  2. A range that trails no unclaimed mention owns the
+ *     mentions it precedes — the run starting just after it,
+ *     walked forward over the same connectors ("9 AM to 5 PM
+ *     on Monday", "9 AM to 5 PM Monday"). A comma between bare
+ *     day mentions still groups them under this rule.
+ *  3. A forward claim is provisional on the last mention it
+ *     sweeps: a range that directly trails a forward-claimed
+ *     mention takes that mention for itself ("9 AM to 5 PM on
+ *     Monday, Tuesday: 10 AM to 2 PM" — Tuesday heads its own
+ *     unit). A range that claims no mention joins the claim of
+ *     the nearest claimed range with no mention between them
+ *     (split hours: "Monday: 9 AM to 1 PM, 2 PM to 5 PM").
+ * A mention joined to the next by a range connector ("–",
+ * "to", "through", …) also carries the days in between
+ * ("Monday through Friday" carries all five). This is the same
+ * per-day discipline the composer applies in repair
+ * (parseBriefHours' byDay map, which mirrors these principles).
  */
 function factTimesByWeekday(facts: string): Map<number, Set<number>> {
   const byDay = new Map<number, Set<number>>();
-  const groups = weekdayGroupsFrom(facts);
-  if (groups.length === 0) return byDay;
-  // The gap between a range and the weekday group it is stated
-  // FOR: just an "on" (optionally led by a comma or "and").
-  const FORWARD_ON = /^\s*,?\s*(?:and\s+)?on\s*$/i;
-  for (const item of timedItemsIn(facts)) {
-    let prev: WeekdayGroup | undefined;
-    let next: WeekdayGroup | undefined;
-    for (const g of groups) {
-      if (g.end <= item.start) prev = g;
-      if (g.start >= item.end && next === undefined) next = g;
+  const mentions = weekdayMentionsFrom(facts);
+  const items = timedItemsIn(facts);
+  if (mentions.length === 0 || items.length === 0) return byDay;
+
+  // Mentions are joined into one run only by list connectors
+  // (commas, "&", "and") or range connectors — any other text
+  // between two mentions (a time range, a period, a verb) ends
+  // the run.
+  const LIST_OR_RANGE_GAP = /^[\s,&]*(?:(?:and|to|through|thru|–|—|-)[\s,&]*)*$/i;
+  const RANGE_JOIN = /^\s*(?:–|—|-|to|through|thru)\s*$/i;
+  // A range directly trails a mention when only label
+  // punctuation (space, colon, comma, semicolon) separates them.
+  const DIRECT_TRAIL_GAP = /^[\s,:;]*$/;
+
+  const gapText = (from: number, to: number) => facts.slice(from, to);
+  const itemInside = (from: number, to: number) =>
+    items.some((it) => it.start < to && it.end > from);
+
+  // owner: mention index -> item index; claimKind records how
+  // the mention was claimed, because only a FORWARD claim can
+  // lose its last mention to a range that directly trails it.
+  const owner = new Map<number, number>();
+  const claimKind = new Map<number, "trail" | "forward">();
+  const claimRun = (itemIdx: number, run: number[], kind: "trail" | "forward") => {
+    for (const mi of run) {
+      owner.set(mi, itemIdx);
+      claimKind.set(mi, kind);
     }
-    let target: WeekdayGroup | undefined;
+  };
+
+  items.forEach((item, ii) => {
+    let prevMi = -1;
+    let nextMi = -1;
+    mentions.forEach((m, mi) => {
+      if (m.end <= item.start) prevMi = mi;
+      else if (nextMi === -1) nextMi = mi;
+    });
+
+    // Principle 1: the range directly trails an unclaimed
+    // mention — it owns that mention's run.
+    if (prevMi >= 0 && !owner.has(prevMi)) {
+      const gap = gapText(mentions[prevMi].end, item.start);
+      if (DIRECT_TRAIL_GAP.test(gap)) {
+        const run = [prevMi];
+        for (let j = prevMi; j > 0 && !owner.has(j - 1); j--) {
+          if (!LIST_OR_RANGE_GAP.test(gapText(mentions[j - 1].end, mentions[j].index))) break;
+          run.unshift(j - 1);
+        }
+        claimRun(ii, run, "trail");
+        return;
+      }
+    }
+
+    // Principle 2: the range precedes an unclaimed mention —
+    // it owns the run that starts there.
     if (
-      prev !== undefined &&
-      !(next !== undefined && FORWARD_ON.test(facts.slice(item.end, next.start)))
+      nextMi >= 0 &&
+      !owner.has(nextMi) &&
+      !itemInside(item.end, mentions[nextMi].index)
     ) {
-      target = prev;
-    } else {
-      target = next ?? prev;
+      const run = [nextMi];
+      for (let j = nextMi; j + 1 < mentions.length && !owner.has(j + 1); j++) {
+        if (!LIST_OR_RANGE_GAP.test(gapText(mentions[j].end, mentions[j + 1].index))) break;
+        run.push(j + 1);
+      }
+      claimRun(ii, run, "forward");
+      return;
     }
-    if (target === undefined) continue;
-    for (const d of target.days) {
+
+    // Principle 3, first half: the range directly trails a
+    // forward-claimed mention — the mention heads its own
+    // unit, so it changes hands.
+    if (prevMi >= 0 && claimKind.get(prevMi) === "forward") {
+      const gap = gapText(mentions[prevMi].end, item.start);
+      if (DIRECT_TRAIL_GAP.test(gap)) {
+        owner.set(prevMi, ii);
+        claimKind.set(prevMi, "trail");
+      }
+    }
+  });
+
+  // Days each item owns: its claimed mentions, with range
+  // connectors between consecutive claimed mentions expanding
+  // the days in between.
+  const daysOfItem = (itemIdx: number): Set<number> => {
+    const days = new Set<number>();
+    const owned: number[] = [];
+    mentions.forEach((m, mi) => {
+      if (owner.get(mi) === itemIdx) owned.push(mi);
+    });
+    owned.forEach((mi, k) => {
+      days.add(mentions[mi].day);
+      const nextOwned = owned[k + 1];
+      if (nextOwned === mi + 1) {
+        const gap = gapText(mentions[mi].end, mentions[nextOwned].index);
+        if (RANGE_JOIN.test(gap)) {
+          let d = mentions[mi].day;
+          while (d !== mentions[nextOwned].day) {
+            d = (d + 1) % 7;
+            days.add(d);
+          }
+        }
+      }
+    });
+    return days;
+  };
+  const itemDays = items.map((_, ii) => daysOfItem(ii));
+
+  // Principle 3, second half: an item that claimed no mention
+  // (a split-hours continuation) joins the claim of the nearest
+  // claimed item with no mention between them.
+  const mentionInside = (from: number, to: number) =>
+    mentions.some((m) => m.index >= from && m.end <= to);
+  items.forEach((item, ii) => {
+    if (itemDays[ii].size > 0) return;
+    for (let j = ii - 1; j >= 0; j--) {
+      if (itemDays[j].size === 0) continue;
+      if (mentionInside(items[j].end, item.start)) break;
+      itemDays[ii] = itemDays[j];
+      return;
+    }
+    for (let j = ii + 1; j < items.length; j++) {
+      if (itemDays[j].size === 0) continue;
+      if (mentionInside(item.end, items[j].start)) break;
+      itemDays[ii] = itemDays[j];
+      return;
+    }
+  });
+
+  items.forEach((item, ii) => {
+    for (const d of itemDays[ii]) {
       if (!byDay.has(d)) byDay.set(d, new Set());
       for (const t of item.times) byDay.get(d)!.add(t);
     }
-  }
+  });
   return byDay;
 }
 
