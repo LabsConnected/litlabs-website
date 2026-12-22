@@ -773,9 +773,27 @@ const CLAIM_TIME_RANGE_RE =
 
 /** Times in a text, as minutes since midnight — ranges resolved
  *  by the shared grammar first, then standalone meridiem times
- *  outside any range. */
+ *  outside any range. Exactly timedItemsIn's times, flattened. */
 function claimTimesIn(text: string): number[] {
-  const out: number[] = [];
+  return timedItemsIn(text).flatMap((item) => item.times);
+}
+
+/**
+ * Times in a text, with the position of each item — the same
+ * extraction as claimTimesIn (ranges resolved by the shared
+ * grammar, then standalone meridiem times outside any range),
+ * keeping each item's span so callers can attribute times to
+ * nearby text. claimTimesIn is exactly this list's times,
+ * flattened.
+ */
+interface TimedItem {
+  start: number;
+  end: number;
+  times: number[];
+}
+
+function timedItemsIn(text: string): TimedItem[] {
+  const items: TimedItem[] = [];
   const rangeSpans: Array<readonly [number, number]> = [];
   for (const m of text.matchAll(CLAIM_TIME_RANGE_RE)) {
     const a = parseClaimTimeEndpoint(m[1]);
@@ -783,65 +801,118 @@ function claimTimesIn(text: string): number[] {
     if (!a || !b) continue;
     const resolved = resolveClaimRangeMinutes(a, b);
     if (!resolved) continue;
-    out.push(resolved[0], resolved[1]);
-    rangeSpans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
+    const start = m.index ?? 0;
+    items.push({ start, end: start + m[0].length, times: [resolved[0], resolved[1]] });
+    rangeSpans.push([start, start + m[0].length]);
   }
   for (const m of text.matchAll(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/gi)) {
     const at = m.index ?? 0;
     if (rangeSpans.some(([s, e]) => at >= s && at < e)) continue;
     let h = parseInt(m[1], 10) % 12;
     if (/pm/i.test(m[3])) h += 12;
-    out.push(h * 60 + parseInt(m[2] ?? "0", 10));
+    items.push({
+      start: at,
+      end: at + m[0].length,
+      times: [h * 60 + parseInt(m[2] ?? "0", 10)],
+    });
   }
-  return out;
+  return items.sort((x, y) => x.start - y.start);
+}
+
+interface WeekdayGroup {
+  days: Set<number>;
+  start: number;
+  end: number;
 }
 
 /**
- * Times the facts state FOR each weekday (round 5, PR #1362
- * Greptile). The facts are cut into segments at weekday mentions:
- * a segment runs from its first mention to the next segment's
- * first mention, and the times inside it belong to its day(s) — a
- * range-joined pair ("Monday – Friday", "Monday through Friday")
- * is one segment carrying the whole range. Times stated before
- * the first weekday mention belong to that first segment (the
- * "9 AM – 5 PM, Monday through Friday" order). This is the same
- * per-day discipline the composer applies in repair
- * (parseBriefHours' byDay map); before round 5 the guard pooled
- * every time and every weekday in the facts independently, so
- * one day's hours traced under another day's name.
+ * Weekday mentions grouped into the units a schedule sentence
+ * treats as one subject. Consecutive mentions joined ONLY by
+ * list connectors (commas, "&", "and") or range connectors
+ * ("–", "to", "through", …) form one group, so "Monday and
+ * Wednesday" and "Monday, Wednesday and Friday" are one subject
+ * sharing the range that follows them; a connector that is a
+ * range joiner also expands the days in between ("Monday through
+ * Friday" carries all five). Any other text between two mentions
+ * (a time range, a period, a verb) starts a new group.
  */
-function factTimesByWeekday(facts: string): Map<number, Set<number>> {
-  const byDay = new Map<number, Set<number>>();
+function weekdayGroupsFrom(facts: string): WeekdayGroup[] {
   const mentions = weekdayMentionsFrom(facts);
-  if (mentions.length === 0) return byDay;
+  const LIST_OR_RANGE_GAP = /^[\s,&]*(?:(?:and|to|through|thru|–|—|-)[\s,&]*)*$/i;
   const RANGE_JOIN = /^\s*(?:–|—|-|to|through|thru)\s*$/i;
-  const segments: Array<{ days: Set<number>; start: number }> = [];
+  const groups: WeekdayGroup[] = [];
   let i = 0;
   while (i < mentions.length) {
     const days = new Set<number>([mentions[i].day]);
     let j = i;
-    while (
-      j + 1 < mentions.length &&
-      RANGE_JOIN.test(facts.slice(mentions[j].end, mentions[j + 1].index))
-    ) {
-      let d = mentions[j].day;
-      while (d !== mentions[j + 1].day) {
-        d = (d + 1) % 7;
-        days.add(d);
+    while (j + 1 < mentions.length) {
+      const gap = facts.slice(mentions[j].end, mentions[j + 1].index);
+      if (!LIST_OR_RANGE_GAP.test(gap)) break;
+      if (RANGE_JOIN.test(gap)) {
+        let d = mentions[j].day;
+        while (d !== mentions[j + 1].day) {
+          d = (d + 1) % 7;
+          days.add(d);
+        }
+      } else {
+        days.add(mentions[j + 1].day);
       }
       j++;
     }
-    segments.push({ days, start: mentions[i].index });
+    groups.push({ days, start: mentions[i].index, end: mentions[j].end });
     i = j + 1;
   }
-  for (let s = 0; s < segments.length; s++) {
-    const from = s === 0 ? 0 : segments[s].start;
-    const to = s + 1 < segments.length ? segments[s + 1].start : facts.length;
-    const times = claimTimesIn(facts.slice(from, to));
-    if (times.length === 0) continue;
-    for (const d of segments[s].days) {
+  return groups;
+}
+
+/**
+ * Times the facts state FOR each weekday (rounds 5–6, PR #1362
+ * Greptile). Round 5 paired each claimed weekday with that day's
+ * own times instead of pooling all times and days independently
+ * (one day's hours traced under another day's name), but its
+ * slicing cut a new segment at every weekday mention: a range
+ * shared by a day list ("Open Monday and Wednesday, 9 AM to
+ * 5 PM") landed only in the last day's slice, and a range stated
+ * before its day ("9 AM – 5 PM on Monday and 10 AM – 2 PM on
+ * Tuesday") landed in the previous day's slice. Round 6
+ * attributes each time item to the weekday group it is
+ * grammatically attached to:
+ *  - a range FOLLOWING a group belongs to that group — including
+ *    a list of days sharing one trailing range;
+ *  - a range immediately PRECEDING a group through an "on"
+ *    attachment ("9 AM – 5 PM on Monday") belongs to that
+ *    following group, as does any range stated before the first
+ *    group (the "9 AM – 5 PM, Monday through Friday" order).
+ * This is the same per-day discipline the composer applies in
+ * repair (parseBriefHours' byDay map).
+ */
+function factTimesByWeekday(facts: string): Map<number, Set<number>> {
+  const byDay = new Map<number, Set<number>>();
+  const groups = weekdayGroupsFrom(facts);
+  if (groups.length === 0) return byDay;
+  // The gap between a range and the weekday group it is stated
+  // FOR: just an "on" (optionally led by a comma or "and").
+  const FORWARD_ON = /^\s*,?\s*(?:and\s+)?on\s*$/i;
+  for (const item of timedItemsIn(facts)) {
+    let prev: WeekdayGroup | undefined;
+    let next: WeekdayGroup | undefined;
+    for (const g of groups) {
+      if (g.end <= item.start) prev = g;
+      if (g.start >= item.end && next === undefined) next = g;
+    }
+    let target: WeekdayGroup | undefined;
+    if (
+      prev !== undefined &&
+      !(next !== undefined && FORWARD_ON.test(facts.slice(item.end, next.start)))
+    ) {
+      target = prev;
+    } else {
+      target = next ?? prev;
+    }
+    if (target === undefined) continue;
+    for (const d of target.days) {
       if (!byDay.has(d)) byDay.set(d, new Set());
-      for (const t of times) byDay.get(d)!.add(t);
+      for (const t of item.times) byDay.get(d)!.add(t);
     }
   }
   return byDay;
