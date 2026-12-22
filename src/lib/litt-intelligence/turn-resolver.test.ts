@@ -62,6 +62,27 @@ describe("Turn Resolver", () => {
     expect(result.confidence).toBe(1.0);
   });
 
+  it("run 1da4c37c: a long conversational request containing 'that' is not annotated with a prior build brief", () => {
+    // Production, 2026-12-21: this spoken story request (86 chars,
+    // "that" only as a relative pronoun) matched no expansion
+    // strategy, and the fallback prepended the project's build brief
+    // as "[Context: …]" — the kernel then classified the turn as a
+    // build and the deterministic composer produced a site.compose
+    // approval card for a story request.
+    const story = "yes sir can you tell me a full story in detail of anything that's going on latest topic";
+    const history: ConversationTurn[] = [
+      {
+        role: "user",
+        content:
+          "Build a website for my dog grooming business in Spring Lake, Michigan. We offer baths, haircuts, nail trims, de-shedding, puppy grooms, and flea baths. Make it warm and professional with photos of happy groomed dogs, a services section, a gallery, and a booking form.",
+      },
+      { role: "assistant", content: "Done — I built your page and it is written in your project." },
+    ];
+    const result = resolveTurn(story, history);
+    expect(result.resolved).toBe(story);
+    expect(result.confidence).toBe(1.0);
+  });
+
   it("expands 'make this better' with context", () => {
     const history: ConversationTurn[] = [
       { role: "user", content: "Create a hero section for my landing page" },

@@ -1838,7 +1838,7 @@ async function fileResumedArtifactCheck(
     // A timeout lands in the same honest bucket as a failed read:
     // contentMatches null — the gate files nothing it could not see.
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const file = await Promise.race([
+    await Promise.race([
       transport.readFile(candidate),
       new Promise<never>((_, reject) => {
         timer = setTimeout(
@@ -1850,10 +1850,21 @@ async function fileResumedArtifactCheck(
     ]).finally(() => {
       if (timer) clearTimeout(timer);
     });
-    const content = typeof file === "string" ? file : file?.content;
+    // Run 13 (2026-12-21): this check used to file contentMatches from
+    // `content.length > 200` — a length guess recorded in the ledger as
+    // "content matches the written file", which let the boundary's
+    // re-finalized verdict pass TEST on evidence that verified nothing.
+    // This route holds no written-bytes hash to compare against, so it
+    // files NO match claim: TEST evidence now comes only from the
+    // loop's own verified read-backs (noteReadBackToSession, which
+    // covers site.compose / site.patch anchor verification as well as
+    // file edits). The bounded read stays — it proves the artifact is
+    // readable at the boundary and keeps the timeout behavior — but a
+    // readable file is not a verified match, and the gate files
+    // nothing it could not see.
     noteStaticArtifactCheck(qualitySession, {
       path: candidate,
-      contentMatches: typeof content === "string" && content.length > 200,
+      contentMatches: null,
     });
   } catch {
     noteStaticArtifactCheck(qualitySession, { path: "index.html", contentMatches: null });

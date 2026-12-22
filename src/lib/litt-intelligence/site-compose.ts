@@ -690,7 +690,14 @@ function renderFooter(sec: SitePlanSection, title: string): string {
   return `<div class="cols"><div><div class="foot-brand">${esc(title, 60)}</div>` +
     (text ? `<div class="foot-note">${text}</div>` : "") +
     `</div>${linkHtml}</div>` +
-    `<div class="legal"><span>&copy; ${new Date().getFullYear()} ${esc(title, 60)}</span><span>Built with LiTT</span></div>`;
+    // Theme law (Larry): no forced LiTT branding in a customer site's
+    // own stored content — every site keeps its own identity. The
+    // platform badge exists only as a serve-time injection on
+    // PUBLISHED sites (serve-published.ts, dismissible, opt-out via
+    // data-litt-badge="0"); it must not be baked into the file the
+    // customer owns. (Run 13, 2026-12-21: the composed footer carried
+    // "Built with LiTT" in the stored index.html itself.)
+    `<div class="legal"><span>&copy; ${new Date().getFullYear()} ${esc(title, 60)}</span></div>`;
 }
 
 export const KNOWN_KINDS = new Set([

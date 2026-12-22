@@ -19,6 +19,28 @@ describe("instant approval plan (Larry 2026-12-13)", () => {
     expect(deterministicComposeResponse([{ role: "user", content: "hello there" }] as never[], tools)).toBeNull();
     expect(deterministicComposeResponse([...ask, { role: "tool", content: "site.compose done" }] as never[], tools)).toBeNull();
   });
+  it("run 1da4c37c: resolver annotations never supply the build intent — the gate reads the user's own words only", () => {
+    // Production, 2026-12-21: a spoken story request reached the
+    // loop with the turn resolver's "[Context: <original brief>]"
+    // annotation prepended; the precompute fired on the brief's
+    // words and produced a site.compose approval card for a story.
+    const brief =
+      "Build a website for my dog grooming business in Spring Lake, Michigan. We offer baths, haircuts, nail trims, de-shedding, puppy grooms, and flea baths.";
+    const story = "yes sir can you tell me a full story in detail of anything that's going on latest topic";
+    expect(
+      deterministicComposeResponse([{ role: "user", content: `[Context: ${brief.slice(0, 100)}] ${story}` }] as never[], tools),
+    ).toBeNull();
+    // The generic resolver suffix form carries the same hazard.
+    expect(
+      deterministicComposeResponse([{ role: "user", content: `tell me a story about that — referring to: ${brief}` }] as never[], tools),
+    ).toBeNull();
+    // Control: a brief in the user's own words still precomputes,
+    // with or without an unrelated annotation in front of it.
+    expect(deterministicComposeResponse([{ role: "user", content: brief }] as never[], tools)).not.toBeNull();
+    expect(
+      deterministicComposeResponse([{ role: "user", content: `[Context: the earlier chat about pricing] ${brief}` }] as never[], tools),
+    ).not.toBeNull();
+  });
   it("plans the brief's own design: dark theme, green accent (2026-12-18 live defect)", () => {
     const brief =
       "Build a one-page website for a dog grooming business in Spring Lake, Michigan. " +
@@ -173,6 +195,54 @@ describe("instant approval plan (Larry 2026-12-13)", () => {
       expect(String(it.price)).toContain("$");
       expect(String(it.text)).not.toContain("Sample price");
     }
+  });
+  it("plans the brief's own enumerated services 1-to-1 (run 13, 2026-12-21)", () => {
+    // Run 13: the standard brief's six services were planned from the
+    // pack's demo list, which folds "haircuts" into a "Full groom"
+    // bundle and adds "Teeth brushing add-on" the brief never named —
+    // the page was never 1-to-1 with the brief. The brief's own list
+    // is now authoritative, exactly like its design words, sections
+    // and form fields.
+    const brief =
+      "Build a website for my dog grooming business in Spring Lake, Michigan. " +
+      "We offer baths, haircuts, nail trims, de-shedding, puppy grooms, and flea baths. " +
+      "Make it warm and professional with photos of happy groomed dogs, a services section, a gallery, and a booking form.";
+    const res = deterministicComposeResponse([{ role: "user", content: brief }] as never[], tools);
+    const inputs = res?.toolCalls?.[0]?.inputs as { sections: Array<Record<string, unknown>> };
+    const services = inputs.sections.find((s) => s.kind === "services")!;
+    const items = services.items as Array<Record<string, unknown>>;
+    expect(items.map((i) => i.title)).toEqual([
+      "Baths", "Haircuts", "Nail trims", "De-shedding", "Puppy grooms", "Flea baths",
+    ]);
+    // Every brief service stands alone with a real description —
+    // nothing folded into a bundle, nothing unlisted riding along.
+    for (const item of items) {
+      expect(String(item.text ?? "").trim().length).toBeGreaterThan(10);
+    }
+    expect(items.map((i) => i.title)).not.toContain("Full groom");
+    expect(items.map((i) => i.title)).not.toContain("Teeth brushing add-on");
+    // The brief-faithful plan still repairs and pack-validates clean.
+    const pack = getPack("pets-animals")!;
+    const repaired = repairSitePlan(inputs as Record<string, unknown>, pack, { userBrief: brief });
+    const repairedServices = (repaired.sections as Array<Record<string, unknown>>).find((s) => s.kind === "services")!;
+    const repairedItems = repairedServices.items as Array<Record<string, unknown>>;
+    expect(repairedItems.map((i) => i.title)).toEqual([
+      "Baths", "Haircuts", "Nail trims", "De-shedding", "Puppy grooms", "Flea baths",
+    ]);
+    const v = validateSitePlan(repaired, { pack });
+    expect(v.errors).toEqual([]);
+    expect(v.ok).toBe(true);
+  });
+  it("a brief naming no services keeps the pack demo services", () => {
+    const res = deterministicComposeResponse(
+      [{ role: "user", content: "Build a website for my dog grooming business in Spring Lake, Michigan." }] as never[],
+      tools,
+    );
+    const inputs = res?.toolCalls?.[0]?.inputs as { sections: Array<Record<string, unknown>> };
+    const services = inputs.sections.find((s) => s.kind === "services")!;
+    const items = services.items as Array<Record<string, unknown>>;
+    expect(items.map((i) => i.title)).toContain("Full groom");
+    expect(items.map((i) => i.title)).toContain("Bath & brush");
   });
   it("a brief naming no form fields keeps the historical booking fields", () => {
     const res = deterministicComposeResponse(

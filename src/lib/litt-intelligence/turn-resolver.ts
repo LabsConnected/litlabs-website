@@ -187,6 +187,24 @@ function resolveMessage(
     return { resolved: expanded, raw: trimmed, confidence: 0.72 };
   }
 
+  // Long messages that matched no strategy above are self-contained:
+  // the fallback must not prepend a prior request to them. Production
+  // evidence (2026-12-21, run 1da4c37c): a spoken 86-char creative
+  // request — "yes sir can you tell me a full story in detail of
+  // anything that's going on latest topic" — contains "that" only as
+  // a relative pronoun, matched no expansion strategy, and the
+  // fallback prepended the project's original build brief as
+  // "[Context: …]". Every downstream gate then judged the INJECTED
+  // text: the kernel classified the turn build/execution and the
+  // deterministic compose precompute fired on the brief's words,
+  // producing a site.compose approval card for a story request. The
+  // resolver's expansions exist for short referential fragments
+  // (every strategy above is one); a full-length message carries its
+  // own intent and passes through as written.
+  if (trimmed.length >= 80) {
+    return { resolved: trimmed, raw: trimmed, confidence: 1.0 };
+  }
+
   // Fallback: prepend context
   const expanded = `[Context: ${topic.slice(0, 100)}] ${trimmed}`;
   return { resolved: expanded, raw: trimmed, confidence: 0.65 };

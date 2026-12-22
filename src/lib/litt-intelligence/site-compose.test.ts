@@ -23,6 +23,22 @@ const VALID_PLAN = {
   ],
 };
 
+describe("composeSiteHtml — footer branding (run 13, 2026-12-21)", () => {
+  it("never bakes platform branding into the stored footer", () => {
+    // Larry's theme law: no forced LiTT branding in a customer site's
+    // own stored content. The "Built with LiTT" badge is a serve-time
+    // injection on published sites only (serve-published.ts) — the
+    // composed file itself must carry only the business's own legal
+    // line.
+    const v = validateSitePlan(VALID_PLAN);
+    expect(v.ok).toBe(true);
+    const html = composeSiteHtml(v.plan as SitePlan);
+    expect(html).not.toContain("Built with LiTT");
+    expect(html).toContain("&copy;");
+    expect(html).toContain("Ember Roast");
+  });
+});
+
 describe("validateSitePlan", () => {
   it("accepts a valid plan", () => {
     const v = validateSitePlan(VALID_PLAN);

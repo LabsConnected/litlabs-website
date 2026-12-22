@@ -33,6 +33,7 @@ import { designFromBrief } from "./brief-design";
 import { sectionsFromBrief } from "./brief-sections";
 import { formFieldsFromBrief } from "./brief-form-fields";
 import { packDemoServiceItem } from "./site-compose";
+import { extractBriefServices, genericServiceDescription, serviceTokens } from "./brief-services";
 import { PETS_ANIMALS_PACK } from "./topic-packs/pets-animals";
 import { validateToolCallArgs } from "@litt/agent-core";
 import { SITE_URL } from "@/lib/siteConfig";
@@ -2207,10 +2208,28 @@ export function deterministicComposeResponse(
   const composeTool = tools.find((t) => t.id === "site.compose");
   const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
   const alreadyComposed = messages.some((m) => m.role === "tool" && /site\.compose|Compose Site/i.test(m.content ?? ""));
+  // The deterministic shortcut may fire only on the user's OWN words.
+  // The turn resolver annotates referential follow-ups with prior-turn
+  // text — a leading "[Context: …]" block or a trailing " — referring
+  // to: …" / " — in the context of: …" suffix (turn-resolver.ts).
+  // Those annotations are conversation context for the model, never
+  // the user's request: judging them here let a spoken story request
+  // whose resolver annotation quoted the project's original brief
+  // synthesize a compose plan the user never asked for (production
+  // run 1da4c37c, 2026-12-21). Strip the annotations for the gate
+  // tests; plan extraction below still reads the full text, so a
+  // genuine brief carrying an annotation keeps its content.
+  const ownWords = lastUser
+    .replace(/^\[Context:[^\]]*\]\s*/, "")
+    .replace(/\s+—\s+(?:referring to|in the context of):[\s\S]*$/i, "");
   // Detailed rebuild/redesign briefs are builds (Larry 2026-12-13):
   // they must edit via compose, never route to deploy/generic template.
-  const isBuild = /\b(build|rebuild|make|create|fix|improve|redesign|website|site|page|homepage)\b/i.test(lastUser);
+  const isBuild = /\b(build|rebuild|make|create|fix|improve|redesign|website|site|page|homepage)\b/i.test(ownWords);
   if (!composeTool || alreadyComposed || !isBuild) return null;
+  // Content signals (dog/topic/design) still read the full text: once
+  // the user's own words establish a build, a resolver annotation
+  // legitimately names what the build is about ("build it — referring
+  // to: <the dog-grooming brief>").
   const dog = /dog|groom/i.test(lastUser);
   // The brief's own design words govern the plan's theme/accent
   // (2026-12-18 defect: "dark design with green accents" planned as
@@ -2233,14 +2252,44 @@ export function deterministicComposeResponse(
   // fall back to the generic price-free list — no fabricated prices,
   // no sample stamps (CI caught the unguarded access, TS18048).
   const packDogServices = dog ? PETS_ANIMALS_PACK.demoServices : undefined;
-  const services: Array<Record<string, unknown>> = packDogServices?.length ? packDogServices.map(packDemoServiceItem) : [
+  // Run 13 (2026-12-21): when the brief itself enumerates the services
+  // ("We offer baths, haircuts, …"), that list is authoritative for the
+  // plan — the same rule this composer already applies to the brief's
+  // design words, sections and form fields below. The pack list this
+  // replaces folded brief items into bundles: "haircuts" existed only
+  // inside "Full groom" ("Bath plus breed-standard haircut, …"), so
+  // the composed page was never 1-to-1 with the brief, and the
+  // brief-services judge stayed silent because its synonym rule
+  // (a groom-named service covers "haircuts" — the runs 7/8 ruling,
+  // pinned in brief-services.test.ts) deemed the item covered. Each
+  // brief item now becomes its own card under the brief's own words:
+  // the pack demo's description/price when a demo carries the same
+  // name, else the plain definitional description
+  // (genericServiceDescription — what the service IS, never an
+  // invented fact about the business). A brief naming no services
+  // keeps the pack/generic lists unchanged.
+  const briefServices = dog ? extractBriefServices(lastUser) : null;
+  const briefServiceItems: Array<Record<string, unknown>> | null = briefServices
+    ? briefServices.map((item) => {
+        const itemKey = [...item.tokens].sort().join(" ");
+        const demo = packDogServices?.find(
+          (d) => [...serviceTokens(d.title)].sort().join(" ") === itemKey,
+        );
+        if (demo) return { ...packDemoServiceItem(demo), title: item.name };
+        return {
+          title: item.name,
+          text: genericServiceDescription(item.name) ?? `${item.name} for your dog.`,
+        };
+      })
+    : null;
+  const services: Array<Record<string, unknown>> = briefServiceItems ?? (packDogServices?.length ? packDogServices.map(packDemoServiceItem) : [
     { title: "Core service", text: "The main service, done carefully and checked before we call it finished." },
     { title: "Repairs & fixes", text: "Honest diagnosis first, then the fix we agreed together." },
     { title: "Maintenance", text: "Regular upkeep that prevents bigger problems later." },
     { title: "Consultation", text: "Straight answers and a clear plan before any work starts." },
     { title: "Custom work", text: "Tell us what you need — we confirm scope and timing first." },
     { title: "Follow-up care", text: "We check the finished work and stand behind it." },
-  ];
+  ]);
   // Sections the brief itself names (2026-12-18, second live plan
   // failure): this list used to be fixed, so an asked-for "about
   // section" and "photo gallery" missed the plan — the gallery wore
