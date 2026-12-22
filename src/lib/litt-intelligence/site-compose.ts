@@ -457,28 +457,38 @@ export function stripQuoteAttribution(quote: string): string {
 
 function renderTestimonials(sec: SitePlanSection): string {
   const items = (sec.items ?? []).slice(0, 6);
-  // Testimonials are facts: the renderer labels every one a sample,
-  // deterministically, whatever attribution the plan carried — a
-  // model-invented name ("Pet Services", dog-build proof 2026-12-12)
-  // must never reach the page as a real customer. The repair pass
-  // does the same on the plan; this is the last line so no plan
-  // shape (author vs name vs role) can slip an invented attribution
-  // past the fabrication guard at settlement.
-  const cards = items.map((it) => {
-    const rawQuote = stripQuoteAttribution(String(it.quote ?? it.text ?? ""));
-    const quote = /sample/i.test(rawQuote)
-      ? rawQuote
-      : `Sample review — replace with a real customer review. ${rawQuote}`.trim();
-    // Avatars render as initials, never an <img> (2026-12-18 live
-    // rerun: testimonial avatar images failed to load on the built
-    // page). An initials disc is deterministic and always loads; a
-    // plan-supplied avatar/photo URL is an external asset nothing
-    // resolved, so it is never emitted here. The initials are the
-    // shown attribution's own — "Sample review" → "SR" — so the disc
-    // can never pretend to be a person the label does not claim.
-    return `<figure class="quote"><p>&ldquo;${esc(quote, 320)}&rdquo;</p>` +
-      `<figcaption><span class="quote-avatar" aria-hidden="true">SR</span><cite>Sample review</cite></figcaption></figure>`;
-  }).join("\n");
+  // Testimonials are facts (Run 13 follow-up, 2026-12-22): repair
+  // has already dropped every item that is sample-marked or does
+  // not trace to the user's brief, so what reaches the renderer is
+  // a real review — it renders as itself, with its own attribution
+  // or none. The old renderer stamped every quote "Sample review —
+  // replace with a real customer review." and cited "Sample
+  // review"; that stamp WAS the placeholder content Run 13 shipped.
+  // A sample-marked item that somehow arrives here anyway is
+  // skipped, never stamped onto the page.
+  const cards = items
+    .filter((it) => {
+      const q = String(it.quote ?? it.text ?? "");
+      return q.trim().length > 0 && !/sample review|replace (?:this|it) with/i.test(q);
+    })
+    .map((it) => {
+      const quote = stripQuoteAttribution(String(it.quote ?? it.text ?? ""));
+      const author = String(it.author ?? it.name ?? "").trim();
+      const cite = author && !/^sample/i.test(author) ? author : "";
+      // Avatars render as initials, never an <img> (2026-12-18 live
+      // rerun: testimonial avatar images failed to load on the built
+      // page). An initials disc is deterministic and always loads;
+      // the initials are the shown attribution's own, and an
+      // unattributed review gets no disc and no cite rather than a
+      // placeholder person.
+      const initials = cite
+        ? cite.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase()
+        : "";
+      const figcaption = cite
+        ? `<figcaption><span class="quote-avatar" aria-hidden="true">${esc(initials, 4)}</span><cite>${esc(cite, 60)}</cite></figcaption>`
+        : "";
+      return `<figure class="quote"><p>&ldquo;${esc(quote, 320)}&rdquo;</p>${figcaption}</figure>`;
+    }).join("\n");
   return `<div class="grid">${cards}</div>`;
 }
 
@@ -1088,17 +1098,16 @@ export function repairSitePlan(
     if (req.kind === "gallery") {
       sec.images = allowedSubjects.slice(0, Math.max(n, pack.completeness.galleryMinImages, 4));
     } else if (req.kind === "hours") {
-      // A pack with standard hours ships real day/time rows (the
-      // pack's demoHours); "By appointment" is the note under the
-      // table, never the whole section (2026-12-18 live rerun).
-      // Packs without demoHours keep the by-appointment line.
-      if (pack.demoHours?.length) {
-        sec.items = pack.demoHours.map((d) => ({ ...d }));
-        sec.text = "By appointment — book online for current availability.";
-      } else {
-        sec.items = [{ day: "Visit", hours: "By appointment — book online for current hours" }];
-        sec.text = "By appointment — book online for current availability.";
-      }
+      // Run 13 follow-up (2026-12-22): the pack's demoHours no
+      // longer stand in for the business's hours. They are template
+      // day/time rows the brief never gave: the fabrication guard
+      // flags them as invented, the placeholder settlement then
+      // rewrites them to "[Your opening hours]", and the stored
+      // page ships placeholder text (Run 13's exact chain). The
+      // honest synthesized hours block is the by-appointment line —
+      // a section with no day/time claims at all.
+      sec.items = [{ day: "Visit", hours: "By appointment — book online for current hours" }];
+      sec.text = "By appointment — book online for current availability.";
     } else if (req.kind === "contact") {
       sec.items = [{ title: "Book online", text: "Use the booking form below and we will confirm your visit." }];
     } else if (req.kind === "booking" || req.kind === "form") {
@@ -1115,7 +1124,13 @@ export function repairSitePlan(
     } else if (req.kind === "footer") {
       sec.text = footerText;
     } else if (req.kind === "testimonials") {
-      sec.items = genericItems(req.label, Math.max(n, pack.completeness.testimonialsMin, 2), ["quote", "author"]);
+      // Run 13 follow-up (2026-12-22): never synthesized. A
+      // testimonials section is created only from reviews the user
+      // actually provided (the required-sections loop below skips
+      // this kind when the plan has none, and the post-loop filter
+      // drops items that do not trace to the brief). An empty shell
+      // here is removed by that filter if it is ever assigned.
+      sec.items = [];
     } else if (req.kind === "pricing") {
       sec.plans = [{ name: "Sample package", price: "Ask for pricing", features: ["Sample pricing — final quote confirmed before work starts"] }];
     } else if (req.kind === "faq") {
@@ -1141,6 +1156,14 @@ export function repairSitePlan(
   const used = new Set<Record<string, unknown>>();
   for (const req of pack.requiredSections) {
     let sec = sections.find((s) => String(s.kind).toLowerCase() === req.kind && !used.has(s));
+    if (!sec && req.kind === "testimonials") {
+      // Run 13 follow-up (2026-12-22): a missing testimonials
+      // section is left missing. Synthesizing one produced the
+      // "Sample review — replace this with a real customer review."
+      // cards Run 13 shipped; pack validation now accepts the
+      // absence (presence-conditional), so there is nothing to fill.
+      continue;
+    }
     if (!sec) {
       sec = synthesize(req);
       sections.push(sec);
@@ -1166,14 +1189,20 @@ export function repairSitePlan(
       sec.images = images.slice(0, 8);
       delete sec.items;
     } else if (req.kind === "hours") {
-      // Hours are facts: never present model-invented times as real.
-      // The pack's standard hours are the template content that
-      // stands in their place when the pack defines them; without
-      // demoHours the honest fallback stays a lone by-appointment
-      // line. "By appointment" survives either way — as the note.
-      if (pack.demoHours?.length) {
-        sec.items = pack.demoHours.map((d) => ({ ...d }));
-      } else {
+      // Hours are facts: never present invented times as real.
+      // Existing rows survive only when the brief itself states
+      // hours (a weekday next to a time) — those are the user's own
+      // facts, possibly reformatted by the plan. Everything else —
+      // model-invented rows and the pack's demoHours alike —
+      // collapses to the by-appointment line (Run 13 follow-up,
+      // 2026-12-22: demoHours rows were flagged as invented, then
+      // settlement-rewritten to "[Your opening hours]" on the
+      // stored page). "By appointment" survives either way.
+      const briefStatesHours =
+        !!opts?.userBrief &&
+        /\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)\b/i.test(opts.userBrief) &&
+        /\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i.test(opts.userBrief);
+      if (!briefStatesHours) {
         sec.items = [{ day: "Visit", hours: "By appointment — book online for current hours" }];
       }
       if (!str(sec.text, 400)) sec.text = "By appointment — book online for current availability.";
@@ -1263,28 +1292,83 @@ export function repairSitePlan(
   for (const sec of sections) {
     if (/^litt$/i.test(String(sec.kicker ?? "").trim())) delete sec.kicker;
   }
-  // Testimonials are facts too: label every one a sample.
-  for (const sec of sections) {
-    if (String(sec.kind).toLowerCase() === "testimonials" && Array.isArray(sec.items)) {
-      for (const it of sec.items.filter(isObj)) {
-        const author = String(it.author ?? "").trim();
-        if (!/^sample/i.test(author)) it.author = "Sample review";
-        const cleanedQuote = stripQuoteAttribution(String(it.quote ?? ""));
-        it.quote = /sample/i.test(cleanedQuote)
-          ? cleanedQuote
-          : `Sample review — replace with a real customer review. ${cleanedQuote}`.trim();
-        // Avatars render as initials (renderTestimonials), never an
-        // external image: a plan-supplied avatar URL is an asset
-        // nothing resolved, and the Dec 18 live rerun shipped three
-        // that failed to load. Strip the fields so no downstream
-        // consumer can emit them either.
-        delete it.avatar;
-        delete it.avatarUrl;
-        delete it.avatar_url;
-        delete it.image;
-        delete it.photo;
+  // Testimonials are facts (Run 13 follow-up, 2026-12-22): a review
+  // survives repair only if its words trace to the user's own brief
+  // — the one place real customer words can come from. The old rule
+  // labeled every testimonial a sample and shipped the label as page
+  // content ("Sample review — replace this with a real customer
+  // review." — Run 13 carried two). Now: sample-marked and untraced
+  // items are dropped, a section left with nothing is removed
+  // entirely (pack validation accepts the absence), and a kept
+  // review renders as the real thing it is — no sample stamp, no
+  // invented attribution (stripQuoteAttribution still removes any
+  // dash-attribution baked into the quote text).
+  const briefNorm = (opts?.userBrief ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const quoteTracesToBrief = (quote: string): boolean => {
+    if (!briefNorm) return false;
+    const q = quote.toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+    if (q.length < 24) return false;
+    if (briefNorm.includes(q)) return true;
+    // Near-verbatim: at least 80% of the quote's content words
+    // (4+ letters) appear in the brief.
+    const words = q.split(" ").filter((w) => w.length >= 4);
+    if (words.length === 0) return false;
+    const briefWords = new Set(briefNorm.split(" "));
+    const hits = words.filter((w) => briefWords.has(w)).length;
+    return hits / words.length >= 0.8;
+  };
+  // A section that survives the filter but sits below the pack's
+  // testimonials floor is dropped too: pack validation binds a
+  // PRESENT section to the floor, and bouncing the whole build over
+  // one real-but-lonely review would trade an honest page for a
+  // failed run. Absence stays the honest outcome.
+  const testimonialsFloor = Math.max(
+    pack.completeness.testimonialsMin ?? 0,
+    pack.requiredSections.find((r) => r.kind === "testimonials")?.minItems ?? 0,
+  );
+  for (let si = sections.length - 1; si >= 0; si--) {
+    const sec = sections[si];
+    if (String(sec.kind).toLowerCase() !== "testimonials") continue;
+    const items = (Array.isArray(sec.items) ? sec.items.filter(isObj) : []).filter((it) => {
+      const quote = stripQuoteAttribution(String(it.quote ?? it.text ?? ""));
+      if (!quote || /sample|replace (?:this|it) with/i.test(quote)) return false;
+      if (!quoteTracesToBrief(quote)) return false;
+      it.quote = quote;
+      // A kept review keeps only an attribution that is not itself
+      // a placeholder AND that the brief also carries — the name is
+      // a fact too, and a traced quote must not lend its credibility
+      // to an invented person. Otherwise the attribution is
+      // deleted, not rendered (the renderer cites a real name or
+      // nothing).
+      const author = String(it.author ?? it.name ?? "").trim();
+      const authorNorm = author.toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+      if (!author || /^sample/i.test(author) || !authorNorm || !briefNorm.includes(authorNorm)) {
+        delete it.author;
+        delete it.name;
       }
+      // Avatars render as initials (renderTestimonials), never an
+      // external image: a plan-supplied avatar URL is an asset
+      // nothing resolved, and the Dec 18 live rerun shipped three
+      // that failed to load. Strip the fields so no downstream
+      // consumer can emit them either.
+      delete it.avatar;
+      delete it.avatarUrl;
+      delete it.avatar_url;
+      delete it.image;
+      delete it.photo;
+      return true;
+    });
+    if (items.length === 0 || items.length < testimonialsFloor) {
+      sections.splice(si, 1);
+    } else {
+      sec.items = items;
     }
+  }
+  for (const sec of sections) {
     if (String(sec.kind).toLowerCase() === "contact" && Array.isArray(sec.items)) {
       for (const it of sec.items.filter(isObj)) {
         if (!String(it.text ?? "").trim() || /add your (phone|address)/i.test(String(it.text))) it.text = "Book online using the form below.";

@@ -349,8 +349,8 @@ describe("compose output passes the design contract gate", () => {
   });
 });
 
-describe("compose testimonials are sample-labeled by the renderer", () => {
-  it("an invented attribution never reaches the page (2026-12-12 dog-build regression)", async () => {
+describe("compose testimonials render as-is; the guard judges them", () => {
+  it("an invented attribution is caught by the fabrication guard, not laundered into a sample (2026-12-12 regression, run 13 follow-up rule)", async () => {
     const { validateNoFabricatedContent } = await import("../publish/fabrication-guard");
     const plan = validateSitePlan({
       ...VALID_PLAN,
@@ -360,9 +360,30 @@ describe("compose testimonials are sample-labeled by the renderer", () => {
       ],
     }).plan as SitePlan;
     const html = composeSiteHtml(plan);
-    expect(html).not.toContain("Pet Services");
-    expect(html).toContain("Sample review");
+    // Run 13 follow-up (2026-12-22): the renderer no longer stamps
+    // every quote "Sample review" — that stamp was itself the
+    // placeholder content Run 13 shipped. On the pack path, repair
+    // drops untraced testimonials before render; on a pack-less
+    // plan like this one the quote renders as written and the
+    // fabrication guard does the judging it always did: an
+    // attributed quote whose name traces to no provided facts is a
+    // Testimonials violation, and the build check fails on it
+    // instead of the page shipping with a sample label.
+    expect(html).not.toContain("Sample review");
     const result = validateNoFabricatedContent({ files: [{ path: "index.html", content: html }] });
-    expect(result.violations.filter((v) => v.section === "Testimonials")).toEqual([]);
+    expect(result.violations.filter((v) => v.section === "Testimonials").length).toBeGreaterThan(0);
+  });
+
+  it("a sample-marked item never renders its marker text", () => {
+    const plan = validateSitePlan({
+      ...VALID_PLAN,
+      sections: [
+        { kind: "testimonials", items: [{ quote: "Sample review — replace this with a real customer review.", author: "Sample review" }] },
+        { kind: "footer", text: "Spring Lake" },
+      ],
+    }).plan as SitePlan;
+    const html = composeSiteHtml(plan);
+    expect(html).not.toContain("Sample review");
+    expect(html).not.toContain("replace this with");
   });
 });

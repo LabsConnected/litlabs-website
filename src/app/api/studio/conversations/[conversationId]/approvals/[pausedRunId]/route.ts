@@ -1408,6 +1408,47 @@ export async function POST(
           // suffix; never suppress ordinary model output or a failed gate.
           finalText = stripQualityVerdictSuffix(finalText);
         }
+        // Run 13 follow-up (2026-12-22): persist THIS verdict — the
+        // final one, computed after the boundary filed the preview
+        // and read-back evidence — into the action-event log. Both
+        // loop segments emitted their own quality_verdict events
+        // BEFORE the boundary evidence existed, so they failed with
+        // run/test "pending" and those stale failures were the
+        // Activity log's last word on the gate while the closing
+        // and banner (correctly, from this finale) said success —
+        // Run 13's log read "Quality gate failed: … run (pending),
+        // test (pending)" directly above a "Site ready!" banner.
+        // The log must end with the verdict the run actually
+        // settled on, in the same payload shape the loop's own
+        // verdict events persist with. Best-effort, like the
+        // preview.ready write above: a failed event write must not
+        // fail the settlement.
+        if (resolved.actionRunId) {
+          try {
+            await appendActionEvent({
+              runId: resolved.actionRunId,
+              userId,
+              type: "agent.status",
+              payload: {
+                kind: "quality_verdict",
+                passed: finale.verdict.ok,
+                missing: finale.verdict.missing,
+                reason: finale.verdict.reason,
+                label: finale.verdict.ok
+                  ? "Quality gate passed"
+                  : `Quality gate failed: ${finale.verdict.reason}`,
+              },
+            });
+          } catch (error) {
+            studioLog("approval:quality_verdict_event_failed", {
+              conversationId,
+              userId,
+              actionRunId: resolved.actionRunId,
+              pausedRunId,
+              errorClass: error instanceof Error ? error.message : "unknown",
+            });
+          }
+        }
       }
 
       if (!result.pendingApproval && qualityLoop && !qualityLoop.verdict.ok) {

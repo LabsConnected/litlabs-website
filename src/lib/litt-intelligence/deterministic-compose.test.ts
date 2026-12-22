@@ -109,14 +109,18 @@ describe("instant approval plan (Larry 2026-12-13)", () => {
     expect(v.errors).toEqual([]);
     expect(v.ok).toBe(true);
   });
-  it("keeps the composer's testimonials section when the brief asks for reviews", () => {
+  it("omits the testimonials section even when the brief asks for reviews (run 13 follow-up)", () => {
+    // Run 13 follow-up (2026-12-22): the composer has no real
+    // customer words to put in a reviews section, and its old sample
+    // item shipped as page content. The ask is honored by omission —
+    // no section — never by a placeholder review.
     const res = deterministicComposeResponse(
       [{ role: "user", content: "Build a website for a dog grooming business in Spring Lake with services and a reviews section." }] as never[],
       tools,
     );
     const inputs = res?.toolCalls?.[0]?.inputs as { sections: Array<Record<string, unknown>> };
-    expect(inputs.sections.map((s) => s.kind)).toContain("testimonials");
-    expect(inputs.sections.find((s) => s.kind === "testimonials")?.heading).toBe("Reviews");
+    expect(inputs.sections.map((s) => s.kind)).not.toContain("testimonials");
+    expect(JSON.stringify(inputs.sections)).not.toContain("Sample review");
   });
   it("a brief naming no sections keeps the historical plan shape and the pack default", () => {
     const res = deterministicComposeResponse(
@@ -131,12 +135,14 @@ describe("instant approval plan (Larry 2026-12-13)", () => {
       "services", "gallery", "process", "features", "areas", "faq", "booking", "contact", "footer",
     ]);
     expect(inputs.sections.find((s) => s.kind === "gallery")?.heading).toBe("Happy guests");
-    // Through brief-less repair the pack default is restored whole:
-    // pack-required testimonials included, validation green.
+    // Through brief-less repair the pack shape is restored — except
+    // testimonials (Run 13 follow-up, 2026-12-22): repair no longer
+    // synthesizes a sample-review section to satisfy the pack, and
+    // validation accepts the absence. Validation stays green.
     const pack = getPack("pets-animals");
     const repaired = repairSitePlan(inputs, pack!);
     const kinds = (repaired.sections as Array<Record<string, unknown>>).map((s) => s.kind);
-    expect(kinds).toContain("testimonials");
+    expect(kinds).not.toContain("testimonials");
     const v = validateSitePlan(repaired, { pack: pack! });
     expect(v.errors).toEqual([]);
     expect(v.ok).toBe(true);
@@ -177,16 +183,23 @@ describe("instant approval plan (Larry 2026-12-13)", () => {
     const v = validateSitePlan(repaired, { pack: pack! });
     expect(v.errors).toEqual([]);
   });
-  it("plans pack standard hours as rows and pack prices plainly (rerun #4)", () => {
+  it("plans hours as the by-appointment line and pack prices plainly (rerun #4, run 13 follow-up)", () => {
     const brief =
       "Build a one-page website for a dog grooming business in Spring Lake, Michigan. " +
       "Services with prices, about section, photo gallery, hours, and a booking form with " +
       "name, phone, dog breed, and preferred date. Dark design with green accents.";
     const res = deterministicComposeResponse([{ role: "user", content: brief }] as never[], tools);
     const inputs = res?.toolCalls?.[0]?.inputs as { sections: Array<Record<string, unknown>> };
-    const pack = getPack("pets-animals")!;
     const hours = inputs.sections.find((s) => s.kind === "hours")!;
-    expect(hours.items).toEqual(pack.demoHours);
+    // Run 13 follow-up (2026-12-22): the pack's demoHours rows no
+    // longer stand in for hours the brief never gave — they were
+    // flagged as invented and settlement-rewritten to "[Your
+    // opening hours]" on the stored page. The planned hours block
+    // is the by-appointment line and claims no days or times.
+    expect(hours.items).toEqual([
+      { day: "Visit", hours: "By appointment — book online for current hours" },
+    ]);
+    expect(JSON.stringify(hours)).not.toContain("[Your");
     const services = inputs.sections.find((s) => s.kind === "services")!;
     const items = services.items as Array<Record<string, unknown>>;
     expect(items.length).toBeGreaterThanOrEqual(5);

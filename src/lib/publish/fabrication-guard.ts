@@ -37,19 +37,22 @@
  * The no-invention instruction for free-hand site generation, shared
  * by every generation prompt path (the Studio agent loop — cloud and
  * local lanes, build and edit — and the deterministic codegen lane).
- * The `[Your …]` placeholder convention is the one the vertical
- * templates already use for missing facts (see EMPTY_SLOT_LABELS in
- * src/lib/verticals/roofing.ts: "[Your business name]",
- * "[Your phone number]", "[Your email]", "[Your service area]") —
- * a clearly-marked empty slot, never a plausible-looking invention.
+ * Missing facts are OMITTED, never invented and never printed as a
+ * bracketed placeholder: since the Run 13 follow-up (2026-12-22) the
+ * build-settlement check (class 13 below) fails a stored page that
+ * carries placeholder markers, so the prompt and the check teach the
+ * same rule. The one surviving bracket is "[Your price]" for an
+ * unpriced menu/service item (see class 13's scoped exception).
  */
 export const NO_INVENTED_FACTS_PROMPT =
   "## Business facts — never invent\n" +
   "Use ONLY facts the user actually provided — in this conversation, the project brief, or the existing project files. " +
   "Never invent business facts: no made-up phone numbers, street addresses, email addresses, opening hours, prices, " +
   "star ratings, review counts, testimonials or customer names/quotes, years in business, founding years, or statistics. " +
-  "When an essential detail (phone, email, address, opening hours) was not provided, write a clearly-marked placeholder " +
-  "in the form [Your phone number], [Your email], [Your address], [Your opening hours] — never a plausible-looking invented value. " +
+  "When an essential detail (phone, email, address, opening hours) was not provided, leave it out entirely — " +
+  "never a plausible-looking invented value, and never a bracketed placeholder like [Your phone number] or [Your opening hours]: " +
+  "placeholder text printed on the page fails the build's honesty check (Run 13 follow-up, 2026-12-22). " +
+  "For opening hours, the honest form is a by-appointment line with no days or times the user did not provide. " +
   "Every menu or service item price the user did not provide is [Your price] — never an example dollar amount. " +
   "Never state a closed day or an opening time the user did not provide. " +
   "Illustrative item names are allowed only under a heading that says they are examples to replace. " +
@@ -184,6 +187,27 @@ export function validateNoFabricatedContent(input: {
    *  build settlement they are the CORRECT honest outcome, so the
    *  settlement check leaves this off. */
   flagUnresolvedPlaceholders?: boolean;
+  /** Run 13 follow-up (2026-12-22): placeholder MARKERS that arrive
+   *  already printed on the page — a "Sample review" testimonial, a
+   *  "[Your opening hours]" bracket, a "replace this with…" note —
+   *  fail the check. This is a different fact from the settlement's
+   *  own substitutions above: the settlement writes a bracket where
+   *  an INVENTED fact stood and clears its own write in the same
+   *  run; a marker that was already on the page when the check read
+   *  it means the composer (or a template, or an earlier state of
+   *  the page) shipped placeholder text as page content. An absent
+   *  section is honest; a printed placeholder is not (Run 13
+   *  shipped two sample testimonials and "[Your opening hours]"
+   *  while this check passed the page). The build-settlement
+   *  adapter (checkFabricatedContent) turns this on; the publish
+   *  gate keeps its own FR-093 class for brackets. One scoped
+   *  exception: "[Your price]" is never flagged here — the
+   *  brief-services judge deliberately writes exactly that marker
+   *  onto a brief-named service whose price the owner has not set
+   *  (the service is brief-true; only the price is pending), and
+   *  flagging it would deadlock the two judges on every such page.
+   *  Publish still blocks it via the FR-093 class. */
+  flagPlaceholderContent?: boolean;
 }): FabricationCheckResult {
   const violations: FabricationViolation[] = [];
   const seen = new Set<string>();
@@ -502,6 +526,36 @@ export function validateNoFabricatedContent(input: {
         );
       }
     }
+
+    // 13. Placeholder markers already printed on the page (Run 13
+    //     follow-up, 2026-12-22): sample-review testimonials,
+    //     "replace this with…" instructions addressed to the owner,
+    //     and [Your ...] brackets other than the brief-services
+    //     judge's own "[Your price]" (see the option's doc). Class 9
+    //     above deliberately exempts a LABELED sample review; under
+    //     this class the label itself is the violation — the page
+    //     is carrying placeholder text as content, and the honest
+    //     shapes are a real review the owner provided or no
+    //     testimonials block at all.
+    if (input.flagPlaceholderContent) {
+      const bracketMatch = visibleContent
+        .match(/\[Your [^\]]{1,60}\]/g)
+        ?.find((m) => m.toLowerCase() !== "[your price]");
+      const markerMatch =
+        visibleContent.match(/\bsample review\b/i) ??
+        visibleContent.match(/\breplace (?:this|it) with\b/i) ??
+        visibleContent.match(/\breplace with a real\b/i) ??
+        (bracketMatch ? { 0: bracketMatch } : null);
+      if (markerMatch) {
+        add(
+          "Placeholder content",
+          `Your site still shows placeholder text ("${markerMatch[0].trim()}") — content that was never filled in with the real thing. ` +
+            `Replace it with the real detail, or take that block out entirely.`,
+          file.path,
+          excerpt(visibleContent, markerMatch[0]),
+        );
+      }
+    }
   }
 
   return { ok: violations.length === 0, violations };
@@ -643,6 +697,10 @@ export async function checkFabricatedContent(input: {
   const result = validateNoFabricatedContent({
     files,
     providedFacts: input.providedFacts,
+    // Build settlement is where a shipped placeholder does its
+    // damage (Run 13): the check reads the stored page, so markers
+    // printed on it fail here (class 13).
+    flagPlaceholderContent: true,
   });
   return { applies: true, violations: result.violations };
 }

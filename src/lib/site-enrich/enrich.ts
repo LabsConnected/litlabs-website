@@ -1029,6 +1029,16 @@ export async function enrichStaticSiteVisuals(
     );
     if (htmlFiles.length === 0) return report;
 
+    // The entry page, selected with the same rule the phase-4 floor
+    // uses below. Phase 3.5 needs to know it up front: the entry
+    // page's empty gallery is NOT removed there anymore (run 13
+    // follow-up, 2026-12-22 — see the removal site), so the floor
+    // must be able to find the page it may still have to save.
+    const entryFile =
+      htmlFiles.find((f) => /^index\.html?$/i.test(f)) ??
+      htmlFiles.find((f) => /(^|\/)index\.html?$/i.test(f)) ??
+      htmlFiles[0];
+
     let seed = 1;
     // Site-relative paths of persisted images known to be too small to
     // satisfy the real-photo floor — they are kept (real content) but do
@@ -1941,6 +1951,23 @@ export async function enrichStaticSiteVisuals(
             html = insertIntoGallerySection(html, section, fillImgs.join(""));
             galleryFilled = true;
             changed = true;
+          } else if (file === entryFile) {
+            // Run 13 follow-up (2026-12-22): do NOT remove the
+            // entry page's gallery here. This fill resolves under
+            // the shared overallSignal, which phases 1–3 may have
+            // already burned down (Run 13: six gallery slot
+            // resolves failed first, and by the time this fill ran
+            // there was nothing left to place with). The phase-4
+            // floor runs on a FRESH clock and exists to fill "the
+            // page's OWN gallery section when one exists" — removing
+            // the section here deletes the very section the floor
+            // is built to save, and Run 13 shipped a nav link to a
+            // gallery anchor with no gallery on the page at all.
+            // The section stays; the post-floor sweep below removes
+            // it if it is STILL empty once the floor has had its
+            // chance, and records the removal there — so the run-7
+            // rule (no heading over an empty band) still holds on
+            // the final page, judged at the end instead of midway.
           } else {
             html = html.slice(0, section.start) + html.slice(section.end);
             const label = section.heading || "Gallery";
@@ -2014,10 +2041,7 @@ export async function enrichStaticSiteVisuals(
     // own <title>/<h1>), real bytes persisted in the workspace. Images
     // that fail to resolve are honestly not faked; the post-audit then
     // still reports what actually shipped.
-    const entry =
-      htmlFiles.find((f) => /^index\.html?$/i.test(f)) ??
-      htmlFiles.find((f) => /(^|\/)index\.html?$/i.test(f)) ??
-      htmlFiles[0];
+    const entry = entryFile;
     {
       const { content: entryHtml } = await transport.readFile(entry);
       // The floor is placement too: a page whose blueprint failed
@@ -2231,9 +2255,9 @@ export async function enrichStaticSiteVisuals(
         //     whole batch before launching: batchSize is capped by the
         //     budget room left (counters settle between batches, and no
         //     other resolve can interleave during the synchronous launch
-        //     loop), so total resolve entries across the whole pass can
-        //     never exceed the budget. resolveImage's own entry check
-        //     remains as a backstop.
+        //     loop), so the batch can never push successful placements
+        //     past the budget. resolveImage's own entry check (resolved
+        //     count only) remains as a backstop.
         //   - No duplicates: attempt indices within a batch are
         //     distinct, so the vary keywords — and therefore every
         //     provider URL built from them — are distinct across the
@@ -2249,7 +2273,21 @@ export async function enrichStaticSiteVisuals(
         const writtenPaths = new Set<string>();
         while (imgs.length < buyGoal && floorAttempts < maxFloorAttempts && !floorSignal.aborted) {
           const owed = buyGoal - imgs.length;
-          const budgetRoom = budget - (report.imagesResolved + report.imagesFailed);
+          // Run 13 follow-up (2026-12-22): failures do NOT debit the
+          // floor's room. A failed resolve is evidence about a flaky
+          // or thin provider lane, not a placement — resolveImage's
+          // own entry check has always counted only successes for
+          // exactly this reason ("failed resolves must not starve
+          // later slots", 2026-12-12). The old formula debited every
+          // failure, so a page whose slots all failed arrived at the
+          // floor with its room already spent: Run 13 had 1 resolved
+          // + 6 failed = 7 of the 8 budget gone, leaving the floor a
+          // single attempt for a 3-photo goal — it placed nothing
+          // and the page shipped with one photo and no gallery.
+          // Attempts stay bounded by maxFloorAttempts (buyGoal × 4)
+          // and the floor's own deadline; successes stay bounded by
+          // the budget via the entry check and this room.
+          const budgetRoom = budget - report.imagesResolved;
           const batchSize = Math.min(owed, maxFloorAttempts - floorAttempts, budgetRoom);
           if (batchSize <= 0) break;
           const batchBase = floorAttempts;
@@ -2350,6 +2388,49 @@ export async function enrichStaticSiteVisuals(
             report.finalContentHashes[entry] = createHash("sha256").update(html).digest("hex");
             if (!report.filesChanged.includes(entry)) report.filesChanged.push(entry);
           }
+        }
+      }
+    }
+
+    // Run 13 follow-up (2026-12-22): the deferred empty-gallery
+    // sweep. Phase 3.5 no longer removes the ENTRY page's gallery
+    // when its in-place fill places nothing — the phase-4 floor
+    // (fresh clock) gets its chance to fill the page's own section
+    // first. If the section is STILL empty now that the floor has
+    // run, the run-7 rule applies at the end instead: no heading
+    // over an empty band. Remove it here and record the removal on
+    // the report exactly as phase 3.5 used to, so the closing can
+    // still name what was taken out. Full placement scope only —
+    // an authored-scope edit run never has sections removed.
+    if (opts.placementScope !== "authored") {
+      const { content: sweepHtml } = await transport.readFile(entry);
+      // The blueprint refusal binds the sweep too: a page whose
+      // image blueprint failed validation (foreign/duplicate slots)
+      // gets NOTHING materialized by this pass — no placements and
+      // no removals — and the failure is named on the report
+      // instead (image-blueprint integration contract).
+      const sweepBlueprintFailed =
+        !!opts.projectId &&
+        validateHtmlImageBlueprint(opts.projectId, sweepHtml).length > 0;
+      const sweepDir = entry.includes("/") ? entry.slice(0, entry.lastIndexOf("/")) : "";
+      const stillEmpty = sweepBlueprintFailed
+        ? []
+        : findGallerySections(sweepHtml, (inner) =>
+            countLocalPhotos(inner, sweepDir, false),
+          ).filter((s) => s.photoCount === 0);
+      if (stillEmpty.length > 0) {
+        let swept = sweepHtml;
+        for (const section of [...stillEmpty].reverse()) {
+          swept = swept.slice(0, section.start) + swept.slice(section.end);
+          const label = section.heading || "Gallery";
+          if (!report.removedEmptySections.includes(label)) {
+            report.removedEmptySections.push(label);
+          }
+        }
+        if (swept !== sweepHtml) {
+          await transport.writeFile(entry, swept);
+          report.finalContentHashes[entry] = createHash("sha256").update(swept).digest("hex");
+          if (!report.filesChanged.includes(entry)) report.filesChanged.push(entry);
         }
       }
     }

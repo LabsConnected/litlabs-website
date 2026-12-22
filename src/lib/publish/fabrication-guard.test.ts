@@ -543,11 +543,16 @@ describe("fabricationFailureMessage + helpers (FR-074)", () => {
     expect(fabricationFailureMessage([])).toContain("isn't real yet");
   });
 
-  it("NO_INVENTED_FACTS_PROMPT carries the placeholder convention", () => {
+  it("NO_INVENTED_FACTS_PROMPT carries the omission convention", () => {
+    // Run 13 follow-up (2026-12-22): missing facts are omitted, not
+    // bracketed — the prompt no longer teaches [Your phone number] /
+    // [Your opening hours] placeholders, because the build check
+    // (class 13) fails a stored page that carries them. The one
+    // surviving bracket is [Your price] for an unpriced item.
     expect(NO_INVENTED_FACTS_PROMPT).toContain("Never invent");
-    expect(NO_INVENTED_FACTS_PROMPT).toContain("[Your phone number]");
-    expect(NO_INVENTED_FACTS_PROMPT).toContain("[Your email]");
-    expect(NO_INVENTED_FACTS_PROMPT).toContain("[Your address]");
+    expect(NO_INVENTED_FACTS_PROMPT).toContain("leave it out entirely");
+    expect(NO_INVENTED_FACTS_PROMPT).not.toContain("in the form [Your phone number]");
+    expect(NO_INVENTED_FACTS_PROMPT).toContain("[Your price]");
   });
 
   it("providedFactsText composes the profile into one searchable blob", () => {
@@ -643,5 +648,67 @@ describe("validateNoFabricatedContent — labeled demo content (2026-12-12)", ()
       providedFacts: "Dog grooming with services and prices",
     });
     expect(badResult.violations.map((v) => v.section)).toContain("Prices");
+  });
+});
+
+describe("validateNoFabricatedContent — placeholder markers (run 13 follow-up, class 13)", () => {
+  // Run 13 shipped two "Sample review — replace this with a real
+  // customer review." testimonials and an "[Your opening hours]"
+  // line while the build-settlement check passed the page: class 9
+  // exempted labeled samples by design and the bracket class was
+  // publish-only. Class 13 closes that: markers already printed on
+  // the stored page fail the build check.
+  const run13Page = `<html><body>
+    <section id="testimonials"><figure><p>&ldquo;Sample review — replace this with a real customer review. Friendly, careful groomers.&rdquo;</p><cite>Sample review</cite></figure></section>
+    <section id="hours"><p>Hours: [Your opening hours]</p></section>
+  </body></html>`;
+
+  it("the build-settlement adapter fails a page carrying Run 13's placeholder markers", async () => {
+    const result = await checkFabricatedContent({
+      candidatePaths: ["index.html"],
+      readFile: async () => ({ content: run13Page }),
+    });
+    expect(result.applies).toBe(true);
+    expect(result.violations.map((v) => v.section)).toContain("Placeholder content");
+  });
+
+  it("flags each marker family: sample review, replace-this-with, and [Your ...] brackets", () => {
+    for (const snippet of [
+      `<p>Sample review — friendly, careful groomers.</p>`,
+      `<p>Replace this with your own story.</p>`,
+      `<p>Call us at [Your phone number] today.</p>`,
+      `<p>Hours: [Your opening hours]</p>`,
+    ]) {
+      const result = validateNoFabricatedContent({
+        files: [file("index.html", `<html><body>${snippet}</body></html>`)],
+        flagPlaceholderContent: true,
+      });
+      expect(result.violations.map((v) => v.section), snippet).toContain("Placeholder content");
+    }
+  });
+
+  it("is opt-in: without the flag the same page raises no Placeholder content violation", () => {
+    const result = validateNoFabricatedContent({
+      files: [file("index.html", run13Page)],
+    });
+    expect(result.violations.map((v) => v.section)).not.toContain("Placeholder content");
+  });
+
+  it("never flags the brief-services judge's own [Your price] marker", async () => {
+    const page = `<html><body><div class="card"><h3>Baths</h3><p>[Your price]</p></div></body></html>`;
+    const result = await checkFabricatedContent({
+      candidatePaths: ["index.html"],
+      readFile: async () => ({ content: page }),
+    });
+    expect(result.violations.map((v) => v.section)).not.toContain("Placeholder content");
+  });
+
+  it("passes a clean page through the adapter", async () => {
+    const page = `<html><body><h1>Spring Lake Dog Grooming</h1><p>By appointment — book online for current hours.</p></body></html>`;
+    const result = await checkFabricatedContent({
+      candidatePaths: ["index.html"],
+      readFile: async () => ({ content: page }),
+    });
+    expect(result.violations).toEqual([]);
   });
 });

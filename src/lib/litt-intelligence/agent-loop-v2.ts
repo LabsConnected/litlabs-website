@@ -2875,6 +2875,18 @@ async function runCompletionChecks(opts: {
   try {
     const outcome = await runAllProjectChecks({ projectId, userId });
     for (const check of outcome.checks) {
+      // Run 13 follow-up (2026-12-22): a "not_configured" check never
+      // ran — streaming it as a build_result with passed:false
+      // persists a "Check failed: <label>" Activity entry for a check
+      // that was never executed, which is its own untruth (the same
+      // rule the unavailable set below already follows). Run 13's
+      // edit run showed exactly that contradiction: the Activity log
+      // listed 8 "failed" checks under a "Quality gate passed" entry
+      // while the closing said the checks were "Not configured". The
+      // persisted check set (saveProjectCheckRun, just below) still
+      // carries the not-configured state, and the closing note names
+      // it — the stream only reports checks that actually ran.
+      if (check.status === "not_configured") continue;
       opts.localProgress.emit({
         type: "build_result",
         check: check.label,

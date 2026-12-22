@@ -197,12 +197,14 @@ export function buildPackBrief(pack: TopicPack): string {
   );
   lines.push(
     `Completeness floor: at least ${pack.completeness.minSections} sections, gallery at least ${pack.completeness.galleryMinImages} images` +
-      (pack.completeness.testimonialsMin ? `, at least ${pack.completeness.testimonialsMin} testimonials` : "") +
+      (pack.completeness.testimonialsMin ? `, at least ${pack.completeness.testimonialsMin} testimonials when the user provided real reviews (a plan with no testimonials section is accepted — never invent reviews to fill it)` : "") +
       `. A plan that misses a requirement is rejected with the exact missing pieces — fix and re-emit.`,
   );
   lines.push(
     "No-invention override (FR-093): required sections/fields never override the no-invention rule. " +
-      "Prices the user did not provide are [Your price]; hours are [Your opening hours]; " +
+      "Prices the user did not provide are [Your price]; hours the user did not provide are a single " +
+      "by-appointment line with no days or times — never a bracketed placeholder like [Your opening hours], " +
+      "which fails the build's honesty check (Run 13 follow-up, 2026-12-22); " +
       "omit testimonials and must-mention claims the user did not provide rather than inventing them.",
   );
   lines.push(`Start from this skeleton and fill every shell with real copy for the user's business:`);
