@@ -1055,6 +1055,11 @@ interface TimeEndpoint {
   am: number;
   pm: number;
   meridiem: "am" | "pm" | null;
+  /** A bare hour-12 endpoint ("12", "12:00") with no meridiem of
+   *  its own: its AM candidate is midnight and its PM candidate
+   *  is noon — the one endpoint whose two readings straddle the
+   *  whole day, so candidate order decides the range. */
+  twelve: boolean;
 }
 
 function parseTimeEndpoint(raw: string): TimeEndpoint | null {
@@ -1067,42 +1072,53 @@ function parseTimeEndpoint(raw: string): TimeEndpoint | null {
   if (meridiem) {
     const h = hour % 12;
     const fixed = (meridiem === "pm" ? h + 12 : h) * 60 + minute;
-    return { fixed, am: fixed, pm: fixed, meridiem };
+    return { fixed, am: fixed, pm: fixed, meridiem, twelve: false };
   }
   if (hour > 12) {
     const fixed = hour * 60 + minute;
-    return { fixed, am: fixed, pm: fixed, meridiem: null };
+    return { fixed, am: fixed, pm: fixed, meridiem: null, twelve: false };
   }
   const am = (hour % 12) * 60 + minute;
-  return { fixed: null, am, pm: am + 720, meridiem: null };
+  return { fixed: null, am, pm: am + 720, meridiem: null, twelve: hour === 12 };
+}
+
+/**
+ * Candidate minutes for one endpoint of a range, most plausible
+ * first. A fixed endpoint has one candidate. An endpoint with no
+ * meridiem of its own first borrows its partner's ("9–5 PM" is
+ * 9 AM–5 PM; "9 AM – 5" is 9 AM–5 PM). A bare twelve is the one
+ * exception to the plain AM-first fallback: next to an
+ * unambiguous partner it is tried in the partner's half-day
+ * first, because "12:00–14:00" is noon–2 PM — AM-first made it
+ * midnight–2 PM, since 00:00 < 14:00 is technically a valid
+ * range (PR #1362 Greptile round 4). Otherwise the first
+ * assignment yielding open < close wins, AM before PM ("9-5" is
+ * 9 AM–5 PM).
+ */
+function endpointOptions(self: TimeEndpoint, partner: TimeEndpoint): number[] {
+  if (self.fixed !== null) return [self.fixed];
+  if (partner.meridiem) {
+    return partner.meridiem === "pm" ? [self.pm, self.am] : [self.am, self.pm];
+  }
+  if (self.twelve && partner.fixed !== null) {
+    return partner.fixed >= 720 ? [self.pm, self.am] : [self.am, self.pm];
+  }
+  return [self.am, self.pm];
 }
 
 /**
  * Resolve a range's endpoints to an [open, close] minute pair.
- * Both endpoints fixed are taken as stated. Otherwise an endpoint
- * with no meridiem of its own first borrows its partner's
- * ("9–5 PM" is 9 AM–5 PM; "9 AM – 5" is 9 AM–5 PM); with no
- * meridiem anywhere, the first assignment yielding open < close
- * wins, AM before PM ("9-5" is 9 AM–5 PM). Returns null when no
- * assignment yields open < close.
+ * Both endpoints fixed are taken as stated; otherwise each
+ * endpoint's candidates are tried in endpointOptions order.
+ * Returns null when no assignment yields open < close.
  */
 function resolveRangeMinutes(
   a: TimeEndpoint,
   b: TimeEndpoint,
 ): [number, number] | null {
   if (a.fixed !== null && b.fixed !== null) return [a.fixed, b.fixed];
-  const aOpts =
-    a.fixed !== null
-      ? [a.fixed]
-      : b.meridiem
-        ? [b.meridiem === "pm" ? a.pm : a.am, b.meridiem === "pm" ? a.am : a.pm]
-        : [a.am, a.pm];
-  const bOpts =
-    b.fixed !== null
-      ? [b.fixed]
-      : a.meridiem
-        ? [a.meridiem === "pm" ? b.pm : b.am, a.meridiem === "pm" ? b.am : b.pm]
-        : [b.am, b.pm];
+  const aOpts = endpointOptions(a, b);
+  const bOpts = endpointOptions(b, a);
   for (const open of aOpts) {
     for (const close of bOpts) {
       if (open < close) return [open, close];

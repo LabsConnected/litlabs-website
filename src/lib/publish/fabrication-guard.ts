@@ -684,12 +684,19 @@ function weekdaySetFrom(text: string): Set<number> {
  * Greptile): class 11 previously understood only full meridiem
  * forms on both sides — shorthand claims were never extracted,
  * and shorthand facts could not support a full-form claim.
+ * Round 4: the mirror also carries the composer's bare-twelve
+ * rule (a bare 12 next to an unambiguous partner reads in the
+ * partner's half-day), so "12:00–14:00" is noon–2 PM here too.
  */
 interface ClaimTimeEndpoint {
   fixed: number | null;
   am: number;
   pm: number;
   meridiem: "am" | "pm" | null;
+  /** A bare hour-12 endpoint with no meridiem of its own (AM
+   *  candidate midnight, PM candidate noon) — see the mirror
+   *  note on resolveClaimRangeMinutes. */
+  twelve: boolean;
 }
 
 function parseClaimTimeEndpoint(raw: string): ClaimTimeEndpoint | null {
@@ -702,14 +709,36 @@ function parseClaimTimeEndpoint(raw: string): ClaimTimeEndpoint | null {
   if (meridiem) {
     const h = hour % 12;
     const fixed = (meridiem === "pm" ? h + 12 : h) * 60 + minute;
-    return { fixed, am: fixed, pm: fixed, meridiem };
+    return { fixed, am: fixed, pm: fixed, meridiem, twelve: false };
   }
   if (hour > 12) {
     const fixed = hour * 60 + minute;
-    return { fixed, am: fixed, pm: fixed, meridiem: null };
+    return { fixed, am: fixed, pm: fixed, meridiem: null, twelve: false };
   }
   const am = (hour % 12) * 60 + minute;
-  return { fixed: null, am, pm: am + 720, meridiem: null };
+  return { fixed: null, am, pm: am + 720, meridiem: null, twelve: hour === 12 };
+}
+
+/**
+ * Candidate minutes for one endpoint, most plausible first —
+ * the same ordering as site-compose's endpointOptions, including
+ * the round-4 bare-twelve rule: next to an unambiguous partner a
+ * bare twelve is tried in the partner's half-day first, so
+ * "12:00–14:00" resolves to noon–2 PM on the claim side and the
+ * facts side alike.
+ */
+function claimEndpointOptions(
+  self: ClaimTimeEndpoint,
+  partner: ClaimTimeEndpoint,
+): number[] {
+  if (self.fixed !== null) return [self.fixed];
+  if (partner.meridiem) {
+    return partner.meridiem === "pm" ? [self.pm, self.am] : [self.am, self.pm];
+  }
+  if (self.twelve && partner.fixed !== null) {
+    return partner.fixed >= 720 ? [self.pm, self.am] : [self.am, self.pm];
+  }
+  return [self.am, self.pm];
 }
 
 function resolveClaimRangeMinutes(
@@ -717,18 +746,8 @@ function resolveClaimRangeMinutes(
   b: ClaimTimeEndpoint,
 ): [number, number] | null {
   if (a.fixed !== null && b.fixed !== null) return [a.fixed, b.fixed];
-  const aOpts =
-    a.fixed !== null
-      ? [a.fixed]
-      : b.meridiem
-        ? [b.meridiem === "pm" ? a.pm : a.am, b.meridiem === "pm" ? a.am : a.pm]
-        : [a.am, a.pm];
-  const bOpts =
-    b.fixed !== null
-      ? [b.fixed]
-      : a.meridiem
-        ? [a.meridiem === "pm" ? b.pm : b.am, a.meridiem === "pm" ? b.am : b.pm]
-        : [b.am, b.pm];
+  const aOpts = claimEndpointOptions(a, b);
+  const bOpts = claimEndpointOptions(b, a);
   for (const open of aOpts) {
     for (const close of bOpts) {
       if (open < close) return [open, close];
