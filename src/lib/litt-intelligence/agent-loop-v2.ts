@@ -196,6 +196,20 @@ import { isTerminalOwnerUser } from "@/lib/terminal-owner";
 export const NO_INVENTED_TRANSPORT_PROMPT =
   "Never claim anything about microphone, audio, voice, or connection state — you have no signal for whether a live audio transport is connected, whether the user is speaking or typing, or whether you can \"hear\" them. If their words reached you, answer the words. Never say you are chatting text-style, that audio is not connected, or that you cannot hear the user. When asked \"can you hear me\", simply confirm and continue the conversation.";
 
+/**
+ * No canned project closing on creative/conversational replies
+ * (Larry, Dec 21 voice lanes): asked for a story, LiTT delivered it
+ * and then appended the project next-step question ("Ready to build
+ * your site? What's the name of the business?") — a build-pipeline
+ * closing stapled onto a conversation. The closing is generated
+ * from this shared chat prompt, so the scope rule rides here: it
+ * constrains ONLY replies to creative/conversational requests and
+ * leaves genuine project work untouched — a build or edit summary
+ * may still end with its real next step.
+ */
+export const NO_PROJECT_NEXT_STEP_ON_CREATIVE_REPLIES_PROMPT =
+  "When your reply answers a creative or conversational request — a story, a joke, an explanation, general knowledge, or casual conversation — end the reply when the answer is complete. Do NOT append a project next-step question: do not ask whether they are ready to build a site, what their business is called, or what you should work on next, and do not otherwise pivot the reply back to a project. This rule applies only to creative/conversational replies; when a reply reports actual project work (a build, an edit, or a fix you performed), its normal closing and next step are fine.";
+
 export function applyOrchestratorPrompts(
   cfg: { systemPrompt: string },
   userMessage: string,
@@ -210,6 +224,7 @@ export function applyOrchestratorPrompts(
   // vertical templates instead of inventing business facts.
   cfg.systemPrompt += "\n\n" + NO_INVENTED_FACTS_PROMPT;
   cfg.systemPrompt += "\n\n" + NO_INVENTED_TRANSPORT_PROMPT;
+  cfg.systemPrompt += "\n\n" + NO_PROJECT_NEXT_STEP_ON_CREATIVE_REPLIES_PROMPT;
 
   if (capabilityPlan.isReferenceMatch || isReferenceMatchRequest(userMessage)) {
     const refUrls = extractReferenceUrls(userMessage);

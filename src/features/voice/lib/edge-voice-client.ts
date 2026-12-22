@@ -44,6 +44,18 @@ export function speechChunkBudgetMs(text: string): number {
   return EDGE_FETCH_TIMEOUT_MS + playTimeoutMs(text) + 2_000;
 }
 
+/**
+ * Playback interruption recovery bounds (voice round 2, Dec 21). A
+ * pause that is not ours gets a short grace period (a natural end
+ * also fires pause — onended owns that settle), then a bounded
+ * number of resume attempts; a frozen currentTime is checked on an
+ * interval against the last observed progress.
+ */
+export const MAX_PLAYBACK_RECOVERIES = 2;
+export const PLAYBACK_PAUSE_CHECK_MS = 350;
+export const PLAYBACK_STALL_CHECK_MS = 1_000;
+export const PLAYBACK_STALL_LIMIT_MS = 3_500;
+
 export function stopEdgeVoice(): void {
   currentFetchAbort?.abort();
   currentFetchAbort = null;
@@ -206,8 +218,31 @@ export async function speakVoicePreset(
       }
     };
     speakingContext?.addEventListener?.("statechange", onContextStateChange);
+    // Playback interruption recovery (voice round 2, Dec 21): Larry's
+    // retest showed the media element PAUSED mid-clip at ~46% with a
+    // play button in Chrome's media controls — something outside
+    // this client paused the element, and nothing noticed: there was
+    // no pause handler and no progress check, so the promise hung
+    // until the backstop below silently ended the turn (and the
+    // statechange resume above never fires for an element-level
+    // pause). Watch for both shapes — an element pause and a frozen
+    // currentTime — and try to resume; if resuming is refused or
+    // keeps failing, REJECT so the caller posts the honest "could
+    // not speak that reply" line instead of swallowing the
+    // interruption as success. Deliberate stops are unaffected:
+    // stopEdgeVoice() settles this promise via settleCurrentPlay
+    // BEFORE it pauses the element, so the pause handler always
+    // sees the promise already settled.
+    let recoveries = 0;
+    let startedPlaying = false;
+    let lastProgressAt = Date.now();
+    let lastCurrentTime = 0;
+    let pauseCheckTimer: ReturnType<typeof setTimeout> | null = null;
+    let stallTimer: ReturnType<typeof setInterval> | null = null;
     const cleanup = () => {
       clearTimeout(timer);
+      if (pauseCheckTimer !== null) clearTimeout(pauseCheckTimer);
+      if (stallTimer !== null) clearInterval(stallTimer);
       speakingContext?.removeEventListener?.("statechange", onContextStateChange);
       if (settleCurrentPlay === settleFromStop) settleCurrentPlay = null;
     };
@@ -228,6 +263,48 @@ export async function speakVoicePreset(
       resolve();
     }, playTimeoutMs(text));
     settleCurrentPlay = settleFromStop;
+    const attemptRecovery = () => {
+      if (settled) return;
+      if (recoveries >= MAX_PLAYBACK_RECOVERIES) {
+        settled = true;
+        cleanup();
+        reject(
+          new Error(`${preset.label} audio playback was interrupted and could not resume`),
+        );
+        return;
+      }
+      recoveries += 1;
+      onContextStateChange();
+      lastProgressAt = Date.now();
+      void audio.play().catch((err: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      });
+    };
+    audio.onplaying = () => {
+      startedPlaying = true;
+      lastProgressAt = Date.now();
+    };
+    audio.ontimeupdate = () => {
+      if (audio.currentTime !== lastCurrentTime) {
+        lastCurrentTime = audio.currentTime;
+        lastProgressAt = Date.now();
+      }
+    };
+    audio.onpause = () => {
+      // A natural end fires pause too — onended owns that settle.
+      if (settled || audio.ended || !startedPlaying) return;
+      if (pauseCheckTimer !== null) clearTimeout(pauseCheckTimer);
+      pauseCheckTimer = setTimeout(() => {
+        if (!settled && audio.paused && !audio.ended) attemptRecovery();
+      }, PLAYBACK_PAUSE_CHECK_MS);
+    };
+    stallTimer = setInterval(() => {
+      if (settled || audio.paused || audio.ended) return;
+      if (Date.now() - lastProgressAt > PLAYBACK_STALL_LIMIT_MS) attemptRecovery();
+    }, PLAYBACK_STALL_CHECK_MS);
     audio.onended = () => {
       if (settled) return;
       settled = true;
