@@ -269,8 +269,12 @@ describe("demo services repair", () => {
 // past the sample-labeled cite; fabrication guard flagged it.
 // Run 13 follow-up (2026-12-22): the rule is now trace-or-drop — a
 // quote whose words are in the user's brief survives (dash
-// attribution still stripped, and an attribution the brief does not
-// carry is deleted); a quote from nowhere is dropped entirely.
+// attribution still stripped); a quote from nowhere is dropped
+// entirely. PR #1362 round 2: an attribution the brief does not
+// carry now drops the item with its quote (see run13-greptile-
+// round2.test.ts) — the brief below therefore names the family
+// quote's reviewer, and the item carries her name, while the
+// in-quote "— Pet Services" dash attribution is still stripped.
 describe("testimonial quote attribution strip", () => {
   it("strips dash-attribution from model testimonial quotes", () => {
     const plan = {
@@ -278,7 +282,7 @@ describe("testimonial quote attribution strip", () => {
       hero: { heading: "Dog grooming in Spring Lake" },
       sections: [
         { kind: "testimonials", heading: "Reviews", items: [
-          { quote: "They treated my dog like family. — Pet Services", author: "Pet Services" },
+          { quote: "They treated my dog like family. — Pet Services", author: "Pat Lee" },
           { quote: "Best groom in town -- Sarah Chen", author: "Sarah Chen" },
           { quote: "The staff were gentle with our nervous puppy.", author: "Sam R." },
         ] },
@@ -286,7 +290,7 @@ describe("testimonial quote attribution strip", () => {
     };
     const brief =
       "Build a website for my dog grooming business in Spring Lake. " +
-      "A customer told us: they treated my dog like family, every single visit. " +
+      "Pat Lee told us: they treated my dog like family, every single visit. " +
       "Sam R. said the staff were gentle with our nervous puppy. " +
       "Please put reviews on the site.";
     const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK, { userBrief: brief });

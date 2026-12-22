@@ -1618,11 +1618,33 @@ export const handleSiteCompose: ToolHandler = async (inputs, transport) => {
     };
   }
 
+  // Testimonial provenance (PR #1362 Greptile round 2): repair only
+  // runs on the pack path, so without this the handler would bypass
+  // the renderer's provenance filter entirely. The facts the owner
+  // actually provided (their business profile) ride into the
+  // compose as the trace source: a review they supplied renders,
+  // one they never supplied does not. Best-effort, exactly like the
+  // pack lookup above — missing facts never block a compose; they
+  // just leave the renderer its strictest posture.
+  let composeFacts: string | undefined;
+  try {
+    const { getBusinessProfile } = await import("@/lib/business-profile-server");
+    const { providedFactsText } = await import("@/lib/publish/fabrication-guard");
+    const profile = await getBusinessProfile({
+      userId: transport.userId,
+      projectId: transport.projectId,
+    }).catch(() => null);
+    composeFacts = providedFactsText(profile);
+  } catch {
+    composeFacts = undefined;
+  }
+
   let html: string;
   try {
     html = composeSiteHtml(validation.plan, {
       projectId: transport.projectId,
       page: path,
+      ...(composeFacts ? { briefText: composeFacts } : {}),
     });
   } catch (err) {
     return {
@@ -1712,9 +1734,25 @@ export const handleSitePatch: ToolHandler = async (inputs, transport) => {
   }
   const fields: Record<string, unknown> = { ...inputs };
   for (const k of ["path", "projectId", "section", "allowOverwrite"]) delete fields[k];
+  // Same provenance plumbing as site.compose (PR #1362 round 2): a
+  // list re-render of the testimonials section must not become the
+  // unfiltered road around the renderer choke point.
+  let patchFacts: string | undefined;
+  try {
+    const { getBusinessProfile } = await import("@/lib/business-profile-server");
+    const { providedFactsText } = await import("@/lib/publish/fabrication-guard");
+    const profile = await getBusinessProfile({
+      userId: transport.userId,
+      projectId: transport.projectId,
+    }).catch(() => null);
+    patchFacts = providedFactsText(profile);
+  } catch {
+    patchFacts = undefined;
+  }
   const edit = applySectionEdit(prev, section, fields, {
     projectId: transport.projectId,
     page: path,
+    ...(patchFacts ? { briefText: patchFacts } : {}),
   });
   if (!edit.ok || !edit.html) return { success: false, error: edit.error ?? "section edit failed" };
   // The splice is server-side surgery on the file — declared a full

@@ -446,6 +446,29 @@ export function validateNoFabricatedContent(input: {
       );
     }
 
+    // 9b. Unattributed endorsements in testimonial-shaped blocks
+    //     (PR #1362 Greptile round 2): class 9 needs a name, so a
+    //     quoted endorsement with NO attribution — the exact shape
+    //     the pack-less compose path rendered — was invisible to
+    //     every class. The compose/patch renderers now drop such
+    //     items at render; this is the backstop for pages that reach
+    //     the guard without the renderer (hand-written files, older
+    //     pages): a quoted endorsement inside a testimonials
+    //     section, a quote figure, or a blockquote, with no
+    //     attribution and no trace to the provided facts, is
+    //     flagged. Attributed blocks stay class 9's; labeled samples
+    //     stay class 13's (when enabled).
+    const unattributed = matchUnattributedTestimonial(visibleContent);
+    if (unattributed && !quoteTracesToFacts(unattributed.text, facts)) {
+      add(
+        "Testimonials",
+        `Your Testimonials section shows a customer review ("${unattributed.text.slice(0, 80)}") that was not provided for your business. ` +
+          `Replace it with a real review from one of your own customers, or take it out before publishing.`,
+        file.path,
+        excerpt(visibleContent, unattributed.raw),
+      );
+    }
+
     // 10. Invented prices (FR-093): a currency amount in visible text
     //     that does not trace to facts the user provided (profile or
     //     their own request). Only when facts were supplied — with no
@@ -497,10 +520,12 @@ export function validateNoFabricatedContent(input: {
         hoursText.match(/\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\s*:?\s*closed\b/i);
       if (hoursMatch) {
         const claim = hoursMatch[0].trim().toLowerCase().replace(/\s+/g, " ");
-        const weekday = claim.match(/monday|tuesday|wednesday|thursday|friday|saturday|sunday/)?.[0] ?? "";
-        const traced =
-          traceable(claim) ||
-          (weekday !== "" && facts.includes(weekday) && /\d/.test(facts));
+        // Round 2 (PR #1362 Greptile): the trace is the claim's OWN
+        // times and days against the facts — the round-1 fallback
+        // (weekday appears in the facts + the facts contain any
+        // digit) traced "Monday 8 AM – 8 PM" from facts stating
+        // "Monday 9 AM to 5 PM" and a phone number.
+        const traced = hoursClaimIsTraceable(claim, facts);
         if (!traced) {
           add(
             "Opening hours",
@@ -537,14 +562,29 @@ export function validateNoFabricatedContent(input: {
     //     is carrying placeholder text as content, and the honest
     //     shapes are a real review the owner provided or no
     //     testimonials block at all.
+    //
+    //     Round 2 (PR #1362 Greptile): detection runs on the
+    //     VISIBLE-TEXT projection (scripts/styles stripped first),
+    //     like class 11 — the raw-markup scan flagged the phrase
+    //     inside HTML comments and scripts, which no visitor ever
+    //     sees. And the "replace … with" marker is narrowed to
+    //     owner-addressed unfinished-copy shapes ("replace this
+    //     with a real…", "replace this with your…"): an ordinary
+    //     instruction like "replace it with a new one" is content,
+    //     not a placeholder.
     if (input.flagPlaceholderContent) {
-      const bracketMatch = visibleContent
+      const plainText = visibleTextProjection(
+        visibleContent
+          .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
+          .replace(/<style\b[\s\S]*?<\/style>/gi, " "),
+      );
+      const bracketMatch = plainText
         .match(/\[Your [^\]]{1,60}\]/g)
         ?.find((m) => m.toLowerCase() !== "[your price]");
       const markerMatch =
-        visibleContent.match(/\bsample review\b/i) ??
-        visibleContent.match(/\breplace (?:this|it) with\b/i) ??
-        visibleContent.match(/\breplace with a real\b/i) ??
+        plainText.match(/\bsample review\b/i) ??
+        plainText.match(/\breplace (?:this|it) with (?:a real|your|the real)\b/i) ??
+        plainText.match(/\breplace with a real\b/i) ??
         (bracketMatch ? { 0: bracketMatch } : null);
       if (markerMatch) {
         add(
@@ -552,7 +592,7 @@ export function validateNoFabricatedContent(input: {
           `Your site still shows placeholder text ("${markerMatch[0].trim()}") — content that was never filled in with the real thing. ` +
             `Replace it with the real detail, or take that block out entirely.`,
           file.path,
-          excerpt(visibleContent, markerMatch[0]),
+          excerpt(plainText, markerMatch[0]),
         );
       }
     }
@@ -605,6 +645,163 @@ function yearsClaimIsTraceable(
     return traceable(`${count[0]} year`) || traceable(`${count[0]} years`);
   }
   return false;
+}
+
+const WEEKDAY_INDEX: Record<string, number> = {
+  monday: 0, tuesday: 1, wednesday: 2, thursday: 3,
+  friday: 4, saturday: 5, sunday: 6,
+};
+
+/** Weekday set a text names, expanding explicit ranges ("Monday – Friday", "Monday through Friday"). */
+function weekdaySetFrom(text: string): Set<number> {
+  const days = new Set<number>();
+  const found: Array<{ day: number; index: number; end: number }> = [];
+  for (const m of text.matchAll(/\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b/gi)) {
+    const day = WEEKDAY_INDEX[m[1].toLowerCase()];
+    if (day !== undefined) found.push({ day, index: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
+  }
+  for (const f of found) days.add(f.day);
+  for (let i = 0; i + 1 < found.length; i++) {
+    const between = text.slice(found[i].end, found[i + 1].index);
+    if (/^\s*(?:–|—|-|to|through|thru)\s*$/i.test(between)) {
+      let d = found[i].day;
+      while (d !== found[i + 1].day) {
+        d = (d + 1) % 7;
+        days.add(d);
+      }
+    }
+  }
+  return days;
+}
+
+/** am/pm times in a text, as minutes since midnight. */
+function claimTimesIn(text: string): number[] {
+  const out: number[] = [];
+  for (const m of text.matchAll(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/gi)) {
+    let h = parseInt(m[1], 10) % 12;
+    if (/pm/i.test(m[3])) h += 12;
+    out.push(h * 60 + parseInt(m[2] ?? "0", 10));
+  }
+  return out;
+}
+
+/**
+ * Is an opening-hours claim traceable to the provided facts? The
+ * claim traces verbatim, or — for a time-range claim — when BOTH of
+ * its own times appear in the facts AND every weekday it names is a
+ * weekday the facts name (ranges expanded on both sides). A closed
+ * claim traces when its day is named in the facts together with a
+ * closed statement. Anything weaker (the round-1 weekday+any-digit
+ * fallback) let invented rows ride on unrelated numbers.
+ */
+function hoursClaimIsTraceable(claim: string, facts: string): boolean {
+  if (facts.includes(claim)) return true;
+  const claimTimes = claimTimesIn(claim);
+  if (claimTimes.length >= 2) {
+    const factsTimes = claimTimesIn(facts);
+    const factsDays = weekdaySetFrom(facts);
+    return (
+      claimTimes.every((t) => factsTimes.includes(t)) &&
+      [...weekdaySetFrom(claim)].every((d) => factsDays.has(d))
+    );
+  }
+  if (/\bclosed\b/.test(claim)) {
+    const claimDays = weekdaySetFrom(claim);
+    return (
+      claimDays.size > 0 &&
+      [...claimDays].every((d) => weekdaySetFrom(facts).has(d)) &&
+      /\bclosed\b/.test(facts)
+    );
+  }
+  return false;
+}
+
+/** Longest run of consecutive words from `a` that appears consecutively in `b`. */
+function longestCommonWordRun(a: string[], b: string[]): number {
+  let best = 0;
+  let prev = new Array<number>(b.length + 1).fill(0);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = new Array<number>(b.length + 1).fill(0);
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = a[i - 1] === b[j - 1] ? prev[j - 1] + 1 : 0;
+      if (cur[j] > best) best = cur[j];
+    }
+    prev = cur;
+  }
+  return best;
+}
+
+/**
+ * Does a quote trace to the provided facts? Verbatim (normalized)
+ * containment, or a near-verbatim run: 80%+ of the quote's words in
+ * one unbroken run inside the facts. A reshuffle of the facts' own
+ * marketing words does not trace — the same rule the compose-side
+ * provenance check applies (site-compose quoteTracesToBrief).
+ */
+function quoteTracesToFacts(quote: string, facts: string): boolean {
+  const norm = (s: string): string =>
+    s.toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+  const q = norm(quote);
+  const f = norm(facts);
+  if (!q || !f) return false;
+  if (f.includes(q)) return true;
+  const qWords = q.split(" ");
+  if (qWords.length < 4) return false;
+  const run = longestCommonWordRun(qWords, f.split(" "));
+  return run >= 4 && run * 5 >= qWords.length * 4;
+}
+
+/**
+ * Find a quoted endorsement with NO attribution inside a
+ * testimonial-shaped block: a testimonials section, a quote figure
+ * (the site.compose shape), or a blockquote. Blocks carrying an
+ * attribution are class 9's territory and are skipped, as are
+ * labeled samples (class 13's). Returns the passage's plain text
+ * and the raw snippet for excerpting, or null.
+ */
+function matchUnattributedTestimonial(
+  content: string,
+): { text: string; raw: string } | null {
+  // A section is a CONTAINER: only an actual quoted passage inside
+  // it is an endorsement. A quote figure / blockquote IS the
+  // endorsement, so its whole text counts when it carries no
+  // explicit quote marks.
+  const blocks: Array<{ html: string; containerOnly: boolean }> = [];
+  for (const m of content.matchAll(/<section\b[^>]*(?:id|class)="[^"]*testimonial[^"]*"[^>]*>([\s\S]*?)<\/section>/gi)) {
+    blocks.push({ html: m[1], containerOnly: true });
+  }
+  for (const m of content.matchAll(/<figure\b[^>]*class="[^"]*\bquote\b[^"]*"[^>]*>([\s\S]*?)<\/figure>/gi)) {
+    blocks.push({ html: m[1], containerOnly: false });
+  }
+  for (const m of content.matchAll(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/gi)) {
+    blocks.push({ html: m[1], containerOnly: false });
+  }
+  const plain = (s: string): string =>
+    s
+      .replace(/<[^>]*>/g, " ")
+      .replace(/&ldquo;|&rdquo;/g, '"')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&amp;/g, "&")
+      .replace(/\s+/g, " ")
+      .trim();
+  for (const { html: block, containerOnly } of blocks) {
+    if (/<cite\b/i.test(block)) continue;
+    // Passages are extracted from the block's PLAIN text: on raw
+    // markup a "quoted passage" regex matches attribute-delimited
+    // fragments (class="…" spans) and reads tag soup as a review.
+    const text = plain(block);
+    if (new RegExp(`(?:—|–|―|--)\\s*${PERSON_NAME_RE.source}`).test(text)) continue;
+    if (/\b(sample|example) review\b/i.test(block)) continue;
+    const quoted = text.match(/"([^"]{20,600})"/) ?? text.match(/“([^“”]{20,600})”/);
+    if (quoted) {
+      const passage = quoted[1].trim();
+      if (passage.length >= 20) return { text: passage, raw: quoted[0] };
+    } else if (!containerOnly && text.length >= 20) {
+      return { text, raw: text.slice(0, 60) };
+    }
+  }
+  return null;
 }
 
 /**

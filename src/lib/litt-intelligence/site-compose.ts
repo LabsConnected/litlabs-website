@@ -455,7 +455,82 @@ export function stripQuoteAttribution(quote: string): string {
     .trim();
 }
 
-function renderTestimonials(sec: SitePlanSection): string {
+// ─── Testimonial provenance (PR #1362 Greptile round 2) ─────────────
+//
+// A review is a fact, and bag-of-words containment is not provenance:
+// the round-1 filter kept any quote whose content words appeared
+// SOMEWHERE in the brief, so the brief's own marketing copy ("careful
+// dog grooming, nail trims, and friendly staff") reshuffled into
+// "Friendly staff, careful grooming and nail trims!" passed as a
+// customer review. A quote now traces only when it matches the brief
+// contiguously, or matches a span the brief itself presents as a
+// review — inside quotation marks, or following an attribution verb
+// ("Priya Nair wrote:", "Tom Becker said:").
+
+export function normalizeBriefText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Longest run of consecutive words from `a` that appears consecutively in `b`. */
+function longestCommonWordRun(a: string[], b: string[]): number {
+  let best = 0;
+  let prev = new Array<number>(b.length + 1).fill(0);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = new Array<number>(b.length + 1).fill(0);
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = a[i - 1] === b[j - 1] ? prev[j - 1] + 1 : 0;
+      if (cur[j] > best) best = cur[j];
+    }
+    prev = cur;
+  }
+  return best;
+}
+
+/**
+ * The spans of the brief that are presented as customer words:
+ * quoted passages, and the sentence following an attribution verb.
+ * Returned normalized (see normalizeBriefText).
+ */
+export function briefReviewSpans(brief: string): string[] {
+  const spans: string[] = [];
+  for (const m of brief.matchAll(/“([^”]{10,})”|"([^"]{10,})"/g)) {
+    spans.push(m[1] ?? m[2] ?? "");
+  }
+  for (const m of brief.matchAll(/\b(?:said|says|wrote|reviewed|told us|shared)\b\s*[:—–-]?\s*/gi)) {
+    const rest = brief.slice((m.index ?? 0) + m[0].length);
+    const sentence = rest.split(/(?<=[.!?])\s/)[0] ?? "";
+    if (sentence.trim().length >= 10) spans.push(sentence);
+  }
+  return spans.map(normalizeBriefText).filter(Boolean);
+}
+
+/**
+ * Does this quote trace to the brief as a review? Verbatim
+ * contiguous match, or a near-verbatim match against a review-shaped
+ * span (60%+ of the quote's words in one unbroken run — an excerpt
+ * with a word or two edited, never a reshuffle).
+ */
+export function quoteTracesToBrief(quote: string, brief: string): boolean {
+  const q = normalizeBriefText(quote);
+  if (q.length < 24 || !brief) return false;
+  const b = normalizeBriefText(brief);
+  if (!b) return false;
+  if (b.includes(q)) return true;
+  const qWords = q.split(" ");
+  for (const span of briefReviewSpans(brief)) {
+    if (span.includes(q)) return true;
+    if (span.length >= 24 && q.includes(span)) return true;
+    const run = longestCommonWordRun(qWords, span.split(" "));
+    if (run >= 4 && run * 5 >= qWords.length * 3) return true;
+  }
+  return false;
+}
+
+function renderTestimonials(sec: SitePlanSection, briefText?: string): string {
   const items = (sec.items ?? []).slice(0, 6);
   // Testimonials are facts (Run 13 follow-up, 2026-12-22): repair
   // has already dropped every item that is sample-marked or does
@@ -466,10 +541,22 @@ function renderTestimonials(sec: SitePlanSection): string {
   // review"; that stamp WAS the placeholder content Run 13 shipped.
   // A sample-marked item that somehow arrives here anyway is
   // skipped, never stamped onto the page.
+  //
+  // Provenance choke point (PR #1362 Greptile round 2): repair is
+  // not the only road to this renderer — a pack-less compose and a
+  // site.patch list re-render reach it directly, and both shipped
+  // invented reviews because nothing here asked where the quote
+  // came from. An item now renders only with provenance: explicitly
+  // owner-supplied, stamped brief-traced by repairSitePlan (which
+  // recomputes the stamp from the brief and strips forged ones), or
+  // traced against the brief/facts plumbed into this compose/edit.
   const cards = items
     .filter((it) => {
-      const q = String(it.quote ?? it.text ?? "");
-      return q.trim().length > 0 && !/sample review|replace (?:this|it) with/i.test(q);
+      const q = stripQuoteAttribution(String(it.quote ?? it.text ?? ""));
+      if (q.trim().length === 0) return false;
+      if (/sample review|replace (?:this|it) with/i.test(q)) return false;
+      if (it.ownerSupplied === true || it.tracedToBrief === true) return true;
+      return briefText ? quoteTracesToBrief(q, briefText) : false;
     })
     .map((it) => {
       const quote = stripQuoteAttribution(String(it.quote ?? it.text ?? ""));
@@ -716,7 +803,11 @@ export const KNOWN_KINDS = new Set([
   "process", "faq", "form", "booking", "areas", "hours",
 ]);
 
-function renderSection(sec: SitePlanSection, index: number): { id: string; html: string; label: string } {
+function renderSection(
+  sec: SitePlanSection,
+  index: number,
+  opts?: { briefText?: string },
+): { id: string; html: string; label: string } {
   const kind = String(sec.kind ?? "").toLowerCase();
   const id = slugify(`${kind}-${index + 1}`, `section-${index + 1}`);
   const label = String(sec.heading ?? kind);
@@ -742,7 +833,7 @@ function renderSection(sec: SitePlanSection, index: number): { id: string; html:
     case "gallery":
       inner = sectionHead(sec, "Gallery") + renderGallery(sec); break;
     case "testimonials":
-      inner = sectionHead(sec, "Testimonials") + renderTestimonials(sec); break;
+      inner = sectionHead(sec, "Testimonials") + renderTestimonials(sec, opts?.briefText); break;
     case "pricing":
       inner = sectionHead(sec, "Pricing") + renderPricing(sec); break;
     case "stats":
@@ -886,6 +977,125 @@ export function packDemoServiceItem(
  * (no title, no sections) still fails validation honestly.
  */
 const PHONE_RE = /(\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}/g;
+
+// ─── Brief-stated opening hours (PR #1362 Greptile round 2) ─────────
+//
+// The round-1 repair kept EVERY model hours row whenever the brief
+// mentioned any weekday next to any time — "We are open Monday
+// 9 AM to 5 PM" laundered a Monday "8 AM – 8 PM" row. Hours now
+// trace per row: the brief is parsed into day → stated time ranges
+// (plus closed days), and a row survives only when its day and both
+// of its times match what the brief stated for that day.
+
+const WEEKDAY_INDEX: Record<string, number> = {
+  monday: 0, mon: 0, tuesday: 1, tue: 1, wednesday: 2, wed: 2,
+  thursday: 3, thu: 3, friday: 4, fri: 4, saturday: 5, sat: 5,
+  sunday: 6, sun: 6,
+};
+const WEEKDAY_TOKEN_RE =
+  /\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)s?\b/gi;
+
+/** Weekday set a text names, expanding explicit ranges ("Monday – Friday", "Monday through Friday"). */
+function daySetFromLabel(text: string): Set<number> {
+  const days = new Set<number>();
+  if (/\bweekdays?\b/i.test(text)) for (const d of [0, 1, 2, 3, 4]) days.add(d);
+  if (/\bweekends?\b/i.test(text)) for (const d of [5, 6]) days.add(d);
+  if (/\b(?:daily|every day)\b/i.test(text)) for (const d of [0, 1, 2, 3, 4, 5, 6]) days.add(d);
+  const found: Array<{ day: number; index: number; end: number }> = [];
+  for (const m of text.matchAll(WEEKDAY_TOKEN_RE)) {
+    const day = WEEKDAY_INDEX[m[1].toLowerCase()];
+    if (day !== undefined) found.push({ day, index: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
+  }
+  for (const f of found) days.add(f.day);
+  for (let i = 0; i + 1 < found.length; i++) {
+    const between = text.slice(found[i].end, found[i + 1].index);
+    if (/^\s*(?:–|—|-|to|through|thru)\s*$/i.test(between)) {
+      let d = found[i].day;
+      while (d !== found[i + 1].day) {
+        d = (d + 1) % 7;
+        days.add(d);
+      }
+    }
+  }
+  return days;
+}
+
+function parseTimeToMinutes(raw: string): number | null {
+  const m = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)$/i.exec(raw.trim());
+  if (!m) return null;
+  let h = parseInt(m[1], 10) % 12;
+  if (/pm/i.test(m[3])) h += 12;
+  return h * 60 + parseInt(m[2] ?? "0", 10);
+}
+
+function timesInText(text: string): number[] {
+  const out: number[] = [];
+  for (const m of text.matchAll(/(\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/gi)) {
+    const t = parseTimeToMinutes(m[1]);
+    if (t !== null) out.push(t);
+  }
+  return out;
+}
+
+export interface BriefHours {
+  /** day index (Mon=0) → set of "open-close" minute-pair keys the brief states for it. */
+  byDay: Map<number, Set<string>>;
+  closedDays: Set<number>;
+}
+
+export function parseBriefHours(brief: string): BriefHours {
+  const byDay = new Map<number, Set<string>>();
+  const closedDays = new Set<number>();
+  const dayAlt =
+    "(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)s?";
+  for (const m of brief.matchAll(new RegExp(`\\b${dayAlt}\\b[^.!?]{0,20}?\\bclosed\\b`, "gi"))) {
+    for (const d of daySetFromLabel(m[0])) closedDays.add(d);
+  }
+  for (const m of brief.matchAll(new RegExp(`\\bclosed\\b[^.!?]{0,20}?\\b${dayAlt}\\b`, "gi"))) {
+    for (const d of daySetFromLabel(m[0])) closedDays.add(d);
+  }
+  const rangeRe =
+    /(\d{1,2}(?::\d{2})?\s*(?:am|pm))\s*(?:to|-|–|—|until)\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm))/gi;
+  for (const m of brief.matchAll(rangeRe)) {
+    const open = parseTimeToMinutes(m[1]);
+    const close = parseTimeToMinutes(m[2]);
+    if (open === null || close === null) continue;
+    // The day expression belongs to the same statement: look back
+    // within the current sentence only.
+    const lookback = brief
+      .slice(Math.max(0, (m.index ?? 0) - 64), m.index ?? 0)
+      .split(/[.!?]\s/)
+      .pop() ?? "";
+    let days = daySetFromLabel(lookback);
+    if (days.size === 0) days = new Set([0, 1, 2, 3, 4, 5, 6]);
+    const key = `${open}-${close}`;
+    for (const d of days) {
+      if (!byDay.has(d)) byDay.set(d, new Set());
+      byDay.get(d)!.add(key);
+    }
+  }
+  return { byDay, closedDays };
+}
+
+/** Does one plan hours row state only what the brief stated for its day? */
+function hoursRowTracesToBrief(
+  it: Record<string, unknown>,
+  briefHours: BriefHours,
+): boolean {
+  const dayText = String(it.day ?? it.label ?? it.title ?? "");
+  const hoursText = String(it.hours ?? it.value ?? it.text ?? "");
+  const days = daySetFromLabel(dayText);
+  const times = timesInText(hoursText);
+  // No day and no time claimed (the by-appointment line) — nothing
+  // to trace, nothing invented.
+  if (days.size === 0 && times.length === 0) return true;
+  if (/\bclosed\b/i.test(hoursText)) {
+    return days.size > 0 && [...days].every((d) => briefHours.closedDays.has(d));
+  }
+  if (days.size === 0 || times.length < 2) return false;
+  const key = `${times[0]}-${times[1]}`;
+  return [...days].every((d) => briefHours.byDay.get(d)?.has(key) === true);
+}
 
 function stripPhones(value: unknown): unknown {
   if (typeof value === "string") {
@@ -1190,21 +1400,24 @@ export function repairSitePlan(
       delete sec.items;
     } else if (req.kind === "hours") {
       // Hours are facts: never present invented times as real.
-      // Existing rows survive only when the brief itself states
-      // hours (a weekday next to a time) — those are the user's own
-      // facts, possibly reformatted by the plan. Everything else —
-      // model-invented rows and the pack's demoHours alike —
-      // collapses to the by-appointment line (Run 13 follow-up,
-      // 2026-12-22: demoHours rows were flagged as invented, then
-      // settlement-rewritten to "[Your opening hours]" on the
-      // stored page). "By appointment" survives either way.
-      const briefStatesHours =
-        !!opts?.userBrief &&
-        /\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)\b/i.test(opts.userBrief) &&
-        /\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i.test(opts.userBrief);
-      if (!briefStatesHours) {
-        sec.items = [{ day: "Visit", hours: "By appointment — book online for current hours" }];
-      }
+      // A row survives only when the brief states THOSE times for
+      // THAT day (PR #1362 Greptile round 2: the round-1 test kept
+      // every row when the brief mentioned any weekday next to any
+      // time, so "open Monday 9–5" laundered a Monday 8–8 row).
+      // Everything else — non-matching model rows and the pack's
+      // demoHours alike — collapses to the by-appointment line
+      // (Run 13 follow-up, 2026-12-22: demoHours rows were flagged
+      // as invented, then settlement-rewritten to "[Your opening
+      // hours]" on the stored page). "By appointment" survives
+      // either way.
+      const briefHours = opts?.userBrief ? parseBriefHours(opts.userBrief) : null;
+      const rows = Array.isArray(sec.items) ? sec.items.filter(isObj) : [];
+      const kept = briefHours
+        ? rows.filter((it) => hoursRowTracesToBrief(it, briefHours))
+        : [];
+      sec.items = kept.length > 0
+        ? kept
+        : [{ day: "Visit", hours: "By appointment — book online for current hours" }];
       if (!str(sec.text, 400)) sec.text = "By appointment — book online for current availability.";
     } else if (req.kind === "booking" || req.kind === "form") {
       const block = pack.requiredBlocks.find((b) => b.block === "booking" || b.block === "form");
@@ -1303,24 +1516,16 @@ export function repairSitePlan(
   // review renders as the real thing it is — no sample stamp, no
   // invented attribution (stripQuoteAttribution still removes any
   // dash-attribution baked into the quote text).
-  const briefNorm = (opts?.userBrief ?? "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const quoteTracesToBrief = (quote: string): boolean => {
-    if (!briefNorm) return false;
-    const q = quote.toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
-    if (q.length < 24) return false;
-    if (briefNorm.includes(q)) return true;
-    // Near-verbatim: at least 80% of the quote's content words
-    // (4+ letters) appear in the brief.
-    const words = q.split(" ").filter((w) => w.length >= 4);
-    if (words.length === 0) return false;
-    const briefWords = new Set(briefNorm.split(" "));
-    const hits = words.filter((w) => briefWords.has(w)).length;
-    return hits / words.length >= 0.8;
-  };
+  //
+  // Round 2 (PR #1362 Greptile): the trace is quoteTracesToBrief —
+  // a contiguous or review-shaped-span match, never bag-of-words —
+  // and an item whose attribution the brief does not carry is
+  // DROPPED with its quote, not de-attributed and kept: an invented
+  // name lent the quote credibility, and deleting the name while
+  // keeping the words laundered the pair into an anonymous
+  // endorsement the owner never supplied either.
+  const briefText = opts?.userBrief ?? "";
+  const briefNorm = normalizeBriefText(briefText);
   // A section that survives the filter but sits below the pack's
   // testimonials floor is dropped too: pack validation binds a
   // PRESENT section to the floor, and bouncing the whole build over
@@ -1335,21 +1540,27 @@ export function repairSitePlan(
     if (String(sec.kind).toLowerCase() !== "testimonials") continue;
     const items = (Array.isArray(sec.items) ? sec.items.filter(isObj) : []).filter((it) => {
       const quote = stripQuoteAttribution(String(it.quote ?? it.text ?? ""));
+      // Provenance stamps are recomputed here from the brief: a
+      // model-supplied stamp is forged until repair re-earns it.
+      delete it.tracedToBrief;
+      delete it.ownerSupplied;
       if (!quote || /sample|replace (?:this|it) with/i.test(quote)) return false;
-      if (!quoteTracesToBrief(quote)) return false;
-      it.quote = quote;
-      // A kept review keeps only an attribution that is not itself
-      // a placeholder AND that the brief also carries — the name is
-      // a fact too, and a traced quote must not lend its credibility
-      // to an invented person. Otherwise the attribution is
-      // deleted, not rendered (the renderer cites a real name or
-      // nothing).
+      if (!quoteTracesToBrief(quote, briefText)) return false;
+      // The attribution is a fact too (round 2): a named author the
+      // brief does not carry drops the whole item — the quote is
+      // NOT kept as an anonymous endorsement. A sample-marked
+      // author is placeholder metadata, not an attribution: it is
+      // deleted and the traced quote stands on its own.
       const author = String(it.author ?? it.name ?? "").trim();
-      const authorNorm = author.toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
-      if (!author || /^sample/i.test(author) || !authorNorm || !briefNorm.includes(authorNorm)) {
+      if (author && !/^sample/i.test(author)) {
+        const authorNorm = normalizeBriefText(author);
+        if (!authorNorm || !briefNorm.includes(authorNorm)) return false;
+      } else if (author) {
         delete it.author;
         delete it.name;
       }
+      it.quote = quote;
+      it.tracedToBrief = true;
       // Avatars render as initials (renderTestimonials), never an
       // external image: a plan-supplied avatar URL is an asset
       // nothing resolved, and the Dec 18 live rerun shipped three
@@ -1714,7 +1925,7 @@ export function validateSitePlan(raw: unknown, opts?: ValidateSitePlanOptions): 
 
 export function composeSiteHtml(
   plan: SitePlan,
-  opts: { projectId?: string; page?: string } = {},
+  opts: { projectId?: string; page?: string; briefText?: string } = {},
 ): string {
   const theme = THEMES[plan.theme ?? "light"] ?? THEMES.light;
   const accentHue = plan.accentHue ?? theme.accentHue;
@@ -1722,7 +1933,7 @@ export function composeSiteHtml(
 
   const rendered = plan.sections
     .filter((s) => String(s.kind ?? "").toLowerCase() !== "footer")
-    .map((s, i) => renderSection(s, i));
+    .map((s, i) => renderSection(s, i, { briefText: opts.briefText }));
   const footerSec = plan.sections.find((s) => String(s.kind ?? "").toLowerCase() === "footer");
 
   // Nav: model-supplied entries win; otherwise derive from section
@@ -1885,9 +2096,9 @@ export function applySectionEdit(
   html: string,
   section: string,
   fields: Record<string, unknown>,
-  opts: { projectId?: string; page?: string } = {},
+  opts: { projectId?: string; page?: string; briefText?: string } = {},
 ): SectionEditResult {
-  const result = applySectionEditInner(html, section, fields);
+  const result = applySectionEditInner(html, section, fields, opts.briefText);
   if (!result.ok || !result.html) return result;
   // Placement after an edit: re-rendered regions lose their
   // blueprint attributes, so re-stamp against the owning project
@@ -1914,6 +2125,7 @@ function applySectionEditInner(
   html: string,
   section: string,
   fields: Record<string, unknown>,
+  briefText?: string,
 ): SectionEditResult {
   const bounds = findRegion(html, section);
   if (!bounds) {
@@ -1931,7 +2143,7 @@ function applySectionEditInner(
     } else if (bounds.kind === "hero") {
       replacement = renderHero(f, pageTitle(html), undefined).html;
     } else {
-      replacement = renderSection(f, bounds.index).html;
+      replacement = renderSection(f, bounds.index, { briefText }).html;
     }
     return { ok: true, html: html.slice(0, bounds.start) + replacement + html.slice(bounds.end), region: bounds.kind };
   }
