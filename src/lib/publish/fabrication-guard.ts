@@ -652,14 +652,26 @@ const WEEKDAY_INDEX: Record<string, number> = {
   friday: 4, saturday: 5, sunday: 6,
 };
 
-/** Weekday set a text names, expanding explicit ranges ("Monday – Friday", "Monday through Friday"). */
-function weekdaySetFrom(text: string): Set<number> {
-  const days = new Set<number>();
-  const found: Array<{ day: number; index: number; end: number }> = [];
+interface WeekdayMention {
+  day: number;
+  index: number;
+  end: number;
+}
+
+/** Every weekday mention in a text, with its position. */
+function weekdayMentionsFrom(text: string): WeekdayMention[] {
+  const found: WeekdayMention[] = [];
   for (const m of text.matchAll(/\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b/gi)) {
     const day = WEEKDAY_INDEX[m[1].toLowerCase()];
     if (day !== undefined) found.push({ day, index: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
   }
+  return found;
+}
+
+/** Weekday set a text names, expanding explicit ranges ("Monday – Friday", "Monday through Friday"). */
+function weekdaySetFrom(text: string): Set<number> {
+  const days = new Set<number>();
+  const found = weekdayMentionsFrom(text);
   for (const f of found) days.add(f.day);
   for (let i = 0; i + 1 < found.length; i++) {
     const between = text.slice(found[i].end, found[i + 1].index);
@@ -785,24 +797,83 @@ function claimTimesIn(text: string): number[] {
 }
 
 /**
+ * Times the facts state FOR each weekday (round 5, PR #1362
+ * Greptile). The facts are cut into segments at weekday mentions:
+ * a segment runs from its first mention to the next segment's
+ * first mention, and the times inside it belong to its day(s) — a
+ * range-joined pair ("Monday – Friday", "Monday through Friday")
+ * is one segment carrying the whole range. Times stated before
+ * the first weekday mention belong to that first segment (the
+ * "9 AM – 5 PM, Monday through Friday" order). This is the same
+ * per-day discipline the composer applies in repair
+ * (parseBriefHours' byDay map); before round 5 the guard pooled
+ * every time and every weekday in the facts independently, so
+ * one day's hours traced under another day's name.
+ */
+function factTimesByWeekday(facts: string): Map<number, Set<number>> {
+  const byDay = new Map<number, Set<number>>();
+  const mentions = weekdayMentionsFrom(facts);
+  if (mentions.length === 0) return byDay;
+  const RANGE_JOIN = /^\s*(?:–|—|-|to|through|thru)\s*$/i;
+  const segments: Array<{ days: Set<number>; start: number }> = [];
+  let i = 0;
+  while (i < mentions.length) {
+    const days = new Set<number>([mentions[i].day]);
+    let j = i;
+    while (
+      j + 1 < mentions.length &&
+      RANGE_JOIN.test(facts.slice(mentions[j].end, mentions[j + 1].index))
+    ) {
+      let d = mentions[j].day;
+      while (d !== mentions[j + 1].day) {
+        d = (d + 1) % 7;
+        days.add(d);
+      }
+      j++;
+    }
+    segments.push({ days, start: mentions[i].index });
+    i = j + 1;
+  }
+  for (let s = 0; s < segments.length; s++) {
+    const from = s === 0 ? 0 : segments[s].start;
+    const to = s + 1 < segments.length ? segments[s + 1].start : facts.length;
+    const times = claimTimesIn(facts.slice(from, to));
+    if (times.length === 0) continue;
+    for (const d of segments[s].days) {
+      if (!byDay.has(d)) byDay.set(d, new Set());
+      for (const t of times) byDay.get(d)!.add(t);
+    }
+  }
+  return byDay;
+}
+
+/**
  * Is an opening-hours claim traceable to the provided facts? The
- * claim traces verbatim, or — for a time-range claim — when BOTH of
- * its own times appear in the facts AND every weekday it names is a
- * weekday the facts name (ranges expanded on both sides). A closed
- * claim traces when its day is named in the facts together with a
- * closed statement. Anything weaker (the round-1 weekday+any-digit
- * fallback) let invented rows ride on unrelated numbers.
+ * claim traces verbatim, or — for a time-range claim — when every
+ * weekday it names carries BOTH of the claim's times in the facts
+ * stated for that weekday (round 5: times and days are paired,
+ * not pooled — Monday's range no longer passes as Tuesday's). A
+ * closed claim traces when its day is named in the facts together
+ * with a closed statement. Anything weaker (the round-1
+ * weekday+any-digit fallback) let invented rows ride on unrelated
+ * numbers.
  */
 function hoursClaimIsTraceable(claim: string, facts: string): boolean {
   if (facts.includes(claim)) return true;
   const claimTimes = claimTimesIn(claim);
   if (claimTimes.length >= 2) {
-    const factsTimes = claimTimesIn(facts);
-    const factsDays = weekdaySetFrom(facts);
-    return (
-      claimTimes.every((t) => factsTimes.includes(t)) &&
-      [...weekdaySetFrom(claim)].every((d) => factsDays.has(d))
-    );
+    const claimDays = weekdaySetFrom(claim);
+    if (claimDays.size === 0) {
+      // No weekday named: keep the pooled test. The class-11
+      // patterns always name a day, so this is defensive only.
+      const factsTimes = claimTimesIn(facts);
+      return claimTimes.every((t) => factsTimes.includes(t));
+    }
+    const byDay = factTimesByWeekday(facts);
+    return [...claimDays].every((d) => {
+      const dayTimes = byDay.get(d);
+      return dayTimes !== undefined && claimTimes.every((t) => dayTimes.has(t));
+    });
   }
   if (/\bclosed\b/.test(claim)) {
     const claimDays = weekdaySetFrom(claim);
