@@ -35,6 +35,16 @@ export interface ToolExecutionContext {
   actionContext?: ActionExecutionContext;
   /** Authenticated user identity (server-injected, never model-chosen). */
   userId?: string;
+  /**
+   * The run's user request text — the last user message, the same
+   * source repairSitePlan receives as its brief. Server-side state
+   * extracted from the loop's own message list, never a model-chosen
+   * tool argument. Handlers use it as a provenance trace source
+   * (PR #1362 Greptile round 3: a review the owner supplied in chat
+   * must trace in site.compose / site.patch the way it traces in
+   * repair). Optional and back-compatible.
+   */
+  userRequestText?: string;
 }
 
 type ToolHandler = (
@@ -881,6 +891,8 @@ class ToolRegistry {
        * model-visible tool argument.
        */
       actionContext?: ActionExecutionContext;
+      /** The run's user request text (see ToolExecutionContext). */
+      userRequestText?: string;
     } = {},
   ): Promise<{ ok: true; result: unknown } | { ok: false; error: string }> {
     const tool = this.tools.get(id);
@@ -1059,6 +1071,7 @@ class ToolRegistry {
               actionContext,
               userId: actionContext?.userId ?? inputUserId ?? undefined,
               signal: options.signal,
+              userRequestText: options.userRequestText,
             }),
           options.transport,
           { handlerTimeoutMs: timeoutMs, signal: options.signal },

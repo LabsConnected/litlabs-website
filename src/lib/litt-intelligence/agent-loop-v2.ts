@@ -4748,6 +4748,18 @@ type WriteValidationOutcome =
  * also gets the current-file recovery message and the pending-
  * rejection state apply_patch always had.
  */
+/**
+ * The run's user request text — the last user message, the same
+ * source repairSitePlan receives as its brief inside
+ * runPreApprovalWriteValidation. Threaded into tool execution so
+ * handlers can use it as a provenance trace source (PR #1362
+ * Greptile round 3).
+ */
+function lastUserRequestText(messages: LLMMessage[]): string | undefined {
+  const content = [...messages].reverse().find((m) => m.role === "user")?.content;
+  return typeof content === "string" && content.trim() ? content : undefined;
+}
+
 async function runPreApprovalWriteValidation(
   env: WriteValidationEnv,
   toolCall: ToolCallRequest,
@@ -6983,6 +6995,7 @@ async function runAgentLoopV2Inner(
           transport,
           signal: cfg.signal,
           actionContext: actionContextFrom(cfg),
+          userRequestText: lastUserRequestText(llmMessages),
         });
 
         if (execResult.ok) {
@@ -9573,6 +9586,7 @@ export async function executeDeferredToolCalls(
         transport: ctx.transport,
         signal: ctx.signal,
         actionContext: ctx.actionContext ?? actionContextFrom(ctx),
+        userRequestText: lastUserRequestText(ctx.llmMessages),
       });
 
       if (execResult.ok) {
@@ -10083,6 +10097,7 @@ async function resumeAgentLoopV2Inner(
         transport,
         signal: cfg.signal,
         actionContext: actionContextFrom(cfg),
+        userRequestText: lastUserRequestText(llmMessages),
       });
 
       if (execResult.ok) {
@@ -11529,6 +11544,7 @@ async function resumeAgentLoopV2Inner(
           transport,
           signal: cfg.signal,
           actionContext: actionContextFrom(cfg),
+          userRequestText: lastUserRequestText(llmMessages),
         });
 
         if (execResult.ok) {

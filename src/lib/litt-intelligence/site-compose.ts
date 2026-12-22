@@ -547,16 +547,25 @@ function renderTestimonials(sec: SitePlanSection, briefText?: string): string {
   // site.patch list re-render reach it directly, and both shipped
   // invented reviews because nothing here asked where the quote
   // came from. An item now renders only with provenance: explicitly
-  // owner-supplied, stamped brief-traced by repairSitePlan (which
-  // recomputes the stamp from the brief and strips forged ones), or
-  // traced against the brief/facts plumbed into this compose/edit.
+  // owner-supplied, or traced against the brief/facts plumbed into
+  // this compose/edit.
+  //
+  // Round 3: a plan-carried tracedToBrief stamp is a claim, not
+  // proof. Repair recomputes the stamp from the brief and strips
+  // forged ones, but on the roads repair never sees the stamp
+  // arrives exactly as the model wrote it — so when a trace
+  // source is at hand the quote must re-earn its render against
+  // it, stamp or no stamp. With no source at hand the stamp
+  // stands: repair upstream is the only road that reaches this
+  // renderer without one, and it recomputes the stamp itself.
   const cards = items
     .filter((it) => {
       const q = stripQuoteAttribution(String(it.quote ?? it.text ?? ""));
       if (q.trim().length === 0) return false;
       if (/sample review|replace (?:this|it) with/i.test(q)) return false;
-      if (it.ownerSupplied === true || it.tracedToBrief === true) return true;
-      return briefText ? quoteTracesToBrief(q, briefText) : false;
+      if (it.ownerSupplied === true) return true;
+      if (briefText) return quoteTracesToBrief(q, briefText);
+      return it.tracedToBrief === true;
     })
     .map((it) => {
       const quote = stripQuoteAttribution(String(it.quote ?? it.text ?? ""));
@@ -1028,9 +1037,103 @@ function parseTimeToMinutes(raw: string): number | null {
   return h * 60 + parseInt(m[2] ?? "0", 10);
 }
 
+/**
+ * One end of a time range. `fixed` is set when the form is
+ * unambiguous on its own — an explicit meridiem, or a 24-hour time
+ * (hour > 12). A bare 12-hour endpoint ("9", "09:00") keeps its AM
+ * and PM candidates; the range resolution below picks between
+ * them. The grammar is shared by the brief parser and the row
+ * reader (and mirrored by the publish guard's class 11), so a
+ * brief and a row written in different shorthands normalize to
+ * identical minute pairs (PR #1362 Greptile round 3: round 2's
+ * grammar demanded a meridiem on every endpoint, so "open Monday
+ * 9-5" in the brief and "9–5 PM" in a row both failed to parse
+ * and legitimate rows collapsed).
+ */
+interface TimeEndpoint {
+  fixed: number | null;
+  am: number;
+  pm: number;
+  meridiem: "am" | "pm" | null;
+}
+
+function parseTimeEndpoint(raw: string): TimeEndpoint | null {
+  const m = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i.exec(raw.trim());
+  if (!m) return null;
+  const hour = parseInt(m[1], 10);
+  const minute = parseInt(m[2] ?? "0", 10);
+  if (hour > 23 || minute > 59) return null;
+  const meridiem = m[3] ? (m[3].toLowerCase() as "am" | "pm") : null;
+  if (meridiem) {
+    const h = hour % 12;
+    const fixed = (meridiem === "pm" ? h + 12 : h) * 60 + minute;
+    return { fixed, am: fixed, pm: fixed, meridiem };
+  }
+  if (hour > 12) {
+    const fixed = hour * 60 + minute;
+    return { fixed, am: fixed, pm: fixed, meridiem: null };
+  }
+  const am = (hour % 12) * 60 + minute;
+  return { fixed: null, am, pm: am + 720, meridiem: null };
+}
+
+/**
+ * Resolve a range's endpoints to an [open, close] minute pair.
+ * Both endpoints fixed are taken as stated. Otherwise an endpoint
+ * with no meridiem of its own first borrows its partner's
+ * ("9–5 PM" is 9 AM–5 PM; "9 AM – 5" is 9 AM–5 PM); with no
+ * meridiem anywhere, the first assignment yielding open < close
+ * wins, AM before PM ("9-5" is 9 AM–5 PM). Returns null when no
+ * assignment yields open < close.
+ */
+function resolveRangeMinutes(
+  a: TimeEndpoint,
+  b: TimeEndpoint,
+): [number, number] | null {
+  if (a.fixed !== null && b.fixed !== null) return [a.fixed, b.fixed];
+  const aOpts =
+    a.fixed !== null
+      ? [a.fixed]
+      : b.meridiem
+        ? [b.meridiem === "pm" ? a.pm : a.am, b.meridiem === "pm" ? a.am : a.pm]
+        : [a.am, a.pm];
+  const bOpts =
+    b.fixed !== null
+      ? [b.fixed]
+      : a.meridiem
+        ? [a.meridiem === "pm" ? b.pm : b.am, a.meridiem === "pm" ? b.am : b.pm]
+        : [b.am, b.pm];
+  for (const open of aOpts) {
+    for (const close of bOpts) {
+      if (open < close) return [open, close];
+    }
+  }
+  return null;
+}
+
+/** A time range in any of the grammar's forms. An endpoint
+ *  immediately preceded by a currency sign is a price, not a time. */
+const TIME_RANGE_RE =
+  /(?<![$£€])\b(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*(?:to|-|–|—|until)\s*(?<![$£€])(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)/gi;
+
 function timesInText(text: string): number[] {
   const out: number[] = [];
+  // Ranges first: a range is the hours claim, and its resolved
+  // pair must lead (hoursRowTracesToBrief reads the first two
+  // times as the open/close pair).
+  const rangeSpans: Array<readonly [number, number]> = [];
+  for (const m of text.matchAll(TIME_RANGE_RE)) {
+    const a = parseTimeEndpoint(m[1]);
+    const b = parseTimeEndpoint(m[2]);
+    if (!a || !b) continue;
+    const resolved = resolveRangeMinutes(a, b);
+    if (!resolved) continue;
+    out.push(resolved[0], resolved[1]);
+    rangeSpans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
+  }
   for (const m of text.matchAll(/(\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/gi)) {
+    const at = m.index ?? 0;
+    if (rangeSpans.some(([s, e]) => at >= s && at < e)) continue;
     const t = parseTimeToMinutes(m[1]);
     if (t !== null) out.push(t);
   }
@@ -1054,12 +1157,13 @@ export function parseBriefHours(brief: string): BriefHours {
   for (const m of brief.matchAll(new RegExp(`\\bclosed\\b[^.!?]{0,20}?\\b${dayAlt}\\b`, "gi"))) {
     for (const d of daySetFromLabel(m[0])) closedDays.add(d);
   }
-  const rangeRe =
-    /(\d{1,2}(?::\d{2})?\s*(?:am|pm))\s*(?:to|-|–|—|until)\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm))/gi;
-  for (const m of brief.matchAll(rangeRe)) {
-    const open = parseTimeToMinutes(m[1]);
-    const close = parseTimeToMinutes(m[2]);
-    if (open === null || close === null) continue;
+  for (const m of brief.matchAll(TIME_RANGE_RE)) {
+    const a = parseTimeEndpoint(m[1]);
+    const b = parseTimeEndpoint(m[2]);
+    if (!a || !b) continue;
+    const resolved = resolveRangeMinutes(a, b);
+    if (!resolved) continue;
+    const [open, close] = resolved;
     // The day expression belongs to the same statement: look back
     // within the current sentence only.
     const lookback = brief
@@ -2027,6 +2131,14 @@ export interface SectionEditResult {
   html?: string;
   error?: string;
   region?: string;
+  /**
+   * Patch honesty (PR #1362 Greptile round 3): set when a
+   * testimonials list re-render emptied a section that previously
+   * rendered reviews — the splice succeeded but every review
+   * dropped at the provenance filter. Callers must surface this
+   * instead of reporting unqualified success.
+   */
+  droppedTestimonials?: { before: number; after: number };
 }
 
 interface RegionBounds {
@@ -2145,7 +2257,18 @@ function applySectionEditInner(
     } else {
       replacement = renderSection(f, bounds.index, { briefText }).html;
     }
-    return { ok: true, html: html.slice(0, bounds.start) + replacement + html.slice(bounds.end), region: bounds.kind };
+    let droppedTestimonials: { before: number; after: number } | undefined;
+    if (bounds.kind === "testimonials") {
+      const before = (region.match(/<figure class="quote"/g) ?? []).length;
+      const after = (replacement.match(/<figure class="quote"/g) ?? []).length;
+      if (before > 0 && after === 0) droppedTestimonials = { before, after };
+    }
+    return {
+      ok: true,
+      html: html.slice(0, bounds.start) + replacement + html.slice(bounds.end),
+      region: bounds.kind,
+      ...(droppedTestimonials ? { droppedTestimonials } : {}),
+    };
   }
 
   // Scalar fields → surgical text replacements inside the region.

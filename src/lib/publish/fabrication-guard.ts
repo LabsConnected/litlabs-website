@@ -516,7 +516,7 @@ export function validateNoFabricatedContent(input: {
       const hoursMatch =
         hoursText.match(/\bclosed\s+(?:on\s+)?(?:mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b/i) ??
         hoursText.match(/\bopen\s+(?:daily|7\s*days|seven\s+days)\b/i) ??
-        hoursText.match(/\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s*[-\u2013]\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))?\s*:?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\s*[-\u2013]\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i) ??
+        hoursText.match(/\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s*[-\u2013]\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))?\s*:?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*(?:[-\u2013\u2014]|\bto\b)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b/i) ??
         hoursText.match(/\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\s*:?\s*closed\b/i);
       if (hoursMatch) {
         const claim = hoursMatch[0].trim().toLowerCase().replace(/\s+/g, " ");
@@ -674,10 +674,90 @@ function weekdaySetFrom(text: string): Set<number> {
   return days;
 }
 
-/** am/pm times in a text, as minutes since midnight. */
+/**
+ * One end of a time range — the shared time grammar, mirrored
+ * from site-compose (parseTimeEndpoint / resolveRangeMinutes /
+ * TIME_RANGE_RE) so the guard reads claims and facts in exactly
+ * the forms the composer accepts: explicit meridiem, 24-hour
+ * HH:MM, a meridiem carried on only one endpoint ("9–5 PM",
+ * "9 AM – 5"), and bare shorthand ("9-5"). Round 3 (PR #1362
+ * Greptile): class 11 previously understood only full meridiem
+ * forms on both sides — shorthand claims were never extracted,
+ * and shorthand facts could not support a full-form claim.
+ */
+interface ClaimTimeEndpoint {
+  fixed: number | null;
+  am: number;
+  pm: number;
+  meridiem: "am" | "pm" | null;
+}
+
+function parseClaimTimeEndpoint(raw: string): ClaimTimeEndpoint | null {
+  const m = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i.exec(raw.trim());
+  if (!m) return null;
+  const hour = parseInt(m[1], 10);
+  const minute = parseInt(m[2] ?? "0", 10);
+  if (hour > 23 || minute > 59) return null;
+  const meridiem = m[3] ? (m[3].toLowerCase() as "am" | "pm") : null;
+  if (meridiem) {
+    const h = hour % 12;
+    const fixed = (meridiem === "pm" ? h + 12 : h) * 60 + minute;
+    return { fixed, am: fixed, pm: fixed, meridiem };
+  }
+  if (hour > 12) {
+    const fixed = hour * 60 + minute;
+    return { fixed, am: fixed, pm: fixed, meridiem: null };
+  }
+  const am = (hour % 12) * 60 + minute;
+  return { fixed: null, am, pm: am + 720, meridiem: null };
+}
+
+function resolveClaimRangeMinutes(
+  a: ClaimTimeEndpoint,
+  b: ClaimTimeEndpoint,
+): [number, number] | null {
+  if (a.fixed !== null && b.fixed !== null) return [a.fixed, b.fixed];
+  const aOpts =
+    a.fixed !== null
+      ? [a.fixed]
+      : b.meridiem
+        ? [b.meridiem === "pm" ? a.pm : a.am, b.meridiem === "pm" ? a.am : a.pm]
+        : [a.am, a.pm];
+  const bOpts =
+    b.fixed !== null
+      ? [b.fixed]
+      : a.meridiem
+        ? [a.meridiem === "pm" ? b.pm : b.am, a.meridiem === "pm" ? b.am : b.pm]
+        : [b.am, b.pm];
+  for (const open of aOpts) {
+    for (const close of bOpts) {
+      if (open < close) return [open, close];
+    }
+  }
+  return null;
+}
+
+const CLAIM_TIME_RANGE_RE =
+  /(?<![$£€])\b(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*(?:to|-|–|—|until)\s*(?<![$£€])(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)/gi;
+
+/** Times in a text, as minutes since midnight — ranges resolved
+ *  by the shared grammar first, then standalone meridiem times
+ *  outside any range. */
 function claimTimesIn(text: string): number[] {
   const out: number[] = [];
+  const rangeSpans: Array<readonly [number, number]> = [];
+  for (const m of text.matchAll(CLAIM_TIME_RANGE_RE)) {
+    const a = parseClaimTimeEndpoint(m[1]);
+    const b = parseClaimTimeEndpoint(m[2]);
+    if (!a || !b) continue;
+    const resolved = resolveClaimRangeMinutes(a, b);
+    if (!resolved) continue;
+    out.push(resolved[0], resolved[1]);
+    rangeSpans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
+  }
   for (const m of text.matchAll(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/gi)) {
+    const at = m.index ?? 0;
+    if (rangeSpans.some(([s, e]) => at >= s && at < e)) continue;
     let h = parseInt(m[1], 10) % 12;
     if (/pm/i.test(m[3])) h += 12;
     out.push(h * 60 + parseInt(m[2] ?? "0", 10));
@@ -751,6 +831,17 @@ function quoteTracesToFacts(quote: string, facts: string): boolean {
   return run >= 4 && run * 5 >= qWords.length * 4;
 }
 
+/** First-person customer voice — the endorsement shape. A bare
+ *  blockquote speaking as the customer ("My dog has never looked
+ *  better") reads as a review wherever it sits; a third-person
+ *  statement with no customer voice (a warranty, a policy) does
+ *  not, and is not this class's business. */
+const CUSTOMER_VOICE_RE =
+  /\b(?:my|our)\b|\bI\s+(?:was|am|have|had|took|brought|went|came|love|loved|recommend|would)\b|\bwe\s+(?:were|are|have|had|took|brought|went|came|love|loved|recommend)\b/i;
+
+const REVIEW_HEADING_RE =
+  /\btestimonials?\b|\breviews?\b|\bkind words\b|\bpraise\b|what (?:our )?(?:customers|clients|guests|patients) say/i;
+
 /**
  * Find a quoted endorsement with NO attribution inside a
  * testimonial-shaped block: a testimonials section, a quote figure
@@ -758,10 +849,30 @@ function quoteTracesToFacts(quote: string, facts: string): boolean {
  * attribution are class 9's territory and are skipped, as are
  * labeled samples (class 13's). Returns the passage's plain text
  * and the raw snippet for excerpting, or null.
+ *
+ * Round 3 (PR #1362 Greptile): the bare-blockquote branch is
+ * scoped to endorsement-shaped content. A blockquote is the
+ * generic pull-quote element — sites quote their own warranty
+ * and policy statements in it — so a bare blockquote counts as a
+ * customer review only with a review context (inside a
+ * testimonials/review section, or under a review-shaped heading)
+ * or endorsement markers (first-person customer voice). The
+ * testimonials-section and figure.quote branches are unchanged:
+ * those shapes ARE reviews by construction, and they carry the
+ * thread-3 backstop.
  */
 function matchUnattributedTestimonial(
   content: string,
 ): { text: string; raw: string } | null {
+  const plain = (s: string): string =>
+    s
+      .replace(/<[^>]*>/g, " ")
+      .replace(/&ldquo;|&rdquo;/g, '"')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&amp;/g, "&")
+      .replace(/\s+/g, " ")
+      .trim();
   // A section is a CONTAINER: only an actual quoted passage inside
   // it is an endorsement. A quote figure / blockquote IS the
   // endorsement, so its whole text counts when it carries no
@@ -773,18 +884,34 @@ function matchUnattributedTestimonial(
   for (const m of content.matchAll(/<figure\b[^>]*class="[^"]*\bquote\b[^"]*"[^>]*>([\s\S]*?)<\/figure>/gi)) {
     blocks.push({ html: m[1], containerOnly: false });
   }
+  // Review context for the blockquote scope: spans of sections
+  // named for testimonials/reviews, and every heading's position
+  // (the nearest heading above a blockquote is its context).
+  const reviewSectionSpans: Array<readonly [number, number]> = [];
+  for (const m of content.matchAll(/<section\b[^>]*(?:id|class)="[^"]*(?:testimonial|review)[^"]*"[^>]*>[\s\S]*?<\/section>/gi)) {
+    reviewSectionSpans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
+  }
+  const headings: Array<{ at: number; text: string }> = [];
+  for (const m of content.matchAll(/<h[1-4]\b[^>]*>([\s\S]*?)<\/h[1-4]>/gi)) {
+    headings.push({ at: m.index ?? 0, text: plain(m[1]) });
+  }
   for (const m of content.matchAll(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/gi)) {
+    const at = m.index ?? 0;
+    const inReviewSection = reviewSectionSpans.some(([s, e]) => at >= s && at < e);
+    let underReviewHeading = false;
+    if (!inReviewSection) {
+      let nearest = "";
+      for (const h of headings) {
+        if (h.at >= at) break;
+        nearest = h.text;
+      }
+      underReviewHeading = REVIEW_HEADING_RE.test(nearest);
+    }
+    if (!inReviewSection && !underReviewHeading && !CUSTOMER_VOICE_RE.test(plain(m[1]))) {
+      continue;
+    }
     blocks.push({ html: m[1], containerOnly: false });
   }
-  const plain = (s: string): string =>
-    s
-      .replace(/<[^>]*>/g, " ")
-      .replace(/&ldquo;|&rdquo;/g, '"')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;|&apos;/g, "'")
-      .replace(/&amp;/g, "&")
-      .replace(/\s+/g, " ")
-      .trim();
   for (const { html: block, containerOnly } of blocks) {
     if (/<cite\b/i.test(block)) continue;
     // Passages are extracted from the block's PLAIN text: on raw
