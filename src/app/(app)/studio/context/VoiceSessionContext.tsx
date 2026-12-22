@@ -462,6 +462,17 @@ export function VoiceSessionProvider({
   /** Silence endpoint: done talking stops recognition without another tap. */
   const dictationSilenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const conversationModeRef = useRef(false);
+  /**
+   * True when pauseConversation suspended a LIVE conversation (an
+   * approval pause) rather than the user ending it (voice round 2,
+   * Dec 21). pauseConversation clears conversationModeRef, which
+   * made resumeConversation a permanent no-op after any approval
+   * pause — the loop could never restart when the gated run settled.
+   * This flag is what lets resumeConversation restore the loop after
+   * a pause; exitConversation / cancelRecording clear it, so a
+   * conversation the user deliberately ended stays ended.
+   */
+  const conversationPausedRef = useRef(false);
   const dictationInterimRef = useRef("");
   const dictationErrorRef = useRef<string | null>(null);
   /**
@@ -1855,6 +1866,7 @@ export function VoiceSessionProvider({
 
   const cancelRecording = useCallback(() => {
     if (process.env.NODE_ENV !== "production") console.debug("[Voice] cancelRecording");
+    conversationPausedRef.current = false;
     conversationSilentTurnsRef.current = 0;
     conversationSilentSinceRef.current = null;
     // Cancel discards the whole turn, accumulated fragments included.
@@ -1889,6 +1901,7 @@ export function VoiceSessionProvider({
   }, [clearDictationSilenceTimer, setConversation, updateDiagnostics, resetTurnAccumulation]);
 
   const exitConversation = useCallback(() => {
+    conversationPausedRef.current = false;
     conversationSilentTurnsRef.current = 0;
     conversationSilentSinceRef.current = null;
     // Leaving the conversation discards any held turn fragments.
@@ -1929,17 +1942,29 @@ export function VoiceSessionProvider({
   }, [clearDictationSilenceTimer, setConversation, stopSpeaking, updateDiagnostics, resetTurnAccumulation]);
 
   const resumeConversation = useCallback(() => {
-    if (!conversationModeRef.current) return;
+    if (!conversationModeRef.current && !conversationPausedRef.current) return;
+    if (!conversationModeRef.current) {
+      // Resuming from an approval pause: restore the conversation
+      // flag BEFORE listening restarts, so speakText's
+      // finishSpeaking sees the loop live and reopens the mic when
+      // the resumed run's reply has been spoken. When speech is in
+      // flight, startVoice's speaking guard declines the mic start
+      // and finishSpeaking performs the reopen instead — the mic
+      // never opens over live speech either way.
+      conversationPausedRef.current = false;
+      setConversation(true);
+    }
     setMicStatus("Talk now — I am listening again.");
     if (voiceStateRef.current === "processing" || voiceStateRef.current === "sending") {
       setVoiceState("idle");
       voiceStateRef.current = "idle";
     }
     void startVoice({ conversation: true });
-  }, [startVoice]);
+  }, [startVoice, setConversation]);
 
   const pauseConversation = useCallback(
     (status: string) => {
+      if (conversationModeRef.current) conversationPausedRef.current = true;
       setConversation(false);
       setMicStatus(status);
       if (voiceStateRef.current === "processing" || voiceStateRef.current === "sending") {

@@ -32,6 +32,7 @@ import { useSpeakingAnalyser } from "@/features/voice/lib/use-speaking-analyser"
 import ComposerStatusHeader from "./ComposerStatusHeader";
 import { deriveComposerStatus } from "../lib/composer-status";
 import { useExecutionStore } from "../stores/useExecutionStore";
+import { useConversationStore } from "../stores/useConversationStore";
 import {
   setWebBrowsingEnabled,
 } from "../lib/web-browsing-preference";
@@ -65,6 +66,22 @@ import type { StudioSelectionPayload } from "./studioSelectionPayload";
  */
 export function isRecoverableVoiceTurnFailure(errorKind: string | undefined): boolean {
   return errorKind === "provider" || errorKind === "network";
+}
+
+/**
+ * A voice turn that settled "cancelled" (voice round 2, Dec 21): the
+ * run was stopped, but the CONVERSATION is not a failure and must
+ * not be torn down. Larry's retest: a cancelled spoken turn closed
+ * the voice panel, raised the red snag banner, and dumped his words
+ * back into the composer — so his re-send duplicated the turn in the
+ * transcript. A cancellation gets no failure line (nothing failed),
+ * no banner, and no text restore (the turn is already in the
+ * transcript); the session simply returns to listening. Kept
+ * distinct from isRecoverableVoiceTurnFailure: provider/network
+ * failures SPEAK the failure line, a cancellation speaks nothing.
+ */
+export function isVoiceTurnCancellation(errorKind: string | undefined): boolean {
+  return errorKind === "cancelled";
 }
 
 /** The one spoken line for a failed voice turn — said once, never looped. */
@@ -393,6 +410,116 @@ export default function CommandComposer({
   useEffect(() => {
     conversationModeRef.current = conversationMode;
   }, [conversationMode]);
+  // Latest-callback refs for the approval watch below, which lives in
+  // a store subscription (not a render effect) and must always call
+  // the current speakText / resumeConversation.
+  const speakTextRef = useRef(speakText);
+  speakTextRef.current = speakText;
+  const resumeConversationRef = useRef(resumeConversation);
+  resumeConversationRef.current = resumeConversation;
+  // Approval-resumed speech (voice round 2, Dec 21): a voice turn
+  // that pauses for approval resolves its send at the PAUSE — only
+  // the pause line is spoken there. The resumed run's real reply
+  // (approved work's summary, or the denial closing the #1358 fix
+  // writes) arrives later through the conversation store, and no
+  // code path spoke it: Larry approved/denied by tap and the answer
+  // sat silent on screen while the conversation stayed paused. Arm
+  // a one-shot watch on the paused message; when it settles, speak
+  // its final content once and resume the loop.
+  const voiceApprovalWatchRef = useRef<{
+    conversationId: string;
+    pausedRunId: string;
+    messageId: string | null;
+    armedAt: number;
+  } | null>(null);
+  const armVoiceApprovalWatch = useCallback(
+    (pendingApproval: { pausedRunId?: string } | null | undefined) => {
+      const pausedRunId = pendingApproval?.pausedRunId;
+      if (!pausedRunId) return;
+      // Some test harnesses substitute a selector-only stub for the
+      // conversation store; without getState there is no conversation
+      // to watch, so the watch simply does not arm there. The real
+      // store is a zustand store and always provides it.
+      if (typeof useConversationStore.getState !== "function") return;
+      const conversationId = useConversationStore.getState().selectedConversationId;
+      if (!conversationId) return;
+      voiceApprovalWatchRef.current = {
+        conversationId,
+        pausedRunId,
+        messageId: null,
+        armedAt: Date.now(),
+      };
+    },
+    [],
+  );
+  useEffect(() => {
+    // Same selector-only-stub guard as armVoiceApprovalWatch: no
+    // subscribe, no watch — the composer must mount regardless.
+    if (typeof useConversationStore.subscribe !== "function") return;
+    const unsubscribe = useConversationStore.subscribe((state) => {
+      const watch = voiceApprovalWatchRef.current;
+      if (!watch) return;
+      // A watch belongs to the conversation it was armed in; leaving
+      // that conversation (or waiting past any sane approval window)
+      // retires it silently.
+      if (state.selectedConversationId !== watch.conversationId) {
+        voiceApprovalWatchRef.current = null;
+        return;
+      }
+      if (Date.now() - watch.armedAt > 15 * 60_000) {
+        voiceApprovalWatchRef.current = null;
+        return;
+      }
+      const messages = state.messagesByConversationId[watch.conversationId] ?? [];
+      let message = watch.messageId
+        ? messages.find((m) => m.id === watch.messageId)
+        : undefined;
+      if (!message) {
+        const byGate = messages.find(
+          (m) => m.role === "assistant" && m.pendingApproval?.pausedRunId === watch.pausedRunId,
+        );
+        if (byGate) {
+          watch.messageId = byGate.id;
+          message = byGate;
+        }
+      }
+      if (!message) return;
+      if (message.status === "awaiting_approval") {
+        // A further gate on the same message: re-arm to the new
+        // gate and keep waiting — intermediate pause text is not
+        // the final reply.
+        const nextGate = message.pendingApproval?.pausedRunId;
+        if (nextGate && nextGate !== watch.pausedRunId) {
+          watch.pausedRunId = nextGate;
+          watch.messageId = message.id;
+        }
+        return;
+      }
+      if (
+        message.status === "completed" ||
+        message.status === "failed" ||
+        message.status === "cancelled"
+      ) {
+        voiceApprovalWatchRef.current = null;
+        const content = (message.content ?? "").trim();
+        // Speak BEFORE resuming: resumeConversation's mic start is
+        // declined by the session's speaking guard while speech is
+        // in flight, and finishSpeaking reopens the mic when the
+        // reply ends — the mic never opens over live speech. With
+        // nothing to speak, the resume restarts listening directly.
+        if (content) {
+          void speakTextRef.current(content, { voiceTurn: true });
+        }
+        resumeConversationRef.current?.();
+      }
+    });
+    return unsubscribe;
+  }, []);
+  // A new send supersedes any armed watch: its own outcome handling
+  // owns speech for the new turn.
+  const clearVoiceApprovalWatch = useCallback(() => {
+    voiceApprovalWatchRef.current = null;
+  }, []);
   const startConversation = useCallback(() => {
     void startVoice({ conversation: true });
   }, [startVoice]);
@@ -444,13 +571,27 @@ export default function CommandComposer({
       // RESOLVED promise so the session still releases its "sending"
       // state — but nothing sends twice.
       if (!claimVoiceDelivery(text)) return Promise.resolve();
+      clearVoiceApprovalWatch();
       return onSend(text).then((result) => {
         // A successful turn clears any earlier failure banner — it
         // must not sit pinned over the conversation (Larry,
         // 2026-12-19: the red provider banner never cleared).
         if (result?.accepted) setSendError(null);
+        if (result?.pendingApproval) {
+          // The send resolved at the approval PAUSE: watch for the
+          // resumed run's settlement and speak its real reply then.
+          armVoiceApprovalWatch(result.pendingApproval);
+        }
         if (result?.reply) {
           void speakText(result.reply, { voiceTurn: true });
+        } else if (
+          !result?.accepted &&
+          conversationModeRef.current &&
+          isVoiceTurnCancellation(result?.errorKind)
+        ) {
+          // A stopped turn is not a failed conversation: no failure
+          // line, no teardown — just listen again.
+          resumeConversation?.();
         } else if (
           !result?.accepted &&
           conversationModeRef.current &&
@@ -463,7 +604,7 @@ export default function CommandComposer({
         }
       });
     });
-  }, [onSend, setOnTurn, speakText]);
+  }, [onSend, setOnTurn, speakText, armVoiceApprovalWatch, clearVoiceApprovalWatch, resumeConversation]);
 
   // Unified dictation (Larry, 2026-12-11): silence-stop finalizes the
   // words. Auto-send ON means done talking sends them and the reply is
@@ -496,6 +637,7 @@ export default function CommandComposer({
         return;
       }
       onChange("");
+      clearVoiceApprovalWatch();
       void (async () => {
         try {
           const result = await onSend(dictated);
@@ -518,6 +660,10 @@ export default function CommandComposer({
             if (result.pendingApproval) {
               // Approvals still surface for his tap (small PiP); the
               // loop pauses instead of listening over the decision.
+              // Arm the settlement watch BEFORE the pause: when the
+              // resumed run settles, its real reply is spoken and
+              // the loop resumes (voice round 2).
+              if (speakReply) armVoiceApprovalWatch(result.pendingApproval);
               pauseConversation?.("Waiting for your approval — tap Review approval in the little window.");
               if (result.reply && speakReply) {
                 void speakText(result.reply, { voiceTurn: true });
@@ -530,6 +676,19 @@ export default function CommandComposer({
             } else if (stillInConversation) {
               resumeConversation?.();
             }
+          } else if (
+            conversationModeRef.current &&
+            isVoiceTurnCancellation(result?.errorKind)
+          ) {
+            // A stopped turn is not a failed conversation (voice
+            // round 2): no banner, no spoken failure line, no text
+            // restore — the cancelled turn is already in the
+            // transcript, and restoring its words into the box is
+            // what made Larry's re-send duplicate the turn. The
+            // session simply returns to listening.
+            pendingVoiceReplyRef.current = false;
+            onChange("");
+            resumeConversation?.();
           } else if (
             conversationModeRef.current &&
             isRecoverableVoiceTurnFailure(result?.errorKind)
@@ -569,7 +728,7 @@ export default function CommandComposer({
       })();
     });
     return () => setOnTranscriptComplete(null);
-  }, [autoSendEnabled, busy, disabled, exitConversation, onChange, onSend, pauseConversation, resumeConversation, setOnTranscriptComplete, speakText]);
+  }, [autoSendEnabled, busy, disabled, exitConversation, onChange, onSend, pauseConversation, resumeConversation, setOnTranscriptComplete, speakText, armVoiceApprovalWatch, clearVoiceApprovalWatch]);
 
   // Auto-resize textarea.
   useEffect(() => {
@@ -675,6 +834,13 @@ export default function CommandComposer({
     try {
       const result = await onSend(textToSend, attachments.length ? attachments : undefined);
       if (result?.detached) return;
+      if (wasVoiceTurn && result?.pendingApproval) {
+        // A voice turn sent from the box (dictation review) that
+        // pauses for approval: its resumed settlement is spoken
+        // like any other voice turn's (voice round 2). Typed turns
+        // never arm the watch — typed stays silent.
+        armVoiceApprovalWatch(result.pendingApproval);
+      }
       if (!result?.accepted) {
         // Controller rejected — restore text and snapshots
         onChange(textToSend);
