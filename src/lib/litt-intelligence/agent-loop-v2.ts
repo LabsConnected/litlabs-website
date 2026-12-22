@@ -144,7 +144,7 @@ import {
   type QualityFinale,
   type QualityLoopSession,
   type QualityLoopSnapshot,
-  formatQualityVerdictBlock,
+  applyQualityVerdictToFinalText,
   stripQualityStageMarkers,
   stripWrittenFileDumps,
   userAskedToSeeFileContents,
@@ -3443,12 +3443,24 @@ function noteReadBackToSession(
     toolId === "apply_patch" ||
     toolId === "code.writeFile" ||
     toolId === "code.refactor";
-  if (!isFileEdit) return;
-  noteMutationReadBack(session, {
-    path: check.path,
-    readable: check.readable === true,
-    contentMatches: check.contentMatches ?? null,
-  });
+  // Run 13 (2026-12-21): site.compose / site.patch read-backs carry a
+  // real contentMatches verdict (readBackMutation verifies the plan's
+  // identity anchors in the persisted bytes), but they were dropped
+  // here — so a compose build could never file TEST evidence from its
+  // own verified read-back, and the only TEST filing left was the
+  // approval boundary's length-based guess. Compose writes now file
+  // the static artifact check from the verified read-back, exactly
+  // like file edits; the INSPECT read-back record stays file-edit
+  // only, as before.
+  const isComposeWrite = toolId === "site.compose" || toolId === "site.patch";
+  if (!isFileEdit && !isComposeWrite) return;
+  if (isFileEdit) {
+    noteMutationReadBack(session, {
+      path: check.path,
+      readable: check.readable === true,
+      contentMatches: check.contentMatches ?? null,
+    });
+  }
   if (isStaticWorkspace) {
     noteStaticArtifactCheck(session, { path: check.path, contentMatches: check.contentMatches ?? null });
   }
@@ -4671,6 +4683,18 @@ interface WriteValidationEnv {
    * calls carry already-approved inputs that must never be rewritten.
    */
   recoveryOverwriteEscalation: boolean;
+  /**
+   * Run 13 edit-integrity guard (2026-12-21): the run's own request
+   * text and whether the run STARTED from an already-built page
+   * (runStartSnapshot). Supplied by the initial and resume loops;
+   * absent in the deferred batch, whose calls carry already-approved
+   * inputs that must never be bounced. When the request is
+   * edit-shaped and not a build/redesign, a site.compose against the
+   * existing page is bounced back with steering to the patch tools —
+   * a recompose regenerates the page from a fresh plan and silently
+   * replaces content the edit never mentioned.
+   */
+  editRecomposeGuard?: { userRequest: string; hadBuiltPage: boolean };
 }
 
 type WriteValidationOutcome =
@@ -4702,6 +4726,69 @@ async function runPreApprovalWriteValidation(
   toolCall: ToolCallRequest,
 ): Promise<WriteValidationOutcome> {
   const { transport, llmMessages, toolCallLog, localProgress, topicPackCtx } = env;
+
+  // Edit-integrity guard (Run 13 denial test, 2026-12-21): an
+  // edit-shaped request on an already-built page must never be
+  // answered with a fresh site.compose. The deterministic precompute
+  // matched the word "page" in a mixed edit ("Change the main
+  // headline … add a new photo … top of the page"), synthesized a
+  // whole new plan from the edit text alone — default hero heading,
+  // pack services — and pre-declared allowOverwrite, so the approved
+  // compose regenerated the page wholesale: the requested headline
+  // never landed (it was never in the plan) while unrequested
+  // service changes rode along (Flea baths removed, Teeth brushing
+  // restored), and the run still closed as a success. Bounce the
+  // compose here, before any approval can freeze it, with steering
+  // to the patch tools; the bounced call's tool result also means
+  // the step-1 precompute cannot re-fire on the next step. A genuine
+  // build/rebuild/redesign request stays compose-eligible via
+  // isStrongBuildRequest.
+  if (
+    toolCall.toolId === "site.compose" &&
+    env.editRecomposeGuard?.hadBuiltPage &&
+    isEditShapedRequest(env.editRecomposeGuard.userRequest) &&
+    !isStrongBuildRequest(env.editRecomposeGuard.userRequest)
+  ) {
+    const error =
+      "site.compose refused: the request is an edit to an existing page, not a new build or redesign. " +
+      "Composing again would regenerate the whole page from a fresh plan — content the request never " +
+      "mentioned (the current services, photos and copy) would be replaced, and the requested edit " +
+      "could be lost. Make the edit surgically instead: site.patch for a section change such as the " +
+      "hero headline, apply_patch or files.patch for exact text, and the image tools for adding a " +
+      "photo. Do not call site.compose again for this request.";
+    console.warn(`[pre-approval-bounce] site.compose: ${error.slice(0, 500)}`);
+    const recoveryKey = writeRecoveryKey(toolCall.toolId, toolCall.inputs);
+    const attempt = (env.writeRecoveryAttempts.get(recoveryKey) ?? 0) + 1;
+    env.writeRecoveryAttempts.set(recoveryKey, attempt);
+    env.writeRecoveryBudget.count += 1;
+    const result: ToolCallResult = {
+      toolCallId: toolCall.toolCallId,
+      toolId: toolCall.toolId,
+      result: null,
+      success: false,
+      error,
+    };
+    llmMessages.push(buildToolResultMessage(result));
+    const summary =
+      "site.compose rejected pre-approval — edit-shaped request on an existing page; steered to patch tools";
+    toolCallLog.push({ toolId: toolCall.toolId, success: false, summary, mutating: false });
+    localProgress.emit({
+      type: "tool_result",
+      toolId: toolCall.toolId,
+      success: false,
+      summary,
+      durationMs: 0,
+    });
+    if (attempt >= WRITE_RECOVERY_ATTEMPT_LIMIT || env.writeRecoveryBudget.count > WRITE_RECOVERY_BOUNCE_BUDGET) {
+      return {
+        kind: "stop",
+        cancelReason: `The model repeated a full recompose for an edit-shaped request on an existing page after steering feedback; no mutation was executed: ${error}`,
+        finalText:
+          "I stopped: I kept trying to rebuild the whole page for what should be a small edit, so I made no change rather than risk replacing your current page. Your page is preserved exactly as it was — ask me again and I will make the edit directly.",
+      };
+    }
+    return { kind: "bounced" };
+  }
 
   // An apply_patch or files.write whose inputs are provably invalid
   // (unresolved template placeholders like [PERSON_NAME] or {{token}},
@@ -6505,6 +6592,10 @@ async function runAgentLoopV2Inner(
             writeRecoveryBudget,
             packRepairAttempts,
             topicPackCtx,
+            editRecomposeGuard: {
+              userRequest: userMessage,
+              hadBuiltPage: runStartSnapshot?.hadBuiltPage ?? false,
+            },
             notePendingRejection: (rejection) => {
               if (rejection.toolId === "apply_patch") {
                 pendingPatchRejection = { path: rejection.path, error: rejection.error };
@@ -7840,10 +7931,9 @@ async function runAgentLoopV2Inner(
   // streamed segment so the live bubble and the persisted message
   // carry the same guarded copy.
   textStream.flushFinal(userFinalText);
-  const gatedFinalText =
-    qualityFinale && !qualityFinale.verdict.ok
-      ? `${userFinalText}${formatQualityVerdictBlock(qualityFinale)}`
-      : userFinalText;
+  const gatedFinalText = qualityFinale
+    ? applyQualityVerdictToFinalText(userFinalText, qualityFinale)
+    : userFinalText;
 
   // What did this run actually do to the files?
   //
@@ -11130,6 +11220,10 @@ async function resumeAgentLoopV2Inner(
             writeRecoveryBudget,
             packRepairAttempts,
             topicPackCtx,
+            editRecomposeGuard: {
+              userRequest: resumeUserMessage,
+              hadBuiltPage: runStartSnapshot?.hadBuiltPage ?? false,
+            },
             notePendingRejection: (rejection) => {
               if (rejection.toolId === "apply_patch") {
                 pendingPatchRejection = { path: rejection.path, error: rejection.error };
@@ -12265,10 +12359,9 @@ async function resumeAgentLoopV2Inner(
   // Streaming: deliver the guarded closing text as the last streamed
   // segment (the raw final step text was withheld — see the main loop).
   textStream.flushFinal(userFinalText);
-  const gatedFinalText =
-    qualityFinale && !qualityFinale.verdict.ok
-      ? `${userFinalText}${formatQualityVerdictBlock(qualityFinale)}`
-      : userFinalText;
+  const gatedFinalText = qualityFinale
+    ? applyQualityVerdictToFinalText(userFinalText, qualityFinale)
+    : userFinalText;
 
   // What did this run actually do to the files?
   //

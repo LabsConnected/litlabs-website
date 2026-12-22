@@ -1770,9 +1770,51 @@ export function formatQualityVerdictBlock(finale: QualityFinale): string {
  * everything after it; ordinary model output is never touched. */
 const QUALITY_VERDICT_SUFFIX_RE = /\n\nQuality check — [\s\S]*$/i;
 
+/**
+ * Lead line prepended to a compose success closing when the run's own
+ * quality verdict is NOT ok (Run 13, 2026-12-21): the deterministic
+ * compose closings ("Done — I built …") are written before the finale
+ * computes the verdict, so a gate-failed build's message led with an
+ * unqualified success claim and the failure existed only as an
+ * appended block below it. The qualification is a separate leading
+ * line — never a rewrite of the closing itself — so the approval
+ * boundary can remove it mechanically (see
+ * {@link stripQualityVerdictSuffix}) when its re-finalized verdict,
+ * computed with the preview/read-back evidence the segment lacked,
+ * passes.
+ */
+export const QUALITY_GATE_UNPASSED_LEAD =
+  "Not done yet — this build has not passed its quality gate, so I am not calling it finished.";
+
+/** The deterministic compose closings (initial + resume segments —
+ *  "Done — I built …" with an em dash, "Done -- I built …" with two
+ *  hyphens). */
+const COMPOSE_SUCCESS_LEAD_RE = /^Done\s*[-—]+\s*I built/;
+
+/**
+ * Compose a run's final text with its quality verdict: a passing
+ * verdict leaves the text untouched; a failing verdict appends the
+ * verdict block, and when the text is a compose success closing the
+ * unpassed-gate lead is prepended so the message cannot lead with a
+ * success claim its own verdict contradicts.
+ */
+export function applyQualityVerdictToFinalText(
+  finalText: string,
+  finale: QualityFinale,
+): string {
+  if (finale.verdict.ok) return finalText;
+  const qualified = COMPOSE_SUCCESS_LEAD_RE.test(finalText)
+    ? `${QUALITY_GATE_UNPASSED_LEAD}\n\n${finalText}`
+    : finalText;
+  return `${qualified}${formatQualityVerdictBlock(finale)}`;
+}
+
 /** Remove a stale machine-gate verdict suffix from resumed final text. */
 export function stripQualityVerdictSuffix(text: string): string {
-  return text.replace(QUALITY_VERDICT_SUFFIX_RE, "");
+  const withoutSuffix = text.replace(QUALITY_VERDICT_SUFFIX_RE, "");
+  return withoutSuffix.startsWith(`${QUALITY_GATE_UNPASSED_LEAD}\n\n`)
+    ? withoutSuffix.slice(QUALITY_GATE_UNPASSED_LEAD.length + 2)
+    : withoutSuffix;
 }
 
 // ─── Agent prompt section ─────────────────────────────────────────

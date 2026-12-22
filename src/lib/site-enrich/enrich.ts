@@ -877,12 +877,34 @@ export function insertIntoGallerySection(
   return html.slice(0, section.start) + next + html.slice(section.end);
 }
 
+/** Escape a provider description for use inside an alt attribute. */
+function escapeAltText(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+}
+
 /** One gallery-fill photo: verified against the section's subject
- *  before placement, so its alt states exactly that subject. */
-function galleryFillImg(sitePath: string, subject: string, n: number, assetId?: string | null): string {
-  const alt = `${subject} — photo ${n}`.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+ *  before placement. Its alt is the placed photo's OWN provider
+ *  description when the provider returned one (run 13, 2026-12-21:
+ *  the synthetic `${subject} — photo ${n}` alt described the query,
+ *  not the photo, so alts did not match the rendered images); the
+ *  subject form remains only for placements whose provider returned
+ *  no description at all. */
+function galleryFillImg(sitePath: string, subject: string, n: number, assetId?: string | null, description?: string | null): string {
+  const alt = escapeAltText(description?.trim() ? description.trim() : `${subject} — photo ${n}`);
   const assetAttr = assetId ? ` data-litt-asset="${assetId}"` : "";
   return `<img src="${sitePath}"${assetAttr} alt="${alt}" style="width:100%;height:220px;object-fit:cover;border-radius:12px;display:block;" loading="lazy">`;
+}
+
+/** Rewrite an <img> tag's alt with the placed photo's own provider
+ *  description (quote-aware, mirroring the src replacement in the
+ *  phase-1 slot materialization). Inserts the attribute when the tag
+ *  carries none. */
+function setImgAltText(tag: string, description: string): string {
+  const alt = escapeAltText(description);
+  if (/\salt\s*=\s*("[^"]*"|'[^']*')/i.test(tag)) {
+    return tag.replace(/\salt\s*=\s*("[^"]*"|'[^']*')/i, ` alt="${alt}"`);
+  }
+  return tag.replace(/<img\b/i, `<img alt="${alt}"`);
 }
 
 /**
@@ -1139,7 +1161,7 @@ export async function enrichStaticSiteVisuals(
       placement?: SlotPlacementInput,
       verifySubject?: string,
       pageSubject?: string,
-    ): Promise<{ sitePath: string; url: string; assetId: string | null } | null> => {
+    ): Promise<{ sitePath: string; url: string; assetId: string | null; description: string | null } | null> => {
       if (signal.aborted) return null;
       // Failed resolves must not starve later slots (2026-12-12 dog
       // proof: two gallery slots shipped placeholder after earlier
@@ -1389,7 +1411,14 @@ export async function enrichStaticSiteVisuals(
           noteRegistration(null, "asset registration skipped: inspection unavailable");
         }
       }
-      return { sitePath, url: resolved.url, assetId };
+      // Alt truth (run 13, 2026-12-21): the winning candidate's OWN
+      // provider description rides back so placement can write the
+      // alt the photo actually carries — the description verification
+      // judged — instead of leaving the slot's search keywords in
+      // the alt, which described the query, not the photo.
+      const description =
+        resolved.signals?.altText?.trim() || resolved.signals?.title?.trim() || null;
+      return { sitePath, url: resolved.url, assetId, description };
     };
 
     // Gallery-integrity counters (run 7): distinct local raster
@@ -1497,6 +1526,7 @@ export async function enrichStaticSiteVisuals(
             subject,
             target.photoCount + imgs.length + 1,
             placed.assetId,
+            placed.description,
           ),
         );
       }
@@ -1631,7 +1661,13 @@ export async function enrichStaticSiteVisuals(
           );
         const withSrc = / src\s*=/i.test(newTag) ? newTag : newTag.replace(/<img\b/i, `<img src="${finalSrc}"`);
         if (!sitePath) phase1FallbackTags.add(withSrc);
-        html = html.replace(slot.raw, withSrc);
+        // Alt truth (run 13): the slot's alt was the search keywords
+        // compose wrote — a description of the query, not of the
+        // photo that landed. When the provider returned its own
+        // description of the placed photo (the same text verification
+        // judged), the alt becomes that description.
+        const withAlt = placed?.description ? setImgAltText(withSrc, placed.description) : withSrc;
+        html = html.replace(slot.raw, withAlt);
         changed = true;
       }
 
@@ -1898,7 +1934,7 @@ export async function enrichStaticSiteVisuals(
             );
             if (!placed) break;
             fillImgs.push(
-              galleryFillImg(placed.sitePath, subject, fillImgs.length + 1, placed.assetId),
+              galleryFillImg(placed.sitePath, subject, fillImgs.length + 1, placed.assetId, placed.description),
             );
           }
           if (fillImgs.length > 0) {
