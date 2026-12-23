@@ -137,7 +137,25 @@ function remainderIsRealPlace(words: string[]): boolean {
   ) {
     return false;
   }
-  return splitPlacePhrase(words.join(" ")) !== null;
+  const place = splitPlacePhrase(words.join(" "));
+  if (!place) return false;
+  // A label never eats a label (R14): when the remainder is
+  // itself only a region/country label — "BC" after
+  // "Victoria", "Indiana" after "Peru", "Missouri" after
+  // "Mexico" — the leading word is the city and the label is
+  // its trailing region/country, the standard order. A
+  // remainder carrying its own region/country context
+  // ("Spring Lake Michigan", "Perth WA") is a city reading
+  // and strips normally.
+  if (
+    !place.region &&
+    !place.country &&
+    (knownRegionPhrase(place.city) !== null ||
+      countryNameFor(place.city) !== null)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -173,10 +191,18 @@ export function parsePlaceAnswer(message: string): ExplicitPlace | null {
     return null;
   }
 
+  if (trimmed.split(/[\s,]+/).filter(Boolean).length > 6) return null;
+  // Comma structure wins (R12): explicit comma slots are
+  // city/region/country (R9) and the first slot is the city —
+  // "Victoria, BC", "Peru, Indiana", "Mexico, Missouri" must
+  // never flatten into words for the leading-label strip to
+  // eat. Leading stripping below is comma-free spoken order
+  // only ("Michigan Spring Lake Michigan").
+  if (trimmed.includes(",")) return splitPlacePhrase(trimmed);
+
   const zip = trimmed.match(/\b(\d{5})(?:-\d{4})?\b/);
   const words = trimmed
     .replace(/\b\d{5}(?:-\d{4})?\b/g, " ")
-    .replace(/,/g, " ")
     .split(/\s+/)
     .filter(Boolean);
   if (words.length > 6) return null;

@@ -281,3 +281,43 @@ describe("resolveTimeZoneForPlace — PR #1364 round 2 (country-aware)", () => {
     expect(seen).toEqual(["Tromsø", "São Paulo", "32501", "32501"]);
   });
 });
+
+describe("resolveTimeZoneForPlace — PR #1364 round 3 (code-to-code country)", () => {
+  it("claim 2: 'Prague, CZ' matches the geocoder country_code, not only its name", async () => {
+    const geocode = async (city: string) =>
+      city === "Prague"
+        ? [
+            { timezone: "America/Chicago", admin1: "Oklahoma", country: "United States", countryCode: "US" },
+            { timezone: "Europe/Prague", admin1: "Prague", country: "Czechia", countryCode: "CZ" },
+          ]
+        : [];
+    await expect(
+      resolveTimeZoneForPlace("Prague, CZ", geocode),
+    ).resolves.toBe("Europe/Prague");
+    await expect(
+      resolveTimeZoneForPlace("Prague, Czechia", geocode),
+    ).resolves.toBe("Europe/Prague");
+  });
+
+  it("claim 1/3: 'De Pere, Wisconsin' and 'Victoria, BC' geocode the whole city", async () => {
+    const seen: string[] = [];
+    const geocode = async (city: string) => {
+      seen.push(city);
+      if (city === "De Pere")
+        return [{ timezone: "America/Chicago", admin1: "Wisconsin", country: "United States", countryCode: "US" }];
+      if (city === "Victoria")
+        return [
+          { timezone: "Australia/Melbourne", admin1: "Victoria", country: "Australia", countryCode: "AU" },
+          { timezone: "America/Vancouver", admin1: "British Columbia", country: "Canada", countryCode: "CA" },
+        ];
+      return [];
+    };
+    await expect(
+      resolveTimeZoneForPlace("De Pere, Wisconsin", geocode),
+    ).resolves.toBe("America/Chicago");
+    await expect(
+      resolveTimeZoneForPlace("Victoria, BC", geocode),
+    ).resolves.toBe("America/Vancouver");
+    expect(seen).toEqual(["De Pere", "Victoria"]);
+  });
+});

@@ -88,7 +88,7 @@ export async function fetchWeatherForUser(
             (g) =>
               (!region ||
                 regionMatchesAdmin1(region, g.admin1, country)) &&
-              countryMatches(country, g.country),
+              countryMatches(country, g.country, g.countryCode),
           )
         : geo[0];
     if (!match) {

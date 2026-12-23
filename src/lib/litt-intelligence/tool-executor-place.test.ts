@@ -49,6 +49,9 @@ import {
 } from "@/lib/litt-intelligence/tool-executor";
 import type { UserContext } from "@/lib/litt-intelligence/user-context";
 import {
+  countryMatches,
+  countryNameFor,
+  normalizeCountry,
   normalizeRegion,
   regionMatchesAdmin1,
   splitPlacePhrase,
@@ -124,6 +127,13 @@ function stubProviderFetch() {
                         ? [{ name: "São Paulo", latitude: -23.55, longitude: -46.64, country: "Brazil", admin1: "São Paulo", timezone: "America/Sao_Paulo" }]
                         : lowerName === "münchen"
                           ? [{ name: "München", latitude: 48.14, longitude: 11.58, country: "Germany", admin1: "Bavaria", timezone: "Europe/Berlin" }]
+                          : lowerName === "prague"
+                            ? [
+                                { name: "Prague", latitude: 35.49, longitude: -96.69, country: "United States", country_code: "US", admin1: "Oklahoma", timezone: "America/Chicago" },
+                                { name: "Prague", latitude: 50.09, longitude: 14.42, country: "Czechia", country_code: "CZ", admin1: "Prague", timezone: "Europe/Prague" },
+                              ]
+                            : lowerName === "pristina"
+                              ? [{ name: "Pristina", latitude: 42.67, longitude: 21.16, country: "Kosovo", country_code: "XK", admin1: "Pristina", timezone: "Europe/Belgrade" }]
                           : name.toLowerCase().includes("spring lake") && !name.toLowerCase().includes("michigan")
             ? SPRING_LAKES
             : name.toLowerCase().includes("grand haven")
@@ -978,5 +988,366 @@ describe("PR #1364 review round 2 — country-aware place machinery", () => {
     expect(result.executed).toBe(true);
     expect(result.text).toContain("Texas");
     expect(result.text).not.toMatch(/°F/);
+  });
+});
+
+/**
+ * PR #1364 review round 3 — city names eaten by label matching.
+ * Claims (all executed against the round-2 head):
+ *  1. parsePlaceAnswer("De Pere") became city "Pere", country
+ *     "DE": the leading-country strip matched the capitalized
+ *     word "De" to the Germany code, case-insensitively.
+ *  2. A saved Prague/CZ without coordinates rejected the valid
+ *     geocoder result: the country table had no CZ entry and
+ *     geocodeCity exposed the country NAME ("Czechia") while
+ *     dropping Open-Meteo's country_code, so code-vs-name
+ *     matching depended on table completeness.
+ *  3. parsePlaceAnswer flattened commas, then the leading
+ *     region/country strip ate the city: "Victoria, BC" became
+ *     city "BC", "Peru, Indiana" city "Indiana", "Mexico,
+ *     Missouri" city "Missouri".
+ * Rules as written before the fix:
+ *
+ * R12 COMMA STRUCTURE WINS. When the answer already carries
+ *    comma slots, the first slot is the city and the rest are
+ *    region/country slots (R9) — leading region/country
+ *    stripping applies only to comma-free spoken order
+ *    ("Michigan Spring Lake Michigan"), never against explicit
+ *    comma structure.
+ * R13 CODE FORM. A two/three-letter country or region code
+ *    matches as a code only in code form: written uppercase,
+ *    or sitting in an explicit code slot (a comma segment, a
+ *    saved/platform field). A capitalized or lowercase word
+ *    ("De", "de") is a name, not a code. Country/region NAMES
+ *    match in any case. Limit: an all-caps leading code
+ *    ("DE Berlin") reads as the code — that is what code form
+ *    means; "De Berlin" keeps "De" as part of the name.
+ * R14 A LABEL NEVER EATS A LABEL. A leading region/country
+ *    strip (comma-free spoken order) fires only when the
+ *    remainder is a plausible city — not when the remainder is
+ *    itself only a region/country label ("Victoria BC",
+ *    "Peru Indiana", "Mexico Missouri" read city-first, the
+ *    standard order). A remainder carrying its own region/
+ *    country context ("Spring Lake Michigan", "Perth WA")
+ *    is a city reading and strips normally. Limit: label+
+ *    label spoken region-first ("Indiana Peru") reads in
+ *    standard city-first order; the comma form ("Peru,
+ *    Indiana") is unambiguous and always wins (R12).
+ * R15 CODE-TO-CODE COUNTRY MATCHING. The geocoder's
+ *    country_code is carried through and a stated country
+ *    code matches it code-to-code; the name table is only the
+ *    fallback for name-form input, so a country missing from
+ *    the table (CZ before this round, XK still) matches
+ *    whenever both sides carry a code. A missing table entry
+ *    degrades to honest no-match only when neither side
+ *    carries a code (R11).
+ */
+describe("PR #1364 review round 3 — city names are not labels", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(makeCtx());
+    stubProviderFetch();
+  });
+
+  it("claim 1/R13: 'De Pere' keeps its name; a code matches only in code form", () => {
+    for (const city of ["De Pere", "De Soto", "De Kalb", "De Witt", "De Leon"]) {
+      expect(parsePlaceAnswer(city)).toEqual({ city, region: null });
+      expect(splitPlacePhrase(city)).toEqual({ city, region: null });
+    }
+    expect(parsePlaceAnswer("De Pere, Wisconsin")).toEqual({
+      city: "De Pere",
+      region: "Wisconsin",
+    });
+    expect(parsePlaceAnswer("de pere")).toEqual({
+      city: "de pere",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in De Pere")).toEqual({
+      city: "De Pere",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in De Pere, Wisconsin")).toEqual({
+      city: "De Pere",
+      region: "Wisconsin",
+    });
+    // Code-form controls: uppercase code strips, name strips,
+    // capitalized word does not.
+    expect(countryNameFor("De")).toBeNull();
+    expect(countryNameFor("de")).toBeNull();
+    expect(countryNameFor("DE")).toBe("DE");
+    expect(countryNameFor("Germany")).toBe("DE");
+    expect(countryNameFor("Peru")).toBe("PE");
+    expect(parsePlaceAnswer("DE Berlin")).toEqual({
+      city: "Berlin",
+      region: null,
+      country: "DE",
+    });
+    expect(parsePlaceAnswer("Germany Berlin")).toEqual({
+      city: "Berlin",
+      region: null,
+      country: "DE",
+    });
+    expect(parsePlaceAnswer("De Berlin")).toEqual({
+      city: "De Berlin",
+      region: null,
+    });
+    // Comma slot is a code slot: lowercase codes read as codes
+    // there (R13), exactly as "Spring Lake, mi" already did.
+    expect(splitPlacePhrase("Paris, fr")).toEqual({
+      city: "Paris",
+      region: null,
+      country: "FR",
+    });
+    expect(splitPlacePhrase("Spring Lake, mi")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+  });
+
+  it("claim 3/R12: comma structure wins — the first slot is the city", () => {
+    expect(parsePlaceAnswer("Victoria, BC")).toEqual({
+      city: "Victoria",
+      region: "British Columbia",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Peru, Indiana")).toEqual({
+      city: "Peru",
+      region: "Indiana",
+    });
+    expect(parsePlaceAnswer("Mexico, Missouri")).toEqual({
+      city: "Mexico",
+      region: "Missouri",
+    });
+    expect(parsePlaceAnswer("Paris, Texas")).toEqual({
+      city: "Paris",
+      region: "Texas",
+    });
+    expect(parsePlaceAnswer("London, Ontario")).toEqual({
+      city: "London",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Berlin, New Hampshire")).toEqual({
+      city: "Berlin",
+      region: "New Hampshire",
+    });
+    expect(extractExplicitPlace("weather in Victoria, BC")).toEqual({
+      city: "Victoria",
+      region: "British Columbia",
+      country: "CA",
+    });
+    expect(extractExplicitPlace("weather in Peru, Indiana")).toEqual({
+      city: "Peru",
+      region: "Indiana",
+    });
+    // Controls: round-2 comma shapes unchanged.
+    expect(parsePlaceAnswer("Spring Lake, Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("Perth, WA, AU")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+    expect(parsePlaceAnswer("Windsor, Ontario")).toEqual({
+      city: "Windsor",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("32501, Florida")).toEqual({
+      city: "32501",
+      region: "Florida",
+    });
+  });
+
+  it("claim 3/R14: comma-free label+label reads city-first; spoken strips still work", () => {
+    expect(parsePlaceAnswer("Victoria BC")).toEqual({
+      city: "Victoria",
+      region: "British Columbia",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Peru Indiana")).toEqual({
+      city: "Peru",
+      region: "Indiana",
+    });
+    expect(parsePlaceAnswer("Mexico Missouri")).toEqual({
+      city: "Mexico",
+      region: "Missouri",
+    });
+    expect(parsePlaceAnswer("Paris Texas")).toEqual({
+      city: "Paris",
+      region: "Texas",
+    });
+    expect(parsePlaceAnswer("London Ontario")).toEqual({
+      city: "London",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Berlin New Hampshire")).toEqual({
+      city: "Berlin",
+      region: "New Hampshire",
+    });
+    // Spoken region/country-first strips still fire when the
+    // remainder is a plausible city.
+    expect(parsePlaceAnswer("Michigan Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("Texas Austin")).toEqual({
+      city: "Austin",
+      region: "Texas",
+    });
+    expect(parsePlaceAnswer("Ontario Windsor")).toEqual({
+      city: "Windsor",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Canada Toronto")).toEqual({
+      city: "Toronto",
+      region: null,
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Australia Perth WA")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+    expect(parsePlaceAnswer("New York Albany")).toEqual({
+      city: "Albany",
+      region: "New York",
+    });
+    expect(parsePlaceAnswer("Peru Lima")).toEqual({
+      city: "Lima",
+      region: null,
+      country: "PE",
+    });
+    expect(parsePlaceAnswer("Victoria Melbourne")).toEqual({
+      city: "Melbourne",
+      region: "Victoria",
+      country: "AU",
+    });
+    expect(parsePlaceAnswer("49456 Spring Lake Michigan")).toEqual({
+      city: "49456",
+      region: "Michigan",
+    });
+  });
+
+  it("claim 2/R15: country matching is code-to-code, table is only the name fallback", () => {
+    // The claim itself: stated code, geocoder name + code.
+    expect(countryMatches("CZ", "Czechia", "CZ")).toBe(true);
+    expect(countryMatches("CZ", "Czechia")).toBe(true);
+    expect(countryMatches("Czechia", "Czechia", "CZ")).toBe(true);
+    expect(countryMatches("Czech Republic", "Czechia", "CZ")).toBe(true);
+    expect(normalizeCountry("CZ")).toBe("CZ");
+    expect(normalizeCountry("Czechia")).toBe("CZ");
+    // A code absent from the table still matches code-to-code,
+    // and only code-to-code.
+    expect(countryMatches("XK", "Kosovo", "XK")).toBe(true);
+    expect(countryMatches("XK", "Kosovo")).toBe(false);
+    expect(countryMatches("Kosovo", "Kosovo", "XK")).toBe(true);
+    // Wrong country still fails, code or name.
+    expect(countryMatches("CZ", "Poland", "PL")).toBe(false);
+    expect(countryMatches("CZ", "United States", "US")).toBe(false);
+    expect(countryMatches("France", "Germany", "DE")).toBe(false);
+    // Table-audit gap class: name-form stated countries that
+    // were missing now resolve; colliding/word codes stay
+    // name-only so they cannot eat words or region slots.
+    expect(normalizeCountry("Austria")).toBe("AT");
+    expect(normalizeCountry("Hungary")).toBe("HU");
+    expect(normalizeCountry("Slovakia")).toBe("SK");
+    expect(normalizeCountry("Iceland")).toBe("IS");
+    expect(countryMatches("AT", "Austria", "AT")).toBe(true);
+    expect(countryMatches("Austria", "Austria")).toBe(true);
+    expect(splitPlacePhrase("Prague, Czechia")).toEqual({
+      city: "Prague",
+      region: null,
+      country: "CZ",
+    });
+    expect(splitPlacePhrase("Vienna, Austria")).toEqual({
+      city: "Vienna",
+      region: null,
+      country: "AT",
+    });
+    expect(splitPlacePhrase("Baltimore, MD")).toEqual({
+      city: "Baltimore",
+      region: "Maryland",
+    });
+    expect(splitPlacePhrase("Atlanta, Georgia")).toEqual({
+      city: "Atlanta",
+      region: "Georgia",
+    });
+    // Name-only codes still read as codes in an explicit comma
+    // code slot (R13), and an unknown uppercase leading code
+    // strips like a known one — "De" never does (claim 1).
+    expect(splitPlacePhrase("Vienna, at")).toEqual({
+      city: "Vienna",
+      region: null,
+      country: "AT",
+    });
+    expect(splitPlacePhrase("Reykjavik, is")).toEqual({
+      city: "Reykjavik",
+      region: null,
+      country: "IS",
+    });
+    expect(parsePlaceAnswer("AT Vienna")).toEqual({
+      city: "Vienna",
+      region: null,
+      country: "AT",
+    });
+    expect(parsePlaceAnswer("XK Pristina")).toEqual({
+      city: "Pristina",
+      region: null,
+      country: "XK",
+    });
+    expect(parsePlaceAnswer("Austria Vienna")).toEqual({
+      city: "Vienna",
+      region: null,
+      country: "AT",
+    });
+  });
+
+  it("claim 2: saved Prague/CZ and Pristina/XK answer their own country", async () => {
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeCtx({
+        location: {
+          city: "Prague",
+          region: null,
+          country: "CZ",
+          latitude: null,
+          longitude: null,
+          source: "confirmed",
+        },
+      }),
+    );
+    const prague = await detectAndExecuteTool(
+      "user_test1",
+      "how is the weather today",
+    );
+    expect(prague.text).toContain("Prague");
+    expect(prague.text).not.toContain("Oklahoma");
+    expect(prague.text).not.toContain("couldn't find");
+
+    // XK is deliberately absent from the country table: this
+    // passes only if the geocoder's country_code is carried
+    // through and matched code-to-code (R15).
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeCtx({
+        location: {
+          city: "Pristina",
+          region: null,
+          country: "XK",
+          latitude: null,
+          longitude: null,
+          source: "confirmed",
+        },
+      }),
+    );
+    const pristina = await detectAndExecuteTool(
+      "user_test1",
+      "how is the weather today",
+    );
+    expect(pristina.text).toContain("Pristina");
+    expect(pristina.text).not.toContain("couldn't find");
   });
 });

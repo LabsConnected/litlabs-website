@@ -263,6 +263,7 @@ type Geocoder = (
     timezone: string | null;
     admin1?: string | null;
     country?: string | null;
+    countryCode?: string | null;
   }>
 >;
 
@@ -321,7 +322,7 @@ export async function resolveTimeZoneForPlace(
         ? results.find(
             (r) =>
               (!region || regionMatchesAdmin1(region, r.admin1, country)) &&
-              countryMatches(country, r.country),
+              countryMatches(country, r.country, r.countryCode),
           )
         : results[0];
     const tz = match?.timezone ?? null;

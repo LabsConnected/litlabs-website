@@ -33,6 +33,17 @@
  * R11 HONESTY. No wrong-country or wrong-state guessing: an
  *    unmatched stated region/country is reported plainly by the
  *    callers instead of serving a same-named place elsewhere.
+ * Round 3 rules (full text in tool-executor-place.test.ts):
+ * R12 COMMA STRUCTURE WINS: comma slots are city/region/
+ *    country; leading label stripping is comma-free only.
+ * R13 CODE FORM: a 2–3 letter code matches only uppercase or
+ *    in an explicit code slot; "De" is a name, not Germany.
+ * R14 A LABEL NEVER EATS A LABEL: a leading strip fires only
+ *    when the remainder is a plausible city, not another
+ *    region/country label ("Victoria BC" is city-first).
+ * R15 CODE-TO-CODE: the geocoder's country_code is carried
+ *    through and matched code-to-code; the country name
+ *    table is only the name-form fallback, never load-bearing.
  */
 
 import "server-only";
@@ -207,11 +218,95 @@ const COUNTRIES: Record<string, { code: string; name: string }> = {
   colombia: { code: "CO", name: "Colombia" },
   pe: { code: "PE", name: "Peru" },
   peru: { code: "PE", name: "Peru" },
+  // Round-3 table audit: the European entries were incomplete
+  // (CZ missing entirely — the Prague claim). The table is a
+  // name-form fallback only (R15); code-to-code matching does
+  // not depend on it. Codes that collide with a US/CA/AU region
+  // code or an English word (AT, BE, SK, IS, MT, AL, ME, MD,
+  // BY, AM) are name-only entries: the code still matches
+  // code-to-code and in an explicit code slot via the unknown-
+  // code paths, but it can never eat a word or a region slot.
+  cz: { code: "CZ", name: "Czechia" },
+  czechia: { code: "CZ", name: "Czechia" },
+  "czech republic": { code: "CZ", name: "Czechia" },
+  hu: { code: "HU", name: "Hungary" },
+  hungary: { code: "HU", name: "Hungary" },
+  lu: { code: "LU", name: "Luxembourg" },
+  luxembourg: { code: "LU", name: "Luxembourg" },
+  si: { code: "SI", name: "Slovenia" },
+  slovenia: { code: "SI", name: "Slovenia" },
+  hr: { code: "HR", name: "Croatia" },
+  croatia: { code: "HR", name: "Croatia" },
+  bg: { code: "BG", name: "Bulgaria" },
+  bulgaria: { code: "BG", name: "Bulgaria" },
+  ro: { code: "RO", name: "Romania" },
+  romania: { code: "RO", name: "Romania" },
+  ua: { code: "UA", name: "Ukraine" },
+  ukraine: { code: "UA", name: "Ukraine" },
+  lt: { code: "LT", name: "Lithuania" },
+  lithuania: { code: "LT", name: "Lithuania" },
+  lv: { code: "LV", name: "Latvia" },
+  latvia: { code: "LV", name: "Latvia" },
+  ee: { code: "EE", name: "Estonia" },
+  estonia: { code: "EE", name: "Estonia" },
+  cy: { code: "CY", name: "Cyprus" },
+  cyprus: { code: "CY", name: "Cyprus" },
+  rs: { code: "RS", name: "Serbia" },
+  serbia: { code: "RS", name: "Serbia" },
+  ba: { code: "BA", name: "Bosnia and Herzegovina" },
+  bosnia: { code: "BA", name: "Bosnia and Herzegovina" },
+  "bosnia and herzegovina": { code: "BA", name: "Bosnia and Herzegovina" },
+  mk: { code: "MK", name: "North Macedonia" },
+  "north macedonia": { code: "MK", name: "North Macedonia" },
+  ad: { code: "AD", name: "Andorra" },
+  andorra: { code: "AD", name: "Andorra" },
+  mc: { code: "MC", name: "Monaco" },
+  monaco: { code: "MC", name: "Monaco" },
+  li: { code: "LI", name: "Liechtenstein" },
+  liechtenstein: { code: "LI", name: "Liechtenstein" },
+  sm: { code: "SM", name: "San Marino" },
+  "san marino": { code: "SM", name: "San Marino" },
+  austria: { code: "AT", name: "Austria" },
+  belgium: { code: "BE", name: "Belgium" },
+  slovakia: { code: "SK", name: "Slovakia" },
+  iceland: { code: "IS", name: "Iceland" },
+  malta: { code: "MT", name: "Malta" },
+  albania: { code: "AL", name: "Albania" },
+  montenegro: { code: "ME", name: "Montenegro" },
+  moldova: { code: "MD", name: "Moldova" },
+  belarus: { code: "BY", name: "Belarus" },
+  armenia: { code: "AM", name: "Armenia" },
 };
 
-/** Known country name/code phrase → canonical code, or null. */
+/**
+ * Known country name/code phrase → canonical code, or null.
+ * Code form only for code aliases (R13): a 2–3 letter table
+ * key is a code, and a code matches only written uppercase —
+ * "De" is the first word of De Pere, never Germany; "DE" is
+ * Germany. Country names match in any case.
+ */
 export function countryNameFor(phrase: string): string | null {
-  return COUNTRIES[phrase.trim().toLowerCase()]?.code ?? null;
+  const trimmed = phrase.trim();
+  const lower = trimmed.toLowerCase();
+  const known = COUNTRIES[lower];
+  if (known) {
+    if (lower.length <= 3 && trimmed !== trimmed.toUpperCase()) return null;
+    return known.code;
+  }
+  // An unknown uppercase code that is no region code anywhere
+  // reads as a country code ("AT Vienna", "XK Pristina") —
+  // the same unknown-code path segmentCountry and
+  // normalizeCountry already take (R15). Name-form input
+  // ("De", "At") never reaches here as a code (R13).
+  if (
+    /^[A-Z]{2}$/.test(trimmed) &&
+    !US_STATES[lower] &&
+    !CA_REGIONS[lower] &&
+    !AU_REGIONS[lower]
+  ) {
+    return trimmed;
+  }
+  return null;
 }
 
 /** Canonical country code for a stated code/name, or null. */
@@ -238,19 +333,37 @@ function isUsCountry(country: string | null | undefined): boolean {
  * country. No stated country always matches; a result carrying
  * no country cannot disprove the stated one (the provider
  * supplies country on every real result).
+ *
+ * Code-to-code first (R15): when the stated country is a code
+ * and the result carries the geocoder's country_code, the
+ * codes decide — table completeness is irrelevant (a saved
+ * Prague/CZ matches Czechia/CZ; Pristina/XK matches Kosovo/XK
+ * with XK absent from the table). The name table is only the
+ * fallback for name-form input on either side; a missing
+ * entry degrades to honest no-match only when neither side
+ * carries a code.
  */
 export function countryMatches(
   stated: string | null | undefined,
   resultCountry: string | null | undefined,
+  resultCountryCode?: string | null,
 ): boolean {
   const code = normalizeCountry(stated);
   if (!code) return true;
+  const resultCode = normalizeCountry(resultCountryCode);
+  if (resultCode && /^[A-Z]{2,3}$/.test(code)) {
+    return code === resultCode;
+  }
   if (!resultCountry?.trim()) return true;
   const result = resultCountry.trim().toLowerCase();
   if (result === code.toLowerCase()) return true;
+  if (stated && result === stated.trim().toLowerCase()) return true;
+  // Name-form result resolves through the same table: stated
+  // "CZ" matches result "Czechia", stated "Austria" matches
+  // result "Austria" (name-only entry, code AT).
+  if (normalizeCountry(resultCountry) === code) return true;
   const known = COUNTRIES[code.toLowerCase()];
-  if (known) return result === known.name.toLowerCase();
-  return result === code.toLowerCase();
+  return known ? result === known.name.toLowerCase() : false;
 }
 
 /**
@@ -479,12 +592,15 @@ const ZIP_TOKEN = /^\d{5}(?:-\d{4})?$/;
  * always is; a known code is, unless it also reads as a US state
  * and no region segment precedes it (R8 precedence: "Toronto,
  * CA" is California and fails honestly; "Toronto, ON, CA" is
- * Canada). An unknown uppercase 2-letter code that is no region
- * code anywhere reads as a country code.
+ * Canada). An unknown 2-letter code that is no region code
+ * anywhere reads as a country code — uppercase anywhere, or
+ * any case in an explicit comma code slot (R13: "Vienna, at"
+ * is Austria; a trailing comma-free word is not a code slot).
  */
 function segmentCountry(
   phrase: string,
   regionPrecedes: boolean,
+  codeSlot = false,
 ): string | null {
   const lower = phrase.trim().toLowerCase();
   const known = COUNTRIES[lower];
@@ -504,12 +620,12 @@ function segmentCountry(
   }
   const trimmed = phrase.trim();
   if (
-    /^[A-Z]{2}$/.test(trimmed) &&
+    (codeSlot ? /^[A-Za-z]{2}$/ : /^[A-Z]{2}$/).test(trimmed) &&
     !US_STATES[lower] &&
     !CA_REGIONS[lower] &&
     !AU_REGIONS[lower]
   ) {
-    return trimmed;
+    return trimmed.toUpperCase();
   }
   return null;
 }
@@ -576,7 +692,11 @@ export function splitPlacePhrase(
   // to — carried as stated, never swallowed into the city.
   if (segments.length >= 2) {
     const lastPhrase = segments[segments.length - 1].join(" ");
-    const statedCountry = segmentCountry(lastPhrase, segments.length >= 3);
+    const statedCountry = segmentCountry(
+      lastPhrase,
+      segments.length >= 3,
+      true,
+    );
     if (statedCountry) {
       country = statedCountry;
       segments.pop();
