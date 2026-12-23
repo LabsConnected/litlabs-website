@@ -48,6 +48,11 @@ import {
   parsePlaceAnswer,
 } from "@/lib/litt-intelligence/tool-executor";
 import type { UserContext } from "@/lib/litt-intelligence/user-context";
+import {
+  normalizeRegion,
+  regionMatchesAdmin1,
+  splitPlacePhrase,
+} from "@/lib/litt-intelligence/place-region";
 
 const { getUserContext } = await import(
   "@/lib/litt-intelligence/user-context"
@@ -93,10 +98,33 @@ function stubProviderFetch() {
     const url = String(input);
     if (url.includes("geocoding-api")) {
       const name = decodeURIComponent(new URL(url).searchParams.get("name") ?? "");
+      const lowerName = name.toLowerCase();
       const results =
         name === "49456"
           ? [SPRING_LAKES[2]]
-          : name.toLowerCase().includes("spring lake") && !name.toLowerCase().includes("michigan")
+          : name === "32501"
+            ? [{ name: "Pensacola", latitude: 30.42, longitude: -87.22, country: "United States", admin1: "Florida", timezone: "America/Chicago" }]
+            : lowerName === "florida"
+              ? [{ name: "Florida", latitude: -34.1, longitude: -56.21, country: "Uruguay", admin1: "Florida", timezone: "America/Montevideo" }]
+              : lowerName === "windsor"
+                ? [
+                    { name: "Windsor", latitude: 51.48, longitude: -0.61, country: "United Kingdom", admin1: "England", timezone: "Europe/London" },
+                    { name: "Windsor", latitude: 42.32, longitude: -83.03, country: "Canada", admin1: "Ontario", timezone: "America/Toronto" },
+                  ]
+                : lowerName === "perth"
+                  ? [
+                      { name: "Perth", latitude: 56.4, longitude: -3.43, country: "United Kingdom", admin1: "Scotland", timezone: "Europe/London" },
+                      { name: "Perth", latitude: -31.95, longitude: 115.86, country: "Australia", admin1: "Western Australia", timezone: "Australia/Perth" },
+                    ]
+                  : lowerName === "toronto"
+                    ? [{ name: "Toronto", latitude: 43.7, longitude: -79.42, country: "Canada", admin1: "Ontario", timezone: "America/Toronto" }]
+                    : lowerName === "tromsø"
+                      ? [{ name: "Tromsø", latitude: 69.65, longitude: 18.96, country: "Norway", admin1: "Troms", timezone: "Europe/Oslo" }]
+                      : lowerName === "são paulo"
+                        ? [{ name: "São Paulo", latitude: -23.55, longitude: -46.64, country: "Brazil", admin1: "São Paulo", timezone: "America/Sao_Paulo" }]
+                        : lowerName === "münchen"
+                          ? [{ name: "München", latitude: 48.14, longitude: 11.58, country: "Germany", admin1: "Bavaria", timezone: "Europe/Berlin" }]
+                          : name.toLowerCase().includes("spring lake") && !name.toLowerCase().includes("michigan")
             ? SPRING_LAKES
             : name.toLowerCase().includes("grand haven")
               ? [{ name: "Grand Haven", latitude: 43.0631, longitude: -86.2284, country: "United States", admin1: "Michigan", timezone: "America/Detroit" }]
@@ -325,7 +353,7 @@ describe("detectAndExecuteTool — bare time question", () => {
 
 /**
  * PR #1364 review round (Greptile, seven claims, all triaged REAL
- * by execution — ~/workspace/triage-1364.txt). Rules as written
+ * by execution). Rules as written
  * before the fix:
  *
  * R1 ONE region normalization path. Every region source — parsed
@@ -542,5 +570,413 @@ describe("PR #1364 review round — place machinery edges", () => {
       expect(result.text).toContain("4:12 PM EST");
       expect(result.text).toContain("America/Detroit");
     }
+  });
+});
+
+/**
+ * PR #1364 review round 2 (four claims, all triaged REAL):
+ *  1. "Windsor, Ontario" swallowed the comma region into the city
+ *     because Ontario is not a US state; the geocoder got
+ *     "Windsor Ontario" and returned nothing.
+ *  2. ASCII-only cleanup stripped ZIPs ("32501, Florida" became
+ *     the city "Florida") and non-ASCII letters ("Tromsø" became
+ *     "Troms").
+ *  3. normalizeRegion("WA") expanded to "Washington" with no
+ *     country awareness: Perth/WA/AU rendered and matched as
+ *     Perth, Washington, AU.
+ *  4. A test comment carried a local filesystem path banned by
+ *     the repo rules (removed above; no behavior).
+ * Rules as written before the fix:
+ *
+ * R8 COUNTRY AWARENESS. Region normalization knows the country
+ *    context. A US state alias expands only in US context, or
+ *    when no country is stated (stated precedence: with no
+ *    country, a colliding alias reads as the US state — "Perth,
+ *    WA" alone is Washington and fails honestly rather than
+ *    guessing Australia). With a non-US country present the
+ *    region passes through exactly as stated, never rewritten to
+ *    a US state: Perth, WA, AU stays Perth, WA, AU. Admin1
+ *    matching expands the stated code inside its own country
+ *    (WA/AU matches "Western Australia", ON/CA matches
+ *    "Ontario") without rewriting the stated value.
+ * R9 THE COMMA SLOT IS A REGION SLOT regardless of country:
+ *    "Windsor, Ontario" splits city/region and the region is
+ *    carried to the geocoder match as admin1 context, never
+ *    swallowed into the city name. A trailing known country
+ *    ("Perth, WA, AU", "Paris, France") is country context,
+ *    matched against the geocoder's country, not a region.
+ * R10 NOTHING IS STRIPPED SILENTLY. A stated ZIP survives as a
+ *    ZIP and resolves as one, with a stated region kept as the
+ *    cross-check, in either order ("32501, Florida" and
+ *    "Florida 32501"). Unicode place names survive intact to
+ *    the geocoder ("Tromsø", "São Paulo", "München"). Cleanup
+ *    removes punctuation and spacing, never letters or digits
+ *    that carry place meaning.
+ * R11 HONESTY. No wrong-country or wrong-state guessing: when
+ *    the stated region/country cannot be matched, the answer
+ *    says so plainly instead of serving a same-named place
+ *    elsewhere. R1–R7 behavior is preserved throughout.
+ */
+describe("PR #1364 review round 2 — country-aware place machinery", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(makeCtx());
+    stubProviderFetch();
+  });
+
+  it("claim 1/R9: the comma slot is a region slot regardless of country", () => {
+    expect(splitPlacePhrase("Windsor, Ontario")).toEqual({
+      city: "Windsor",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(splitPlacePhrase("Windsor Ontario")).toEqual({
+      city: "Windsor",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(splitPlacePhrase("Toronto, ON")).toEqual({
+      city: "Toronto",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(splitPlacePhrase("Toronto, ON, CA")).toEqual({
+      city: "Toronto",
+      region: "ON",
+      country: "CA",
+    });
+    expect(splitPlacePhrase("Vancouver, British Columbia")).toEqual({
+      city: "Vancouver",
+      region: "British Columbia",
+      country: "CA",
+    });
+    expect(splitPlacePhrase("Paris, France")).toEqual({
+      city: "Paris",
+      region: null,
+      country: "FR",
+    });
+  });
+
+  it("claim 3/R8: a non-US country keeps the region exactly as stated", () => {
+    expect(splitPlacePhrase("Perth, WA, AU")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+    expect(splitPlacePhrase("Perth WA AU")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+    expect(splitPlacePhrase("Sydney, NSW, AU")).toEqual({
+      city: "Sydney",
+      region: "NSW",
+      country: "AU",
+    });
+    // No country stated: unique AU/CA codes still read as their
+    // own region; a colliding alias reads as the US state (R8
+    // precedence), so "Perth, WA" alone never guesses Australia.
+    expect(splitPlacePhrase("Sydney, NSW")).toEqual({
+      city: "Sydney",
+      region: "New South Wales",
+      country: "AU",
+    });
+    expect(splitPlacePhrase("Adelaide, SA")).toEqual({
+      city: "Adelaide",
+      region: "South Australia",
+      country: "AU",
+    });
+    expect(splitPlacePhrase("Perth, WA")).toEqual({
+      city: "Perth",
+      region: "Washington",
+    });
+    // Controls: US shapes unchanged.
+    expect(splitPlacePhrase("Spring Lake, MI")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(splitPlacePhrase("Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(splitPlacePhrase("Kansas City")).toEqual({
+      city: "Kansas City",
+      region: null,
+    });
+  });
+
+  it("claim 3/R8: normalizeRegion and admin1 matching are country-aware", () => {
+    expect(normalizeRegion("WA", "AU")).toBe("WA");
+    expect(normalizeRegion("WA", "US")).toBe("Washington");
+    expect(normalizeRegion("WA")).toBe("Washington");
+    expect(normalizeRegion("MI", "US")).toBe("Michigan");
+    expect(normalizeRegion("ON", "CA")).toBe("ON");
+    expect(normalizeRegion("ON")).toBe("Ontario");
+    expect(normalizeRegion("NSW", "AU")).toBe("NSW");
+    expect(normalizeRegion("NSW")).toBe("New South Wales");
+    expect(normalizeRegion("Ontario")).toBe("Ontario");
+    expect(normalizeRegion("Ontario", "CA")).toBe("Ontario");
+
+    expect(regionMatchesAdmin1("WA", "Western Australia", "AU")).toBe(true);
+    expect(regionMatchesAdmin1("WA", "Washington", "AU")).toBe(false);
+    expect(regionMatchesAdmin1("WA", "Washington", "US")).toBe(true);
+    expect(regionMatchesAdmin1("ON", "Ontario", "CA")).toBe(true);
+    expect(regionMatchesAdmin1("NT", "Northern Territory", "AU")).toBe(true);
+    expect(regionMatchesAdmin1("NT", "Northwest Territories", "CA")).toBe(true);
+    expect(regionMatchesAdmin1("Ontario", "Ontario")).toBe(true);
+    expect(regionMatchesAdmin1("MI", "Michigan", "US")).toBe(true);
+  });
+
+  it("claim 2/R10: ZIPs survive as ZIPs, region kept as cross-check, either order", () => {
+    for (const phrase of [
+      "32501, Florida",
+      "Florida, 32501",
+      "32501 Florida",
+      "Florida 32501",
+    ]) {
+      expect(splitPlacePhrase(phrase)).toEqual({
+        city: "32501",
+        region: "Florida",
+      });
+    }
+    expect(extractExplicitPlace("weather in 32501, Florida")).toEqual({
+      city: "32501",
+      region: "Florida",
+    });
+    expect(extractExplicitPlace("weather in Florida 32501")).toEqual({
+      city: "32501",
+      region: "Florida",
+    });
+    expect(parsePlaceAnswer("32501, Florida")).toEqual({
+      city: "32501",
+      region: "Florida",
+    });
+    expect(parsePlaceAnswer("Florida 32501")).toEqual({
+      city: "32501",
+      region: "Florida",
+    });
+    // Controls: Larry's exact shapes still complete.
+    expect(parsePlaceAnswer("49456 Spring Lake Michigan")).toEqual({
+      city: "49456",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("Michigan Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+  });
+
+  it("claim 2/R10: unicode place names survive intact", () => {
+    expect(splitPlacePhrase("Tromsø")).toEqual({ city: "Tromsø", region: null });
+    expect(splitPlacePhrase("São Paulo")).toEqual({
+      city: "São Paulo",
+      region: null,
+    });
+    expect(splitPlacePhrase("München")).toEqual({ city: "München", region: null });
+    expect(extractExplicitPlace("weather in Tromsø")).toEqual({
+      city: "Tromsø",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in São Paulo")).toEqual({
+      city: "São Paulo",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in München")).toEqual({
+      city: "München",
+      region: null,
+    });
+    expect(parsePlaceAnswer("Tromsø")).toEqual({ city: "Tromsø", region: null });
+    expect(parsePlaceAnswer("Montréal, QC")).toEqual({
+      city: "Montréal",
+      region: "Quebec",
+      country: "CA",
+    });
+  });
+
+  it("crosses: Canadian provinces and AU state codes parse as regions", () => {
+    const cases: Array<[string, string, string]> = [
+      ["Toronto, ON", "Ontario", "CA"],
+      ["Vancouver, BC", "British Columbia", "CA"],
+      ["Montreal, QC", "Quebec", "CA"],
+      ["Calgary, AB", "Alberta", "CA"],
+      ["Winnipeg, MB", "Manitoba", "CA"],
+      ["Regina, SK", "Saskatchewan", "CA"],
+      ["Halifax, NS", "Nova Scotia", "CA"],
+      ["Fredericton, NB", "New Brunswick", "CA"],
+      ["Charlottetown, PE", "Prince Edward Island", "CA"],
+      ["Whitehorse, YT", "Yukon", "CA"],
+      ["Iqaluit, NU", "Nunavut", "CA"],
+      ["Sydney, NSW", "New South Wales", "AU"],
+      ["Melbourne, VIC", "Victoria", "AU"],
+      ["Brisbane, QLD", "Queensland", "AU"],
+      ["Adelaide, SA", "South Australia", "AU"],
+      ["Hobart, TAS", "Tasmania", "AU"],
+      ["Canberra, ACT", "Australian Capital Territory", "AU"],
+    ];
+    for (const [phrase, region, country] of cases) {
+      expect(splitPlacePhrase(phrase)).toMatchObject({ region, country });
+    }
+    // NT collides (AU Northern Territory / CA Northwest
+    // Territories): with no country it stays exactly as stated
+    // and the city + admin1 match disambiguate.
+    expect(splitPlacePhrase("Darwin, NT")).toEqual({
+      city: "Darwin",
+      region: "NT",
+    });
+    expect(splitPlacePhrase("Yellowknife, NT")).toEqual({
+      city: "Yellowknife",
+      region: "NT",
+    });
+    expect(splitPlacePhrase("Darwin, NT, AU")).toEqual({
+      city: "Darwin",
+      region: "NT",
+      country: "AU",
+    });
+  });
+
+  it("claim 1: weather in Windsor, Ontario answers Windsor, Ontario — never England", async () => {
+    expect(extractExplicitPlace("weather in Windsor, Ontario")).toEqual({
+      city: "Windsor",
+      region: "Ontario",
+      country: "CA",
+    });
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "weather in Windsor, Ontario",
+    );
+    expect(result.executed).toBe(true);
+    expect(result.toolId).toBe("weather");
+    expect(result.text).toContain("Windsor");
+    expect(result.text).toContain("Ontario");
+    expect(result.text).not.toContain("England");
+    expect(result.text).not.toContain("couldn't find");
+  });
+
+  it("claim 3: weather in Perth, WA, AU answers Western Australia — never Washington", async () => {
+    expect(extractExplicitPlace("weather in Perth, WA, AU")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "weather in Perth, WA, AU",
+    );
+    expect(result.executed).toBe(true);
+    expect(result.text).toContain("Perth");
+    expect(result.text).toContain("Western Australia");
+    expect(result.text).not.toContain("Washington");
+    expect(result.text).not.toContain("Scotland");
+  });
+
+  it("claim 2: a stated ZIP resolves as a ZIP, never as the region name", async () => {
+    for (const q of ["weather in 32501, Florida", "weather in Florida 32501"]) {
+      const result = await detectAndExecuteTool("user_test1", q);
+      expect(result.executed).toBe(true);
+      expect(result.text).toContain("Pensacola");
+      expect(result.text).toContain("Florida");
+      expect(result.text).not.toContain("Uruguay");
+    }
+  });
+
+  it("claim 2: unicode cities reach the geocoder intact", async () => {
+    const tromso = await detectAndExecuteTool("user_test1", "weather in Tromsø");
+    expect(tromso.text).toContain("Tromsø");
+    const saoPaulo = await detectAndExecuteTool(
+      "user_test1",
+      "weather in São Paulo",
+    );
+    expect(saoPaulo.text).toContain("São Paulo");
+  });
+
+  it("claim 3: saved Perth/WA/AU and Windsor/Ontario/CA match their own country", async () => {
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeCtx({
+        location: {
+          city: "Perth",
+          region: "WA",
+          country: "AU",
+          latitude: null,
+          longitude: null,
+          source: "confirmed",
+        },
+      }),
+    );
+    const perth = await detectAndExecuteTool(
+      "user_test1",
+      "how is the weather today",
+    );
+    expect(perth.text).toContain("Western Australia");
+    expect(perth.text).not.toContain("couldn't find");
+
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeCtx({
+        location: {
+          city: "Windsor",
+          region: "Ontario",
+          country: "CA",
+          latitude: null,
+          longitude: null,
+          source: "confirmed",
+        },
+      }),
+    );
+    const windsor = await detectAndExecuteTool(
+      "user_test1",
+      "how is the weather today",
+    );
+    expect(windsor.text).toContain("Ontario");
+    expect(windsor.text).not.toContain("couldn't find");
+
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeCtx({
+        location: {
+          city: "Toronto",
+          region: "ON",
+          country: "CA",
+          latitude: null,
+          longitude: null,
+          source: "confirmed",
+        },
+      }),
+    );
+    const toronto = await detectAndExecuteTool(
+      "user_test1",
+      "how is the weather today",
+    );
+    expect(toronto.text).toContain("Toronto");
+    expect(toronto.text).not.toContain("couldn't find");
+  });
+
+  it("spoken order: leading country/region answers and county segments", () => {
+    expect(parsePlaceAnswer("Canada Toronto")).toEqual({
+      city: "Toronto",
+      region: null,
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Australia Perth WA")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+    expect(parsePlaceAnswer("Ontario Windsor")).toEqual({
+      city: "Windsor",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(splitPlacePhrase("Spring Lake, Ottawa County, Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+  });
+
+  it("R11: a stated region with no match still says so plainly", async () => {
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "weather in Windsor, Texas",
+    );
+    expect(result.executed).toBe(true);
+    expect(result.text).toContain("Texas");
+    expect(result.text).not.toMatch(/°F/);
   });
 });

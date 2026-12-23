@@ -1,10 +1,25 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+vi.mock("@/lib/supabase-admin", () => ({
+  getAdminSupabase: () => {
+    throw new Error("not configured");
+  },
+}));
+
+vi.mock("@/lib/connectors/connector-repository", () => ({
+  getUserPreferences: vi.fn(),
+  getCapabilityStatus: vi.fn().mockResolvedValue(null),
+}));
+
 import {
+  buildUserContextBlock,
+  getUserContext,
   hasCapability,
   hasLocation,
   formatTemperature,
   type UserContext,
 } from "@/lib/litt-intelligence/user-context";
+import { getUserPreferences } from "@/lib/connectors/connector-repository";
 import type { CapabilityId, CapabilityStatus } from "@/lib/connectors/provider-registry";
 
 // ── Helpers ────────────────────────────────────────────────────────────
@@ -152,5 +167,103 @@ describe("formatTemperature", () => {
     const ctx = makeCtx({}, { temperatureUnit: "celsius" });
     expect(formatTemperature(ctx, 0)).toBe("0°C");
     expect(formatTemperature(ctx, 25)).toBe("25°C");
+  });
+});
+
+describe("saved/platform region — country awareness (PR #1364 round 2, claim 3)", () => {
+  function prefsWith(
+    saved_city: string,
+    saved_region: string,
+    country_code: string | null,
+  ) {
+    return {
+      id: "pref_1",
+      user_id: "test-user",
+      timezone: null,
+      locale: "en-US",
+      temperature_unit: "fahrenheit" as const,
+      distance_unit: "imperial" as const,
+      location_mode: "confirmed" as const,
+      saved_city,
+      saved_region,
+      country_code,
+      news_interests: [],
+      daily_briefing_enabled: false,
+      daily_briefing_time: null,
+      default_calendar_provider: null,
+      default_email_provider: null,
+      metadata: {},
+      created_at: "2026-12-23T00:00:00Z",
+      updated_at: "2026-12-23T00:00:00Z",
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("Perth/WA/AU stays Perth, WA, AU — never Washington", async () => {
+    (getUserPreferences as ReturnType<typeof vi.fn>).mockResolvedValue(
+      prefsWith("Perth", "WA", "AU"),
+    );
+    const ctx = await getUserContext("test-user");
+    expect(ctx.location).toMatchObject({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+    expect(buildUserContextBlock(ctx)).toContain("Location: Perth, WA, AU");
+    expect(buildUserContextBlock(ctx)).not.toContain("Washington");
+  });
+
+  it("Toronto/ON/CA and Sydney/NSW/AU pass through as stated", async () => {
+    (getUserPreferences as ReturnType<typeof vi.fn>).mockResolvedValue(
+      prefsWith("Toronto", "ON", "CA"),
+    );
+    expect((await getUserContext("test-user")).location.region).toBe("ON");
+
+    (getUserPreferences as ReturnType<typeof vi.fn>).mockResolvedValue(
+      prefsWith("Sydney", "NSW", "AU"),
+    );
+    expect((await getUserContext("test-user")).location.region).toBe("NSW");
+  });
+
+  it("US saved codes still expand; no-country colliding alias reads US (R8 precedence)", async () => {
+    (getUserPreferences as ReturnType<typeof vi.fn>).mockResolvedValue(
+      prefsWith("Spring Lake", "MI", "US"),
+    );
+    expect((await getUserContext("test-user")).location.region).toBe("Michigan");
+
+    (getUserPreferences as ReturnType<typeof vi.fn>).mockResolvedValue(
+      prefsWith("Seattle", "WA", null),
+    );
+    expect((await getUserContext("test-user")).location.region).toBe("Washington");
+  });
+
+  it("platform geo headers are country-aware too", async () => {
+    (getUserPreferences as ReturnType<typeof vi.fn>).mockResolvedValue(null);
+    const headers = new Headers({
+      "x-vercel-ip-city": "Perth",
+      "x-vercel-ip-country-region": "WA",
+      "x-vercel-ip-country-code": "AU",
+      "x-vercel-ip-latitude": "-31.95",
+      "x-vercel-ip-longitude": "115.86",
+    });
+    const ctx = await getUserContext("test-user", { headers });
+    expect(ctx.location).toMatchObject({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+
+    const usHeaders = new Headers({
+      "x-vercel-ip-city": "Spring Lake",
+      "x-vercel-ip-country-region": "MI",
+      "x-vercel-ip-country-code": "US",
+      "x-vercel-ip-latitude": "43.08",
+      "x-vercel-ip-longitude": "-86.20",
+    });
+    const usCtx = await getUserContext("test-user", { headers: usHeaders });
+    expect(usCtx.location.region).toBe("Michigan");
   });
 });

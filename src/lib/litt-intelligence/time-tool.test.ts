@@ -197,3 +197,87 @@ describe("isValidTimeZone", () => {
     expect(isValidTimeZone("london")).toBe(false);
   });
 });
+
+describe("resolveTimeZoneForPlace — PR #1364 round 2 (country-aware)", () => {
+  it("claim 1: 'Windsor, Ontario' geocodes the city, matches the province", async () => {
+    const seen: string[] = [];
+    const geocode = async (city: string) => {
+      seen.push(city);
+      return city === "Windsor"
+        ? [
+            { timezone: "Europe/London", admin1: "England", country: "United Kingdom" },
+            { timezone: "America/Toronto", admin1: "Ontario", country: "Canada" },
+          ]
+        : [];
+    };
+    await expect(
+      resolveTimeZoneForPlace("Windsor, Ontario", geocode),
+    ).resolves.toBe("America/Toronto");
+    expect(seen).toEqual(["Windsor"]);
+  });
+
+  it("claim 3: 'Perth, WA, AU' is Western Australia, never Washington or Scotland", async () => {
+    const geocode = async (city: string) =>
+      city === "Perth"
+        ? [
+            { timezone: "Europe/London", admin1: "Scotland", country: "United Kingdom" },
+            { timezone: "Australia/Perth", admin1: "Western Australia", country: "Australia" },
+          ]
+        : [];
+    await expect(
+      resolveTimeZoneForPlace("Perth, WA, AU", geocode),
+    ).resolves.toBe("Australia/Perth");
+    // Control: bare Perth still resolves from the curated table.
+    await expect(resolveTimeZoneForPlace("Perth", async () => [])).resolves.toBe(
+      "Australia/Perth",
+    );
+  });
+
+  it("a stated region overrides the curated city table ('London, Ontario')", async () => {
+    const geocode = async (city: string) =>
+      city === "London"
+        ? [
+            { timezone: "Europe/London", admin1: "England", country: "United Kingdom" },
+            { timezone: "America/Toronto", admin1: "Ontario", country: "Canada" },
+          ]
+        : [];
+    await expect(
+      resolveTimeZoneForPlace("London, Ontario", geocode),
+    ).resolves.toBe("America/Toronto");
+    // Control: bare London still resolves from the table.
+    await expect(resolveTimeZoneForPlace("London", async () => [])).resolves.toBe(
+      "Europe/London",
+    );
+  });
+
+  it("claim 2: unicode cities and ZIPs reach the geocoder intact", async () => {
+    const seen: string[] = [];
+    const geocode = async (city: string) => {
+      seen.push(city);
+      if (city === "Tromsø")
+        return [{ timezone: "Europe/Oslo", admin1: "Troms", country: "Norway" }];
+      if (city === "São Paulo")
+        return [
+          { timezone: "America/Sao_Paulo", admin1: "São Paulo", country: "Brazil" },
+        ];
+      if (city === "32501")
+        return [
+          { timezone: "America/Chicago", admin1: "Florida", country: "United States" },
+        ];
+      return [];
+    };
+    await expect(resolveTimeZoneForPlace("Tromsø", geocode)).resolves.toBe(
+      "Europe/Oslo",
+    );
+    await expect(resolveTimeZoneForPlace("São Paulo", geocode)).resolves.toBe(
+      "America/Sao_Paulo",
+    );
+    await expect(
+      resolveTimeZoneForPlace("32501, Florida", geocode),
+    ).resolves.toBe("America/Chicago");
+    await expect(
+      resolveTimeZoneForPlace("Florida 32501", geocode),
+    ).resolves.toBe("America/Chicago");
+    expect(seen).toEqual(["Tromsø", "São Paulo", "32501", "32501"]);
+  });
+});

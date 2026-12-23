@@ -44,8 +44,9 @@ import {
   incompleteSearchClarification,
 } from "./search-intent";
 import {
+  countryNameFor,
+  knownRegionPhrase,
   splitPlacePhrase,
-  stateNameFor,
   type ExplicitPlace,
 } from "./place-region";
 
@@ -66,13 +67,28 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
   const lower = message.toLowerCase();
   if (!WEATHER_KEYWORDS.some((kw) => lower.includes(kw))) return null;
 
-  const zip = message.match(/\b(?:in|for|at|near)\s+(\d{5})(?:-\d{4})?\b/i);
-  if (zip) return { city: zip[1], region: null };
-
+  // Unicode place names and stated ZIPs are place tokens too
+  // (round-2 claim 2): "Tromsø", "São Paulo", "32501, Florida",
+  // "Florida 32501" all capture whole; splitPlacePhrase owns the
+  // city/region/country reading and the forecast terminators.
+  const token = String.raw`(?:[\p{L}][\p{L}\p{M}'’-]*|\d{5}(?:-\d{4})?)`;
+  const capture = `(${token}(?:[\\s,]+${token}){0,4})`;
   const patterns = [
-    /\b(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\b[^.!?]*?\b(?:in|for|at|near)\s+([A-Za-z][a-zA-Z'-]+(?:[\s,]+[A-Za-z][a-zA-Z'-]+){0,3})/i,
-    /\b(?:how hot|how cold|is it hot|is it cold|is it raining|is it snowing)\b[^.!?]*?\b(?:in|at)\s+([A-Za-z][a-zA-Z'-]+(?:[\s,]+[A-Za-z][a-zA-Z'-]+){0,3})/i,
-    /\b(?:what's|whats|what is)\s+(?:the\s+)?weather\b[^.!?]*?\b(?:in|like in|for|at)\s+([A-Za-z][a-zA-Z'-]+(?:[\s,]+[A-Za-z][a-zA-Z'-]+){0,3})/i,
+    new RegExp(
+      String.raw`\b(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\b[^.!?]*?\b(?:in|for|at|near)\s+` +
+        capture,
+      "iu",
+    ),
+    new RegExp(
+      String.raw`\b(?:how hot|how cold|is it hot|is it cold|is it raining|is it snowing)\b[^.!?]*?\b(?:in|at)\s+` +
+        capture,
+      "iu",
+    ),
+    new RegExp(
+      String.raw`\b(?:what's|whats|what is)\s+(?:the\s+)?weather\b[^.!?]*?\b(?:in|like in|for|at)\s+` +
+        capture,
+      "iu",
+    ),
   ];
 
   for (const pattern of patterns) {
@@ -165,39 +181,71 @@ export function parsePlaceAnswer(message: string): ExplicitPlace | null {
     .filter(Boolean);
   if (words.length > 6) return null;
 
-  // Strip a leading state name ("Michigan Spring Lake …") — spoken
-  // answers often name the state first, then repeat it. Only when
-  // the remainder is a real place (claim 5): "New York City" keeps
-  // its name whole, with no region asserted — the phrase states
-  // none, and asserting one would misdirect "Michigan City"
-  // (Indiana) to Michigan.
+  // Strip a leading region name ("Michigan Spring Lake …",
+  // "Ontario Windsor", "Western Australia Perth") — spoken
+  // answers often name the region first, then repeat it. Only
+  // when the remainder is a real place (round-1 claim 5): "New
+  // York City" keeps its name whole, with no region asserted —
+  // the phrase states none, and asserting one would misdirect
+  // "Michigan City" (Indiana) to Michigan. A bare region answer
+  // ("Michigan") is handled by splitPlacePhrase below as
+  // city=Michigan, which the geocoder resolves.
   let region: string | null = null;
-  if (words.length >= 3) {
-    const two = stateNameFor(`${words[0]} ${words[1]}`);
-    if (two && remainderIsRealPlace(words.slice(2))) {
-      region = two;
-      words.splice(0, 2);
+  let country: string | null = null;
+  // A leading country name strips the same way ("Canada
+  // Toronto", "Australia Perth WA") and then governs how the
+  // remaining region reads.
+  for (const len of [2, 1]) {
+    if (words.length <= len) continue;
+    const stated = countryNameFor(words.slice(0, len).join(" "));
+    if (stated && remainderIsRealPlace(words.slice(len))) {
+      country = stated;
+      words.splice(0, len);
+      break;
     }
   }
-  if (!region && words.length >= 2 && words[0].length > 2) {
-    const one = stateNameFor(words[0]);
-    // A bare state answer ("Michigan") is handled by
-    // splitPlacePhrase below as city=Michigan, which the geocoder
-    // resolves.
-    if (one && remainderIsRealPlace(words.slice(1))) {
-      region = one;
-      words.splice(0, 1);
+  for (const len of [3, 2, 1]) {
+    if (words.length <= len) continue;
+    const phrase = words.slice(0, len).join(" ");
+    // A short leading code reads as a code only when written as
+    // one (uppercase) — same rule as the trailing split.
+    if (
+      len === 1 &&
+      phrase.length <= 3 &&
+      phrase !== phrase.toUpperCase()
+    ) {
+      continue;
+    }
+    const known = knownRegionPhrase(phrase);
+    if (known && remainderIsRealPlace(words.slice(len))) {
+      region = known.region;
+      country = known.country;
+      words.splice(0, len);
+      break;
     }
   }
 
   if (zip) {
-    const rest = words.length > 0 ? splitPlacePhrase(words.join(" ")) : null;
-    return { city: zip[1], region: region ?? rest?.region ?? null };
+    const rest =
+      words.length > 0 ? splitPlacePhrase(words.join(" "), country) : null;
+    // "32501, Florida" / "Florida 32501": the words beside the ZIP
+    // are the region cross-check, never the city (round-2 claim 2).
+    const regionOnly = rest ? knownRegionPhrase(rest.city, rest.country) : null;
+    const finalCountry =
+      country ?? rest?.country ?? regionOnly?.country ?? null;
+    const finalRegion = region ?? rest?.region ?? regionOnly?.region ?? null;
+    return finalCountry
+      ? { city: zip[1], region: finalRegion, country: finalCountry }
+      : { city: zip[1], region: finalRegion };
   }
   if (words.length === 0) return null;
-  const place = splitPlacePhrase(words.join(" "));
+  const place = splitPlacePhrase(words.join(" "), country);
   if (!place) return null;
-  return { city: place.city, region: region ?? place.region };
+  const finalCountry = country ?? place.country ?? null;
+  const finalRegion = region ?? place.region;
+  return finalCountry
+    ? { city: place.city, region: finalRegion, country: finalCountry }
+    : { city: place.city, region: finalRegion };
 }
 
 /** The deterministic asks whose answer is a bare place. */
@@ -684,9 +732,13 @@ export function detectToolIntent(
         }
       : {
           tool: "time",
-          timePlace: placeAnswer.place.region
-            ? `${placeAnswer.place.city}, ${placeAnswer.place.region}`
-            : placeAnswer.place.city,
+          timePlace: [
+            placeAnswer.place.city,
+            placeAnswer.place.region,
+            placeAnswer.place.country,
+          ]
+            .filter(Boolean)
+            .join(", "),
           placeAnswer: placeAnswer.place,
         };
   }
@@ -907,7 +959,7 @@ async function executeWeatherTool(
     ctx.location = {
       city: overridePlace.city,
       region: overridePlace.region,
-      country: null,
+      country: overridePlace.country ?? null,
       latitude: null,
       longitude: null,
       source: "confirmed",
@@ -1014,11 +1066,16 @@ async function executeTimeTool(
     timeZone = clientTimeZone;
     placeLabel = `your timezone (${clientTimeZone})`;
   } else if (ctx.location.city) {
-    // Saved city + region together: the region disambiguates
-    // same-name cities exactly as a stated one does.
-    const savedPlace = ctx.location.region
-      ? `${ctx.location.city}, ${ctx.location.region}`
-      : ctx.location.city;
+    // Saved city + region + country together: the region and
+    // country disambiguate same-name cities exactly as stated
+    // ones do (Perth, WA, AU is never Washington).
+    const savedPlace = [
+      ctx.location.city,
+      ctx.location.region,
+      ctx.location.country,
+    ]
+      .filter(Boolean)
+      .join(", ");
     timeZone = await resolveTimeZoneForPlace(savedPlace);
     placeLabel = savedPlace;
   }

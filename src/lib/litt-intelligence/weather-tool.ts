@@ -17,7 +17,11 @@ import "server-only";
 import type { UserContext } from "./user-context";
 import { formatTemperature } from "./user-context";
 import { checkPermission, recordToolCall } from "./permission-gate";
-import { normalizeRegion, regionMatchesAdmin1 } from "./place-region";
+import {
+  countryMatches,
+  normalizeRegion,
+  regionMatchesAdmin1,
+} from "./place-region";
 import {
   geocodeCity,
   getCurrentWeather,
@@ -66,19 +70,33 @@ export async function fetchWeatherForUser(
     // only a result in that region may answer; no match is stated
     // plainly instead of silently serving another state's weather.
     // A ZIP city value resolves directly through the geocoder.
-    // One normalization path (claim 1): a saved/platform region
-    // code ("MI") normalizes to the full name admin1 carries,
-    // exactly as an explicitly parsed region does.
-    const region = normalizeRegion(ctx.location.region);
-    const geo = await geocodeCity(ctx.location.city, region ? 10 : 1);
-    const match = region
-      ? geo.find((g) => regionMatchesAdmin1(region, g.admin1))
-      : geo[0];
+    // One normalization path, country-aware (round-1 claim 1,
+    // round-2 claim 3): a saved/platform region code ("MI")
+    // normalizes to the full name admin1 carries, exactly as an
+    // explicitly parsed region does — and a non-US country keeps
+    // the region as stated ("WA" + AU is Western Australia,
+    // never Washington). A stated country must match too.
+    const region = normalizeRegion(ctx.location.region, ctx.location.country);
+    const country = ctx.location.country;
+    const geo = await geocodeCity(
+      ctx.location.city,
+      region || country ? 10 : 1,
+    );
+    const match =
+      region || country
+        ? geo.find(
+            (g) =>
+              (!region ||
+                regionMatchesAdmin1(region, g.admin1, country)) &&
+              countryMatches(country, g.country),
+          )
+        : geo[0];
     if (!match) {
+      const where = [region, country].filter(Boolean).join(", ");
       return {
         success: false,
-        error: region
-          ? `I couldn't find "${ctx.location.city}" in ${region}, so I won't guess with another place's weather. Check the city and state and ask again.`
+        error: where
+          ? `I couldn't find "${ctx.location.city}" in ${where}, so I won't guess with another place's weather. Check the city and state and ask again.`
           : `Could not find coordinates for "${ctx.location.city}".`,
       };
     }

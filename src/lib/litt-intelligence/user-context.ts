@@ -133,12 +133,18 @@ function parseVercelGeoHeaders(headers: Headers): UserLocation | null {
 
   if (!city && !latitude) return null;
 
+  const country = headers.get("x-vercel-ip-country-code") ?? null;
   return {
     city: city ?? null,
     // Platform geo region is a code ("MI") — normalize through the
-    // one path so admin1 comparisons never miss it (claim 1).
-    region: normalizeRegion(headers.get("x-vercel-ip-country-region")),
-    country: headers.get("x-vercel-ip-country-code") ?? null,
+    // one country-aware path so admin1 comparisons never miss it
+    // and a non-US code is never rewritten to a US state
+    // (Perth/WA/AU stays WA; round-2 claim 3).
+    region: normalizeRegion(
+      headers.get("x-vercel-ip-country-region"),
+      country,
+    ),
+    country,
     latitude: latitude ? parseFloat(latitude) : null,
     longitude: longitude ? parseFloat(longitude) : null,
     source: "vercel",
@@ -178,9 +184,11 @@ export async function getUserContext(
 
   let location: UserLocation = {
     city: prefs.saved_city,
-    // Saved region may be a code ("MI") — one normalization path
-    // to the full name the geocoder returns (claim 1).
-    region: normalizeRegion(prefs.saved_region),
+    // Saved region may be a code ("MI") — one country-aware
+    // normalization path to the name the geocoder returns, with
+    // a non-US region kept exactly as stated (Perth/WA/AU stays
+    // WA, never Washington; round-2 claim 3).
+    region: normalizeRegion(prefs.saved_region, prefs.country_code),
     country: prefs.country_code,
     latitude: null,
     longitude: null,
