@@ -74,6 +74,36 @@
  *     days out of that statement's range instead of claiming
  *     the range for them — see claim ownership rule 1b.
  *
+ * EXTRACTION (round 11, 2026-12-23). The layering above is
+ * only half the parser: the text must first be turned into
+ * closure/exception FACTS, and that half is a statement parse,
+ * not a gap measurement. Rounds 8, 10 and 11 each found the
+ * next round's defects in the previous fix's extraction
+ * machinery — a filler-word gap test deciding what a "closed"
+ * governs trades failures in both directions (tighten it and
+ * "Monday: closed" stops parsing; loosen attachment and a
+ * closure jumps to the next day's statement), and a shield
+ * recorded per named token cannot cover the middle day of a
+ * range. So: the text is segmented into sentences on [.!?]
+ * and clauses on ';'; within a clause, a closure or exception
+ * predicate governs a whole day-run by GRAMMATICAL POSITION —
+ * the subject form ("Monday is closed": the run the closure
+ * directly trails, joined by subject glue — label punctuation
+ * and a copula — with no time item between) beats the
+ * introducing form ("Closed on Sunday": the run the closure
+ * directly precedes, joined by closure-phrase glue), because a
+ * closure trailing its subject is a complete statement about
+ * that day and a following run opens the next statement. An
+ * "except" governs the run it directly introduces, its day
+ * set is the run's EXPANDED set, and a range that statement
+ * attaches is shielded over that same expanded set. A closure
+ * that parses to no run still governs the nearest unseparated
+ * run in its clause — the parser fails toward recording a
+ * closure, never toward silently asserting hours for a day
+ * the owner may have closed. The full rule text (E1–E8) and
+ * the rounds 7–11 phrasing corpus live in
+ * business-hours-round11-corpus.test.ts.
+ *
  * CLAIM OWNERSHIP (rounds 7–8, preserved in substance — the
  * phrasing matrices pin it): over the unified token stream of
  * day tokens (named mentions AND collective words) and time
@@ -441,63 +471,147 @@ export function daySetFromText(
   return days;
 }
 
-// ─── Closures and exceptions ──────────────────────────────────
+// ─── Statements: closures and exceptions ──────────────────────
+//
+// Extraction rules E1–E7 (full text in the module header and
+// in business-hours-round11-corpus.test.ts): the text is
+// segmented into sentences, sentences into clauses, and each
+// predicate is read by its grammatical position inside its
+// own clause. Nothing below measures a character gap to
+// decide attachment; the only gap tests left are the two
+// GLUE alphabets that define the subject form and the
+// introducing form of a closure phrase, and the label gap
+// that defines the run an "except" directly introduces.
 
-/** The only text that may sit between "closed" and the day run
- *  it governs inside one clause: whitespace, commas, and the
- *  light connectives schedule language uses ("is", "are",
- *  "on", …). Anything else — a verb phrase, a semicolon, a
- *  sentence boundary — means the "closed" belongs to a
- *  different clause than the run. Round 10: the pre-fix gap
- *  test checked only length, sentence punctuation and time
- *  items, so in "Open 9 AM to 5 PM on weekdays; closed on
- *  Sunday." the gap "; " passed and the closure reached BACK
- *  across the semicolon and closed the weekdays too. */
-const CLOSURE_FILLER_GAP = /^[\s,]*(?:(?:is|are|was|were|be|on)\b[\s,]*)*$/i;
+interface TextSpan {
+  start: number;
+  end: number;
+}
+
+/** Sentences of the text: maximal spans ending at [.!?]
+ *  (or at the end of the text). */
+function sentenceSpansIn(text: string): TextSpan[] {
+  const spans: TextSpan[] = [];
+  let start = 0;
+  for (const m of text.matchAll(/[.!?]+/g)) {
+    const end = (m.index ?? 0) + m[0].length;
+    spans.push({ start, end });
+    start = end;
+  }
+  if (start < text.length) spans.push({ start, end: text.length });
+  return spans.filter((s) => text.slice(s.start, s.end).trim().length > 0);
+}
+
+/** Clauses of one sentence: the spans between semicolons. */
+function clauseSpansIn(text: string, sentence: TextSpan): TextSpan[] {
+  const spans: TextSpan[] = [];
+  let start = sentence.start;
+  for (let i = sentence.start; i < sentence.end; i++) {
+    if (text[i] === ";") {
+      spans.push({ start, end: i });
+      start = i + 1;
+    }
+  }
+  spans.push({ start, end: sentence.end });
+  return spans;
+}
+
+const clauseOf = (clauses: TextSpan[], pos: number): TextSpan =>
+  clauses.find((c) => pos >= c.start && pos < c.end) ?? clauses[clauses.length - 1];
+
+/** Subject glue (rule E3): the only text that may join a
+ *  day-run to a FOLLOWING "closed" for the run to be the
+ *  closure's subject — whitespace, an optional label mark
+ *  (':' or '-'), and an optional copula. A bare comma is
+ *  deliberately absent: "Open Monday, closed Tuesday" has no
+ *  subject for the closure, so the closure introduces
+ *  Tuesday instead (rule E5). */
+const CLOSURE_SUBJECT_GLUE = /^[\s]*[-–—:]?[\s]*(?:(?:is|are|was|were|we are)\s*)?$/i;
+
+/** Closure-phrase glue (rule E4): the only text that may join
+ *  a "closed" to the day-run it introduces — whitespace and
+ *  label punctuation, and the closure phrase's own connectives
+ *  ('on', 'every', 'all day', 'from': "Closed from Monday"
+ *  introduces Monday exactly as "Closed on Monday" does). */
+const CLOSURE_INTRO_GLUE = /^[\s,:;-]*(?:(?:on|every|from)\s+|all\s+day\s+)*[\s,:;-]*$/i;
 
 /**
- * Days a text states as closed. Each "closed" occurrence
- * governs ONE day-spec run: the run it directly precedes
- * within the same clause ("closed on Sunday", "Closed Monday
- * through Wednesday"), or — only when it precedes no run —
- * the run it directly follows ("Tuesday is closed"). Forward
- * attachment wins because "closed" introduces its run:
- * in "Open weekdays, closed Sunday" the closure belongs to
- * Sunday, not to the weekdays it happens to follow. The gap
- * on either side must be clause-local filler (above): never
- * across a semicolon or sentence boundary, and never across
- * a time item, so "Monday 9 AM to 5 PM, closed Tuesday"
- * closes Tuesday, not Monday. The run is consumed WHOLE:
- * "Closed Monday through Wednesday" closes all three days —
- * the pre-rebuild extraction stopped its lazy match at the
- * first named day and traced only Monday (round-9 claim 2).
- * Collective runs close their whole set ("closed weekends").
+ * Days a text states as closed, read statement by statement
+ * (rules E1–E6 in the corpus file). Each "closed" governs
+ * ONE day-spec run in its own clause: the run it directly
+ * trails as a subject (E3), else the run it directly
+ * introduces (E4) — the subject form wins when both could
+ * apply, because a closure trailing its subject is a complete
+ * statement about that day and a following run opens the next
+ * statement ("Monday is closed, Tuesday 10 AM to 2 PM"
+ * closes Monday; round-11 claim 2, where the round-10
+ * forward-attachment-wins rule closed Tuesday). The run is
+ * consumed WHOLE: "Closed Monday through Wednesday" closes
+ * all three days (the pre-rebuild extraction's lazy match
+ * traced only Monday — round-8 claim 2), and a collective
+ * run closes its whole set ("closed weekends"). A closure
+ * that parses to no run by E3/E4 still governs the nearest
+ * run in its clause that no time item separates from it
+ * (E6, the fail-safe); a closure remark trailing a complete
+ * hours statement, with every run in reach separated by the
+ * statement's own time item, records nothing.
  */
 function closedDaysFromText(text: string, tokens: DayToken[], items: TimedItem[]): Set<number> {
   const closed = new Set<number>();
-  const closedAt: Array<{ start: number; end: number }> = [];
+  const closedAt: TextSpan[] = [];
   for (const m of text.matchAll(/\bclosed\b/gi)) {
     closedAt.push({ start: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
   }
   if (closedAt.length === 0) return closed;
-  const gapIsClauseLocal = (from: number, to: number): boolean => {
-    if (to - from > 24) return false;
-    const gap = text.slice(from, to);
-    if (/[.!?;]/.test(gap)) return false;
-    if (!CLOSURE_FILLER_GAP.test(gap)) return false;
-    return !items.some((it) => it.start < to && it.end > from);
-  };
-  const runs = dayRunsFrom(tokens, text);
-  for (const c of closedAt) {
-    const forward = runs.find((r) => r.start >= c.end && gapIsClauseLocal(c.end, r.start));
-    if (forward) {
-      for (const d of forward.days) closed.add(d);
-      continue;
+  const timeBetween = (from: number, to: number): boolean =>
+    items.some((it) => it.start < to && it.end > from);
+
+  for (const sentence of sentenceSpansIn(text)) {
+    const sTokens = tokens.filter((t) => t.index >= sentence.start && t.end <= sentence.end);
+    if (sTokens.length === 0) continue;
+    const runs = dayRunsFrom(sTokens, text);
+    const clauses = clauseSpansIn(text, sentence);
+    for (const c of closedAt) {
+      if (c.start < sentence.start || c.start >= sentence.end) continue;
+      const clause = clauseOf(clauses, c.start);
+      const clauseRuns = runs.filter((r) => r.start >= clause.start && r.end <= clause.end);
+      if (clauseRuns.length === 0) continue;
+
+      // E3, the subject form: the last run ending before the
+      // closure, joined by subject glue, no time item between.
+      const subject = [...clauseRuns].reverse().find((r) => r.end <= c.start);
+      if (
+        subject &&
+        !timeBetween(subject.end, c.start) &&
+        CLOSURE_SUBJECT_GLUE.test(text.slice(subject.end, c.start))
+      ) {
+        for (const d of subject.days) closed.add(d);
+        continue;
+      }
+
+      // E4, the introducing form: the first run starting
+      // after the closure, joined by closure-phrase glue, no
+      // time item between.
+      const introduced = clauseRuns.find((r) => r.start >= c.end);
+      if (
+        introduced &&
+        !timeBetween(c.end, introduced.start) &&
+        CLOSURE_INTRO_GLUE.test(text.slice(c.end, introduced.start))
+      ) {
+        for (const d of introduced.days) closed.add(d);
+        continue;
+      }
+
+      // E6, the fail-safe: the nearest run in the clause that
+      // no time item separates from the closure (backward
+      // first, mirroring E3-before-E4).
+      const back = [...clauseRuns]
+        .reverse()
+        .find((r) => r.end <= c.start && !timeBetween(r.end, c.start));
+      const fwd = clauseRuns.find((r) => r.start >= c.end && !timeBetween(c.end, r.start));
+      const nearest = back ?? fwd;
+      if (nearest) for (const d of nearest.days) closed.add(d);
     }
-    const backward = [...runs]
-      .reverse()
-      .find((r) => r.end <= c.start && gapIsClauseLocal(r.end, c.start));
-    if (backward) for (const d of backward.days) closed.add(d);
   }
   return closed;
 }
@@ -520,34 +634,29 @@ interface ExceptionRun {
   exceptStart: number;
 }
 
-function exceptionRunsFrom(text: string, tokens: DayToken[]): ExceptionRun[] {
+function exceptionRunsFrom(text: string, tokens: DayToken[], items: TimedItem[]): ExceptionRun[] {
   const out: ExceptionRun[] = [];
-  const runs = dayRunsFrom(tokens, text);
-  for (const m of text.matchAll(/\bexcept\b/gi)) {
-    const exceptStart = m.index ?? 0;
-    const after = exceptStart + m[0].length;
-    const run = runs.find((r) => r.start >= after);
-    if (!run) continue;
-    if (!/^[\s,:;]*(?:on\s+)?$/i.test(text.slice(after, run.start))) continue;
-    out.push({ days: run.days, start: run.start, end: run.end, exceptStart });
+  for (const sentence of sentenceSpansIn(text)) {
+    const sTokens = tokens.filter((t) => t.index >= sentence.start && t.end <= sentence.end);
+    if (sTokens.length === 0) continue;
+    const runs = dayRunsFrom(sTokens, text);
+    const clauses = clauseSpansIn(text, sentence);
+    for (const m of text.matchAll(/\bexcept\b/gi)) {
+      const exceptStart = m.index ?? 0;
+      if (exceptStart < sentence.start || exceptStart >= sentence.end) continue;
+      const after = exceptStart + m[0].length;
+      const clause = clauseOf(clauses, exceptStart);
+      // The first run the "except" directly introduces in its
+      // own clause (rule E7): label punctuation or "on" only
+      // between the keyword and the run, and no time item.
+      const run = runs.find((r) => r.start >= after && r.start >= clause.start && r.end <= clause.end);
+      if (!run) continue;
+      if (items.some((it) => it.start < run.start && it.end > after)) continue;
+      if (!/^[\s,:;]*(?:on\s+)?$/i.test(text.slice(after, run.start))) continue;
+      out.push({ days: run.days, start: run.start, end: run.end, exceptStart });
+    }
   }
   return out;
-}
-
-/**
- * Days a text excepts from its collective statements. An
- * excepted day loses range-implied, collective- and
- * fallback-derived hours; a range the exception itself
- * carries ("except Saturday 10 AM to 2 PM") is the day's
- * replacement entry and stands — precedence rule 4 in the
- * header.
- */
-function exceptedDaysFromText(text: string, tokens: DayToken[]): Set<number> {
-  const excepted = new Set<number>();
-  for (const run of exceptionRunsFrom(text, tokens)) {
-    for (const d of run.days) excepted.add(d);
-  }
-  return excepted;
 }
 
 // ─── The normalized schedule ──────────────────────────────────
@@ -603,8 +712,18 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
   const tokens = dayTokensIn(text, opts.abbreviatedWeekdays ?? false);
   const items = timedItemsIn(text);
   const closedDays = closedDaysFromText(text, tokens, items);
-  const exceptionRuns = exceptionRunsFrom(text, tokens);
-  const exceptedDays = exceptedDaysFromText(text, tokens);
+  const exceptionRuns = exceptionRunsFrom(text, tokens, items);
+  /** Days the text excepts from its collective statements:
+   *  the union of the exception runs' expanded day sets. An
+   *  excepted day loses range-implied, collective- and
+   *  fallback-derived hours; a range the exception itself
+   *  carries ("except Saturday 10 AM to 2 PM") is the day's
+   *  replacement entry and stands — precedence rule 4 in the
+   *  header. */
+  const exceptedDays = new Set<number>();
+  for (const run of exceptionRuns) {
+    for (const d of run.days) exceptedDays.add(d);
+  }
   /** The exception run governing a token, if the token lies
    *  inside a run an "except" claims as its own. */
   const exceptionRunAt = (tok: DayToken): ExceptionRun | undefined =>
@@ -753,15 +872,6 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
         const tok = tokens[ti];
         const rank = tok.named ? 0 : tok.days.length;
         for (const d of tok.days) credit(ii, d, rank);
-        const exRun = exceptionRunAt(tok);
-        if (exRun) {
-          let set = exceptionShield.get(ii);
-          if (!set) {
-            set = new Set<number>();
-            exceptionShield.set(ii, set);
-          }
-          for (const d of tok.days) if (exRun.days.has(d)) set.add(d);
-        }
         const nextOwned = owned[k + 1];
         if (nextOwned === ti + 1) {
           const next = tokens[nextOwned];
@@ -817,6 +927,40 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
         }
       });
     });
+
+    // The exception shield, computed over the EXPANDED day
+    // set (extraction rule E7): an item that claims any token
+    // of an exception run shields every day of that run's set
+    // that the item credits — the range the exception's
+    // statement attaches is the replacement entry for the
+    // whole set, endpoints and range-implied middle days
+    // alike. Round 11 (claim 3): the shield used to be
+    // recorded per named token while the credits and the
+    // subtraction both reach the expanded set, so in "except
+    // Tuesday through Thursday 10 AM to 2 PM" the endpoints
+    // were shielded but Wednesday — credited at range rank by
+    // the run's own expansion — was subtracted along with the
+    // daily credit the exception replaced. Shield membership
+    // and subtraction reach are now computed over the same
+    // set by construction.
+    for (const exRun of exceptionRuns) {
+      items.forEach((item, ii) => {
+        const claimsRun = tokens.some(
+          (t, ti) =>
+            owner.get(ti) === ii && t.index >= exRun.start && t.end <= exRun.end,
+        );
+        if (!claimsRun) return;
+        for (const d of exRun.days) {
+          if (!credits[ii].has(d)) continue;
+          let set = exceptionShield.get(ii);
+          if (!set) {
+            set = new Set<number>();
+            exceptionShield.set(ii, set);
+          }
+          set.add(d);
+        }
+      });
+    }
 
     // Rule 3, second half: an item that claimed nothing (a
     // split-hours continuation) joins the claim of the nearest
