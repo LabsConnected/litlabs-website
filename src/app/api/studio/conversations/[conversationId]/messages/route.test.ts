@@ -3943,6 +3943,296 @@ describe("POST /api/studio/conversations/[conversationId]/messages — turnKind 
     expect(getActiveExecution("conv-123")).toBeNull();
   });
 
+  // Voice round-3 settlement race (PR #1363, Greptile P2
+  // PRRT_kwDOSpoYD87ISkGF): the fast-path settlement computed
+  // fastCancelled/fastStatus BEFORE awaiting the assistant-row insert
+  // and used the stale values after it. A Stop accepted during the
+  // pending insert was lost — with a null insert the route released
+  // the aborted registration and fell through into the main execution;
+  // with a landed row it answered with the stale completed status.
+  // Settlement now rechecks the aborted state after the insert
+  // resolves, before any fallthrough decision.
+  const holdFastAssistantInsert = () => {
+    let release!: (value: any) => void;
+    const pending = new Promise<any>((resolve) => { release = resolve; });
+    vi.mocked(insertMessage).mockImplementation(async (args: any) => {
+      if (args.role === "assistant") return pending;
+      return {
+        message: { id: `msg-${args.role}`, ...args },
+        duplicate: false,
+        error: null,
+      } as any;
+    });
+    return { releaseAssistantInsert: (value: any) => release(value) };
+  };
+  const waitForAssistantInsert = () =>
+    vi.waitFor(() => {
+      expect(
+        vi.mocked(insertMessage).mock.calls.some((c) => (c[0] as any).role === "assistant"),
+      ).toBe(true);
+    }, { timeout: 2000 });
+  const landedAssistantRow = (content: string, status: string) => ({
+    message: {
+      id: "msg-assistant",
+      conversationId: "conv-123",
+      ownerId: "user_123",
+      projectId: "proj-123",
+      role: "assistant",
+      agentSlug: "litt",
+      content,
+      status,
+      parentMessageId: "msg-user",
+    },
+    duplicate: false,
+    error: null,
+  });
+
+  it("Stop during the fast-lane settlement insert, insert returns null — cancelled, main execution never reached", async () => {
+    vi.mocked(streamText).mockImplementation(async (_prompt: any, onChunk: any) => {
+      onChunk("Hey! All good — what are we working on?");
+      return { provider: "groq", latencyMs: 5 } as any;
+    });
+    vi.mocked(runAgentLoop).mockResolvedValue({
+      enrichedPrompt: "enriched",
+      ranTools: false,
+      toolExecutions: [],
+    } as any);
+    // Guard rails: if the route falls through, the main execution
+    // terminates cleanly so the assertions below are what fail.
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      projectId: "proj-123",
+      userId: "user_123",
+      workspaceId: "ws-123",
+    } as any);
+    vi.mocked(runLaunchFlow).mockResolvedValue(successfulLaunch as any);
+    const { releaseAssistantInsert } = holdFastAssistantInsert();
+
+    const clientRequestId = "req-fast-settle-stop-null";
+    const postPromise = POST(
+      makeRequest({ message: "hey what's up", clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    await waitForAssistantInsert();
+    // The registration is still live during the insert, so Stop is
+    // accepted against it — not recorded as a pending stamp.
+    expect(
+      requestExecutionCancellation("conv-123", "user_123", clientRequestId).status,
+    ).toBe("aborted");
+    releaseAssistantInsert({ message: null, duplicate: false, error: "insert failed" });
+
+    const res = await postPromise;
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    expect(events.filter((e) => e.type === "cancelled")).toHaveLength(1);
+    expect(events.filter((e) => e.type === "done")).toHaveLength(0);
+    expect(events.filter((e) => e.type === "text")).toHaveLength(0);
+    // No fallthrough: the explicit Stop is the settlement.
+    expect(runLaunchFlow).not.toHaveBeenCalled();
+    expect(runAgentLoop).not.toHaveBeenCalled();
+    expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+    expect(getActiveExecution("conv-123")).toBeNull();
+  });
+
+  it("Stop during the fast-lane settlement insert, insert returns a row — cancelled status, never stale completed", async () => {
+    vi.mocked(streamText).mockImplementation(async (_prompt: any, onChunk: any) => {
+      onChunk("Hey! All good — what are we working on?");
+      return { provider: "groq", latencyMs: 5 } as any;
+    });
+    const { releaseAssistantInsert } = holdFastAssistantInsert();
+
+    const clientRequestId = "req-fast-settle-stop-row";
+    const postPromise = POST(
+      makeRequest({ message: "hey what's up", clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    await waitForAssistantInsert();
+    expect(
+      requestExecutionCancellation("conv-123", "user_123", clientRequestId).status,
+    ).toBe("aborted");
+    // The insert lands with the pre-insert status, as the real insert
+    // would: it was issued before the Stop.
+    releaseAssistantInsert(
+      landedAssistantRow("Hey! All good — what are we working on?", "completed"),
+    );
+
+    const res = await postPromise;
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents).toHaveLength(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("cancelled");
+    expect(events.filter((e) => e.type === "text")).toHaveLength(0);
+    // History is corrected to the same settlement the response carries.
+    expect(updateMessageStatus).toHaveBeenCalledWith("msg-assistant", "user_123", "cancelled");
+    expect(runLaunchFlow).not.toHaveBeenCalled();
+    expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+    expect(getActiveExecution("conv-123")).toBeNull();
+  });
+
+  it("Stop during the settlement insert of a failed fast-lane reply settles cancelled, not stale failed", async () => {
+    const failure = new Error("All LLM streaming providers failed. Tried: groq 429: rate limited");
+    (failure as any).failures = [
+      { provider: "groq", status: 429, message: "rate limited" },
+    ];
+    vi.mocked(streamText).mockRejectedValue(failure);
+    const { releaseAssistantInsert } = holdFastAssistantInsert();
+
+    const clientRequestId = "req-fast-settle-stop-failed";
+    const postPromise = POST(
+      makeRequest({ message: "hey what's up", clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    await waitForAssistantInsert();
+    expect(
+      requestExecutionCancellation("conv-123", "user_123", clientRequestId).status,
+    ).toBe("aborted");
+    releaseAssistantInsert(landedAssistantRow("Free chat lanes could not answer.", "failed"));
+
+    const res = await postPromise;
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents).toHaveLength(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("cancelled");
+    expect(updateMessageStatus).toHaveBeenCalledWith("msg-assistant", "user_123", "cancelled");
+    expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+    expect(getActiveExecution("conv-123")).toBeNull();
+  });
+
+  it("fast-lane insert failure with no Stop still falls through to the main execution, unchanged", async () => {
+    vi.mocked(streamText).mockImplementation(async (_prompt: any, onChunk: any) => {
+      onChunk("Hey! All good — what are we working on?");
+      return { provider: "groq", latencyMs: 5 } as any;
+    });
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      projectId: "proj-123",
+      userId: "user_123",
+      workspaceId: "ws-123",
+    } as any);
+    vi.mocked(runLaunchFlow).mockResolvedValue(successfulLaunch as any);
+    vi.mocked(runAgentLoop).mockResolvedValue({
+      enrichedPrompt: "enriched",
+      ranTools: false,
+      toolExecutions: [],
+    } as any);
+    let assistantInserts = 0;
+    vi.mocked(insertMessage).mockImplementation(async (args: any) => {
+      if (args.role === "assistant") {
+        assistantInserts += 1;
+        // Only the fast-lane settlement insert fails; the main
+        // execution's own settlement insert lands.
+        if (assistantInserts === 1) {
+          return { message: null, duplicate: false, error: "insert failed" } as any;
+        }
+      }
+      return {
+        message: { id: `msg-${args.role}`, ...args },
+        duplicate: false,
+        error: null,
+      } as any;
+    });
+
+    const res = await POST(
+      makeRequest({ message: "hey what's up", clientRequestId: "req-fast-settle-null-no-stop" }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    // Today's behavior preserved: no Stop, no fast row — the main
+    // execution answers the turn.
+    expect(runAgentLoop).toHaveBeenCalled();
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents).toHaveLength(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+    expect(events.filter((e) => e.type === "cancelled")).toHaveLength(0);
+  });
+
+  it("Stop during the settlement insert after a fast-path edit has landed settles completed — exemption survives the recheck", async () => {
+    const writeFile = vi.fn(async () => ({ saved: true }));
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      readFile: vi.fn(async () => ({ content: "<button>Book now</button>", size: 24 })),
+      writeFile,
+    } as any);
+    const { releaseAssistantInsert } = holdFastAssistantInsert();
+
+    const clientRequestId = "req-fast-edit-settle-stop";
+    const postPromise = POST(
+      makeRequest({ message: 'change "Book now" to "Book today"', clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    await waitForAssistantInsert();
+    // The write has already landed; Stop arrives during persistence.
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(
+      requestExecutionCancellation("conv-123", "user_123", clientRequestId).status,
+    ).toBe("aborted");
+    releaseAssistantInsert(
+      landedAssistantRow(
+        'Done — changed 1 place(s) from "Book now" to "Book today" in index.html. Preview refreshed; not published.',
+        "completed",
+      ),
+    );
+
+    const res = await postPromise;
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents).toHaveLength(1);
+    // Never cancelled over an applied edit.
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+    expect(doneEvents[0].assistantMessage.content).toContain("Done — changed 1 place(s)");
+    expect(updateMessageStatus).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      "cancelled",
+    );
+    expect(getActiveExecution("conv-123")).toBeNull();
+  });
+
+  it("Stop during the settlement insert after a landed edit, insert returns null — completed, no main execution", async () => {
+    const writeFile = vi.fn(async () => ({ saved: true }));
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      readFile: vi.fn(async () => ({ content: "<button>Book now</button>", size: 24 })),
+      writeFile,
+    } as any);
+    vi.mocked(runLaunchFlow).mockResolvedValue(successfulLaunch as any);
+    vi.mocked(runAgentLoop).mockResolvedValue({
+      enrichedPrompt: "enriched",
+      ranTools: false,
+      toolExecutions: [],
+    } as any);
+    vi.mocked(streamText).mockImplementation(async (_prompt: any, onChunk: any) => {
+      onChunk("Main execution reply.");
+      return { provider: "groq", latencyMs: 5 } as any;
+    });
+    const { releaseAssistantInsert } = holdFastAssistantInsert();
+
+    const clientRequestId = "req-fast-edit-settle-stop-null";
+    const postPromise = POST(
+      makeRequest({ message: 'change "Book now" to "Book today"', clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    await waitForAssistantInsert();
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(
+      requestExecutionCancellation("conv-123", "user_123", clientRequestId).status,
+    ).toBe("aborted");
+    releaseAssistantInsert({ message: null, duplicate: false, error: "insert failed" });
+
+    const res = await postPromise;
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents).toHaveLength(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+    expect(doneEvents[0].assistantMessage.content).toContain("Done — changed 1 place(s)");
+    expect(events.filter((e) => e.type === "cancelled")).toHaveLength(0);
+    // The landed edit is the settlement — no second execution after Stop.
+    expect(runLaunchFlow).not.toHaveBeenCalled();
+    expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+    expect(getActiveExecution("conv-123")).toBeNull();
+  });
+
   it("all free lanes down on a greeting: one settled failure — done event, no error event, no run", async () => {
     const failure = new Error("All LLM streaming providers failed. Tried: groq 429: rate limited");
     (failure as any).failures = [

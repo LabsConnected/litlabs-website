@@ -894,14 +894,55 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       // after the provider answered still settles cancelled — unless
       // the edit-match write already landed, in which case completed
       // is the truthful settlement and the "Done" reply stands.
-      if (fastAborted() && !fastFailed && !fastEditApplied) fastCancelled = true;
+      if (fastAborted() && !fastEditApplied) fastCancelled = true;
+      const insertedStatus = fastCancelled ? "cancelled" : fastFailed ? "failed" : "completed";
+      let fastAssistant: Awaited<ReturnType<typeof insertMessage>>["message"] = null;
+      try {
+        ({ message: fastAssistant } = await insertMessage({
+          conversationId: conversation.id, ownerId: userId, projectId: conversation.projectId,
+          role: "assistant", agentSlug, agentInstanceId: runtimeAgent?.agentInstanceId || null,
+          content: fastText, status: insertedStatus, parentMessageId: userMessage.id,
+          ...(fastSources.length > 0 ? { sources: fastSources } : {}),
+        }));
+      } catch {
+        // A thrown insert is the same settlement fact as a null row:
+        // no persisted reply. The recheck below still decides, and
+        // the registration is still released — never leaked.
+        fastAssistant = null;
+      }
+      // Post-insert recheck (PR #1363 P2): the registration stays
+      // live across the insert await, so a Stop pressed during it is
+      // accepted against this execution — the pre-insert
+      // fastCancelled above is stale by the time the insert resolves.
+      // Recheck the aborted state BEFORE releasing the registration
+      // and before any fallthrough decision: an aborted execution
+      // settles cancelled here regardless of the pre-insert value
+      // and regardless of whether the insert returned a row, and
+      // never falls through into the main execution. The landed-edit
+      // exemption survives the recheck exactly as it survives the
+      // pre-insert check. From here to the response there is no
+      // await on the completed path, so no Stop can land between
+      // this recheck and the return; on the cancelled path the only
+      // await is the status correction, after the decision is made.
+      if (fastAborted() && !fastEditApplied) fastCancelled = true;
       const fastStatus = fastCancelled ? "cancelled" : fastFailed ? "failed" : "completed";
-      const { message: fastAssistant } = await insertMessage({
-        conversationId: conversation.id, ownerId: userId, projectId: conversation.projectId,
-        role: "assistant", agentSlug, agentInstanceId: runtimeAgent?.agentInstanceId || null,
-        content: fastText, status: fastStatus, parentMessageId: userMessage.id,
-        ...(fastSources.length > 0 ? { sources: fastSources } : {}),
-      });
+      if (fastAssistant && fastStatus !== insertedStatus) {
+        // The row landed with the pre-insert status; correct history
+        // to the settlement the response is about to carry. A failed
+        // correction never resurrects the fallthrough — the response
+        // still settles cancelled.
+        const corrected = await updateMessageStatus(fastAssistant.id, userId, fastStatus)
+          .catch(() => false);
+        if (!corrected) {
+          studioLog("message:fast_settlement_status_correction_failed", {
+            conversationId: conversation.id,
+            userId,
+            clientRequestId,
+            status: fastStatus,
+            errorClass: `inserted_status:${insertedStatus}`,
+          });
+        }
+      }
       releaseFastExecution();
       if (fastAssistant) {
         const enc = new TextEncoder();
@@ -925,6 +966,48 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           controller.close();
         }});
         return new Response(cancelledStream, { headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive" } });
+      }
+      if (fastAborted() && fastEditApplied) {
+        // The edit landed and the reply row could not be inserted,
+        // and the user pressed Stop during that insert: completed is
+        // still the truthful settlement, and falling through would
+        // start a second execution after an explicit Stop over work
+        // already done. Answer with the same done shape, carrying a
+        // synthetic message identity (the registration key) since no
+        // row exists — history simply has no assistant row for this
+        // turn, exactly as in the cancelled-null case above.
+        const enc = new TextEncoder();
+        const evt = (o: unknown) => enc.encode(`data: ${JSON.stringify(o)}\n\n`);
+        const now = new Date().toISOString();
+        const landedStream = new ReadableStream({ start(controller) {
+          controller.enqueue(evt({ type: "text", text: fastText }));
+          controller.enqueue(evt({
+            type: "done",
+            userMessage,
+            assistantMessage: {
+              id: `fast-lane:${clientRequestId}`,
+              conversationId: conversation.id,
+              ownerId: userId,
+              projectId: conversation.projectId,
+              role: "assistant",
+              agentSlug,
+              agentMode: null,
+              agentInstanceId: runtimeAgent?.agentInstanceId || null,
+              content: fastText,
+              status: "completed",
+              parentMessageId: userMessage.id,
+              regenerationOfMessageId: null,
+              clientRequestId: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+            revision: newRevision,
+            turnKind: "tool_answer",
+          }));
+          controller.enqueue(enc.encode("data: [DONE]\n\n"));
+          controller.close();
+        }});
+        return new Response(landedStream, { headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive" } });
       }
     }
     releaseFastExecution();
