@@ -820,8 +820,59 @@ function timedItemsIn(text: string): TimedItem[] {
 }
 
 /**
+ * Day sets the collective words name: "weekdays" is
+ * Monday–Friday, "weekends" is Saturday–Sunday, and "daily" /
+ * "every day" / "seven days" / "7 days" is the whole week —
+ * the same vocabulary the composer reads (daySetFromLabel in
+ * site-compose).
+ */
+function collectiveDaysIn(text: string): Set<number> {
+  const days = new Set<number>();
+  if (/\bweekdays?\b/i.test(text)) for (const d of [0, 1, 2, 3, 4]) days.add(d);
+  if (/\bweekends?\b/i.test(text)) for (const d of [5, 6]) days.add(d);
+  if (/\b(?:daily|every day|seven days|7 days)\b/i.test(text)) {
+    for (const d of [0, 1, 2, 3, 4, 5, 6]) days.add(d);
+  }
+  return days;
+}
+
+/**
+ * Days a text states as closed: a weekday named with "closed"
+ * on either side of it within the same clause, or a collective
+ * word "closed" directly governs ("closed weekends",
+ * "closed on Sundays" via the weekday patterns, "weekends are
+ * closed") — mirroring parseBriefHours' closedDays extraction
+ * in site-compose, with the guard's full-name-only weekday
+ * grammar.
+ */
+function closedDaysFromFacts(facts: string): Set<number> {
+  const closed = new Set<number>();
+  const dayAlt =
+    "(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?";
+  for (const m of facts.matchAll(new RegExp(`\\b${dayAlt}\\b[^.!?]{0,20}?\\bclosed\\b`, "gi"))) {
+    for (const d of weekdaySetFrom(m[0])) closed.add(d);
+  }
+  for (const m of facts.matchAll(new RegExp(`\\bclosed\\b[^.!?]{0,20}?\\b${dayAlt}\\b`, "gi"))) {
+    for (const d of weekdaySetFrom(m[0])) closed.add(d);
+  }
+  for (const m of facts.matchAll(/\bclosed\b\s+(?:on\s+)?(weekdays?|weekends?)\b/gi)) {
+    for (const d of collectiveDaysIn(m[0])) closed.add(d);
+  }
+  for (const m of facts.matchAll(/\b(weekdays?|weekends?)\b\s+(?:are\s+)?closed\b/gi)) {
+    for (const d of collectiveDaysIn(m[0])) closed.add(d);
+  }
+  return closed;
+}
+
+/**
  * Times the facts state FOR each weekday (rounds 5–7, PR #1362
- * Greptile). Round 5 paired each claimed weekday with that day's
+ * Greptile). Round 8 adds three rules to the claim ownership
+ * below: "from" is a day→range connector (the direct-trail
+ * gap), a forward claim cannot cross a sentence boundary or
+ * a closure clause, and collective words in a range's own
+ * statement credit their day sets minus any days a closure
+ * clause states — the same three rules parseBriefHours
+ * applies on the composer side. Round 5 paired each claimed weekday with that day's
  * own times instead of pooling all times and days independently
  * (one day's hours traced under another day's name). Round 6
  * grouped weekday mentions and attached each range to a group,
@@ -861,7 +912,7 @@ function factTimesByWeekday(facts: string): Map<number, Set<number>> {
   const byDay = new Map<number, Set<number>>();
   const mentions = weekdayMentionsFrom(facts);
   const items = timedItemsIn(facts);
-  if (mentions.length === 0 || items.length === 0) return byDay;
+  if (items.length === 0) return byDay;
 
   // Mentions are joined into one run only by list connectors
   // (commas, "&", "and") or range connectors — any other text
@@ -870,8 +921,12 @@ function factTimesByWeekday(facts: string): Map<number, Set<number>> {
   const LIST_OR_RANGE_GAP = /^[\s,&]*(?:(?:and|to|through|thru|–|—|-)[\s,&]*)*$/i;
   const RANGE_JOIN = /^\s*(?:–|—|-|to|through|thru)\s*$/i;
   // A range directly trails a mention when only label
-  // punctuation (space, colon, comma, semicolon) separates them.
-  const DIRECT_TRAIL_GAP = /^[\s,:;]*$/;
+  // punctuation (space, colon, comma, semicolon) separates
+  // them, or the connector word "from" (round 8:
+  // "Open Monday from 9 AM to 5 PM" — the gap " from " was
+  // rejected, the range attached to nothing, and the correct
+  // Monday row was flagged).
+  const DIRECT_TRAIL_GAP = /^[\s,:;]*(?:from)?[\s,:;]*$/i;
 
   const gapText = (from: number, to: number) => facts.slice(from, to);
   const itemInside = (from: number, to: number) =>
@@ -913,11 +968,21 @@ function factTimesByWeekday(facts: string): Map<number, Set<number>> {
     }
 
     // Principle 2: the range precedes an unclaimed mention —
-    // it owns the run that starts there.
+    // it owns the run that starts there. Round 8: a forward
+    // claim cannot cross a sentence boundary or a closure
+    // clause — in "Monday: 9 AM to 1 PM, 2 PM to 5 PM.
+    // Tuesday is closed." the afternoon range forward-claimed
+    // Tuesday across the period, so Monday's own row was
+    // flagged and the closed day's row passed; the comma form
+    // ("…, closed Tuesday") is the same shape without the
+    // period. (The range is not lost: with the claim blocked
+    // it joins the preceding claim under principle 3 — split
+    // hours.)
     if (
       nextMi >= 0 &&
       !owner.has(nextMi) &&
-      !itemInside(item.end, mentions[nextMi].index)
+      !itemInside(item.end, mentions[nextMi].index) &&
+      !/(?:[.!?]|\bclosed\b)/i.test(gapText(item.end, mentions[nextMi].index))
     ) {
       const run = [nextMi];
       for (let j = nextMi; j + 1 < mentions.length && !owner.has(j + 1); j++) {
@@ -988,6 +1053,52 @@ function factTimesByWeekday(facts: string): Map<number, Set<number>> {
     }
   });
 
+  // Collective words (round 8): a range also credits the day
+  // sets a collective word in its own statement names —
+  // "weekdays", "weekends", "daily" / "every day" /
+  // "seven days" — read from the range's statement span (the
+  // text between the neighbouring ranges, inside its
+  // sentence), the same span discipline the composer applies
+  // in parseBriefHours. A closure clause subtracts its days
+  // from the days a collective opened (closedDaysFromFacts):
+  // "Open weekdays 9 AM to 5 PM; closed weekends" credits
+  // Monday–Friday, not all seven. The subtraction touches
+  // only collective-derived days — days the range claimed by
+  // name above stand as stated.
+  const closedDays = closedDaysFromFacts(facts);
+  const rangeItemIdxs = items
+    .map((it, ii) => (it.times.length === 2 ? ii : -1))
+    .filter((ii) => ii >= 0);
+  rangeItemIdxs.forEach((ii, k) => {
+    const item = items[ii];
+    const before = facts.slice(0, item.start);
+    const lastBreak = Math.max(
+      before.lastIndexOf(". "),
+      before.lastIndexOf("! "),
+      before.lastIndexOf("? "),
+    );
+    const spanStart = Math.max(
+      k > 0 ? items[rangeItemIdxs[k - 1]].end : 0,
+      lastBreak >= 0 ? lastBreak + 2 : 0,
+    );
+    const after = facts.slice(item.end);
+    const sentenceEndMatch = /[.!?]/.exec(after);
+    const spanEnd = Math.min(
+      k + 1 < rangeItemIdxs.length ? items[rangeItemIdxs[k + 1]].start : facts.length,
+      sentenceEndMatch ? item.end + sentenceEndMatch.index + 1 : facts.length,
+    );
+    const span = facts.slice(spanStart, Math.max(spanStart, spanEnd));
+    const collective = collectiveDaysIn(span);
+    if (collective.size === 0) return;
+    // Copy before adding: a split-hours continuation shares
+    // its claim's set (principle 3), and its own statement's
+    // collectives are not the first range's.
+    itemDays[ii] = new Set(itemDays[ii]);
+    for (const d of collective) {
+      if (!closedDays.has(d)) itemDays[ii].add(d);
+    }
+  });
+
   items.forEach((item, ii) => {
     for (const d of itemDays[ii]) {
       if (!byDay.has(d)) byDay.set(d, new Set());
@@ -1003,8 +1114,8 @@ function factTimesByWeekday(facts: string): Map<number, Set<number>> {
  * weekday it names carries BOTH of the claim's times in the facts
  * stated for that weekday (round 5: times and days are paired,
  * not pooled — Monday's range no longer passes as Tuesday's). A
- * closed claim traces when its day is named in the facts together
- * with a closed statement. Anything weaker (the round-1
+ * closed claim traces when the facts state that day closed
+ * (closedDaysFromFacts). Anything weaker (the round-1
  * weekday+any-digit fallback) let invented rows ride on unrelated
  * numbers.
  */
@@ -1026,11 +1137,16 @@ function hoursClaimIsTraceable(claim: string, facts: string): boolean {
     });
   }
   if (/\bclosed\b/.test(claim)) {
+    // A closed claim traces when the facts state THAT day
+    // closed (round 8: the previous test — the day named
+    // anywhere in the facts plus "closed" anywhere — traced
+    // "Monday: Closed" from facts that closed only the
+    // weekend).
     const claimDays = weekdaySetFrom(claim);
+    const closed = closedDaysFromFacts(facts);
     return (
       claimDays.size > 0 &&
-      [...claimDays].every((d) => weekdaySetFrom(facts).has(d)) &&
-      /\bclosed\b/.test(facts)
+      [...claimDays].every((d) => closed.has(d))
     );
   }
   return false;

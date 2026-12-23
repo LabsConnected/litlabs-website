@@ -1009,7 +1009,7 @@ function daySetFromLabel(text: string): Set<number> {
   const days = new Set<number>();
   if (/\bweekdays?\b/i.test(text)) for (const d of [0, 1, 2, 3, 4]) days.add(d);
   if (/\bweekends?\b/i.test(text)) for (const d of [5, 6]) days.add(d);
-  if (/\b(?:daily|every day)\b/i.test(text)) for (const d of [0, 1, 2, 3, 4, 5, 6]) days.add(d);
+  if (/\b(?:daily|every day|seven days|7 days)\b/i.test(text)) for (const d of [0, 1, 2, 3, 4, 5, 6]) days.add(d);
   const found: Array<{ day: number; index: number; end: number }> = [];
   for (const m of text.matchAll(WEEKDAY_TOKEN_RE)) {
     const day = WEEKDAY_INDEX[m[1].toLowerCase()];
@@ -1173,6 +1173,21 @@ export function parseBriefHours(brief: string): BriefHours {
   for (const m of brief.matchAll(new RegExp(`\\bclosed\\b[^.!?]{0,20}?\\b${dayAlt}\\b`, "gi"))) {
     for (const d of daySetFromLabel(m[0])) closedDays.add(d);
   }
+  // A collective word "closed" directly governs is a closure
+  // too (round 8: "closed weekends" named no weekday, so the
+  // weekend closure never reached closedDays and a Saturday
+  // row survived a weekdays-only brief). The patterns stay
+  // tight — "closed" immediately before the collective, or
+  // the collective immediately before "closed" — so an
+  // opener collective earlier in the statement ("Open
+  // weekdays 9 AM to 5 PM; closed weekends") is never read
+  // as the closed one.
+  for (const m of brief.matchAll(/\bclosed\b\s+(?:on\s+)?(weekdays?|weekends?)\b/gi)) {
+    for (const d of daySetFromLabel(m[0])) closedDays.add(d);
+  }
+  for (const m of brief.matchAll(/\b(weekdays?|weekends?)\b\s+(?:are\s+)?closed\b/gi)) {
+    for (const d of daySetFromLabel(m[0])) closedDays.add(d);
+  }
   // Attribute each range to the days of its own statement
   // (round 7, PR #1362 Greptile): the previous lookback pooled
   // every weekday named anywhere in the sentence, so a second
@@ -1198,6 +1213,14 @@ export function parseBriefHours(brief: string): BriefHours {
   // own statement span. A range whose statement names no day
   // at all keeps the long-standing fallback: it applies to
   // every day.
+  // Round 8 adds the same three rules the guard applies:
+  // "from" is a day→range connector (the direct-trail gap);
+  // a forward claim cannot cross a sentence boundary or a
+  // closure clause (a blocked range joins the preceding
+  // claim instead — split hours); and a closure clause
+  // subtracts its days from the days a range received from
+  // a collective word or the day-less fallback, never from
+  // days it claimed by name.
   const ranges: Array<{ start: number; end: number; open: number; close: number }> = [];
   for (const m of brief.matchAll(TIME_RANGE_RE)) {
     const a = parseTimeEndpoint(m[1]);
@@ -1217,7 +1240,12 @@ export function parseBriefHours(brief: string): BriefHours {
   }
   const LIST_OR_RANGE_GAP = /^[\s,&]*(?:(?:and|to|through|thru|–|—|-)[\s,&]*)*$/i;
   const RANGE_JOIN = /^\s*(?:–|—|-|to|through|thru)\s*$/i;
-  const DIRECT_TRAIL_GAP = /^[\s,:;]*$/;
+  // The connector word "from" trails a day into its range
+  // exactly like label punctuation (round 8: "Open Monday
+  // from 9 AM to 5 PM" — the rejected gap left the range
+  // unclaimed and the day-less fallback credited all seven
+  // days).
+  const DIRECT_TRAIL_GAP = /^[\s,:;]*(?:from)?[\s,:;]*$/i;
   const gapText = (from: number, to: number) => brief.slice(from, to);
   const rangeInside = (from: number, to: number) =>
     ranges.some((r) => r.start < to && r.end > from);
@@ -1248,10 +1276,18 @@ export function parseBriefHours(brief: string): BriefHours {
         return;
       }
     }
+    // A forward claim cannot cross a sentence boundary or a
+    // closure clause (round 8: "Monday: 9 AM to 1 PM, 2 PM
+    // to 5 PM. Closed Tuesday." — the afternoon range
+    // forward-claimed Tuesday across the period; and "Open
+    // weekends 10 AM to 2 PM; closed Sundays" forward-claimed
+    // the closure's own Sunday. Blocked, a range joins the
+    // preceding claim as a split-hours continuation instead).
     if (
       nextMi >= 0 &&
       !owner.has(nextMi) &&
-      !rangeInside(range.end, mentions[nextMi].index)
+      !rangeInside(range.end, mentions[nextMi].index) &&
+      !/(?:[.!?]|\bclosed\b)/i.test(gapText(range.end, mentions[nextMi].index))
     ) {
       const run = [nextMi];
       for (let j = nextMi; j + 1 < mentions.length && !owner.has(j + 1); j++) {
@@ -1331,10 +1367,25 @@ export function parseBriefHours(brief: string): BriefHours {
       sentenceEndMatch ? range.end + sentenceEndMatch.index + 1 : brief.length,
     );
     const span = brief.slice(spanStart, Math.max(spanStart, spanEnd));
-    if (/\bweekdays?\b/i.test(span)) for (const d of [0, 1, 2, 3, 4]) days.add(d);
-    if (/\bweekends?\b/i.test(span)) for (const d of [5, 6]) days.add(d);
-    if (/\b(?:daily|every day)\b/i.test(span)) for (const d of [0, 1, 2, 3, 4, 5, 6]) days.add(d);
-    if (days.size === 0) for (const d of [0, 1, 2, 3, 4, 5, 6]) days.add(d);
+    // Collective-derived days are tracked apart from the days
+    // the range claimed by name: a closure clause subtracts
+    // its days from what a collective opened — and from the
+    // day-less fallback, which is a collective reading of the
+    // whole week — but never from days claimed by name
+    // (round 8: "Open weekdays 9 AM to 5 PM; closed weekends"
+    // credited all seven days because the collective scan
+    // absorbed the closure clause's own "weekends", and no
+    // subtraction ever applied).
+    const collective = new Set<number>();
+    if (/\bweekdays?\b/i.test(span)) for (const d of [0, 1, 2, 3, 4]) collective.add(d);
+    if (/\bweekends?\b/i.test(span)) for (const d of [5, 6]) collective.add(d);
+    if (/\b(?:daily|every day|seven days|7 days)\b/i.test(span)) for (const d of [0, 1, 2, 3, 4, 5, 6]) collective.add(d);
+    if (days.size === 0 && collective.size === 0) {
+      for (const d of [0, 1, 2, 3, 4, 5, 6]) collective.add(d);
+    }
+    for (const d of collective) {
+      if (!closedDays.has(d)) days.add(d);
+    }
     const key = `${range.open}-${range.close}`;
     for (const d of days) {
       if (!byDay.has(d)) byDay.set(d, new Set());
