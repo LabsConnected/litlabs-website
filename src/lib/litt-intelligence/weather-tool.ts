@@ -17,6 +17,7 @@ import "server-only";
 import type { UserContext } from "./user-context";
 import { formatTemperature } from "./user-context";
 import { checkPermission, recordToolCall } from "./permission-gate";
+import { normalizeRegion, regionMatchesAdmin1 } from "./place-region";
 import {
   geocodeCity,
   getCurrentWeather,
@@ -65,12 +66,13 @@ export async function fetchWeatherForUser(
     // only a result in that region may answer; no match is stated
     // plainly instead of silently serving another state's weather.
     // A ZIP city value resolves directly through the geocoder.
-    const region = ctx.location.region?.trim() || null;
+    // One normalization path (claim 1): a saved/platform region
+    // code ("MI") normalizes to the full name admin1 carries,
+    // exactly as an explicitly parsed region does.
+    const region = normalizeRegion(ctx.location.region);
     const geo = await geocodeCity(ctx.location.city, region ? 10 : 1);
     const match = region
-      ? geo.find(
-          (g) => g.admin1?.toLowerCase() === region.toLowerCase(),
-        )
+      ? geo.find((g) => regionMatchesAdmin1(region, g.admin1))
       : geo[0];
     if (!match) {
       return {

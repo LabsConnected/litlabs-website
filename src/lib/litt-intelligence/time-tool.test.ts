@@ -128,6 +128,40 @@ describe("resolveTimeZoneForPlace", () => {
     await expect(resolveTimeZoneForPlace("Kyoto", geocode)).resolves.toBe("Asia/Tokyo");
   });
 
+  it("claim 6: splits city + trailing region, comma or not, abbreviation or full name", async () => {
+    // Geocoder mirroring Open-Meteo: the full phrase "Spring Lake
+    // Michigan" returns nothing; "Spring Lake" returns NC first,
+    // Michigan third. Only region-aware selection lands Detroit.
+    const springLakes = async (city: string) =>
+      city.toLowerCase() === "spring lake"
+        ? [
+            { timezone: "America/New_York", admin1: "North Carolina" },
+            { timezone: "America/New_York", admin1: "New Jersey" },
+            { timezone: "America/Detroit", admin1: "Michigan" },
+          ]
+        : [];
+    await expect(
+      resolveTimeZoneForPlace("Spring Lake Michigan", springLakes),
+    ).resolves.toBe("America/Detroit");
+    await expect(
+      resolveTimeZoneForPlace("Spring Lake, MI", springLakes),
+    ).resolves.toBe("America/Detroit");
+    await expect(
+      resolveTimeZoneForPlace("Spring Lake, mi", springLakes),
+    ).resolves.toBe("America/Detroit");
+    // Control: full-name comma form already worked.
+    await expect(
+      resolveTimeZoneForPlace("Spring Lake, Michigan", springLakes),
+    ).resolves.toBe("America/Detroit");
+    // Honesty: a stated region with no match never guesses another.
+    await expect(
+      resolveTimeZoneForPlace("Spring Lake, Texas", springLakes),
+    ).resolves.toBeNull();
+    await expect(
+      resolveTimeZoneForPlace("Spring Lake Texas", springLakes),
+    ).resolves.toBeNull();
+  });
+
   it("returns null when nothing can resolve the place", async () => {
     await expect(resolveTimeZoneForPlace("Atlantis", noGeocode)).resolves.toBeNull();
     await expect(

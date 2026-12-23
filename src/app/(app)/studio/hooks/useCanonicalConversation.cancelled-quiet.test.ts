@@ -181,6 +181,25 @@ describe("deliberate Stop settles quietly — no snag banner", () => {
     expect(msgs.some((m) => m.status === "cancelled")).toBe(true);
   });
 
+  it("claim 7: a timeout settlement with partial text raises no snag banner", async () => {
+    stubDoneStream(
+      "failed",
+      "Here is part of the answer\n\nI could not get an answer that time — nothing came back. Say it again or tap Retry and I will run it again.",
+    );
+    const { result, sendResult } = await renderAndSend("tell me a story");
+    expect(sendResult?.errorKind).toBe("provider");
+    expect(result.current.sendError).toBeNull();
+  });
+
+  it("control: a timeout settlement without partial text raises no banner", async () => {
+    stubDoneStream(
+      "failed",
+      "I could not get an answer that time — nothing came back. Say it again or tap Retry and I will run it again.",
+    );
+    const { result } = await renderAndSend("tell me a story");
+    expect(result.current.sendError).toBeNull();
+  });
+
   it("control: a genuine failed settlement still raises the banner", async () => {
     stubDoneStream("failed", "The provider failed to answer.");
     const { result, sendResult } = await renderAndSend("build me a page");

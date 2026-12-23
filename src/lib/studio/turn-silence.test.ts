@@ -8,6 +8,7 @@ import {
   abortKind,
   TURN_TIMEOUT_MESSAGE,
   timeoutSettlementContent,
+  isTimeoutSettlementContent,
   startSilenceWatchdog,
 } from "./turn-deadline";
 
@@ -41,6 +42,31 @@ describe("turnSilenceTimeoutMs", () => {
     expect(TURN_TIMEOUT_MESSAGE).toContain("could not get an answer");
     expect(timeoutSettlementContent("Partial reply")).toContain("Partial reply");
     expect(timeoutSettlementContent("Partial reply")).toContain("could not get an answer");
+  });
+
+  it("claim 7: timeout settlement is recognized with or without partial text", () => {
+    // The banner-suppression checks key on settlement kind via this
+    // one predicate — a prefix test missed the partial shape, where
+    // the honest line is appended AFTER the partial reply.
+    expect(isTimeoutSettlementContent(timeoutSettlementContent(""))).toBe(true);
+    expect(
+      isTimeoutSettlementContent(
+        timeoutSettlementContent("Here is part of the answer"),
+      ),
+    ).toBe(true);
+    // Genuine failures keep their banner: no shape of theirs matches.
+    expect(isTimeoutSettlementContent("The provider failed to answer.")).toBe(false);
+    expect(
+      isTimeoutSettlementContent(
+        "Partial reply\n\nThe run failed: provider unavailable",
+      ),
+    ).toBe(false);
+    expect(isTimeoutSettlementContent("")).toBe(false);
+    expect(
+      isTimeoutSettlementContent(
+        "I could not get an answer that time is what the model said.",
+      ),
+    ).toBe(false);
   });
 });
 

@@ -169,6 +169,23 @@ export function timeoutSettlementContent(partial: string): string {
   return trimmed ? `${trimmed}\n\n${TURN_TIMEOUT_MESSAGE}` : TURN_TIMEOUT_MESSAGE;
 }
 
+/**
+ * True when persisted content IS a timeout settlement — the line
+ * alone, or partial output with the line appended. Banner
+ * suppression keys on this settlement kind, never a content
+ * prefix (claim 7): the prefix test missed every partial reply,
+ * where the line sits at the END, and raised the mobile snag
+ * banner over an honestly self-settled turn. Exact-shape match:
+ * genuine failure text never carries this terminal line.
+ */
+export function isTimeoutSettlementContent(content: string): boolean {
+  const trimmed = content.trim();
+  return (
+    trimmed === TURN_TIMEOUT_MESSAGE ||
+    trimmed.endsWith(`\n\n${TURN_TIMEOUT_MESSAGE}`)
+  );
+}
+
 export interface SilenceWatchdog {
   /** Record visible progress; resets the silence bound. */
   progress: () => void;

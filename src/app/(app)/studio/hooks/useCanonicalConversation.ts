@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { findRetryResendText, resolveCanonicalRetryTarget } from "@/lib/studio/retry-strategy";
+import { isTimeoutSettlementContent } from "@/lib/studio/turn-deadline";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { parseBuilderLocalCommand } from "../lib/builder-command-router";
@@ -737,7 +738,7 @@ export function useCanonicalConversation({
         // A self-settled timeout already carries its honest line in
         // the transcript; the banner would only flatten it to the
         // mobile snag copy. Genuine failures keep the banner.
-        if (isSelected && !failureText.startsWith("I could not get an answer that time")) {
+        if (isSelected && !isTimeoutSettlementContent(failureText)) {
           setSendError(failureText);
         }
         return finish({ accepted: false, persisted: true, errorKind: "provider" });
@@ -2370,8 +2371,8 @@ export function useCanonicalConversation({
             // A self-settled timeout carries its honest line in the
             // transcript (and the voice failure line is spoken) —
             // the banner would only flatten it to snag copy.
-            const isTimeoutSettlement = assistantMsg.content.startsWith(
-              "I could not get an answer that time",
+            const isTimeoutSettlement = isTimeoutSettlementContent(
+              assistantMsg.content,
             );
             if (
               failedTurnKind !== "conversation" &&

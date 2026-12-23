@@ -17,6 +17,7 @@ import {
 } from "@/lib/connectors/connector-repository";
 import type { CapabilityId, CapabilityStatus } from "@/lib/connectors/provider-registry";
 import { CAPABILITY_DEFINITIONS } from "@/lib/connectors/provider-registry";
+import { normalizeRegion } from "./place-region";
 
 export interface UserLocation {
   city: string | null;
@@ -134,7 +135,9 @@ function parseVercelGeoHeaders(headers: Headers): UserLocation | null {
 
   return {
     city: city ?? null,
-    region: headers.get("x-vercel-ip-country-region") ?? null,
+    // Platform geo region is a code ("MI") — normalize through the
+    // one path so admin1 comparisons never miss it (claim 1).
+    region: normalizeRegion(headers.get("x-vercel-ip-country-region")),
     country: headers.get("x-vercel-ip-country-code") ?? null,
     latitude: latitude ? parseFloat(latitude) : null,
     longitude: longitude ? parseFloat(longitude) : null,
@@ -175,7 +178,9 @@ export async function getUserContext(
 
   let location: UserLocation = {
     city: prefs.saved_city,
-    region: prefs.saved_region,
+    // Saved region may be a code ("MI") — one normalization path
+    // to the full name the geocoder returns (claim 1).
+    region: normalizeRegion(prefs.saved_region),
     country: prefs.country_code,
     latitude: null,
     longitude: null,

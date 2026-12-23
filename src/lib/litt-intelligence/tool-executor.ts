@@ -43,125 +43,19 @@ import {
   detectIncompleteSearchAsk,
   incompleteSearchClarification,
 } from "./search-intent";
+import {
+  splitPlacePhrase,
+  stateNameFor,
+  type ExplicitPlace,
+} from "./place-region";
+
+export type { ExplicitPlace };
 
 /* ── Types ──────────────────────────────────────────────────────── */
 
 export type ToolId = "weather" | "time" | "web_search" | "web_fetch" | "browser_screenshot" | "clarify" | "none";
 
 /* ── Explicit location extraction ──────────────────────────────── */
-
-const NON_CITY_WORDS = new Set([
-  "the", "this", "that", "my", "your", "our", "a", "an",
-  "morning", "afternoon", "evening", "night", "day", "week", "month", "year",
-  "forecast", "weather", "general", "particular", "future", "past",
-  "summer", "winter", "spring", "fall", "autumn",
-  "today", "tomorrow", "yesterday",
-  "celsius", "fahrenheit",
-  "here", "there", "everywhere",
-]);
-
-/** Words that can never START a place name (determiners / deictics). */
-const NON_PLACE_STARTERS = new Set([
-  "the", "this", "that", "my", "your", "our", "a", "an",
-  "here", "there", "everywhere",
-]);
-
-/** Trailing filler stripped from a captured place phrase. */
-const PLACE_TRAILING_FILLER = new Set([
-  "today", "tomorrow", "yesterday", "now", "please", "right",
-]);
-
-/**
- * US state names + abbreviations → the full name Open-Meteo returns
- * as admin1. A stated region is what disambiguates same-name cities:
- * "Spring Lake" alone geocodes to North Carolina first; the Michigan
- * Spring Lake is third. Dropping the region answers the wrong state.
- */
-const US_STATES: Record<string, string> = {
-  alabama: "Alabama", alaska: "Alaska", arizona: "Arizona", arkansas: "Arkansas",
-  california: "California", colorado: "Colorado", connecticut: "Connecticut",
-  delaware: "Delaware", florida: "Florida", georgia: "Georgia", hawaii: "Hawaii",
-  idaho: "Idaho", illinois: "Illinois", indiana: "Indiana", iowa: "Iowa",
-  kansas: "Kansas", kentucky: "Kentucky", louisiana: "Louisiana", maine: "Maine",
-  maryland: "Maryland", massachusetts: "Massachusetts", michigan: "Michigan",
-  minnesota: "Minnesota", mississippi: "Mississippi", missouri: "Missouri",
-  montana: "Montana", nebraska: "Nebraska", nevada: "Nevada",
-  "new hampshire": "New Hampshire", "new jersey": "New Jersey",
-  "new mexico": "New Mexico", "new york": "New York",
-  "north carolina": "North Carolina", "north dakota": "North Dakota",
-  ohio: "Ohio", oklahoma: "Oklahoma", oregon: "Oregon", pennsylvania: "Pennsylvania",
-  "rhode island": "Rhode Island", "south carolina": "South Carolina",
-  "south dakota": "South Dakota", tennessee: "Tennessee", texas: "Texas",
-  utah: "Utah", vermont: "Vermont", virginia: "Virginia", washington: "Washington",
-  "west virginia": "West Virginia", wisconsin: "Wisconsin", wyoming: "Wyoming",
-  "district of columbia": "District of Columbia",
-  al: "Alabama", ak: "Alaska", az: "Arizona", ar: "Arkansas", ca: "California",
-  co: "Colorado", ct: "Connecticut", de: "Delaware", fl: "Florida", ga: "Georgia",
-  hi: "Hawaii", id: "Idaho", il: "Illinois", in: "Indiana", ia: "Iowa",
-  ks: "Kansas", ky: "Kentucky", la: "Louisiana", me: "Maine", md: "Maryland",
-  ma: "Massachusetts", mi: "Michigan", mn: "Minnesota", ms: "Mississippi",
-  mo: "Missouri", mt: "Montana", ne: "Nebraska", nv: "Nevada", nh: "New Hampshire",
-  nj: "New Jersey", nm: "New Mexico", ny: "New York", nc: "North Carolina",
-  nd: "North Dakota", oh: "Ohio", ok: "Oklahoma", or: "Oregon", pa: "Pennsylvania",
-  ri: "Rhode Island", sc: "South Carolina", sd: "South Dakota", tn: "Tennessee",
-  tx: "Texas", ut: "Utah", vt: "Vermont", va: "Virginia", wa: "Washington",
-  wv: "West Virginia", wi: "Wisconsin", wy: "Wyoming", dc: "District of Columbia",
-};
-
-export interface ExplicitPlace {
-  /** City name, or a 5-digit ZIP (the geocoder resolves ZIPs). */
-  city: string;
-  /** Full state name when the user stated one, else null. */
-  region: string | null;
-}
-
-/**
- * Split a captured place phrase ("Spring Lake Michigan", "Spring
- * Lake, MI", "Grand Haven") into city + optional stated region.
- * Returns null when the phrase is not a place ("the morning",
- * "spring" alone). A season word may START a multi-word city name
- * ("Spring Lake") — rejecting it was the 2026-12-23 defect where a
- * stated place was dropped and the city re-asked.
- */
-function splitPlacePhrase(raw: string): ExplicitPlace | null {
-  const words = raw
-    .replace(/,/g, " ")
-    .split(/\s+/)
-    .map((w) => w.replace(/[^A-Za-z'-]/g, ""))
-    .filter(Boolean);
-  while (words.length > 0 && PLACE_TRAILING_FILLER.has(words[words.length - 1].toLowerCase())) {
-    words.pop();
-  }
-  if (words.length === 0 || words.length > 5) return null;
-  if (NON_PLACE_STARTERS.has(words[0].toLowerCase())) return null;
-
-  // Trailing region: two-word state name first, then one word / abbr.
-  let region: string | null = null;
-  let cityWords = words;
-  if (words.length >= 3) {
-    const two = `${words[words.length - 2]} ${words[words.length - 1]}`.toLowerCase();
-    if (US_STATES[two]) {
-      region = US_STATES[two];
-      cityWords = words.slice(0, -2);
-    }
-  }
-  if (!region && words.length >= 2) {
-    const one = words[words.length - 1].toLowerCase();
-    // A 2-letter token is an abbreviation only when written as one
-    // (uppercase) or when the city part is multi-word — "in" / "or"
-    // as ordinary words must not become Indiana / Oregon.
-    const isAbbr = one.length === 2 && words[words.length - 1] === words[words.length - 1].toUpperCase();
-    if (US_STATES[one] && (one.length > 2 || isAbbr)) {
-      region = US_STATES[one];
-      cityWords = words.slice(0, -1);
-    }
-  }
-  if (cityWords.length === 0) return null;
-  // A lone non-city word is not a place; a multi-word name whose
-  // words are all non-city words is not either.
-  if (cityWords.every((w) => NON_CITY_WORDS.has(w.toLowerCase()))) return null;
-  return { city: cityWords.join(" "), region };
-}
 
 /**
  * Extracts an explicit place from a weather-related message.
@@ -209,11 +103,37 @@ const NON_PLACE_ANSWERS = new Set([
 ]);
 
 /**
+ * Generic suffixes that are never a whole city name on their own.
+ * "<state> City" is a city name, not city + region (claim 5): a
+ * leading state strips only when the remainder is a real place,
+ * never when it is one of these alone ("New York City" must not
+ * become city "City", region "New York").
+ */
+const GENERIC_PLACE_SUFFIXES = new Set([
+  "city", "town", "village", "county", "township", "borough",
+]);
+
+function remainderIsRealPlace(words: string[]): boolean {
+  if (words.length === 0) return false;
+  if (
+    words.length === 1 &&
+    GENERIC_PLACE_SUFFIXES.has(words[0].toLowerCase())
+  ) {
+    return false;
+  }
+  return splitPlacePhrase(words.join(" ")) !== null;
+}
+
+/**
  * Parse a bare place answer to a pending "what city?" ask — the
  * shapes a person actually answers with, including voice
  * transcription order ("Michigan Spring Lake Michigan",
  * "49456 Spring Lake Michigan"). Returns null for anything that is
  * not plainly a place: the caller must not steal a new topic.
+ * Acceptance is conservative (claim 3): URLs, links, emails, and
+ * domain-shaped text never parse as places — "https://example.com"
+ * once became the city "httpsexamplecom" and fired weather instead
+ * of web fetch.
  */
 export function parsePlaceAnswer(message: string): ExplicitPlace | null {
   const trimmed = message.trim().replace(/[?.!]+$/, "").trim();
@@ -222,6 +142,18 @@ export function parsePlaceAnswer(message: string): ExplicitPlace | null {
   // A question is a new topic, not an answer.
   if (/\?/.test(message)) return null;
   if (/\b(what|why|how|when|where|who|can|could|please|tell|show|build|make|change|read)\b/i.test(trimmed)) {
+    return null;
+  }
+  // Links and addresses are never places: a scheme, a path slash,
+  // an email @, or a domain-shaped token (word.word) rejects the
+  // whole answer — a fresh fetch/search intent owns it instead.
+  if (
+    /https?:\/\//i.test(trimmed) ||
+    trimmed.includes("/") ||
+    trimmed.includes("@") ||
+    /\bwww\./i.test(trimmed) ||
+    /[A-Za-z0-9]\.[A-Za-z]{2,}\b/.test(trimmed)
+  ) {
     return null;
   }
 
@@ -234,22 +166,26 @@ export function parsePlaceAnswer(message: string): ExplicitPlace | null {
   if (words.length > 6) return null;
 
   // Strip a leading state name ("Michigan Spring Lake …") — spoken
-  // answers often name the state first, then repeat it.
+  // answers often name the state first, then repeat it. Only when
+  // the remainder is a real place (claim 5): "New York City" keeps
+  // its name whole, with no region asserted — the phrase states
+  // none, and asserting one would misdirect "Michigan City"
+  // (Indiana) to Michigan.
   let region: string | null = null;
   if (words.length >= 3) {
-    const two = `${words[0]} ${words[1]}`.toLowerCase();
-    if (US_STATES[two]) {
-      region = US_STATES[two];
+    const two = stateNameFor(`${words[0]} ${words[1]}`);
+    if (two && remainderIsRealPlace(words.slice(2))) {
+      region = two;
       words.splice(0, 2);
     }
   }
-  if (!region && words.length >= 2 && US_STATES[words[0].toLowerCase()] && words[0].length > 2) {
-    // Only strip when what remains still parses as a place; a bare
-    // state answer ("Michigan") is handled by splitPlacePhrase
-    // below as city=Michigan, which the geocoder resolves.
-    const rest = splitPlacePhrase(words.slice(1).join(" "));
-    if (rest) {
-      region = US_STATES[words[0].toLowerCase()];
+  if (!region && words.length >= 2 && words[0].length > 2) {
+    const one = stateNameFor(words[0]);
+    // A bare state answer ("Michigan") is handled by
+    // splitPlacePhrase below as city=Michigan, which the geocoder
+    // resolves.
+    if (one && remainderIsRealPlace(words.slice(1))) {
+      region = one;
       words.splice(0, 1);
     }
   }
@@ -277,7 +213,12 @@ const TIME_CITY_ASK = "which city should I use?";
 export function detectPlaceAnswerFollowUp(
   message: string,
   history?: ConversationTurn[],
-): { tool: "weather" | "time"; place: ExplicitPlace } | null {
+): {
+  tool: "weather" | "time";
+  place: ExplicitPlace;
+  weatherType: "current" | "hourly" | "daily";
+  weatherDayOffset: number;
+} | null {
   if (!history || history.length === 0) return null;
   const last = history[history.length - 1];
   if (last.role !== "assistant") return null;
@@ -289,7 +230,19 @@ export function detectPlaceAnswerFollowUp(
   if (!tool) return null;
   const place = parsePlaceAnswer(message);
   if (!place) return null;
-  return { tool, place };
+  // Completing the ask answers the question that was asked
+  // (claim 2): the pending user question's weather type and day
+  // offset ride along — "weather tomorrow?" + a city is tomorrow's
+  // forecast, never current weather.
+  const pending = history[history.length - 2];
+  const pendingText =
+    pending?.role === "user" ? pending.content : "";
+  return {
+    tool,
+    place,
+    weatherType: detectWeatherIntent(pendingText) ?? "current",
+    weatherDayOffset: extractWeatherDayOffset(pendingText),
+  };
 }
 
 /**
@@ -704,15 +657,31 @@ export function detectToolIntent(
   const timeIntent = detectTimeIntent(message);
   if (timeIntent) return { tool: "time", timePlace: timeIntent.place };
 
+  // Check for explicit URL fetch intent ("read https://…", a bare URL, …)
+  // BEFORE the pending-ask completion: a fresh fetch intent always
+  // wins over the pending ask (claim 3 — a pasted link after "what
+  // city?" is a link, never a city). Runs before web search too: a
+  // concrete URL is a more specific instruction than a keyword match.
+  if (detectWebFetchIntent(message)) {
+    return { tool: "web_fetch" };
+  }
+
   // Bare place answering the pending "what city?" ask (Larry,
-  // 2026-12-23): completes that ask deterministically. Without
-  // this the answer fell into the agent loop and sat in Thinking
-  // until he stopped it. Runs after self-contained weather/time
-  // intents so a fresh question always wins over the pending ask.
+  // 2026-12-23): completes that ask deterministically, carrying
+  // the pending question's weather type and day offset (claim 2).
+  // Without this the answer fell into the agent loop and sat in
+  // Thinking until he stopped it. Runs after self-contained
+  // weather/time/fetch intents so a fresh question always wins
+  // over the pending ask.
   const placeAnswer = detectPlaceAnswerFollowUp(message, history);
   if (placeAnswer) {
     return placeAnswer.tool === "weather"
-      ? { tool: "weather", weatherType: "current", weatherDayOffset: 0, placeAnswer: placeAnswer.place }
+      ? {
+          tool: "weather",
+          weatherType: placeAnswer.weatherType,
+          weatherDayOffset: placeAnswer.weatherDayOffset,
+          placeAnswer: placeAnswer.place,
+        }
       : {
           tool: "time",
           timePlace: placeAnswer.place.region
@@ -720,13 +689,6 @@ export function detectToolIntent(
             : placeAnswer.place.city,
           placeAnswer: placeAnswer.place,
         };
-  }
-
-  // Check for explicit URL fetch intent ("read https://…", a bare URL, …).
-  // Runs before web search: a concrete URL is a more specific instruction
-  // than a keyword-matched search.
-  if (detectWebFetchIntent(message)) {
-    return { tool: "web_fetch" };
   }
 
   // Check for web search intent
@@ -1052,8 +1014,13 @@ async function executeTimeTool(
     timeZone = clientTimeZone;
     placeLabel = `your timezone (${clientTimeZone})`;
   } else if (ctx.location.city) {
-    timeZone = await resolveTimeZoneForPlace(ctx.location.city);
-    placeLabel = ctx.location.city;
+    // Saved city + region together: the region disambiguates
+    // same-name cities exactly as a stated one does.
+    const savedPlace = ctx.location.region
+      ? `${ctx.location.city}, ${ctx.location.region}`
+      : ctx.location.city;
+    timeZone = await resolveTimeZoneForPlace(savedPlace);
+    placeLabel = savedPlace;
   }
 
   if (!timeZone || !placeLabel) {

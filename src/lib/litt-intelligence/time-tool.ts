@@ -27,6 +27,11 @@
 
 import "server-only";
 import { geocodeCity } from "./weather-provider";
+import {
+  normalizeRegion,
+  regionMatchesAdmin1,
+  splitPlacePhrase,
+} from "./place-region";
 
 /* ── Place → IANA timezone table ────────────────────────────────── */
 
@@ -278,17 +283,22 @@ export async function resolveTimeZoneForPlace(
   }
 
   try {
-    // Region-aware geocoding (Larry, 2026-12-23): the full phrase
-    // "Spring Lake, Michigan" geocodes to nothing, and "Spring Lake"
-    // alone resolves North Carolina first. Geocode the city part
-    // and, when a region was stated, only accept a result in it.
+    // Region-aware geocoding (Larry, 2026-12-23; claim 6): the
+    // full phrase "Spring Lake Michigan" geocodes to nothing, and
+    // "Spring Lake" alone resolves North Carolina first. Split
+    // city + trailing region through the shared phrase splitter —
+    // comma or not, abbreviation or full name, one normalization
+    // path — geocode the city part, and when a region was stated
+    // only accept a result in it.
+    const split = splitPlacePhrase(place);
     const commaRegion = place.includes(",")
-      ? place.split(",").slice(1).join(",").trim().toLowerCase()
+      ? normalizeRegion(place.split(",").slice(1).join(","))
       : null;
-    const cityPart = place.split(",")[0].trim();
-    const results = await geocode(cityPart, commaRegion ? 10 : 1);
-    const match = commaRegion
-      ? results.find((r) => r.admin1?.toLowerCase() === commaRegion)
+    const region = split?.region ?? commaRegion;
+    const cityPart = split?.city ?? place.split(",")[0].trim();
+    const results = await geocode(cityPart, region ? 10 : 1);
+    const match = region
+      ? results.find((r) => regionMatchesAdmin1(region, r.admin1))
       : results[0];
     const tz = match?.timezone ?? null;
     if (tz && isValidTimeZone(tz)) return tz;
