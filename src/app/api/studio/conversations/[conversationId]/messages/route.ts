@@ -101,6 +101,11 @@ import {
   isTimeoutAbort,
   describeExecutionAbort,
   cancelledRunActivity,
+  turnSilenceTimeoutMs,
+  silenceTimeoutError,
+  startSilenceWatchdog,
+  FAST_LANE_TIMEOUT_MS,
+  timeoutSettlementContent,
 } from "@/lib/studio/turn-deadline";
 import { deriveProjectNameFromBrief, shouldAutoNameProjectFromBrief } from "@/lib/studio/project-name-from-brief";
 import { syncUnfinishedDraftMarker } from "@/lib/studio/unfinished-draft";
@@ -383,6 +388,13 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // on/off rides every send. Only an explicit false turns browsing
   // off — older clients that omit the field keep always-browse.
   const webBrowsingEnabled = body.webBrowsing !== false;
+  // Device timezone from the client (validated in the tool layer
+  // before any use). Lets a bare "what time is it?" answer in the
+  // user's own zone instead of asking for a city.
+  const clientTimeZone =
+    typeof body.clientTimeZone === "string" && body.clientTimeZone.trim().length <= 64
+      ? body.clientTimeZone.trim()
+      : undefined;
   const rawPreviewSelection = body.previewSelection;
   const previewSelection = rawPreviewSelection && typeof rawPreviewSelection === "object"
     ? rawPreviewSelection as { label?: unknown; selector?: unknown; tagName?: unknown }
@@ -640,6 +652,26 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
         }),
       ]);
     };
+    // Bounded variant for layers with no timeout of their own
+    // (workspace transport reads): a hung read settles the turn
+    // itself at the bound instead of sitting in Thinking until
+    // Larry presses Stop (2026-12-23). The late result is
+    // discarded, exactly as on Stop.
+    const raceFastBounded = <T,>(work: Promise<T>, boundMs: number): Promise<T> =>
+      raceFastAbort(
+        Promise.race([
+          work,
+          new Promise<never>((_resolve, reject) => {
+            const timer = setTimeout(
+              () => reject(silenceTimeoutError(boundMs)),
+              boundMs,
+            );
+            (timer as { unref?: () => void }).unref?.();
+          }),
+        ]),
+      );
+    const isFastBoundTimeout = (err: unknown): boolean =>
+      err instanceof Error && /silence_timeout/.test(err.message);
     const releaseFastExecution = () => {
       if (fastExecutionKey) {
         unregisterExecution(conversation.id, fastExecutionKey);
@@ -661,6 +693,17 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     } else if (simpleChatEligible) {
       let collected = "";
       const laneAbort = beginFastExecution();
+      // Silence bound (Larry, 2026-12-23): the provider timeout is
+      // per attempt (12s × retries × failover chain), so a hanging
+      // lane could sit in Thinking for over a minute with nothing
+      // shown. The lane settles ITSELF at the bound — failed, with
+      // the honest could-not-get-an-answer line — instead of
+      // waiting for Larry to press Stop.
+      const laneDeadline = setTimeout(
+        () => laneAbort.abort(silenceTimeoutError(FAST_LANE_TIMEOUT_MS)),
+        FAST_LANE_TIMEOUT_MS,
+      );
+      (laneDeadline as { unref?: () => void }).unref?.();
       try {
         // Casual turns carry the same verified facts as build turns
         // (Larry, 2026-12-18): who is speaking (resolved above) and
@@ -723,7 +766,18 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           latencyMs: r.latencyMs,
         });
       } catch (err) {
-        if (laneAbort.signal.aborted) {
+        if (laneAbort.signal.aborted && isTimeoutAbort(laneAbort.signal)) {
+          // Self-settled timeout — failed, never "Cancelled." (that
+          // word is reserved for Larry's own Stop).
+          fastFailed = true;
+          fastText = timeoutSettlementContent(collected);
+          studioLog("message:simple_chat_timed_out", {
+            conversationId: conversation.id,
+            userId,
+            clientRequestId,
+            ...describeExecutionAbort(laneAbort.signal),
+          });
+        } else if (laneAbort.signal.aborted) {
           fastCancelled = true;
           fastText = collected.trim() || "Cancelled.";
           studioLog("message:simple_chat_cancelled", {
@@ -742,6 +796,8 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           laneFailures: (err as { failures?: unknown })?.failures ?? null,
         });
         }
+      } finally {
+        clearTimeout(laneDeadline);
       }
     } else if (detectIncompleteSearchAsk(message)) {
       fastText = incompleteSearchClarification(message);
@@ -763,7 +819,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
         throwIfFastAborted();
         const transport = await raceFastAbort(Promise.race([createWorkspaceTransport(conversation.projectId, userId), new Promise<null>((r) => setTimeout(() => r(null), 10000))]));
         if (transport) {
-          const index = await raceFastAbort(transport.readFile("index.html"));
+          const index = await raceFastBounded(transport.readFile("index.html"), 15_000);
           throwIfFastAborted();
           const cleaned = index.content.replace(/<img[^>]+placeholder\.svg[^>]*>/gi, "");
           const count = cleaned.split(editMatch[1]).length - 1;
@@ -774,8 +830,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             fastText = `Done — changed ${count} place(s) from "${editMatch[1]}" to "${editMatch[2]}" in index.html. Preview refreshed; not published.`;
           } else fastText = `I checked index.html and did not find "${editMatch[1]}", so I changed nothing. Tell me the exact current text and I will swap it.`;
         }
-      } catch {
-        if (editAbort.signal.aborted && !fastEditApplied) {
+      } catch (err) {
+        if (isFastBoundTimeout(err) && !fastEditApplied) {
+          fastFailed = true;
+          fastText = timeoutSettlementContent("");
+          studioLog("message:edit_match_timed_out", {
+            conversationId: conversation.id,
+            userId,
+            clientRequestId,
+          });
+        } else if (editAbort.signal.aborted && !fastEditApplied) {
           fastCancelled = true;
           fastText = "Cancelled.";
           studioLog("message:edit_match_cancelled", {
@@ -833,11 +897,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 10000)),
         ]));
         if (transport) {
-          const listing = await raceFastAbort(transport.listFiles("."));
+          const listing = await raceFastBounded(transport.listFiles("."), 15_000);
           const names = listing.entries.map((e) => e.name);
           let detail = "";
           if (names.includes("index.html")) {
-            const index = await raceFastAbort(transport.readFile("index.html"));
+            const index = await raceFastBounded(transport.readFile("index.html"), 15_000);
             const title = index.content.match(/<title>([^<]+)<\/title>/i)?.[1]?.trim() ?? "";
             const text = index.content.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
             const prices = [...text.matchAll(/([A-Z][A-Za-z&' ]{3,40}?)\s+(?:from\s+)?\$(\d+)/g)].slice(0, 8).map((m) => `${m[1].trim()} $${m[2]}`);
@@ -854,7 +918,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           // keeps the exact previous wording — never invent a
           // description the resolver does not have.
           const identityProject = await raceFastAbort(
-            resolveProject(userId, conversation.projectId).catch(() => null),
+            Promise.race([
+              resolveProject(userId, conversation.projectId).catch(() => null),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 10_000)),
+            ]),
           );
           const identityName = identityProject?.projectName?.trim() ?? "";
           const identityDescription = (identityProject?.projectDescription ?? "").trim().replace(/\.$/, "");
@@ -864,8 +931,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             ? `This project is "${identityName}"${identityDescription ? ` — ${identityDescription}` : ""}. ${filesSentence}${detail}`
             : `${filesSentence}${detail}`;
         }
-      } catch {
-        if (projectAbort.signal.aborted) {
+      } catch (err) {
+        if (isFastBoundTimeout(err)) {
+          fastFailed = true;
+          fastText = timeoutSettlementContent("");
+          studioLog("message:project_question_timed_out", {
+            conversationId: conversation.id,
+            userId,
+            clientRequestId,
+          });
+        } else if (projectAbort.signal.aborted) {
           fastCancelled = true;
           fastText = "Cancelled.";
           studioLog("message:project_question_cancelled", {
@@ -885,7 +960,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     // pending stamp was consumed by the branch's registration, so
     // falling through would start the main execution after an
     // explicit Stop with nothing left to cancel it.
-    if (!fastText && fastAborted()) {
+    if (!fastText && fastAborted() && !isTimeoutAbort((fastAbort as AbortController | null)?.signal)) {
       fastCancelled = true;
       fastText = "Cancelled.";
     }
@@ -894,7 +969,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       // after the provider answered still settles cancelled — unless
       // the edit-match write already landed, in which case completed
       // is the truthful settlement and the "Done" reply stands.
-      if (fastAborted() && !fastEditApplied) fastCancelled = true;
+      if (fastAborted() && !fastEditApplied && !isTimeoutAbort((fastAbort as AbortController | null)?.signal)) fastCancelled = true;
       const insertedStatus = fastCancelled ? "cancelled" : fastFailed ? "failed" : "completed";
       let fastAssistant: Awaited<ReturnType<typeof insertMessage>>["message"] = null;
       try {
@@ -924,7 +999,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       // await on the completed path, so no Stop can land between
       // this recheck and the return; on the cancelled path the only
       // await is the status correction, after the decision is made.
-      if (fastAborted() && !fastEditApplied) fastCancelled = true;
+      if (fastAborted() && !fastEditApplied && !isTimeoutAbort((fastAbort as AbortController | null)?.signal)) fastCancelled = true;
       const fastStatus = fastCancelled ? "cancelled" : fastFailed ? "failed" : "completed";
       if (fastAssistant && fastStatus !== insertedStatus) {
         // The row landed with the pre-insert status; correct history
@@ -1437,6 +1512,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       headers: req.headers,
       history,
       webBrowsingEnabled,
+      clientTimeZone,
     });
   }
 
@@ -2362,8 +2438,27 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           return false;
         }
       };
-      const safeEvent = (payload: Record<string, unknown>): boolean =>
-        safeEnqueue(event(payload));
+      // Silence bound (Larry, 2026-12-23): a turn that shows the
+      // user NOTHING for the whole bound settles itself instead of
+      // sitting in Thinking until Larry presses Stop. Every visible
+      // progress event resets it (heartbeat keepalives bypass
+      // safeEvent and do not count), so a genuinely working build
+      // is never killed by it; the total turn deadline above stays
+      // the outer bound.
+      const silenceWatchdog = startSilenceWatchdog({
+        silenceMs: turnSilenceTimeoutMs(executionTurn),
+        onSilence: () => {
+          if (!executionAbort.signal.aborted) {
+            executionAbort.abort(
+              silenceTimeoutError(turnSilenceTimeoutMs(executionTurn)),
+            );
+          }
+        },
+      });
+      const safeEvent = (payload: Record<string, unknown>): boolean => {
+        silenceWatchdog.progress();
+        return safeEnqueue(event(payload));
+      };
 
       // Heartbeat — emits SSE comments every 15s to prevent proxy idle timeouts
       // (Cloudflare/Railway close connections after ~100s of inactivity)
@@ -2879,8 +2974,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           }
         }
 
-        const finalMessageStatus: MessageStatus = launchFlowResult?.cancelled
-          ? "cancelled"
+        const v2TimedOut =
+          Boolean(launchFlowResult?.cancelled) &&
+          isTimeoutAbort(executionAbort.signal);
+        if (v2TimedOut) {
+          assistantText = timeoutSettlementContent(assistantText);
+        }
+        const finalMessageStatus: MessageStatus = v2TimedOut
+          ? "failed"
+          : launchFlowResult?.cancelled
+            ? "cancelled"
           : actionableApproval
             ? "awaiting_approval"
             : v2Result?.failedHonestly || executionNotVerified
@@ -3441,8 +3544,17 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           // text sounds.
           const v1MutationRequired = executionRequired;
           const v1Failed = !cancelledV1 && (v1Empty || v1MarkupHit !== null || v1ProseHit !== null || v1MutationRequired || v1RefusalFailed);
-          const v1MessageStatus: MessageStatus = cancelledV1 ? "cancelled" : v1Failed ? "failed" : "completed";
-          let v1FinalContent = v1MarkupHit
+          const v1TimedOut = cancelledV1 && isTimeoutAbort(executionAbort.signal);
+          const v1MessageStatus: MessageStatus = v1TimedOut
+            ? "failed"
+            : cancelledV1
+              ? "cancelled"
+              : v1Failed
+                ? "failed"
+                : "completed";
+          let v1FinalContent = v1TimedOut
+            ? timeoutSettlementContent(assistantText)
+            : v1MarkupHit
             ? "The model produced a tool call in a format this run cannot execute, so nothing was executed."
             : v1ProseHit
               ? "The assistant described a lookup instead of running it, so no search was performed and the question was not answered. Please try again."
@@ -3489,7 +3601,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               inputTokens: Math.ceil(finalPrompt.length / 4),
               outputTokens: Math.ceil(assistantText.length / 4),
               actualCredits,
-              status: cancelledV1 ? "cancelled" : v1Failed ? "failed" : "completed",
+              status: v1MessageStatus === "completed" ? "completed" : v1MessageStatus === "cancelled" ? "cancelled" : "failed",
             });
           }
 
@@ -3616,7 +3728,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               userMessage,
               assistantMessage: {
                 ...assistantMessage,
-                content: assistantText,
+                content: v1TimedOut ? (v1FinalContent ?? assistantText) : assistantText,
                 status: v1MessageStatus,
                 ...(v1Sources ? { sources: v1Sources } : {}),
                 // V1 is the read-only fallback: it can inspect but never
@@ -3671,15 +3783,19 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
         await updateMessageStatus(
           assistantMessage.id,
           userId,
-          cancelledBySignal ? "cancelled" : "failed",
-          cancelledBySignal ? assistantText || undefined : failureNote,
+          timedOutBySignal ? "failed" : cancelledBySignal ? "cancelled" : "failed",
+          timedOutBySignal
+            ? timeoutSettlementContent(assistantText)
+            : cancelledBySignal
+              ? assistantText || undefined
+              : failureNote,
         );
         if (actionContext) {
           try {
             await transitionActionRun(
               actionContext.actionRunId,
               actionContext.userId,
-              cancelledBySignal ? "cancelled" : "failed",
+              timedOutBySignal ? "failed" : cancelledBySignal ? "cancelled" : "failed",
               {
                 currentActivity: cancelledBySignal ? cancelledRunActivity(executionAbort.signal) : "Task failed",
                 failureCode: cancelledBySignal ? null : "TASK_FAILED",
@@ -3700,8 +3816,8 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             inputTokens: 0,
             outputTokens: 0,
             actualCredits: 0,
-            status: cancelledBySignal ? "cancelled" : "failed",
-            ...(cancelledBySignal ? {} : { error: errorMsg }),
+            status: timedOutBySignal ? "failed" : cancelledBySignal ? "cancelled" : "failed",
+            ...(cancelledBySignal && !timedOutBySignal ? {} : { error: errorMsg }),
           });
         }
         studioLog(timedOutBySignal ? "message:timed_out" : cancelledBySignal ? "message:cancelled" : "message:failed", {
@@ -3728,10 +3844,18 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             userMessage,
             assistantMessage: {
               ...assistantMessage,
-              content: assistantText,
-              status: "cancelled" as MessageStatus,
+              // A self-settled timeout is a failure with the honest
+              // line, distinct from Larry's own Stop (cancelled).
+              // The client keys voice recovery + Retry off failed.
+              content: timedOutBySignal
+                ? timeoutSettlementContent(assistantText)
+                : assistantText,
+              status: (timedOutBySignal ? "failed" : "cancelled") as MessageStatus,
             },
             revision: newRevision,
+            ...(timedOutBySignal && !executionRequired
+              ? { turnKind: "conversation" as const }
+              : {}),
           });
         } else {
           safeEvent({
@@ -3751,6 +3875,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           });
         }
       } finally {
+        silenceWatchdog.stop();
         clearInterval(heartbeatTimer);
         clearInterval(livenessTimer);
         unregisterExecution(conversation.id, executionKey);

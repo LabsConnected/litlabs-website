@@ -61,7 +61,7 @@ export function abortKind(signal: AbortSignal | null | undefined): AbortKind {
       : typeof reason === "string"
         ? reason
         : "";
-  if (/hard_timeout|timed?\s?out|deadline/i.test(text)) return "timeout";
+  if (/hard_timeout|silence_timeout|timed?\s?out|deadline/i.test(text)) return "timeout";
   // A bare abort() — what the cancel endpoint performs — carries the
   // default AbortError reason. That IS a user stop.
   if (reason instanceof Error && reason.name === "AbortError") return "user";
@@ -114,5 +114,99 @@ export function describeExecutionAbort(signal: AbortSignal): {
     abortReason: errorShaped
       ? `${errorShaped.name}: ${typeof errorShaped.message === "string" ? errorShaped.message : ""}`.slice(0, 200)
       : String(reason ?? "").slice(0, 200),
+  };
+}
+
+/* ── Silence bound (Larry, 2026-12-23) ─────────────────────────────
+ *
+ * "If it's not able to respond, I'm sick of it where I have to stop
+ * it." The total caps above bound a turn's whole life, but a turn
+ * that produces NOTHING still sat in Thinking for the full cap
+ * (90s plain chat) and then settled as a silent "Cancelled." —
+ * indistinguishable from Larry's own Stop, with no honest line and
+ * no spoken failure on a voice turn. Worse, several pre-deadline
+ * paths (fast-lane provider chain: 12s per attempt × retries ×
+ * failover; transport reads) had no total bound at all.
+ *
+ * The silence bound is on NO-PROGRESS, not on duration: every
+ * visible progress event (streamed text, tool activity, phase)
+ * resets it, so a genuinely working build is never killed by it.
+ * Only a turn that has shown the user nothing for the whole bound
+ * settles itself — failed, with TURN_TIMEOUT_MESSAGE, distinctly
+ * from a user Stop (cancelled). The total caps remain the outer
+ * bound for a turn that progresses forever.
+ */
+
+/** Plain chat: 45s without any visible progress settles itself. */
+export const PLAIN_CHAT_SILENCE_TIMEOUT_MS = 45_000;
+
+/** Execution turns think in longer model rounds between visible
+ *  events; 150s of silence is stuck, not working. */
+export const EXECUTION_SILENCE_TIMEOUT_MS = 150_000;
+
+/** Fast-lane (greeting/simple chat) total bound: the provider chain
+ *  is 12s per attempt with retries and failover — unbounded in
+ *  aggregate. 30s covers a slow free lane; past it, settle honestly. */
+export const FAST_LANE_TIMEOUT_MS = 30_000;
+
+export function turnSilenceTimeoutMs(execution: boolean): number {
+  return execution ? EXECUTION_SILENCE_TIMEOUT_MS : PLAIN_CHAT_SILENCE_TIMEOUT_MS;
+}
+
+/** The Error used as the silence abort reason; its message is the marker. */
+export function silenceTimeoutError(silenceMs: number): Error {
+  return new Error(`silence_timeout_${silenceMs}ms`);
+}
+
+/** The one honest line a self-settled timeout turn carries. */
+export const TURN_TIMEOUT_MESSAGE =
+  "I could not get an answer that time — nothing came back. Say it again or tap Retry and I will run it again.";
+
+/** Settlement content for a timed-out turn: partial output is kept
+ *  and the honest line appended; no partial means the line alone. */
+export function timeoutSettlementContent(partial: string): string {
+  const trimmed = partial.trim();
+  return trimmed ? `${trimmed}\n\n${TURN_TIMEOUT_MESSAGE}` : TURN_TIMEOUT_MESSAGE;
+}
+
+export interface SilenceWatchdog {
+  /** Record visible progress; resets the silence bound. */
+  progress: () => void;
+  /** Disarm; the watchdog never fires after stop(). */
+  stop: () => void;
+}
+
+/**
+ * Watch for a silent turn. Fires onSilence exactly once when no
+ * progress() has been recorded for silenceMs. Checking on an
+ * interval (not a resettable timeout per event) keeps progress()
+ * O(1) on hot streaming paths.
+ */
+export function startSilenceWatchdog(args: {
+  silenceMs: number;
+  onSilence: () => void;
+  checkMs?: number;
+}): SilenceWatchdog {
+  let lastProgressAt = Date.now();
+  let fired = false;
+  let stopped = false;
+  const checkMs = args.checkMs ?? Math.min(5_000, Math.max(250, Math.floor(args.silenceMs / 10)));
+  const timer = setInterval(() => {
+    if (stopped || fired) return;
+    if (Date.now() - lastProgressAt >= args.silenceMs) {
+      fired = true;
+      clearInterval(timer);
+      args.onSilence();
+    }
+  }, checkMs);
+  (timer as { unref?: () => void }).unref?.();
+  return {
+    progress: () => {
+      lastProgressAt = Date.now();
+    },
+    stop: () => {
+      stopped = true;
+      clearInterval(timer);
+    },
   };
 }

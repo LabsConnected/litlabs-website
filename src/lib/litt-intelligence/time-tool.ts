@@ -251,7 +251,7 @@ function placeLookupKeys(place: string): string[] {
 type Geocoder = (
   city: string,
   count?: number,
-) => Promise<Array<{ timezone: string | null }>>;
+) => Promise<Array<{ timezone: string | null; admin1?: string | null }>>;
 
 /**
  * Resolve a named place to its IANA timezone: curated table first
@@ -278,8 +278,19 @@ export async function resolveTimeZoneForPlace(
   }
 
   try {
-    const results = await geocode(place, 1);
-    const tz = results[0]?.timezone ?? null;
+    // Region-aware geocoding (Larry, 2026-12-23): the full phrase
+    // "Spring Lake, Michigan" geocodes to nothing, and "Spring Lake"
+    // alone resolves North Carolina first. Geocode the city part
+    // and, when a region was stated, only accept a result in it.
+    const commaRegion = place.includes(",")
+      ? place.split(",").slice(1).join(",").trim().toLowerCase()
+      : null;
+    const cityPart = place.split(",")[0].trim();
+    const results = await geocode(cityPart, commaRegion ? 10 : 1);
+    const match = commaRegion
+      ? results.find((r) => r.admin1?.toLowerCase() === commaRegion)
+      : results[0];
+    const tz = match?.timezone ?? null;
     if (tz && isValidTimeZone(tz)) return tz;
   } catch {
     // Geocoder unreachable — resolution fails honestly below.

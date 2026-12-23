@@ -734,7 +734,12 @@ export function useCanonicalConversation({
           content: failureText,
           status: "failed",
         });
-        if (isSelected) setSendError(failureText);
+        // A self-settled timeout already carries its honest line in
+        // the transcript; the banner would only flatten it to the
+        // mobile snag copy. Genuine failures keep the banner.
+        if (isSelected && !failureText.startsWith("I could not get an answer that time")) {
+          setSendError(failureText);
+        }
         return finish({ accepted: false, persisted: true, errorKind: "provider" });
       }
       case "cancelled": {
@@ -743,7 +748,11 @@ export function useCanonicalConversation({
           content: persistedAssistant?.content || "Cancelled.",
           status: "cancelled",
         });
-        if (isSelected) setSendError("Stopped.");
+        // Deliberate Stop settles quietly (Larry, 2026-12-23): the
+        // cancelled bubble already says so; raising sendError here
+        // surfaced the mobile "We hit a snag" banner over a correct
+        // stop while the voice session was still listening.
+        if (isSelected) setSendError(null);
         return finish({ accepted: false, persisted: true, errorKind: "cancelled" });
       }
       case "running": {
@@ -755,11 +764,13 @@ export function useCanonicalConversation({
           content: persistedAssistant?.content || opts.partialText || "",
           status: reconciledAssistantStatus(result.state),
         });
-        if (isSelected) setSendError(
-          opts.preferCancelled
-            ? "Stopping… — waiting for the server to confirm."
-            : "Connection lost, but LiTT is still working in the background. Press Stop to cancel it, or reload to see the finished result.",
-        );
+        // Still working server-side: no banner and no "press Stop"
+        // instruction — the working surface already says so, the
+        // repoll applies the terminal state when it lands, and a
+        // silent turn now settles itself server-side (2026-12-23).
+        if (isSelected && opts.preferCancelled) {
+          setSendError("Stopping… — waiting for the server to confirm.");
+        }
         return finish({ accepted: false, persisted: true, errorKind: "network" });
       }
       default: {
@@ -1819,6 +1830,17 @@ export function useCanonicalConversation({
               // Web browsing switch (Larry, 2026-12-11): read at send
               // time so the composer's current choice governs.
               webBrowsing: getWebBrowsingEnabled(),
+              // Device timezone (Larry, 2026-12-23): a bare "what
+              // time is it?" answers in the user's own zone instead
+              // of interrogating for a city. The server validates
+              // it before use; it is context, not a location claim.
+              clientTimeZone: (() => {
+                try {
+                  return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+                } catch {
+                  return undefined;
+                }
+              })(),
             }),
             signal: controller.signal,
           });
@@ -2288,7 +2310,8 @@ export function useCanonicalConversation({
               createdAt: assistantMsg.createdAt,
             });
             s3.setRevision((donePayload.revision as number) ?? expectedRevision + 1);
-            setSendError("Stopped.");
+            // Deliberate Stop: no error banner (see reconcile path).
+            setSendError(null);
             endRunReason = "cancelled";
             return { accepted: false, persisted: true, errorKind: "cancelled" };
           }
@@ -2344,7 +2367,17 @@ export function useCanonicalConversation({
             // alone (errorKind "provider" below) — never ALSO as the top
             // banner. Build/run failures keep the banner.
             const failedTurnKind = typeof donePayload.turnKind === "string" ? donePayload.turnKind : undefined;
-            if (failedTurnKind !== "conversation" && failedTurnKind !== "tool_answer") {
+            // A self-settled timeout carries its honest line in the
+            // transcript (and the voice failure line is spoken) —
+            // the banner would only flatten it to snag copy.
+            const isTimeoutSettlement = assistantMsg.content.startsWith(
+              "I could not get an answer that time",
+            );
+            if (
+              failedTurnKind !== "conversation" &&
+              failedTurnKind !== "tool_answer" &&
+              !isTimeoutSettlement
+            ) {
               setSendError(assistantMsg.content);
             }
             return { accepted: false, persisted: true, errorKind: "provider" };
@@ -2604,7 +2637,8 @@ export function useCanonicalConversation({
     } catch (error) {
       if (!canUpdateView()) return;
       if (error instanceof DOMException && error.name === "AbortError") {
-        setSendError("Regeneration stopped.");
+        // Deliberate Stop of a regeneration: quiet, like any stop.
+        setSendError(null);
       } else {
         setSendError(error instanceof Error ? error.message : "Regeneration failed. Please try again.");
       }
