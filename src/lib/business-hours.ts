@@ -104,6 +104,27 @@
  * the rounds 7–11 phrasing corpus live in
  * business-hours-round11-corpus.test.ts.
  *
+ * THE BOUND (round 13, 2026-12-23). Five review rounds
+ * (8, 10, 11, 12, 13) each found the next round's defects in
+ * the previous fix's machinery, every family narrower than
+ * the last — layering, extraction, segmentation, then lists
+ * and labels spanning the new boundaries. Larry's ruling:
+ * "Bound it — ship with the safe fallback, no more guessing."
+ * So the parse is AUDITED before it is believed: every
+ * hours-bearing element of the text must be accounted for by
+ * the placement that produced the schedule — no dropped list
+ * member, no closure/exception predicate the parse failed to
+ * consume while its days stand unplaced, no range severed
+ * from its day label into the day-less fallback. Any
+ * unaccounted element makes the WHOLE schedule unstated (no
+ * ranges, no closures asserted) and the parse returns the
+ * account; consumers' existing fallbacks take over (the
+ * composer's "By appointment", the guard tracing nothing,
+ * settlement's placeholder). Wrong hours become missing
+ * hours, never invented ones. The accounting rules (B1–B6)
+ * and the trip/non-trip matrix live in
+ * business-hours-round13-bound.test.ts.
+ *
  * CLAIM OWNERSHIP (rounds 7–8, preserved in substance — the
  * phrasing matrices pin it): over the unified token stream of
  * day tokens (named mentions AND collective words) and time
@@ -508,6 +529,39 @@ interface TextSpan {
 }
 
 /**
+ * A bare day-spec span: day tokens and list/range connectors
+ * only — no time item, no predicate. A list plainly
+ * continuing across a boundary ("Closed Monday,\nTuesday and
+ * Wednesday" — the second line is this shape), or a label
+ * severed from its range. Shared by statement segmentation
+ * (fragment completion, E9) and the round-13 accounting
+ * audit (rules B2/B5).
+ */
+function isBareDaySpecSpan(
+  text: string,
+  tokens: DayToken[],
+  items: TimedItem[],
+  span: TextSpan,
+  allowSentencePunctuation = false,
+): boolean {
+  const spanTokens = tokens.filter((t) => t.index >= span.start && t.end <= span.end);
+  if (spanTokens.length === 0) return false;
+  if (items.some((it) => it.start >= span.start && it.end <= span.end)) return false;
+  if (/\b(?:closed|except|open|opens)\b/i.test(text.slice(span.start, span.end))) return false;
+  // Nothing but the day tokens and list/range connectors. The
+  // accounting audit also tolerates the sentence-final mark
+  // ("Tuesday and Wednesday." is a list continuing, full stop
+  // and all); segmentation's fragment completion does not.
+  let rest = text.slice(span.start, span.end);
+  for (const t of [...spanTokens].reverse()) {
+    rest = rest.slice(0, t.index - span.start) + " " + rest.slice(t.end - span.start);
+  }
+  return allowSentencePunctuation
+    ? /^[\s,&:;.!?-]*(?:(?:and|to|through|thru)[\s,&:;.!?-]*)*$/i.test(rest)
+    : /^[\s,&:;-]*(?:(?:and|to|through|thru)[\s,&:;-]*)*$/i.test(rest);
+}
+
+/**
  * Statement spans of the text (rules E1/E9): maximal spans
  * separated by [.!?;] or a newline. A FRAGMENT segment — only
  * a predicate fragment ("closed", "closed on", "except") or
@@ -532,18 +586,8 @@ function statementSpansIn(text: string, tokens: DayToken[], items: TimedItem[]):
     /^\s*(?:(?:we are\s+)?closed(?:\s+(?:on|every|from|all\s+day))?|except(?:\s+on)?)\s*[.!?;]?\s*$/i.test(
       text.slice(span.start, span.end),
     );
-  const isDaySpecFragment = (span: TextSpan): boolean => {
-    const spanTokens = tokens.filter((t) => t.index >= span.start && t.end <= span.end);
-    if (spanTokens.length === 0) return false;
-    if (items.some((it) => it.start >= span.start && it.end <= span.end)) return false;
-    if (/\b(?:closed|except|open|opens)\b/i.test(text.slice(span.start, span.end))) return false;
-    // Nothing but the day tokens and list/range connectors.
-    let rest = text.slice(span.start, span.end);
-    for (const t of [...spanTokens].reverse()) {
-      rest = rest.slice(0, t.index - span.start) + " " + rest.slice(t.end - span.start);
-    }
-    return /^[\s,&:;-]*(?:(?:and|to|through|thru)[\s,&:;-]*)*$/i.test(rest);
-  };
+  const isDaySpecFragment = (span: TextSpan): boolean =>
+    isBareDaySpecSpan(text, tokens, items, span);
 
   const merged: TextSpan[] = [];
   for (const span of spans) {
@@ -716,13 +760,21 @@ interface ClosedRun {
  * object is not a weekday ("Closed on public holidays, open
  * weekdays …") records no weekday closure (round-12 claim 3).
  */
-function closedRunsFromText(text: string, tokens: DayToken[], items: TimedItem[]): ClosedRun[] {
+function closedRunsFromText(
+  text: string,
+  tokens: DayToken[],
+  items: TimedItem[],
+): { runs: ClosedRun[]; unconsumed: TextSpan[] } {
   const governed: ClosedRun[] = [];
   const closedAt: TextSpan[] = [];
   for (const m of text.matchAll(/\bclosed\b/gi)) {
     closedAt.push({ start: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
   }
-  if (closedAt.length === 0) return governed;
+  if (closedAt.length === 0) return { runs: governed, unconsumed: [] };
+  // Occurrences that governed a run — the round-13 accounting
+  // audit (rule B3) reads the rest: a "closed" the parse
+  // failed to consume while its days stand unplaced.
+  const consumed = new Set<number>();
   const timeBetween = (from: number, to: number): boolean =>
     items.some((it) => it.start < to && it.end > from);
 
@@ -744,6 +796,7 @@ function closedRunsFromText(text: string, tokens: DayToken[], items: TimedItem[]
       ) {
         const trimmed = trimSubjectRun(subject, text, items, statement);
         governed.push({ days: trimmed.days, start: trimmed.start, end: trimmed.end });
+        consumed.add(c.start);
         continue;
       }
 
@@ -758,6 +811,7 @@ function closedRunsFromText(text: string, tokens: DayToken[], items: TimedItem[]
       ) {
         const trimmed = trimIntroducedRun(introduced, text, items, statement.end);
         governed.push({ days: trimmed.days, start: trimmed.start, end: trimmed.end });
+        consumed.add(c.start);
         continue;
       }
 
@@ -789,6 +843,7 @@ function closedRunsFromText(text: string, tokens: DayToken[], items: TimedItem[]
       if (nearest) {
         const trimmed = trimIntroducedRun(nearest, text, items, statement.end);
         governed.push({ days: trimmed.days, start: trimmed.start, end: trimmed.end });
+        consumed.add(c.start);
         continue;
       }
       for (const adj of [segments[segIdx - 1], segments[segIdx + 1]]) {
@@ -799,12 +854,13 @@ function closedRunsFromText(text: string, tokens: DayToken[], items: TimedItem[]
         const adjRun = runs.find((r) => r.start >= adj.start && r.end <= adj.end);
         if (adjRun) {
           governed.push({ days: adjRun.days, start: adjRun.start, end: adjRun.end });
+          consumed.add(c.start);
           break;
         }
       }
     }
   }
-  return governed;
+  return { runs: governed, unconsumed: closedAt.filter((c) => !consumed.has(c.start)) };
 }
 
 /**
@@ -828,8 +884,19 @@ interface ExceptionRun {
   exceptStart: number;
 }
 
-function exceptionRunsFrom(text: string, tokens: DayToken[], items: TimedItem[]): ExceptionRun[] {
+function exceptionRunsFrom(
+  text: string,
+  tokens: DayToken[],
+  items: TimedItem[],
+): { runs: ExceptionRun[]; unconsumed: TextSpan[] } {
   const out: ExceptionRun[] = [];
+  // Occurrences that governed a run — the round-13 accounting
+  // audit (rule B4) reads the rest.
+  const occurrences: TextSpan[] = [];
+  for (const m of text.matchAll(/\bexcept\b/gi)) {
+    occurrences.push({ start: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
+  }
+  const consumed = new Set<number>();
   for (const statement of statementSpansIn(text, tokens, items)) {
     const sTokens = tokens.filter((t) => t.index >= statement.start && t.end <= statement.end);
     if (sTokens.length === 0) continue;
@@ -847,9 +914,244 @@ function exceptionRunsFrom(text: string, tokens: DayToken[], items: TimedItem[])
       if (!/^[\s,:;]*(?:on\s+)?$/i.test(text.slice(after, run.start))) continue;
       const trimmed = trimIntroducedRun(run, text, items, statement.end);
       out.push({ days: trimmed.days, start: trimmed.start, end: trimmed.end, exceptStart });
+      consumed.add(exceptStart);
     }
   }
-  return out;
+  return { runs: out, unconsumed: occurrences.filter((o) => !consumed.has(o.start)) };
+}
+
+// ─── The bound: accounting audit (round 13) ───────────────────
+//
+// Larry's ruling (2026-12-23): "Bound it — ship with the safe
+// fallback, no more guessing." The audit below checks the
+// parse that produced the schedule: every hours-bearing
+// element of the text must be PLACED by that parse, or the
+// schedule is unstated and consumers' fallbacks take over.
+// It decides nothing about what a statement means — attachment
+// stays with extraction and claim ownership above — it only
+// refuses to let a partially-placed parse assert hours. The
+// rules (B1–B6, full text in
+// business-hours-round13-bound.test.ts):
+//  B1 placement: claimed by a range, governed by a closure or
+//     exception run, or span-credited. Unplaced alone trips
+//     nothing (narrative day mentions).
+//  B2 dropped list member: a run the parse only partially
+//     placed — an unplaced member comma/range-joined to a
+//     placed member, or standing in a bare day-spec fragment
+//     statement continuing the list across a boundary.
+//  B3 unconsumed closure predicate with unplaced days in its
+//     statement ("Monday, Tuesday will be closed").
+//  B4 unconsumed exception predicate with an unplaced day
+//     after it in its statement ("except for Sunday").
+//  B5 severed label: a range no statement credited while a
+//     day-spec that plausibly labels it stands unplaced —
+//     label glue in its own statement, or an adjacent
+//     label-shaped statement ("Weekday opening hours:\n9 AM
+//     to 5 PM" must not fall into the day-less fallback).
+//  B6 any unaccounted element unstated the WHOLE schedule:
+//     one layered model, computed from one incomplete
+//     placement, cannot prove its clean part uncontaminated.
+
+export interface UnaccountedElement {
+  kind:
+    | "dropped-list-member"
+    | "unconsumed-closure"
+    | "unconsumed-exception"
+    | "severed-label";
+  /** The offending text (the statement, for predicates), for logging/diagnosis. */
+  text: string;
+  start: number;
+  end: number;
+}
+
+/** Label glue (rule B5): the only text that may join a day
+ *  token to a range it labels inside one statement —
+ *  whitespace, label punctuation, and an hours/open label
+ *  word ("Monday hours 9 AM to 5 PM"). */
+const LABEL_GLUE = /^[\s,:;-]*(?:(?:hours?|opening|open)\s*)?[\s,:;-]*$/i;
+
+function accountForParse(args: {
+  text: string;
+  tokens: DayToken[];
+  items: TimedItem[];
+  closedRuns: ClosedRun[];
+  unconsumedClosed: TextSpan[];
+  exceptionRuns: ExceptionRun[];
+  unconsumedExcept: TextSpan[];
+  owner: Map<number, number>;
+  spanCredited: Set<number>;
+  /** Per-item credits BEFORE the day-less fallback. */
+  credits: Array<Map<number, number>>;
+}): UnaccountedElement[] {
+  const {
+    text, tokens, items, closedRuns, unconsumedClosed,
+    exceptionRuns, unconsumedExcept, owner, spanCredited, credits,
+  } = args;
+  const out: UnaccountedElement[] = [];
+  const placed = (ti: number): boolean => {
+    if (owner.has(ti) || spanCredited.has(ti)) return true;
+    const tok = tokens[ti];
+    return (
+      closedRuns.some((r) => tok.index >= r.start && tok.end <= r.end) ||
+      exceptionRuns.some((r) => tok.index >= r.start && tok.end <= r.end)
+    );
+  };
+  const statements = statementSpansIn(text, tokens, items);
+  const statementOf = (pos: number): TextSpan | undefined =>
+    statements.find((s) => pos >= s.start && pos < s.end);
+  const unplacedIn = (span: TextSpan): number[] =>
+    tokens
+      .map((t, ti) => ({ t, ti }))
+      .filter(({ t, ti }) => t.index >= span.start && t.end <= span.end && !placed(ti))
+      .map(({ ti }) => ti);
+
+  // B2, dropped list member.
+  const tokenIndex = new Map<DayToken, number>(tokens.map((t, ti) => [t, ti]));
+  for (const run of dayRunsFrom(tokens, text)) {
+    if (run.tokens.length < 2) continue;
+    const idxs = run.tokens.map((t) => tokenIndex.get(t) ?? -1);
+    if (!idxs.some((ti) => placed(ti))) continue;
+    run.tokens.forEach((tok, k) => {
+      const ti = idxs[k];
+      if (placed(ti)) return;
+      const joinedToPlaced = [k - 1, k + 1].some((j) => {
+        if (j < 0 || j >= run.tokens.length || !placed(idxs[j])) return false;
+        const [a, b] = j < k ? [run.tokens[j], tok] : [tok, run.tokens[j]];
+        const gap = text.slice(a.end, b.index);
+        return gap.includes(",") || RANGE_JOIN.test(gap);
+      });
+      const stmt = statementOf(tok.index);
+      const bareContinuation =
+        stmt !== undefined && isBareDaySpecSpan(text, tokens, items, stmt, true);
+      if (joinedToPlaced || bareContinuation) {
+        out.push({
+          kind: "dropped-list-member",
+          text: text.slice(tok.index, tok.end),
+          start: tok.index,
+          end: tok.end,
+        });
+      }
+    });
+  }
+  // B2, second prong: a bare day-spec statement directly
+  // after a statement whose closure/exception predicate was
+  // consumed, its days unplaced — the list was continuing
+  // that predicate across a hard boundary the run grouping
+  // does not cross ("Closed Monday. Tuesday and Wednesday."
+  // — the period breaks the run, so the prong above cannot
+  // see the placed sibling).
+  const consumedPredicateStarts = new Set<number>();
+  for (const m of text.matchAll(/\b(?:closed|except)\b/gi)) {
+    const start = m.index ?? 0;
+    const unconsumed =
+      unconsumedClosed.some((c) => c.start === start) ||
+      unconsumedExcept.some((e) => e.start === start);
+    if (!unconsumed) consumedPredicateStarts.add(start);
+  }
+  statements.forEach((stmt, si) => {
+    if (si === 0) return;
+    if (!isBareDaySpecSpan(text, tokens, items, stmt, true)) return;
+    const prev = statements[si - 1];
+    const prevHasConsumedPredicate = [...consumedPredicateStarts].some(
+      (start) => start >= prev.start && start < prev.end,
+    );
+    if (!prevHasConsumedPredicate) return;
+    for (const ti of unplacedIn(stmt)) {
+      const tok = tokens[ti];
+      out.push({
+        kind: "dropped-list-member",
+        text: text.slice(tok.index, tok.end),
+        start: tok.index,
+        end: tok.end,
+      });
+    }
+  });
+
+  // B3, unconsumed closure predicate.
+  for (const c of unconsumedClosed) {
+    const stmt = statementOf(c.start);
+    if (!stmt) continue;
+    if (unplacedIn(stmt).length === 0) continue;
+    out.push({
+      kind: "unconsumed-closure",
+      text: text.slice(stmt.start, stmt.end).trim(),
+      start: c.start,
+      end: c.end,
+    });
+  }
+
+  // B4, unconsumed exception predicate.
+  for (const e of unconsumedExcept) {
+    const stmt = statementOf(e.start);
+    if (!stmt) continue;
+    if (!unplacedIn(stmt).some((ti) => tokens[ti].index > e.start)) continue;
+    out.push({
+      kind: "unconsumed-exception",
+      text: text.slice(stmt.start, stmt.end).trim(),
+      start: e.start,
+      end: e.end,
+    });
+  }
+
+  // B5, severed label / uncredited range.
+  const labelShaped = (span: TextSpan): boolean => {
+    if (unplacedIn(span).length === 0) return false;
+    if (items.some((it) => it.start >= span.start && it.end <= span.end)) return false;
+    const slice = text.slice(span.start, span.end);
+    if (/\b(?:closed|except)\b/i.test(slice)) return false;
+    return (
+      /:\s*$/.test(slice.trim()) ||
+      /\b(?:hours?|open)\b/i.test(slice) ||
+      isBareDaySpecSpan(text, tokens, items, span, true)
+    );
+  };
+  items.forEach((item, ii) => {
+    // A range no statement credited, or one credited only by
+    // inheriting another claim (it claimed no token itself):
+    // "Tuesday hours: 10 AM to 2 PM. Open Monday 9 AM to
+    // 5 PM." — the severed Tuesday range inherits Monday's
+    // claim and would assert Monday 10–2. A split-shift
+    // continuation also claims no token, but its statement's
+    // day tokens are placed, so no severed label stands
+    // beside it and it does not trip.
+    const claimedNothing = !tokens.some((t, ti) => owner.get(ti) === ii);
+    if (!item.isRange || (credits[ii].size > 0 && !claimedNothing)) return;
+    const stmt = statementOf(item.start);
+    const severedInStatement =
+      stmt !== undefined &&
+      unplacedIn(stmt).some((ti) => {
+        const tok = tokens[ti];
+        const gap =
+          tok.end <= item.start
+            ? text.slice(tok.end, item.start)
+            : text.slice(item.end, tok.index);
+        return LABEL_GLUE.test(gap);
+      });
+    const stmtIdx = stmt ? statements.indexOf(stmt) : -1;
+    const severedAdjacent =
+      stmtIdx >= 0 &&
+      [statements[stmtIdx - 1], statements[stmtIdx + 1]].some(
+        (adj) => adj !== undefined && labelShaped(adj),
+      );
+    if (severedInStatement || severedAdjacent) {
+      out.push({
+        kind: "severed-label",
+        text: text.slice(item.start, item.end),
+        start: item.start,
+        end: item.end,
+      });
+    }
+  });
+
+  // One element can trip two prongs of the same rule; the
+  // account names it once.
+  const seen = new Set<string>();
+  return out.filter((u) => {
+    const key = `${u.kind}:${u.start}:${u.end}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 // ─── The normalized schedule ──────────────────────────────────
@@ -883,6 +1185,16 @@ export interface WeekSchedule {
   days: DaySchedule[];
   closedDays: Set<number>;
   exceptedDays: Set<number>;
+  /**
+   * The round-13 accounting audit's account: hours-bearing
+   * elements of the text the parse could not place. Empty
+   * when the schedule stands. Non-empty means the schedule
+   * is UNSTATED — every day rangeless, no closures asserted —
+   * and consumers' fallbacks apply (the composer's "By
+   * appointment", the guard tracing no claim). For
+   * logging/diagnosis; consumers do not read it.
+   */
+  unaccounted: UnaccountedElement[];
 }
 
 export interface BusinessHoursOptions {
@@ -904,12 +1216,14 @@ const RANGE_RANK = 1;
 export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}): WeekSchedule {
   const tokens = dayTokensIn(text, opts.abbreviatedWeekdays ?? false);
   const items = timedItemsIn(text);
-  const closedRuns = closedRunsFromText(text, tokens, items);
+  const { runs: closedRuns, unconsumed: unconsumedClosed } =
+    closedRunsFromText(text, tokens, items);
   const closedDays = new Set<number>();
   for (const run of closedRuns) {
     for (const d of run.days) closedDays.add(d);
   }
-  const exceptionRuns = exceptionRunsFrom(text, tokens, items);
+  const { runs: exceptionRuns, unconsumed: unconsumedExcept } =
+    exceptionRunsFrom(text, tokens, items);
   /** Days the text excepts from its collective statements:
    *  the union of the exception runs' expanded day sets. An
    *  excepted day loses range-implied, collective- and
@@ -944,6 +1258,13 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
     const prev = map.get(day);
     if (prev === undefined || rank < prev) map.set(day, rank);
   };
+  // Placement records for the accounting audit (rule B1):
+  // token index -> owning item, and tokens credited through
+  // their statement span. Hoisted out of the ownership block
+  // below so the audit reads them even when there is nothing
+  // to own (a closure statement with no time items).
+  const owner = new Map<number, number>();
+  const spanCredited = new Set<number>();
 
   if (items.length > 0 && tokens.length > 0) {
     // Claim ownership over the token stream (header, rules
@@ -951,7 +1272,6 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
     // records how the token was claimed, because only a
     // FORWARD claim can lose its last token to a range that
     // directly trails it.
-    const owner = new Map<number, number>();
     const claimKind = new Map<number, "trail" | "forward">();
     const gapText = (from: number, to: number) => text.slice(from, to);
     const itemInside = (from: number, to: number) =>
@@ -1180,6 +1500,7 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
         if (tok.named || owner.has(ti)) return;
         if (closedRunAt(tok) || exceptionRunAt(tok)) return;
         if (tok.index >= spanStart && tok.index < spanEnd) {
+          spanCredited.add(ti);
           for (const d of tok.days) credit(ii, d, tok.days.length);
         }
       });
@@ -1281,6 +1602,36 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
 
   }
 
+  // The bound (round 13, rules B1–B6): audit the placement
+  // before believing the schedule. Credits here are still
+  // pre-fallback, which is what rule B5 reads. Any
+  // unaccounted element unstated the WHOLE schedule — the
+  // bound only ever removes assertions.
+  const unaccounted = accountForParse({
+    text,
+    tokens,
+    items,
+    closedRuns,
+    unconsumedClosed,
+    exceptionRuns,
+    unconsumedExcept,
+    owner,
+    spanCredited,
+    credits,
+  });
+  if (unaccounted.length > 0) {
+    return {
+      days: Array.from({ length: 7 }, () => ({
+        ranges: [],
+        closed: false,
+        looseTimes: [],
+      })),
+      closedDays: new Set<number>(),
+      exceptedDays: new Set<number>(),
+      unaccounted,
+    };
+  }
+
   // The day-less fallback (composer profile): a range still
   // uncredited names no day at all, so it applies to every
   // day — at fallback rank, so any specific statement for a
@@ -1346,7 +1697,7 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
     });
     days.push({ ranges, closed: closedDays.has(d), looseTimes });
   }
-  return { days, closedDays, exceptedDays };
+  return { days, closedDays, exceptedDays, unaccounted };
 }
 
 /**
