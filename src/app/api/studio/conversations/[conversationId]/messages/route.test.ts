@@ -243,7 +243,7 @@ import {
 } from "@/lib/studio/execution-registry";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { createWorkspaceTransport } from "@/lib/litt-intelligence/workspace-transport";
-import { detectAndExecuteTool } from "@/lib/litt-intelligence/tool-executor";
+import { detectAndExecuteTool, detectWebSearchIntent } from "@/lib/litt-intelligence/tool-executor";
 import { buildCanonicalRuntimeContext } from "@/lib/litt-intelligence/canonical-runtime-context";
 import { buildStudioContext, resolveProject } from "@/lib/studio/project-resolver";
 import { resolveCurrentProject } from "@/lib/projects/resolve-current-project";
@@ -3298,6 +3298,9 @@ describe("POST /api/studio/conversations/[conversationId]/messages — turnKind 
     actionRuntimeMocks.transitionActionRun.mockResolvedValue({} as any);
     actionRuntimeMocks.requestActionRunCancellation.mockResolvedValue({} as any);
     vi.mocked(detectAndExecuteTool).mockResolvedValue({ executed: false } as any);
+    // clearAllMocks keeps implementations: pin the search intent back
+    // to its default so a web-search test cannot leak into the next.
+    vi.mocked(detectWebSearchIntent).mockReturnValue(false as any);
   });
 
   const successfulLaunch = {
@@ -3366,6 +3369,578 @@ describe("POST /api/studio/conversations/[conversationId]/messages — turnKind 
     expect(opts.allowLittPaidProviders).toBe(false);
     // A greeting never starts a run.
     expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+  });
+
+  // Voice round-3 review (PR #1363, Greptile thread PRRT_kwDOSpoYD87IRv0I):
+  // the isAutoBest fix makes the simple-chat fast lane reachable for
+  // default litt-auto sends, but the lane never registered an execution —
+  // pressing Stop aborted only the client's fetch while the provider call
+  // ran on and the reply persisted as "completed". The lane now registers
+  // like the main stream, passes the execution signal into streamText,
+  // and settles cancelled.
+  it("Stop during a fast-lane greeting aborts the provider call and settles cancelled, never completed", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    vi.mocked(streamText).mockImplementation((_prompt: any, onChunk: any, opts: any) => {
+      capturedSignal = opts?.signal;
+      onChunk("Hey! All");
+      // Provider honouring the execution signal, like the real chain:
+      // an abort rejects instead of failing over.
+      return new Promise((_res, rej) => {
+        opts?.signal?.addEventListener(
+          "abort",
+          () => rej(new DOMException("The operation was aborted.", "AbortError")),
+          { once: true },
+        );
+      }) as any;
+    });
+
+    const clientRequestId = "req-fast-lane-stop";
+    const postPromise = POST(
+      makeRequest({ message: "hey what's up", clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    // The greeting is in flight and reachable by the cancel endpoint.
+    await vi.waitFor(() => {
+      expect(getActiveExecution("conv-123")).not.toBeNull();
+    });
+    const cancelResult = requestExecutionCancellation("conv-123", "user_123", clientRequestId);
+    expect(cancelResult.status).toBe("aborted");
+    expect(capturedSignal?.aborted).toBe(true);
+
+    const res = await postPromise;
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("cancelled");
+    expect(events.filter((e) => e.type === "error")).toHaveLength(0);
+    // History settles cancelled — no completed assistant row for this turn.
+    const assistantInserts = vi.mocked(insertMessage).mock.calls
+      .map((c) => c[0] as any)
+      .filter((a) => a.role === "assistant");
+    expect(assistantInserts).toHaveLength(1);
+    expect(assistantInserts[0].status).toBe("cancelled");
+    // Registration cleaned up — a second Stop finds nothing live.
+    expect(getActiveExecution("conv-123")).toBeNull();
+    expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+  });
+
+  it("a Stop racing the fast lane's start is honored from the pending stamp — provider never called", async () => {
+    vi.mocked(streamText).mockImplementation(async (_prompt: any, onChunk: any) => {
+      onChunk("Hey! All good — what are we working on?");
+      return { provider: "groq", latencyMs: 5 } as any;
+    });
+
+    const clientRequestId = "req-fast-lane-pending-stop";
+    // Stop lands before the send registers anything: recorded as a
+    // pending stamp keyed to this exact request.
+    expect(
+      requestExecutionCancellation("conv-123", "user_123", clientRequestId).status,
+    ).toBe("recorded");
+
+    const res = await POST(
+      makeRequest({ message: "hey what's up", clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("cancelled");
+    expect(streamText).not.toHaveBeenCalled();
+    const assistantInserts = vi.mocked(insertMessage).mock.calls
+      .map((c) => c[0] as any)
+      .filter((a) => a.role === "assistant");
+    expect(assistantInserts).toHaveLength(1);
+    expect(assistantInserts[0].status).toBe("cancelled");
+    expect(getActiveExecution("conv-123")).toBeNull();
+  });
+
+  it("Stop after a fast-lane greeting completes changes nothing", async () => {
+    vi.mocked(streamText).mockImplementation(async (_prompt: any, onChunk: any) => {
+      onChunk("Hey! All good — what are we working on?");
+      return { provider: "groq", latencyMs: 5 } as any;
+    });
+
+    const clientRequestId = "req-fast-lane-done-stop";
+    const res = await POST(
+      makeRequest({ message: "hey what's up", clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+    expect(doneEvents[0].assistantMessage.content).toContain("Hey! All good");
+    // Nothing live to abort; the late Stop cannot rewrite the settled row.
+    expect(getActiveExecution("conv-123")).toBeNull();
+    expect(
+      requestExecutionCancellation("conv-123", "user_123", clientRequestId).status,
+    ).toBe("recorded");
+    const assistantInserts = vi.mocked(insertMessage).mock.calls
+      .map((c) => c[0] as any)
+      .filter((a) => a.role === "assistant");
+    expect(assistantInserts).toHaveLength(1);
+    expect(assistantInserts[0].status).toBe("completed");
+  });
+
+  // Voice round-3 sibling branches (PR #1363 follow-up): the web-search
+  // and project-question fast paths had the greeting lane's exact shape —
+  // async work with no registered execution, reply persisted as
+  // "completed" even when the user pressed Stop mid-branch. They now
+  // register the same way; neither underlying layer accepts a signal
+  // (detectAndExecuteTool and the workspace transport have no signal
+  // parameter), so Stop discards the in-flight result at the route —
+  // the same discard the branch's existing timeout race already does.
+  it("Stop during a fast-path web search settles cancelled, never completed, and discards the late result", async () => {
+    vi.mocked(detectWebSearchIntent).mockReturnValue(true as any);
+    let releaseSearch!: (value: any) => void;
+    vi.mocked(detectAndExecuteTool).mockImplementation(
+      () => new Promise((resolve) => { releaseSearch = resolve; }) as any,
+    );
+
+    const clientRequestId = "req-fast-search-stop";
+    const postPromise = POST(
+      makeRequest({ message: "search for dog groomers in Spring Lake", clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    try {
+      // The search is in flight and reachable by the cancel endpoint.
+      await vi.waitFor(() => {
+        expect(getActiveExecution("conv-123")).not.toBeNull();
+      }, { timeout: 2000 });
+      expect(detectAndExecuteTool).toHaveBeenCalledTimes(1);
+      const cancelResult = requestExecutionCancellation("conv-123", "user_123", clientRequestId);
+      expect(cancelResult.status).toBe("aborted");
+
+      const res = await postPromise;
+      expect(res.status).toBe(200);
+      const { events } = await readSSE(res);
+      const doneEvents = events.filter((e) => e.type === "done");
+      expect(doneEvents.length).toBe(1);
+      expect(doneEvents[0].assistantMessage.status).toBe("cancelled");
+      expect(events.filter((e) => e.type === "error")).toHaveLength(0);
+      const assistantInserts = vi.mocked(insertMessage).mock.calls
+        .map((c) => c[0] as any)
+        .filter((a) => a.role === "assistant");
+      expect(assistantInserts).toHaveLength(1);
+      expect(assistantInserts[0].status).toBe("cancelled");
+      expect(getActiveExecution("conv-123")).toBeNull();
+      expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+
+      // The provider answering after the Stop changes nothing: the late
+      // result is discarded, no second row, no completed settlement.
+      releaseSearch({
+        executed: true,
+        toolId: "web_search",
+        text: "Late search results nobody asked to keep.",
+        metadata: { tool: "web_search", provider: "brave_search", realtime: true, location: null },
+      });
+      await new Promise((r) => setTimeout(r, 25));
+      const insertsAfterLateResult = vi.mocked(insertMessage).mock.calls
+        .map((c) => c[0] as any)
+        .filter((a) => a.role === "assistant");
+      expect(insertsAfterLateResult).toHaveLength(1);
+      expect(insertsAfterLateResult[0].status).toBe("cancelled");
+    } finally {
+      releaseSearch?.({ executed: false });
+    }
+  });
+
+  it("a Stop racing the web search's start is honored from the pending stamp — tool never called", async () => {
+    vi.mocked(detectWebSearchIntent).mockReturnValue(true as any);
+    vi.mocked(detectAndExecuteTool).mockResolvedValue({
+      executed: true,
+      toolId: "web_search",
+      text: "Search results.",
+      metadata: { tool: "web_search", provider: "brave_search", realtime: true, location: null },
+    } as any);
+
+    const clientRequestId = "req-fast-search-pending-stop";
+    expect(
+      requestExecutionCancellation("conv-123", "user_123", clientRequestId).status,
+    ).toBe("recorded");
+
+    const res = await POST(
+      makeRequest({ message: "search for dog groomers in Spring Lake", clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("cancelled");
+    expect(detectAndExecuteTool).not.toHaveBeenCalled();
+    const assistantInserts = vi.mocked(insertMessage).mock.calls
+      .map((c) => c[0] as any)
+      .filter((a) => a.role === "assistant");
+    expect(assistantInserts).toHaveLength(1);
+    expect(assistantInserts[0].status).toBe("cancelled");
+    expect(getActiveExecution("conv-123")).toBeNull();
+  });
+
+  it("a fast-path web search without Stop completes with its sources, unchanged", async () => {
+    vi.mocked(detectWebSearchIntent).mockReturnValue(true as any);
+    vi.mocked(detectAndExecuteTool).mockResolvedValue({
+      executed: true,
+      toolId: "web_search",
+      text: "Sudsy Paws in Spring Lake offers baths and nail trims.",
+      metadata: { tool: "web_search", provider: "brave_search", realtime: true, location: null },
+      raw: {
+        success: true,
+        data: { results: [{ title: "Sudsy Paws", url: "https://example.com/sudsy" }] },
+      },
+    } as any);
+
+    const res = await POST(
+      makeRequest({ message: "search for dog groomers in Spring Lake" }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].turnKind).toBe("tool_answer");
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+    expect(doneEvents[0].assistantMessage.content).toContain("Sudsy Paws");
+    expect(doneEvents[0].assistantMessage.sources).toEqual([
+      expect.objectContaining({ title: "Sudsy Paws", url: "https://example.com/sudsy" }),
+    ]);
+    expect(getActiveExecution("conv-123")).toBeNull();
+    expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+  });
+
+  it("Stop after a fast-path web search completes changes nothing", async () => {
+    vi.mocked(detectWebSearchIntent).mockReturnValue(true as any);
+    vi.mocked(detectAndExecuteTool).mockResolvedValue({
+      executed: true,
+      toolId: "web_search",
+      text: "Sudsy Paws in Spring Lake offers baths and nail trims.",
+      metadata: { tool: "web_search", provider: "brave_search", realtime: true, location: null },
+    } as any);
+
+    const clientRequestId = "req-fast-search-done-stop";
+    const res = await POST(
+      makeRequest({ message: "search for dog groomers in Spring Lake", clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+    expect(getActiveExecution("conv-123")).toBeNull();
+    expect(
+      requestExecutionCancellation("conv-123", "user_123", clientRequestId).status,
+    ).toBe("recorded");
+    const assistantInserts = vi.mocked(insertMessage).mock.calls
+      .map((c) => c[0] as any)
+      .filter((a) => a.role === "assistant");
+    expect(assistantInserts).toHaveLength(1);
+    expect(assistantInserts[0].status).toBe("completed");
+  });
+
+  it("Stop during a fast-path project question settles cancelled, never completed", async () => {
+    let releaseListing!: (value: any) => void;
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      listFiles: vi.fn(() => new Promise((resolve) => { releaseListing = resolve; })),
+      readFile: vi.fn(async () => ({ content: "<title>Sudsy Paws</title>", size: 24 })),
+    } as any);
+
+    const clientRequestId = "req-fast-project-stop";
+    const postPromise = POST(
+      makeRequest({ message: "What files are in this project?", clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    try {
+      await vi.waitFor(() => {
+        expect(getActiveExecution("conv-123")).not.toBeNull();
+      }, { timeout: 2000 });
+      const cancelResult = requestExecutionCancellation("conv-123", "user_123", clientRequestId);
+      expect(cancelResult.status).toBe("aborted");
+
+      const res = await postPromise;
+      expect(res.status).toBe(200);
+      const { events } = await readSSE(res);
+      const doneEvents = events.filter((e) => e.type === "done");
+      expect(doneEvents.length).toBe(1);
+      expect(doneEvents[0].assistantMessage.status).toBe("cancelled");
+      expect(events.filter((e) => e.type === "error")).toHaveLength(0);
+      const assistantInserts = vi.mocked(insertMessage).mock.calls
+        .map((c) => c[0] as any)
+        .filter((a) => a.role === "assistant");
+      expect(assistantInserts).toHaveLength(1);
+      expect(assistantInserts[0].status).toBe("cancelled");
+      expect(getActiveExecution("conv-123")).toBeNull();
+      expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+    } finally {
+      releaseListing?.({ entries: [] });
+    }
+  });
+
+  it("a Stop racing the project question's start is honored from the pending stamp — transport never created", async () => {
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      listFiles: vi.fn(async () => ({ entries: [{ name: "index.html", type: "file" }] })),
+      readFile: vi.fn(async () => ({ content: "<title>Sudsy Paws</title>", size: 24 })),
+    } as any);
+
+    const clientRequestId = "req-fast-project-pending-stop";
+    expect(
+      requestExecutionCancellation("conv-123", "user_123", clientRequestId).status,
+    ).toBe("recorded");
+
+    const res = await POST(
+      makeRequest({ message: "What files are in this project?", clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("cancelled");
+    expect(createWorkspaceTransport).not.toHaveBeenCalled();
+    const assistantInserts = vi.mocked(insertMessage).mock.calls
+      .map((c) => c[0] as any)
+      .filter((a) => a.role === "assistant");
+    expect(assistantInserts).toHaveLength(1);
+    expect(assistantInserts[0].status).toBe("cancelled");
+    expect(getActiveExecution("conv-123")).toBeNull();
+  });
+
+  it("a fast-path project question without Stop completes from the files, unchanged", async () => {
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      listFiles: vi.fn(async () => ({
+        entries: [
+          { name: "index.html", type: "file" },
+          { name: "styles.css", type: "file" },
+        ],
+      })),
+      readFile: vi.fn(async () => ({
+        content: "<title>Sudsy Paws Grooming</title><body>Baths from $40</body>",
+        size: 60,
+      })),
+    } as any);
+
+    const res = await POST(
+      makeRequest({ message: "What files are in this project?" }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].turnKind).toBe("tool_answer");
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+    expect(doneEvents[0].assistantMessage.content).toContain("2 item(s)");
+    expect(doneEvents[0].assistantMessage.content).toContain("Sudsy Paws Grooming");
+    expect(getActiveExecution("conv-123")).toBeNull();
+    expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+  });
+
+  it("Stop after a fast-path project question completes changes nothing", async () => {
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      listFiles: vi.fn(async () => ({ entries: [{ name: "index.html", type: "file" }] })),
+      readFile: vi.fn(async () => ({ content: "<title>Sudsy Paws</title>", size: 24 })),
+    } as any);
+
+    const clientRequestId = "req-fast-project-done-stop";
+    const res = await POST(
+      makeRequest({ message: "What files are in this project?", clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+    expect(getActiveExecution("conv-123")).toBeNull();
+    expect(
+      requestExecutionCancellation("conv-123", "user_123", clientRequestId).status,
+    ).toBe("recorded");
+    const assistantInserts = vi.mocked(insertMessage).mock.calls
+      .map((c) => c[0] as any)
+      .filter((a) => a.role === "assistant");
+    expect(assistantInserts).toHaveLength(1);
+    expect(assistantInserts[0].status).toBe("completed");
+  });
+
+  // Voice round-3 edit-match branch (PR #1363 follow-up): this branch
+  // WRITES index.html, so its Stop semantics differ from the read-only
+  // siblings. A Stop before writeFile is called prevents the edit and
+  // settles cancelled; a Stop after the write has landed settles
+  // completed truthfully — never cancelled over an applied edit, never
+  // completed over a prevented one.
+  it("Stop before a fast-path edit writes prevents the edit and settles cancelled, never completed", async () => {
+    let releaseRead!: (value: any) => void;
+    const writeFile = vi.fn(async () => ({ saved: true }));
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      readFile: vi.fn(() => new Promise((resolve) => { releaseRead = resolve; })),
+      writeFile,
+    } as any);
+
+    const clientRequestId = "req-fast-edit-stop";
+    const postPromise = POST(
+      makeRequest({ message: 'change "Book now" to "Book today"', clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    try {
+      // The edit is in flight (connect/read) and reachable by Stop.
+      await vi.waitFor(() => {
+        expect(getActiveExecution("conv-123")).not.toBeNull();
+      }, { timeout: 2000 });
+      const cancelResult = requestExecutionCancellation("conv-123", "user_123", clientRequestId);
+      expect(cancelResult.status).toBe("aborted");
+
+      const res = await postPromise;
+      expect(res.status).toBe(200);
+      const { events } = await readSSE(res);
+      const doneEvents = events.filter((e) => e.type === "done");
+      expect(doneEvents.length).toBe(1);
+      expect(doneEvents[0].assistantMessage.status).toBe("cancelled");
+      expect(doneEvents[0].assistantMessage.content).not.toContain("Done — changed");
+      expect(events.filter((e) => e.type === "error")).toHaveLength(0);
+      // The edit never landed.
+      expect(writeFile).not.toHaveBeenCalled();
+      const assistantInserts = vi.mocked(insertMessage).mock.calls
+        .map((c) => c[0] as any)
+        .filter((a) => a.role === "assistant");
+      expect(assistantInserts).toHaveLength(1);
+      expect(assistantInserts[0].status).toBe("cancelled");
+      expect(getActiveExecution("conv-123")).toBeNull();
+      expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+
+      // The read answering after the Stop changes nothing: no late write.
+      releaseRead({ content: "<button>Book now</button>", size: 24 });
+      await new Promise((r) => setTimeout(r, 25));
+      expect(writeFile).not.toHaveBeenCalled();
+    } finally {
+      releaseRead?.({ content: "<button>Book now</button>", size: 24 });
+    }
+  });
+
+  it("a Stop racing the edit's start is honored from the pending stamp — no write, cancelled", async () => {
+    const writeFile = vi.fn(async () => ({ saved: true }));
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      readFile: vi.fn(async () => ({ content: "<button>Book now</button>", size: 24 })),
+      writeFile,
+    } as any);
+
+    const clientRequestId = "req-fast-edit-pending-stop";
+    expect(
+      requestExecutionCancellation("conv-123", "user_123", clientRequestId).status,
+    ).toBe("recorded");
+
+    const res = await POST(
+      makeRequest({ message: 'change "Book now" to "Book today"', clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("cancelled");
+    expect(createWorkspaceTransport).not.toHaveBeenCalled();
+    expect(writeFile).not.toHaveBeenCalled();
+    const assistantInserts = vi.mocked(insertMessage).mock.calls
+      .map((c) => c[0] as any)
+      .filter((a) => a.role === "assistant");
+    expect(assistantInserts).toHaveLength(1);
+    expect(assistantInserts[0].status).toBe("cancelled");
+    expect(getActiveExecution("conv-123")).toBeNull();
+    expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+  });
+
+  it("Stop after a fast-path edit has landed settles completed truthfully — the edit stands", async () => {
+    const clientRequestId = "req-fast-edit-landed-stop";
+    let appliedContent: string | null = null;
+    const writeFile = vi.fn(async (_path: string, content: string) => {
+      // The write lands first; Stop arrives after, before settlement.
+      appliedContent = content;
+      expect(
+        requestExecutionCancellation("conv-123", "user_123", clientRequestId).status,
+      ).toBe("aborted");
+      return { saved: true };
+    });
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      readFile: vi.fn(async () => ({ content: "<button>Book now</button>", size: 24 })),
+      writeFile,
+    } as any);
+
+    const res = await POST(
+      makeRequest({ message: 'change "Book now" to "Book today"', clientRequestId }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    // Never cancelled over an applied edit.
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+    expect(doneEvents[0].assistantMessage.content).toContain(
+      'Done — changed 1 place(s) from "Book now" to "Book today"',
+    );
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(appliedContent).toBe("<button>Book today</button>");
+    const assistantInserts = vi.mocked(insertMessage).mock.calls
+      .map((c) => c[0] as any)
+      .filter((a) => a.role === "assistant");
+    expect(assistantInserts).toHaveLength(1);
+    expect(assistantInserts[0].status).toBe("completed");
+    expect(getActiveExecution("conv-123")).toBeNull();
+  });
+
+  it("a fast-path edit without Stop completes exactly as before, unchanged", async () => {
+    const writeFile = vi.fn(async () => ({ saved: true }));
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      readFile: vi.fn(async () => ({
+        content: '<button>Book now</button><a>Book now</a><img src="placeholder.svg">',
+        size: 66,
+      })),
+      writeFile,
+    } as any);
+
+    const res = await POST(
+      makeRequest({ message: 'change "Book now" to "Book today"' }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].turnKind).toBe("tool_answer");
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+    expect(doneEvents[0].assistantMessage.content).toBe(
+      'Done — changed 2 place(s) from "Book now" to "Book today" in index.html. Preview refreshed; not published.',
+    );
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(writeFile).toHaveBeenCalledWith(
+      "index.html",
+      "<button>Book today</button><a>Book today</a>",
+    );
+    expect(getActiveExecution("conv-123")).toBeNull();
+    expect(actionRuntimeMocks.createActionRun).not.toHaveBeenCalled();
+  });
+
+  it("a fast-path edit with no match changes nothing and completes, unchanged", async () => {
+    const writeFile = vi.fn(async () => ({ saved: true }));
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      readFile: vi.fn(async () => ({ content: "<button>Call us</button>", size: 23 })),
+      writeFile,
+    } as any);
+
+    const res = await POST(
+      makeRequest({ message: 'change "Book now" to "Book today"' }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+    expect(doneEvents[0].assistantMessage.content).toContain("did not find");
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(getActiveExecution("conv-123")).toBeNull();
   });
 
   it("all free lanes down on a greeting: one settled failure — done event, no error event, no run", async () => {

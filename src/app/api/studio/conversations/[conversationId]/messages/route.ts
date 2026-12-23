@@ -575,6 +575,77 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     const editMatch = message.match(/(?:change|replace|rename|swap)\s+(?:both\s+)?['"]([^'"]{2,80})['"](?:\s+buttons?|\s+links?|\s+text)?\s+(?:to|with)\s+['"]([^'"]{2,80})['"]/i);
     let fastText: string | null = null;
     let fastFailed = false;
+    // Fast-path cancellation (voice round-3 review, PR #1363): every
+    // fast-path branch that does async work registers an execution
+    // exactly like the main stream, so an explicit Stop reaches it
+    // through the cancel endpoint instead of aborting only the
+    // client's fetch while the work runs on and persists as
+    // "completed". The deterministic branches (capability answer,
+    // incomplete-ask clarifications) settle synchronously and have
+    // nothing to cancel. The edit-match branch writes a file, so its
+    // semantics differ from the read-only branches: a Stop before the
+    // write is called prevents the edit and settles cancelled, while
+    // a Stop after the write has landed settles completed truthfully
+    // (fastEditApplied below) — never cancelled over an applied edit,
+    // never completed over a prevented one. Only one branch runs per
+    // send, so one registration slot serves them all.
+    let fastCancelled = false;
+    let fastEditApplied = false;
+    let fastAbort: AbortController | null = null;
+    let fastExecutionKey: string | null = null;
+    const beginFastExecution = () => {
+      fastAbort = new AbortController();
+      // No assistant row exists yet (the reply is inserted at
+      // settlement below), so the registration key is synthetic and
+      // request-scoped; unregister matches on it exactly, and the
+      // shutdown writeback against it simply matches no row — the
+      // branch settles its own cancelled row on abort. A Stop that
+      // raced the branch's start was recorded as a pending stamp and
+      // is consumed here, aborting the controller before any work.
+      fastExecutionKey = registerExecution({
+        conversationId: conversation.id,
+        userId,
+        clientRequestId,
+        assistantMessageId: `fast-lane:${clientRequestId}`,
+        controller: fastAbort,
+      }).key;
+      return fastAbort;
+    };
+    const fastAborted = () => fastAbort?.signal.aborted === true;
+    const throwIfFastAborted = () => {
+      if (fastAborted()) {
+        throw new DOMException("The operation was aborted.", "AbortError");
+      }
+    };
+    // For layers that accept no signal (the tool executor, the
+    // workspace transport): race the in-flight call against the
+    // execution signal and discard its late result on Stop — the
+    // same discard these branches' existing timeout races already
+    // perform. The underlying call may run to its own timeout; its
+    // result can no longer settle the turn.
+    const raceFastAbort = <T,>(work: Promise<T>): Promise<T> => {
+      const signal = fastAbort?.signal;
+      if (!signal) return work;
+      if (signal.aborted) {
+        return Promise.reject(new DOMException("The operation was aborted.", "AbortError"));
+      }
+      return Promise.race([
+        work,
+        new Promise<never>((_resolve, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => reject(new DOMException("The operation was aborted.", "AbortError")),
+            { once: true },
+          );
+        }),
+      ]);
+    };
+    const releaseFastExecution = () => {
+      if (fastExecutionKey) {
+        unregisterExecution(conversation.id, fastExecutionKey);
+        fastExecutionKey = null;
+      }
+    };
     let fastSources: ReturnType<typeof sourcesFromToolResult> = [];
     // Simple chat fast lane (Larry 2026-12-15): a greeting / bare status
     // check answers through the FREE fast chain on a compact prompt —
@@ -589,6 +660,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       fastText = littCapabilityAnswer();
     } else if (simpleChatEligible) {
       let collected = "";
+      const laneAbort = beginFastExecution();
       try {
         // Casual turns carry the same verified facts as build turns
         // (Larry, 2026-12-18): who is speaking (resolved above) and
@@ -603,6 +675,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           fastProjectName = boundProject?.projectName ?? null;
         }
         const fastContextBlock = buildFastLaneContextBlock(identity, fastProjectName);
+        // A Stop that raced the lane's start was recorded as a pending
+        // stamp and consumed at registration, aborting this controller
+        // before the provider call — honor it without calling the
+        // provider at all.
+        throwIfFastAborted();
         const r = await streamText(
           simpleChatPrompt(message, fastContextBlock),
           (chunk) => { collected += chunk; },
@@ -612,6 +689,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             preferFree: true,
             maxTokens: 256,
             timeoutMs: 12_000,
+            // The execution signal, same as the main stream: Stop
+            // aborts the in-flight provider request and the chain
+            // rejects without failing over (an explicit stop is not a
+            // provider failure).
+            signal: laneAbort.signal,
             // One backoff retry per free lane on 429/transient failure
             // before failing over Groq → Gemini → OpenRouter free.
             providerRetries: 1,
@@ -633,6 +715,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
         );
         fastText = collected.trim() || null;
         if (!fastText) throw new Error("Free chat lane returned an empty reply.");
+        throwIfFastAborted();
         studioLog("message:simple_chat", {
           conversationId: conversation.id,
           userId,
@@ -640,6 +723,15 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           latencyMs: r.latencyMs,
         });
       } catch (err) {
+        if (laneAbort.signal.aborted) {
+          fastCancelled = true;
+          fastText = collected.trim() || "Cancelled.";
+          studioLog("message:simple_chat_cancelled", {
+            conversationId: conversation.id,
+            userId,
+            clientRequestId,
+          });
+        } else {
         fastFailed = true;
         fastText = namedFreeLaneFailure(err);
         studioLog("message:simple_chat_failed", {
@@ -649,43 +741,103 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           errorClass: err instanceof Error ? err.message.slice(0, 600) : "unknown",
           laneFailures: (err as { failures?: unknown })?.failures ?? null,
         });
+        }
       }
     } else if (detectIncompleteSearchAsk(message)) {
       fastText = incompleteSearchClarification(message);
     } else if (incompleteGeneral) {
       fastText = "Sure — change it to what? Tell me the new text, color, or section and I will edit it directly.";
     } else if (editMatch && conversation.projectId) {
+      // Same registration as the read-only branches — a pending Stop
+      // stamp is consumed here, before any transport work — but the
+      // write is the point of no return. Connect/read race the
+      // execution signal like the project-question branch, and an
+      // abort-check sits immediately before writeFile: a Stop that
+      // landed before the write is called prevents the edit entirely.
+      // The write itself is NOT raced: once called it runs to its own
+      // outcome, and if it resolves the edit has landed, so a Stop
+      // arriving during or after it settles completed truthfully via
+      // fastEditApplied at settlement below.
+      const editAbort = beginFastExecution();
       try {
-        const transport = await Promise.race([createWorkspaceTransport(conversation.projectId, userId), new Promise<null>((r) => setTimeout(() => r(null), 10000))]);
+        throwIfFastAborted();
+        const transport = await raceFastAbort(Promise.race([createWorkspaceTransport(conversation.projectId, userId), new Promise<null>((r) => setTimeout(() => r(null), 10000))]));
         if (transport) {
-          const index = await transport.readFile("index.html");
+          const index = await raceFastAbort(transport.readFile("index.html"));
+          throwIfFastAborted();
           const cleaned = index.content.replace(/<img[^>]+placeholder\.svg[^>]*>/gi, "");
           const count = cleaned.split(editMatch[1]).length - 1;
           if (count > 0) {
+            throwIfFastAborted();
             await transport.writeFile("index.html", cleaned.split(editMatch[1]).join(editMatch[2]));
+            fastEditApplied = true;
             fastText = `Done — changed ${count} place(s) from "${editMatch[1]}" to "${editMatch[2]}" in index.html. Preview refreshed; not published.`;
           } else fastText = `I checked index.html and did not find "${editMatch[1]}", so I changed nothing. Tell me the exact current text and I will swap it.`;
         }
-      } catch { fastText = null; }
+      } catch {
+        if (editAbort.signal.aborted && !fastEditApplied) {
+          fastCancelled = true;
+          fastText = "Cancelled.";
+          studioLog("message:edit_match_cancelled", {
+            conversationId: conversation.id,
+            userId,
+            clientRequestId,
+          });
+        } else if (!fastEditApplied) {
+          // Existing behavior: a transport failure with no Stop
+          // pressed falls through to the main execution.
+          fastText = null;
+        }
+      }
     } else if (webBrowsingEnabled && (detectExplicitWebSearchIntent(message) || detectWebSearchIntent(message))) {
-      const searched = await Promise.race([
-        detectAndExecuteTool(userId, message, { headers: req.headers, history: [], webBrowsingEnabled }),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 25000)),
-      ]);
-      fastText = searched?.executed ? searched.text : "I searched but it timed out. Try again with the town or ZIP and I will pull real sources.";
-      if (searched) fastSources = sourcesFromToolResult(searched);
-    } else if (isProjectQuestion && conversation.projectId) {
+      // Same cancellation wiring as the greeting lane. The tool layer
+      // accepts no signal, so Stop discards the in-flight search at
+      // this race — the discard the 25s timeout already performs.
+      const searchAbort = beginFastExecution();
       try {
-        const transport = await Promise.race([
+        throwIfFastAborted();
+        const searched = await raceFastAbort(Promise.race([
+          detectAndExecuteTool(userId, message, { headers: req.headers, history: [], webBrowsingEnabled }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 25000)),
+        ]));
+        throwIfFastAborted();
+        fastText = searched?.executed ? searched.text : "I searched but it timed out. Try again with the town or ZIP and I will pull real sources.";
+        if (searched) fastSources = sourcesFromToolResult(searched);
+      } catch (err) {
+        if (searchAbort.signal.aborted) {
+          fastCancelled = true;
+          fastText = "Cancelled.";
+          studioLog("message:web_search_cancelled", {
+            conversationId: conversation.id,
+            userId,
+            clientRequestId,
+          });
+        } else {
+          // Preserve this branch's existing failure behavior exactly:
+          // a tool error propagates. Release the registration first
+          // so no stale execution outlives the request.
+          releaseFastExecution();
+          throw err;
+        }
+      }
+    } else if (isProjectQuestion && conversation.projectId) {
+      // Same cancellation wiring as the greeting lane. The transport
+      // accepts no signal, so each read races the execution signal
+      // and a late result is discarded; the branch is read-only, so
+      // discarding is the whole semantics.
+      const projectAbort = beginFastExecution();
+      try {
+        throwIfFastAborted();
+        const transport = await raceFastAbort(Promise.race([
           createWorkspaceTransport(conversation.projectId, userId),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 10000)),
-        ]);
+        ]));
         if (transport) {
-          const listing = await transport.listFiles(".");
+          const listing = await raceFastAbort(transport.listFiles("."));
           const names = listing.entries.map((e) => e.name);
           let detail = "";
           if (names.includes("index.html")) {
-            const index = await transport.readFile("index.html");
+            const index = await raceFastAbort(transport.readFile("index.html"));
             const title = index.content.match(/<title>([^<]+)<\/title>/i)?.[1]?.trim() ?? "";
             const text = index.content.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
             const prices = [...text.matchAll(/([A-Z][A-Za-z&' ]{3,40}?)\s+(?:from\s+)?\$(\d+)/g)].slice(0, 8).map((m) => `${m[1].trim()} $${m[2]}`);
@@ -701,35 +853,81 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           // supporting detail. A project shape with no resolved name
           // keeps the exact previous wording — never invent a
           // description the resolver does not have.
-          const identityProject = await resolveProject(userId, conversation.projectId).catch(() => null);
+          const identityProject = await raceFastAbort(
+            resolveProject(userId, conversation.projectId).catch(() => null),
+          );
           const identityName = identityProject?.projectName?.trim() ?? "";
           const identityDescription = (identityProject?.projectDescription ?? "").trim().replace(/\.$/, "");
           const filesSentence = `From your project files: ${names.length} item(s) (${names.slice(0, 12).join(", ")}).`;
+          throwIfFastAborted();
           fastText = identityName
             ? `This project is "${identityName}"${identityDescription ? ` — ${identityDescription}` : ""}. ${filesSentence}${detail}`
             : `${filesSentence}${detail}`;
         }
-      } catch { fastText = null; }
+      } catch {
+        if (projectAbort.signal.aborted) {
+          fastCancelled = true;
+          fastText = "Cancelled.";
+          studioLog("message:project_question_cancelled", {
+            conversationId: conversation.id,
+            userId,
+            clientRequestId,
+          });
+        } else {
+          // Existing behavior: a read failure falls through to the
+          // main execution, which can answer from full context.
+          fastText = null;
+        }
+      }
+    }
+    // A Stop that landed while a branch produced no reply (transport
+    // timeout, read failure) must still settle cancelled here — the
+    // pending stamp was consumed by the branch's registration, so
+    // falling through would start the main execution after an
+    // explicit Stop with nothing left to cancel it.
+    if (!fastText && fastAborted()) {
+      fastCancelled = true;
+      fastText = "Cancelled.";
     }
     if (fastText) {
+      // Final aborted check before persisting: a Stop that landed
+      // after the provider answered still settles cancelled — unless
+      // the edit-match write already landed, in which case completed
+      // is the truthful settlement and the "Done" reply stands.
+      if (fastAborted() && !fastFailed && !fastEditApplied) fastCancelled = true;
+      const fastStatus = fastCancelled ? "cancelled" : fastFailed ? "failed" : "completed";
       const { message: fastAssistant } = await insertMessage({
         conversationId: conversation.id, ownerId: userId, projectId: conversation.projectId,
         role: "assistant", agentSlug, agentInstanceId: runtimeAgent?.agentInstanceId || null,
-        content: fastText, status: fastFailed ? "failed" : "completed", parentMessageId: userMessage.id,
+        content: fastText, status: fastStatus, parentMessageId: userMessage.id,
         ...(fastSources.length > 0 ? { sources: fastSources } : {}),
       });
+      releaseFastExecution();
       if (fastAssistant) {
         const enc = new TextEncoder();
         const evt = (o: unknown) => enc.encode(`data: ${JSON.stringify(o)}\n\n`);
         const fastStream = new ReadableStream({ start(controller) {
-          controller.enqueue(evt({ type: "text", text: fastText }));
-          controller.enqueue(evt({ type: "done", userMessage, assistantMessage: { ...fastAssistant, content: fastText, status: fastFailed ? "failed" : "completed", ...(fastSources.length ? { sources: fastSources } : {}) }, revision: newRevision, turnKind: "tool_answer" }));
+          if (!fastCancelled) controller.enqueue(evt({ type: "text", text: fastText }));
+          controller.enqueue(evt({ type: "done", userMessage, assistantMessage: { ...fastAssistant, content: fastText, status: fastStatus, ...(fastSources.length ? { sources: fastSources } : {}) }, revision: newRevision, turnKind: "tool_answer" }));
           controller.enqueue(enc.encode("data: [DONE]\n\n"));
           controller.close();
         }});
         return new Response(fastStream, { headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive" } });
       }
+      if (fastCancelled) {
+        // The cancelled row could not be inserted — still never fall
+        // through into the main execution after an explicit Stop.
+        const enc = new TextEncoder();
+        const evt = (o: unknown) => enc.encode(`data: ${JSON.stringify(o)}\n\n`);
+        const cancelledStream = new ReadableStream({ start(controller) {
+          controller.enqueue(evt({ type: "cancelled", reason: "Cancelled by user" }));
+          controller.enqueue(enc.encode("data: [DONE]\n\n"));
+          controller.close();
+        }});
+        return new Response(cancelledStream, { headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive" } });
+      }
     }
+    releaseFastExecution();
   }
 
   // 5. Resolve the project this RUN operates in — one identity for the
