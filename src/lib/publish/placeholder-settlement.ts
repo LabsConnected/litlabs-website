@@ -34,6 +34,7 @@
  */
 
 import {
+  hoursClaimIsTraceable,
   validateNoFabricatedContent,
   type FabricationCheckFile,
   type FabricationViolation,
@@ -196,6 +197,16 @@ function locateFactReplacements(
 
     // Opening hours (guard class 11): closed-day / open-daily /
     // weekday time-range claims not traceable to provided facts.
+    // The TRACE is the guard's own (hoursClaimIsTraceable over
+    // the shared business-hours parser, guard profile — PR
+    // #1362 follow-up, Fix 2, 2026-12-22): settlement judges
+    // hours exactly as the guard does, exact-range rule and
+    // all. The trace this block carried before — the weekday
+    // appears in the facts + the facts contain any digit — was
+    // the retired round-1 rule round 2 removed from the guard
+    // for laundering invented hours (facts stating "Open
+    // Monday 9 AM to 5 PM" passed a page's "Monday: 8 AM –
+    // 8 PM" as provided, and settlement left it standing).
     // Run-6 correction (2026-12-20): matched on the visible-text
     // PROJECTION (tags collapsed to single spaces — the guard's
     // class-11 surface), because generated hours rows split the day
@@ -215,12 +226,7 @@ function locateFactReplacements(
     for (const re of hoursPatterns) {
       for (const m of projection.text.matchAll(re)) {
         const claim = m[0].trim().toLowerCase().replace(/\s+/g, " ");
-        const weekday =
-          claim.match(/monday|tuesday|wednesday|thursday|friday|saturday|sunday/)?.[0] ?? "";
-        const traced =
-          traceable(claim) ||
-          (weekday !== "" && facts.includes(weekday) && /\d/.test(facts));
-        if (traced) continue;
+        if (hoursClaimIsTraceable(claim, facts)) continue;
         let start = projection.starts[m.index ?? 0];
         const end = projection.ends[(m.index ?? 0) + m[0].length - 1];
         if (start === undefined || end === undefined) continue;

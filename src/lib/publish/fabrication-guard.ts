@@ -44,6 +44,13 @@
  * same rule. The one surviving bracket is "[Your price]" for an
  * unpriced menu/service item (see class 13's scoped exception).
  */
+import {
+  daySetFromText,
+  extractTimesInText,
+  parseBusinessHours,
+  scheduleHasExactRange,
+} from "../business-hours";
+
 export const NO_INVENTED_FACTS_PROMPT =
   "## Business facts — never invent\n" +
   "Use ONLY facts the user actually provided — in this conversation, the project brief, or the existing project files. " +
@@ -647,493 +654,67 @@ function yearsClaimIsTraceable(
   return false;
 }
 
-const WEEKDAY_INDEX: Record<string, number> = {
-  monday: 0, tuesday: 1, wednesday: 2, thursday: 3,
-  friday: 4, saturday: 5, sunday: 6,
-};
+// ─── Opening-hours tracing (class 11) ────────────────────────
+//
+// The hours grammar lives in ONE shared parser now
+// (src/lib/business-hours.ts, PR #1362 architectural rebuild):
+// the facts are parsed once into a normalized seven-day
+// schedule and this class's trace test is a lookup over that
+// schedule — the same schedule the composer builds a site
+// from. The guard's profile is the strict one, as before:
+// full weekday names only (abbreviated names in facts
+// attribute nothing — pinned by the round-7 matrix), and no
+// day-less fallback (a range the facts state for no day
+// vouches for no day).
 
-interface WeekdayMention {
-  day: number;
-  index: number;
-  end: number;
-}
-
-/** Every weekday mention in a text, with its position. */
-function weekdayMentionsFrom(text: string): WeekdayMention[] {
-  const found: WeekdayMention[] = [];
-  for (const m of text.matchAll(/\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b/gi)) {
-    const day = WEEKDAY_INDEX[m[1].toLowerCase()];
-    if (day !== undefined) found.push({ day, index: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
-  }
-  return found;
-}
-
-/** Weekday set a text names, expanding explicit ranges ("Monday – Friday", "Monday through Friday"). */
-function weekdaySetFrom(text: string): Set<number> {
-  const days = new Set<number>();
-  const found = weekdayMentionsFrom(text);
-  for (const f of found) days.add(f.day);
-  for (let i = 0; i + 1 < found.length; i++) {
-    const between = text.slice(found[i].end, found[i + 1].index);
-    if (/^\s*(?:–|—|-|to|through|thru)\s*$/i.test(between)) {
-      let d = found[i].day;
-      while (d !== found[i + 1].day) {
-        d = (d + 1) % 7;
-        days.add(d);
-      }
-    }
-  }
-  return days;
-}
-
-/**
- * One end of a time range — the shared time grammar, mirrored
- * from site-compose (parseTimeEndpoint / resolveRangeMinutes /
- * TIME_RANGE_RE) so the guard reads claims and facts in exactly
- * the forms the composer accepts: explicit meridiem, 24-hour
- * HH:MM, a meridiem carried on only one endpoint ("9–5 PM",
- * "9 AM – 5"), and bare shorthand ("9-5"). Round 3 (PR #1362
- * Greptile): class 11 previously understood only full meridiem
- * forms on both sides — shorthand claims were never extracted,
- * and shorthand facts could not support a full-form claim.
- * Round 4: the mirror also carries the composer's bare-twelve
- * rule (a bare 12 next to an unambiguous partner reads in the
- * partner's half-day), so "12:00–14:00" is noon–2 PM here too.
- */
-interface ClaimTimeEndpoint {
-  fixed: number | null;
-  am: number;
-  pm: number;
-  meridiem: "am" | "pm" | null;
-  /** A bare hour-12 endpoint with no meridiem of its own (AM
-   *  candidate midnight, PM candidate noon) — see the mirror
-   *  note on resolveClaimRangeMinutes. */
-  twelve: boolean;
-}
-
-function parseClaimTimeEndpoint(raw: string): ClaimTimeEndpoint | null {
-  const m = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i.exec(raw.trim());
-  if (!m) return null;
-  const hour = parseInt(m[1], 10);
-  const minute = parseInt(m[2] ?? "0", 10);
-  if (hour > 23 || minute > 59) return null;
-  const meridiem = m[3] ? (m[3].toLowerCase() as "am" | "pm") : null;
-  if (meridiem) {
-    const h = hour % 12;
-    const fixed = (meridiem === "pm" ? h + 12 : h) * 60 + minute;
-    return { fixed, am: fixed, pm: fixed, meridiem, twelve: false };
-  }
-  if (hour > 12) {
-    const fixed = hour * 60 + minute;
-    return { fixed, am: fixed, pm: fixed, meridiem: null, twelve: false };
-  }
-  const am = (hour % 12) * 60 + minute;
-  return { fixed: null, am, pm: am + 720, meridiem: null, twelve: hour === 12 };
-}
-
-/**
- * Candidate minutes for one endpoint, most plausible first —
- * the same ordering as site-compose's endpointOptions, including
- * the round-4 bare-twelve rule: next to an unambiguous partner a
- * bare twelve is tried in the partner's half-day first, so
- * "12:00–14:00" resolves to noon–2 PM on the claim side and the
- * facts side alike.
- */
-function claimEndpointOptions(
-  self: ClaimTimeEndpoint,
-  partner: ClaimTimeEndpoint,
-): number[] {
-  if (self.fixed !== null) return [self.fixed];
-  if (partner.meridiem) {
-    return partner.meridiem === "pm" ? [self.pm, self.am] : [self.am, self.pm];
-  }
-  if (self.twelve && partner.fixed !== null) {
-    return partner.fixed >= 720 ? [self.pm, self.am] : [self.am, self.pm];
-  }
-  return [self.am, self.pm];
-}
-
-function resolveClaimRangeMinutes(
-  a: ClaimTimeEndpoint,
-  b: ClaimTimeEndpoint,
-): [number, number] | null {
-  if (a.fixed !== null && b.fixed !== null) return [a.fixed, b.fixed];
-  const aOpts = claimEndpointOptions(a, b);
-  const bOpts = claimEndpointOptions(b, a);
-  for (const open of aOpts) {
-    for (const close of bOpts) {
-      if (open < close) return [open, close];
-    }
-  }
-  return null;
-}
-
-const CLAIM_TIME_RANGE_RE =
-  /(?<![$£€])\b(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*(?:to|-|–|—|until)\s*(?<![$£€])(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)/gi;
-
-/** Times in a text, as minutes since midnight — ranges resolved
- *  by the shared grammar first, then standalone meridiem times
- *  outside any range. Exactly timedItemsIn's times, flattened. */
-function claimTimesIn(text: string): number[] {
-  return timedItemsIn(text).flatMap((item) => item.times);
-}
-
-/**
- * Times in a text, with the position of each item — the same
- * extraction as claimTimesIn (ranges resolved by the shared
- * grammar, then standalone meridiem times outside any range),
- * keeping each item's span so callers can attribute times to
- * nearby text. claimTimesIn is exactly this list's times,
- * flattened.
- */
-interface TimedItem {
-  start: number;
-  end: number;
-  times: number[];
-}
-
-function timedItemsIn(text: string): TimedItem[] {
-  const items: TimedItem[] = [];
-  const rangeSpans: Array<readonly [number, number]> = [];
-  for (const m of text.matchAll(CLAIM_TIME_RANGE_RE)) {
-    const a = parseClaimTimeEndpoint(m[1]);
-    const b = parseClaimTimeEndpoint(m[2]);
-    if (!a || !b) continue;
-    const resolved = resolveClaimRangeMinutes(a, b);
-    if (!resolved) continue;
-    const start = m.index ?? 0;
-    items.push({ start, end: start + m[0].length, times: [resolved[0], resolved[1]] });
-    rangeSpans.push([start, start + m[0].length]);
-  }
-  for (const m of text.matchAll(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/gi)) {
-    const at = m.index ?? 0;
-    if (rangeSpans.some(([s, e]) => at >= s && at < e)) continue;
-    let h = parseInt(m[1], 10) % 12;
-    if (/pm/i.test(m[3])) h += 12;
-    items.push({
-      start: at,
-      end: at + m[0].length,
-      times: [h * 60 + parseInt(m[2] ?? "0", 10)],
-    });
-  }
-  return items.sort((x, y) => x.start - y.start);
-}
-
-/**
- * Day sets the collective words name: "weekdays" is
- * Monday–Friday, "weekends" is Saturday–Sunday, and "daily" /
- * "every day" / "seven days" / "7 days" is the whole week —
- * the same vocabulary the composer reads (daySetFromLabel in
- * site-compose).
- */
-function collectiveDaysIn(text: string): Set<number> {
-  const days = new Set<number>();
-  if (/\bweekdays?\b/i.test(text)) for (const d of [0, 1, 2, 3, 4]) days.add(d);
-  if (/\bweekends?\b/i.test(text)) for (const d of [5, 6]) days.add(d);
-  if (/\b(?:daily|every day|seven days|7 days)\b/i.test(text)) {
-    for (const d of [0, 1, 2, 3, 4, 5, 6]) days.add(d);
-  }
-  return days;
-}
-
-/**
- * Days a text states as closed: a weekday named with "closed"
- * on either side of it within the same clause, or a collective
- * word "closed" directly governs ("closed weekends",
- * "closed on Sundays" via the weekday patterns, "weekends are
- * closed") — mirroring parseBriefHours' closedDays extraction
- * in site-compose, with the guard's full-name-only weekday
- * grammar.
- */
-function closedDaysFromFacts(facts: string): Set<number> {
-  const closed = new Set<number>();
-  const dayAlt =
-    "(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?";
-  for (const m of facts.matchAll(new RegExp(`\\b${dayAlt}\\b[^.!?]{0,20}?\\bclosed\\b`, "gi"))) {
-    for (const d of weekdaySetFrom(m[0])) closed.add(d);
-  }
-  for (const m of facts.matchAll(new RegExp(`\\bclosed\\b[^.!?]{0,20}?\\b${dayAlt}\\b`, "gi"))) {
-    for (const d of weekdaySetFrom(m[0])) closed.add(d);
-  }
-  for (const m of facts.matchAll(/\bclosed\b\s+(?:on\s+)?(weekdays?|weekends?)\b/gi)) {
-    for (const d of collectiveDaysIn(m[0])) closed.add(d);
-  }
-  for (const m of facts.matchAll(/\b(weekdays?|weekends?)\b\s+(?:are\s+)?closed\b/gi)) {
-    for (const d of collectiveDaysIn(m[0])) closed.add(d);
-  }
-  return closed;
-}
-
-/**
- * Times the facts state FOR each weekday (rounds 5–7, PR #1362
- * Greptile). Round 8 adds three rules to the claim ownership
- * below: "from" is a day→range connector (the direct-trail
- * gap), a forward claim cannot cross a sentence boundary or
- * a closure clause, and collective words in a range's own
- * statement credit their day sets minus any days a closure
- * clause states — the same three rules parseBriefHours
- * applies on the composer side. Round 5 paired each claimed weekday with that day's
- * own times instead of pooling all times and days independently
- * (one day's hours traced under another day's name). Round 6
- * grouped weekday mentions and attached each range to a group,
- * but two of its rules misfired on ordinary phrasing (round 7):
- * a ", and on <next day>" after a completed "day + range" unit
- * stole that range for the next day, and a comma after a
- * completed "range + day" unit grouped the next day into the
- * finished unit, so swapped hours passed. Round 7 replaces
- * group-then-attach with per-range CLAIM ownership over the
- * mention/range token stream, under three principles:
- *  1. A range owns the day mentions it directly trails — the
- *     run of mentions ending just before it, walked back over
- *     list/range connectors only ("Monday and Wednesday,
- *     9 AM to 5 PM", "Monday: 9 AM – 5 PM"). A range that
- *     completes its own day unit is never stolen by an "on"
- *     attachment that follows it (", and on Tuesday" opens the
- *     next unit).
- *  2. A range that trails no unclaimed mention owns the
- *     mentions it precedes — the run starting just after it,
- *     walked forward over the same connectors ("9 AM to 5 PM
- *     on Monday", "9 AM to 5 PM Monday"). A comma between bare
- *     day mentions still groups them under this rule.
- *  3. A forward claim is provisional on the last mention it
- *     sweeps: a range that directly trails a forward-claimed
- *     mention takes that mention for itself ("9 AM to 5 PM on
- *     Monday, Tuesday: 10 AM to 2 PM" — Tuesday heads its own
- *     unit). A range that claims no mention joins the claim of
- *     the nearest claimed range with no mention between them
- *     (split hours: "Monday: 9 AM to 1 PM, 2 PM to 5 PM").
- * A mention joined to the next by a range connector ("–",
- * "to", "through", …) also carries the days in between
- * ("Monday through Friday" carries all five). This is the same
- * per-day discipline the composer applies in repair
- * (parseBriefHours' byDay map, which mirrors these principles).
- */
-function factTimesByWeekday(facts: string): Map<number, Set<number>> {
-  const byDay = new Map<number, Set<number>>();
-  const mentions = weekdayMentionsFrom(facts);
-  const items = timedItemsIn(facts);
-  if (items.length === 0) return byDay;
-
-  // Mentions are joined into one run only by list connectors
-  // (commas, "&", "and") or range connectors — any other text
-  // between two mentions (a time range, a period, a verb) ends
-  // the run.
-  const LIST_OR_RANGE_GAP = /^[\s,&]*(?:(?:and|to|through|thru|–|—|-)[\s,&]*)*$/i;
-  const RANGE_JOIN = /^\s*(?:–|—|-|to|through|thru)\s*$/i;
-  // A range directly trails a mention when only label
-  // punctuation (space, colon, comma, semicolon) separates
-  // them, or the connector word "from" (round 8:
-  // "Open Monday from 9 AM to 5 PM" — the gap " from " was
-  // rejected, the range attached to nothing, and the correct
-  // Monday row was flagged).
-  const DIRECT_TRAIL_GAP = /^[\s,:;]*(?:from)?[\s,:;]*$/i;
-
-  const gapText = (from: number, to: number) => facts.slice(from, to);
-  const itemInside = (from: number, to: number) =>
-    items.some((it) => it.start < to && it.end > from);
-
-  // owner: mention index -> item index; claimKind records how
-  // the mention was claimed, because only a FORWARD claim can
-  // lose its last mention to a range that directly trails it.
-  const owner = new Map<number, number>();
-  const claimKind = new Map<number, "trail" | "forward">();
-  const claimRun = (itemIdx: number, run: number[], kind: "trail" | "forward") => {
-    for (const mi of run) {
-      owner.set(mi, itemIdx);
-      claimKind.set(mi, kind);
-    }
-  };
-
-  items.forEach((item, ii) => {
-    let prevMi = -1;
-    let nextMi = -1;
-    mentions.forEach((m, mi) => {
-      if (m.end <= item.start) prevMi = mi;
-      else if (nextMi === -1) nextMi = mi;
-    });
-
-    // Principle 1: the range directly trails an unclaimed
-    // mention — it owns that mention's run.
-    if (prevMi >= 0 && !owner.has(prevMi)) {
-      const gap = gapText(mentions[prevMi].end, item.start);
-      if (DIRECT_TRAIL_GAP.test(gap)) {
-        const run = [prevMi];
-        for (let j = prevMi; j > 0 && !owner.has(j - 1); j--) {
-          if (!LIST_OR_RANGE_GAP.test(gapText(mentions[j - 1].end, mentions[j].index))) break;
-          run.unshift(j - 1);
-        }
-        claimRun(ii, run, "trail");
-        return;
-      }
-    }
-
-    // Principle 2: the range precedes an unclaimed mention —
-    // it owns the run that starts there. Round 8: a forward
-    // claim cannot cross a sentence boundary or a closure
-    // clause — in "Monday: 9 AM to 1 PM, 2 PM to 5 PM.
-    // Tuesday is closed." the afternoon range forward-claimed
-    // Tuesday across the period, so Monday's own row was
-    // flagged and the closed day's row passed; the comma form
-    // ("…, closed Tuesday") is the same shape without the
-    // period. (The range is not lost: with the claim blocked
-    // it joins the preceding claim under principle 3 — split
-    // hours.)
-    if (
-      nextMi >= 0 &&
-      !owner.has(nextMi) &&
-      !itemInside(item.end, mentions[nextMi].index) &&
-      !/(?:[.!?]|\bclosed\b)/i.test(gapText(item.end, mentions[nextMi].index))
-    ) {
-      const run = [nextMi];
-      for (let j = nextMi; j + 1 < mentions.length && !owner.has(j + 1); j++) {
-        if (!LIST_OR_RANGE_GAP.test(gapText(mentions[j].end, mentions[j + 1].index))) break;
-        run.push(j + 1);
-      }
-      claimRun(ii, run, "forward");
-      return;
-    }
-
-    // Principle 3, first half: the range directly trails a
-    // forward-claimed mention — the mention heads its own
-    // unit, so it changes hands.
-    if (prevMi >= 0 && claimKind.get(prevMi) === "forward") {
-      const gap = gapText(mentions[prevMi].end, item.start);
-      if (DIRECT_TRAIL_GAP.test(gap)) {
-        owner.set(prevMi, ii);
-        claimKind.set(prevMi, "trail");
-      }
-    }
-  });
-
-  // Days each item owns: its claimed mentions, with range
-  // connectors between consecutive claimed mentions expanding
-  // the days in between.
-  const daysOfItem = (itemIdx: number): Set<number> => {
-    const days = new Set<number>();
-    const owned: number[] = [];
-    mentions.forEach((m, mi) => {
-      if (owner.get(mi) === itemIdx) owned.push(mi);
-    });
-    owned.forEach((mi, k) => {
-      days.add(mentions[mi].day);
-      const nextOwned = owned[k + 1];
-      if (nextOwned === mi + 1) {
-        const gap = gapText(mentions[mi].end, mentions[nextOwned].index);
-        if (RANGE_JOIN.test(gap)) {
-          let d = mentions[mi].day;
-          while (d !== mentions[nextOwned].day) {
-            d = (d + 1) % 7;
-            days.add(d);
-          }
-        }
-      }
-    });
-    return days;
-  };
-  const itemDays = items.map((_, ii) => daysOfItem(ii));
-
-  // Principle 3, second half: an item that claimed no mention
-  // (a split-hours continuation) joins the claim of the nearest
-  // claimed item with no mention between them.
-  const mentionInside = (from: number, to: number) =>
-    mentions.some((m) => m.index >= from && m.end <= to);
-  items.forEach((item, ii) => {
-    if (itemDays[ii].size > 0) return;
-    for (let j = ii - 1; j >= 0; j--) {
-      if (itemDays[j].size === 0) continue;
-      if (mentionInside(items[j].end, item.start)) break;
-      itemDays[ii] = itemDays[j];
-      return;
-    }
-    for (let j = ii + 1; j < items.length; j++) {
-      if (itemDays[j].size === 0) continue;
-      if (mentionInside(item.end, items[j].start)) break;
-      itemDays[ii] = itemDays[j];
-      return;
-    }
-  });
-
-  // Collective words (round 8): a range also credits the day
-  // sets a collective word in its own statement names —
-  // "weekdays", "weekends", "daily" / "every day" /
-  // "seven days" — read from the range's statement span (the
-  // text between the neighbouring ranges, inside its
-  // sentence), the same span discipline the composer applies
-  // in parseBriefHours. A closure clause subtracts its days
-  // from the days a collective opened (closedDaysFromFacts):
-  // "Open weekdays 9 AM to 5 PM; closed weekends" credits
-  // Monday–Friday, not all seven. The subtraction touches
-  // only collective-derived days — days the range claimed by
-  // name above stand as stated.
-  const closedDays = closedDaysFromFacts(facts);
-  const rangeItemIdxs = items
-    .map((it, ii) => (it.times.length === 2 ? ii : -1))
-    .filter((ii) => ii >= 0);
-  rangeItemIdxs.forEach((ii, k) => {
-    const item = items[ii];
-    const before = facts.slice(0, item.start);
-    const lastBreak = Math.max(
-      before.lastIndexOf(". "),
-      before.lastIndexOf("! "),
-      before.lastIndexOf("? "),
-    );
-    const spanStart = Math.max(
-      k > 0 ? items[rangeItemIdxs[k - 1]].end : 0,
-      lastBreak >= 0 ? lastBreak + 2 : 0,
-    );
-    const after = facts.slice(item.end);
-    const sentenceEndMatch = /[.!?]/.exec(after);
-    const spanEnd = Math.min(
-      k + 1 < rangeItemIdxs.length ? items[rangeItemIdxs[k + 1]].start : facts.length,
-      sentenceEndMatch ? item.end + sentenceEndMatch.index + 1 : facts.length,
-    );
-    const span = facts.slice(spanStart, Math.max(spanStart, spanEnd));
-    const collective = collectiveDaysIn(span);
-    if (collective.size === 0) return;
-    // Copy before adding: a split-hours continuation shares
-    // its claim's set (principle 3), and its own statement's
-    // collectives are not the first range's.
-    itemDays[ii] = new Set(itemDays[ii]);
-    for (const d of collective) {
-      if (!closedDays.has(d)) itemDays[ii].add(d);
-    }
-  });
-
-  items.forEach((item, ii) => {
-    for (const d of itemDays[ii]) {
-      if (!byDay.has(d)) byDay.set(d, new Set());
-      for (const t of item.times) byDay.get(d)!.add(t);
-    }
-  });
-  return byDay;
-}
+const GUARD_HOURS_OPTIONS = {
+  abbreviatedWeekdays: false,
+  daylessRangeAppliesToAllDays: false,
+} as const;
 
 /**
  * Is an opening-hours claim traceable to the provided facts? The
  * claim traces verbatim, or — for a time-range claim — when every
- * weekday it names carries BOTH of the claim's times in the facts
- * stated for that weekday (round 5: times and days are paired,
- * not pooled — Monday's range no longer passes as Tuesday's). A
- * closed claim traces when the facts state that day closed
- * (closedDaysFromFacts). Anything weaker (the round-1
- * weekday+any-digit fallback) let invented rows ride on unrelated
- * numbers.
+ * weekday it names carries the claim's range EXACTLY in the
+ * schedule the facts state for that weekday: same open, same
+ * close, from one stated range (round 5: times and days are
+ * paired, not pooled — Monday's range no longer passes as
+ * Tuesday's; PR #1362 follow-up Fix 1: the pairing is by RANGE,
+ * not by endpoint set — over a split shift the stitched claim
+ * "9 AM – 5 PM" no longer traces on 9–1 + 2–5, because the
+ * business never stated those continuous hours; the composer
+ * has always traced plan rows by this exact-range rule). A
+ * closed claim traces when the facts state that day closed.
+ * Anything weaker (the round-1 weekday+any-digit fallback) let
+ * invented rows ride on unrelated numbers.
+ *
+ * Exported for the placeholder settlement, which must judge
+ * hours EXACTLY as this guard does (PR #1362 follow-up, Fix 2)
+ * — one trace rule, two callers, no second copy to drift.
  */
-function hoursClaimIsTraceable(claim: string, facts: string): boolean {
+export function hoursClaimIsTraceable(claim: string, facts: string): boolean {
   if (facts.includes(claim)) return true;
-  const claimTimes = claimTimesIn(claim);
+  const claimTimes = extractTimesInText(claim);
   if (claimTimes.length >= 2) {
-    const claimDays = weekdaySetFrom(claim);
+    const claimDays = daySetFromText(claim);
     if (claimDays.size === 0) {
       // No weekday named: keep the pooled test. The class-11
       // patterns always name a day, so this is defensive only.
-      const factsTimes = claimTimesIn(facts);
+      const factsTimes = extractTimesInText(facts);
       return claimTimes.every((t) => factsTimes.includes(t));
     }
-    const byDay = factTimesByWeekday(facts);
+    // The claim's times are (open, close) pairs in text order;
+    // each pair must be one range the facts state for the day.
+    // An odd count cannot pair up — it does not trace.
+    if (claimTimes.length % 2 !== 0) return false;
+    const schedule = parseBusinessHours(facts, GUARD_HOURS_OPTIONS);
     return [...claimDays].every((d) => {
-      const dayTimes = byDay.get(d);
-      return dayTimes !== undefined && claimTimes.every((t) => dayTimes.has(t));
+      for (let i = 0; i + 1 < claimTimes.length; i += 2) {
+        if (!scheduleHasExactRange(schedule, d, claimTimes[i], claimTimes[i + 1])) {
+          return false;
+        }
+      }
+      return true;
     });
   }
   if (/\bclosed\b/.test(claim)) {
@@ -1142,11 +723,11 @@ function hoursClaimIsTraceable(claim: string, facts: string): boolean {
     // anywhere in the facts plus "closed" anywhere — traced
     // "Monday: Closed" from facts that closed only the
     // weekend).
-    const claimDays = weekdaySetFrom(claim);
-    const closed = closedDaysFromFacts(facts);
+    const claimDays = daySetFromText(claim);
+    const schedule = parseBusinessHours(facts, GUARD_HOURS_OPTIONS);
     return (
       claimDays.size > 0 &&
-      [...claimDays].every((d) => closed.has(d))
+      [...claimDays].every((d) => schedule.closedDays.has(d))
     );
   }
   return false;

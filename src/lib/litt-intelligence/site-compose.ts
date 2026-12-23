@@ -10,6 +10,11 @@ import {
   validateImageBlueprint,
   type ImageBlueprintSlot,
 } from "../studio/image-blueprint";
+import {
+  daySetFromText,
+  extractTimesInText,
+  parseBusinessHours,
+} from "../business-hours";
 
 /**
  * Deterministic site composer — the JSON-first generation path for the
@@ -987,174 +992,26 @@ export function packDemoServiceItem(
  */
 const PHONE_RE = /(\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}/g;
 
-// ─── Brief-stated opening hours (PR #1362 Greptile round 2) ─────────
+// ─── Brief-stated opening hours ─────────────────────────────
 //
-// The round-1 repair kept EVERY model hours row whenever the brief
-// mentioned any weekday next to any time — "We are open Monday
-// 9 AM to 5 PM" laundered a Monday "8 AM – 8 PM" row. Hours now
-// trace per row: the brief is parsed into day → stated time ranges
-// (plus closed days), and a row survives only when its day and both
-// of its times match what the brief stated for that day.
+// The hours grammar lives in ONE shared parser now
+// (src/lib/business-hours.ts, PR #1362 architectural rebuild):
+// the brief is parsed once into a normalized seven-day
+// schedule, and a row survives only when its day and both of
+// its times match what the schedule states for that day — the
+// same schedule the publish guard checks finished pages
+// against. The composer's profile is the permissive one, as
+// before: abbreviated weekday names (Mon, Tue, ...) are
+// accepted, and a range whose statement names no day applies
+// to every day. Hours trace per row (round 2): the round-1
+// test kept EVERY row whenever the brief mentioned any
+// weekday next to any time, so "open Monday 9-5" laundered a
+// Monday "8 AM - 8 PM" row.
 
-const WEEKDAY_INDEX: Record<string, number> = {
-  monday: 0, mon: 0, tuesday: 1, tue: 1, wednesday: 2, wed: 2,
-  thursday: 3, thu: 3, friday: 4, fri: 4, saturday: 5, sat: 5,
-  sunday: 6, sun: 6,
-};
-const WEEKDAY_TOKEN_RE =
-  /\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)s?\b/gi;
-
-/** Weekday set a text names, expanding explicit ranges ("Monday – Friday", "Monday through Friday"). */
-function daySetFromLabel(text: string): Set<number> {
-  const days = new Set<number>();
-  if (/\bweekdays?\b/i.test(text)) for (const d of [0, 1, 2, 3, 4]) days.add(d);
-  if (/\bweekends?\b/i.test(text)) for (const d of [5, 6]) days.add(d);
-  if (/\b(?:daily|every day|seven days|7 days)\b/i.test(text)) for (const d of [0, 1, 2, 3, 4, 5, 6]) days.add(d);
-  const found: Array<{ day: number; index: number; end: number }> = [];
-  for (const m of text.matchAll(WEEKDAY_TOKEN_RE)) {
-    const day = WEEKDAY_INDEX[m[1].toLowerCase()];
-    if (day !== undefined) found.push({ day, index: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
-  }
-  for (const f of found) days.add(f.day);
-  for (let i = 0; i + 1 < found.length; i++) {
-    const between = text.slice(found[i].end, found[i + 1].index);
-    if (/^\s*(?:–|—|-|to|through|thru)\s*$/i.test(between)) {
-      let d = found[i].day;
-      while (d !== found[i + 1].day) {
-        d = (d + 1) % 7;
-        days.add(d);
-      }
-    }
-  }
-  return days;
-}
-
-function parseTimeToMinutes(raw: string): number | null {
-  const m = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)$/i.exec(raw.trim());
-  if (!m) return null;
-  let h = parseInt(m[1], 10) % 12;
-  if (/pm/i.test(m[3])) h += 12;
-  return h * 60 + parseInt(m[2] ?? "0", 10);
-}
-
-/**
- * One end of a time range. `fixed` is set when the form is
- * unambiguous on its own — an explicit meridiem, or a 24-hour time
- * (hour > 12). A bare 12-hour endpoint ("9", "09:00") keeps its AM
- * and PM candidates; the range resolution below picks between
- * them. The grammar is shared by the brief parser and the row
- * reader (and mirrored by the publish guard's class 11), so a
- * brief and a row written in different shorthands normalize to
- * identical minute pairs (PR #1362 Greptile round 3: round 2's
- * grammar demanded a meridiem on every endpoint, so "open Monday
- * 9-5" in the brief and "9–5 PM" in a row both failed to parse
- * and legitimate rows collapsed).
- */
-interface TimeEndpoint {
-  fixed: number | null;
-  am: number;
-  pm: number;
-  meridiem: "am" | "pm" | null;
-  /** A bare hour-12 endpoint ("12", "12:00") with no meridiem of
-   *  its own: its AM candidate is midnight and its PM candidate
-   *  is noon — the one endpoint whose two readings straddle the
-   *  whole day, so candidate order decides the range. */
-  twelve: boolean;
-}
-
-function parseTimeEndpoint(raw: string): TimeEndpoint | null {
-  const m = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i.exec(raw.trim());
-  if (!m) return null;
-  const hour = parseInt(m[1], 10);
-  const minute = parseInt(m[2] ?? "0", 10);
-  if (hour > 23 || minute > 59) return null;
-  const meridiem = m[3] ? (m[3].toLowerCase() as "am" | "pm") : null;
-  if (meridiem) {
-    const h = hour % 12;
-    const fixed = (meridiem === "pm" ? h + 12 : h) * 60 + minute;
-    return { fixed, am: fixed, pm: fixed, meridiem, twelve: false };
-  }
-  if (hour > 12) {
-    const fixed = hour * 60 + minute;
-    return { fixed, am: fixed, pm: fixed, meridiem: null, twelve: false };
-  }
-  const am = (hour % 12) * 60 + minute;
-  return { fixed: null, am, pm: am + 720, meridiem: null, twelve: hour === 12 };
-}
-
-/**
- * Candidate minutes for one endpoint of a range, most plausible
- * first. A fixed endpoint has one candidate. An endpoint with no
- * meridiem of its own first borrows its partner's ("9–5 PM" is
- * 9 AM–5 PM; "9 AM – 5" is 9 AM–5 PM). A bare twelve is the one
- * exception to the plain AM-first fallback: next to an
- * unambiguous partner it is tried in the partner's half-day
- * first, because "12:00–14:00" is noon–2 PM — AM-first made it
- * midnight–2 PM, since 00:00 < 14:00 is technically a valid
- * range (PR #1362 Greptile round 4). Otherwise the first
- * assignment yielding open < close wins, AM before PM ("9-5" is
- * 9 AM–5 PM).
- */
-function endpointOptions(self: TimeEndpoint, partner: TimeEndpoint): number[] {
-  if (self.fixed !== null) return [self.fixed];
-  if (partner.meridiem) {
-    return partner.meridiem === "pm" ? [self.pm, self.am] : [self.am, self.pm];
-  }
-  if (self.twelve && partner.fixed !== null) {
-    return partner.fixed >= 720 ? [self.pm, self.am] : [self.am, self.pm];
-  }
-  return [self.am, self.pm];
-}
-
-/**
- * Resolve a range's endpoints to an [open, close] minute pair.
- * Both endpoints fixed are taken as stated; otherwise each
- * endpoint's candidates are tried in endpointOptions order.
- * Returns null when no assignment yields open < close.
- */
-function resolveRangeMinutes(
-  a: TimeEndpoint,
-  b: TimeEndpoint,
-): [number, number] | null {
-  if (a.fixed !== null && b.fixed !== null) return [a.fixed, b.fixed];
-  const aOpts = endpointOptions(a, b);
-  const bOpts = endpointOptions(b, a);
-  for (const open of aOpts) {
-    for (const close of bOpts) {
-      if (open < close) return [open, close];
-    }
-  }
-  return null;
-}
-
-/** A time range in any of the grammar's forms. An endpoint
- *  immediately preceded by a currency sign is a price, not a time. */
-const TIME_RANGE_RE =
-  /(?<![$£€])\b(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*(?:to|-|–|—|until)\s*(?<![$£€])(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)/gi;
-
-function timesInText(text: string): number[] {
-  const out: number[] = [];
-  // Ranges first: a range is the hours claim, and its resolved
-  // pair must lead (hoursRowTracesToBrief reads the first two
-  // times as the open/close pair).
-  const rangeSpans: Array<readonly [number, number]> = [];
-  for (const m of text.matchAll(TIME_RANGE_RE)) {
-    const a = parseTimeEndpoint(m[1]);
-    const b = parseTimeEndpoint(m[2]);
-    if (!a || !b) continue;
-    const resolved = resolveRangeMinutes(a, b);
-    if (!resolved) continue;
-    out.push(resolved[0], resolved[1]);
-    rangeSpans.push([m.index ?? 0, (m.index ?? 0) + m[0].length]);
-  }
-  for (const m of text.matchAll(/(\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/gi)) {
-    const at = m.index ?? 0;
-    if (rangeSpans.some(([s, e]) => at >= s && at < e)) continue;
-    const t = parseTimeToMinutes(m[1]);
-    if (t !== null) out.push(t);
-  }
-  return out;
-}
+const COMPOSER_HOURS_OPTIONS = {
+  abbreviatedWeekdays: true,
+  daylessRangeAppliesToAllDays: true,
+} as const;
 
 export interface BriefHours {
   /** day index (Mon=0) → set of "open-close" minute-pair keys the brief states for it. */
@@ -1163,236 +1020,13 @@ export interface BriefHours {
 }
 
 export function parseBriefHours(brief: string): BriefHours {
+  const schedule = parseBusinessHours(brief, COMPOSER_HOURS_OPTIONS);
   const byDay = new Map<number, Set<string>>();
-  const closedDays = new Set<number>();
-  const dayAlt =
-    "(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)s?";
-  for (const m of brief.matchAll(new RegExp(`\\b${dayAlt}\\b[^.!?]{0,20}?\\bclosed\\b`, "gi"))) {
-    for (const d of daySetFromLabel(m[0])) closedDays.add(d);
-  }
-  for (const m of brief.matchAll(new RegExp(`\\bclosed\\b[^.!?]{0,20}?\\b${dayAlt}\\b`, "gi"))) {
-    for (const d of daySetFromLabel(m[0])) closedDays.add(d);
-  }
-  // A collective word "closed" directly governs is a closure
-  // too (round 8: "closed weekends" named no weekday, so the
-  // weekend closure never reached closedDays and a Saturday
-  // row survived a weekdays-only brief). The patterns stay
-  // tight — "closed" immediately before the collective, or
-  // the collective immediately before "closed" — so an
-  // opener collective earlier in the statement ("Open
-  // weekdays 9 AM to 5 PM; closed weekends") is never read
-  // as the closed one.
-  for (const m of brief.matchAll(/\bclosed\b\s+(?:on\s+)?(weekdays?|weekends?)\b/gi)) {
-    for (const d of daySetFromLabel(m[0])) closedDays.add(d);
-  }
-  for (const m of brief.matchAll(/\b(weekdays?|weekends?)\b\s+(?:are\s+)?closed\b/gi)) {
-    for (const d of daySetFromLabel(m[0])) closedDays.add(d);
-  }
-  // Attribute each range to the days of its own statement
-  // (round 7, PR #1362 Greptile): the previous lookback pooled
-  // every weekday named anywhere in the sentence, so a second
-  // day's range also credited the first day ("Monday 9 AM to
-  // 5 PM, and on Tuesday: 10 AM to 2 PM" gave Monday both
-  // ranges), and a range stated before its day ("9 AM to 5 PM
-  // on Monday") found no days behind it and fell back to all
-  // seven. The attribution now follows the same claim-ownership
-  // principles as the publish guard's factTimesByWeekday:
-  //  1. a range owns the day mentions it directly trails (the
-  //     run ending just before it, walked back over list/range
-  //     connectors only);
-  //  2. a range that trails no unclaimed mention owns the
-  //     mentions it precedes (the run starting just after it);
-  //  3. a forward claim is provisional on its last mention —
-  //     a range that directly trails a forward-claimed mention
-  //     takes that mention; a range that claims no mention
-  //     joins the claim of the nearest claimed range with no
-  //     mention between them (split hours).
-  // Range connectors between consecutive claimed mentions
-  // expand the days in between, and the collective words
-  // (weekdays / weekends / daily) are read from the range's
-  // own statement span. A range whose statement names no day
-  // at all keeps the long-standing fallback: it applies to
-  // every day.
-  // Round 8 adds the same three rules the guard applies:
-  // "from" is a day→range connector (the direct-trail gap);
-  // a forward claim cannot cross a sentence boundary or a
-  // closure clause (a blocked range joins the preceding
-  // claim instead — split hours); and a closure clause
-  // subtracts its days from the days a range received from
-  // a collective word or the day-less fallback, never from
-  // days it claimed by name.
-  const ranges: Array<{ start: number; end: number; open: number; close: number }> = [];
-  for (const m of brief.matchAll(TIME_RANGE_RE)) {
-    const a = parseTimeEndpoint(m[1]);
-    const b = parseTimeEndpoint(m[2]);
-    if (!a || !b) continue;
-    const resolved = resolveRangeMinutes(a, b);
-    if (!resolved) continue;
-    const start = m.index ?? 0;
-    ranges.push({ start, end: start + m[0].length, open: resolved[0], close: resolved[1] });
-  }
-  const mentions: Array<{ day: number; index: number; end: number }> = [];
-  for (const m of brief.matchAll(WEEKDAY_TOKEN_RE)) {
-    const day = WEEKDAY_INDEX[m[1].toLowerCase()];
-    if (day !== undefined) {
-      mentions.push({ day, index: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
-    }
-  }
-  const LIST_OR_RANGE_GAP = /^[\s,&]*(?:(?:and|to|through|thru|–|—|-)[\s,&]*)*$/i;
-  const RANGE_JOIN = /^\s*(?:–|—|-|to|through|thru)\s*$/i;
-  // The connector word "from" trails a day into its range
-  // exactly like label punctuation (round 8: "Open Monday
-  // from 9 AM to 5 PM" — the rejected gap left the range
-  // unclaimed and the day-less fallback credited all seven
-  // days).
-  const DIRECT_TRAIL_GAP = /^[\s,:;]*(?:from)?[\s,:;]*$/i;
-  const gapText = (from: number, to: number) => brief.slice(from, to);
-  const rangeInside = (from: number, to: number) =>
-    ranges.some((r) => r.start < to && r.end > from);
-  const owner = new Map<number, number>();
-  const claimKind = new Map<number, "trail" | "forward">();
-  const claimRun = (rangeIdx: number, run: number[], kind: "trail" | "forward") => {
-    for (const mi of run) {
-      owner.set(mi, rangeIdx);
-      claimKind.set(mi, kind);
-    }
-  };
-  ranges.forEach((range, ri) => {
-    let prevMi = -1;
-    let nextMi = -1;
-    mentions.forEach((m, mi) => {
-      if (m.end <= range.start) prevMi = mi;
-      else if (nextMi === -1) nextMi = mi;
-    });
-    if (prevMi >= 0 && !owner.has(prevMi)) {
-      const gap = gapText(mentions[prevMi].end, range.start);
-      if (DIRECT_TRAIL_GAP.test(gap)) {
-        const run = [prevMi];
-        for (let j = prevMi; j > 0 && !owner.has(j - 1); j--) {
-          if (!LIST_OR_RANGE_GAP.test(gapText(mentions[j - 1].end, mentions[j].index))) break;
-          run.unshift(j - 1);
-        }
-        claimRun(ri, run, "trail");
-        return;
-      }
-    }
-    // A forward claim cannot cross a sentence boundary or a
-    // closure clause (round 8: "Monday: 9 AM to 1 PM, 2 PM
-    // to 5 PM. Closed Tuesday." — the afternoon range
-    // forward-claimed Tuesday across the period; and "Open
-    // weekends 10 AM to 2 PM; closed Sundays" forward-claimed
-    // the closure's own Sunday. Blocked, a range joins the
-    // preceding claim as a split-hours continuation instead).
-    if (
-      nextMi >= 0 &&
-      !owner.has(nextMi) &&
-      !rangeInside(range.end, mentions[nextMi].index) &&
-      !/(?:[.!?]|\bclosed\b)/i.test(gapText(range.end, mentions[nextMi].index))
-    ) {
-      const run = [nextMi];
-      for (let j = nextMi; j + 1 < mentions.length && !owner.has(j + 1); j++) {
-        if (!LIST_OR_RANGE_GAP.test(gapText(mentions[j].end, mentions[j + 1].index))) break;
-        run.push(j + 1);
-      }
-      claimRun(ri, run, "forward");
-      return;
-    }
-    if (prevMi >= 0 && claimKind.get(prevMi) === "forward") {
-      const gap = gapText(mentions[prevMi].end, range.start);
-      if (DIRECT_TRAIL_GAP.test(gap)) {
-        owner.set(prevMi, ri);
-        claimKind.set(prevMi, "trail");
-      }
-    }
+  schedule.days.forEach((day, d) => {
+    if (day.ranges.length === 0) return;
+    byDay.set(d, new Set(day.ranges.map((r) => `${r.open}-${r.close}`)));
   });
-  const daysOfRange = (rangeIdx: number): Set<number> => {
-    const days = new Set<number>();
-    const owned: number[] = [];
-    mentions.forEach((m, mi) => {
-      if (owner.get(mi) === rangeIdx) owned.push(mi);
-    });
-    owned.forEach((mi, k) => {
-      days.add(mentions[mi].day);
-      const nextOwned = owned[k + 1];
-      if (nextOwned === mi + 1) {
-        const gap = gapText(mentions[mi].end, mentions[nextOwned].index);
-        if (RANGE_JOIN.test(gap)) {
-          let d = mentions[mi].day;
-          while (d !== mentions[nextOwned].day) {
-            d = (d + 1) % 7;
-            days.add(d);
-          }
-        }
-      }
-    });
-    return days;
-  };
-  const rangeDays = ranges.map((_, ri) => daysOfRange(ri));
-  const mentionInside = (from: number, to: number) =>
-    mentions.some((m) => m.index >= from && m.end <= to);
-  ranges.forEach((range, ri) => {
-    if (rangeDays[ri].size > 0) return;
-    for (let j = ri - 1; j >= 0; j--) {
-      if (rangeDays[j].size === 0) continue;
-      if (mentionInside(ranges[j].end, range.start)) break;
-      rangeDays[ri] = rangeDays[j];
-      return;
-    }
-    for (let j = ri + 1; j < ranges.length; j++) {
-      if (rangeDays[j].size === 0) continue;
-      if (mentionInside(range.end, ranges[j].start)) break;
-      rangeDays[ri] = rangeDays[j];
-      return;
-    }
-  });
-  ranges.forEach((range, ri) => {
-    const days = new Set(rangeDays[ri]);
-    // Collective words in the range's own statement span (the
-    // text between the neighbouring ranges, inside its
-    // sentence) name their day sets directly.
-    const before = brief.slice(0, range.start);
-    const lastBreak = Math.max(
-      before.lastIndexOf(". "),
-      before.lastIndexOf("! "),
-      before.lastIndexOf("? "),
-    );
-    const spanStart = Math.max(
-      ri > 0 ? ranges[ri - 1].end : 0,
-      lastBreak >= 0 ? lastBreak + 2 : 0,
-    );
-    const after = brief.slice(range.end);
-    const sentenceEndMatch = /[.!?]/.exec(after);
-    const spanEnd = Math.min(
-      ri + 1 < ranges.length ? ranges[ri + 1].start : brief.length,
-      sentenceEndMatch ? range.end + sentenceEndMatch.index + 1 : brief.length,
-    );
-    const span = brief.slice(spanStart, Math.max(spanStart, spanEnd));
-    // Collective-derived days are tracked apart from the days
-    // the range claimed by name: a closure clause subtracts
-    // its days from what a collective opened — and from the
-    // day-less fallback, which is a collective reading of the
-    // whole week — but never from days claimed by name
-    // (round 8: "Open weekdays 9 AM to 5 PM; closed weekends"
-    // credited all seven days because the collective scan
-    // absorbed the closure clause's own "weekends", and no
-    // subtraction ever applied).
-    const collective = new Set<number>();
-    if (/\bweekdays?\b/i.test(span)) for (const d of [0, 1, 2, 3, 4]) collective.add(d);
-    if (/\bweekends?\b/i.test(span)) for (const d of [5, 6]) collective.add(d);
-    if (/\b(?:daily|every day|seven days|7 days)\b/i.test(span)) for (const d of [0, 1, 2, 3, 4, 5, 6]) collective.add(d);
-    if (days.size === 0 && collective.size === 0) {
-      for (const d of [0, 1, 2, 3, 4, 5, 6]) collective.add(d);
-    }
-    for (const d of collective) {
-      if (!closedDays.has(d)) days.add(d);
-    }
-    const key = `${range.open}-${range.close}`;
-    for (const d of days) {
-      if (!byDay.has(d)) byDay.set(d, new Set());
-      byDay.get(d)!.add(key);
-    }
-  });
-  return { byDay, closedDays };
+  return { byDay, closedDays: new Set(schedule.closedDays) };
 }
 
 /** Does one plan hours row state only what the brief stated for its day? */
@@ -1402,8 +1036,8 @@ function hoursRowTracesToBrief(
 ): boolean {
   const dayText = String(it.day ?? it.label ?? it.title ?? "");
   const hoursText = String(it.hours ?? it.value ?? it.text ?? "");
-  const days = daySetFromLabel(dayText);
-  const times = timesInText(hoursText);
+  const days = daySetFromText(dayText, { collectives: true, abbreviated: true });
+  const times = extractTimesInText(hoursText);
   // No day and no time claimed (the by-appointment line) — nothing
   // to trace, nothing invented.
   if (days.size === 0 && times.length === 0) return true;
