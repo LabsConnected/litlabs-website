@@ -194,3 +194,195 @@ describe("round 14 — a mixed closed-plus-times claim checks both halves", () =
     expect(flagged("Monday: 9 AM – 5 PM, Closed", facts)).toBe(true);
   });
 });
+
+/**
+ * PR #1362 round 15 (Larry order, 2026-12-23): statement
+ * boundaries. The round-14 mixed-claim grammar let a claim
+ * absorb the NEXT statement across a collapsed paragraph
+ * break: "Monday: 9 AM – 5 PM" + "Closed on Sundays" merged
+ * into one mixed claim and valid owner-stated hours were
+ * flagged as invented (settlement substituted them, leaving
+ * "on Sundays"). Rules, stated before the fix:
+ *  R1 A claim never crosses a statement boundary. A trailing
+ *     "closed" binds to the range claim before it only when
+ *     it closes THAT statement — when a day, a day list, or
+ *     a collective ("on Sundays", "Sundays", "on weekends",
+ *     "for lunch") follows it, the closure is its own
+ *     statement and is checked as its own claim.
+ *  R2 The same boundary holds at every door of the claim
+ *     grammar: a day-first closure row ("Sunday: Closed")
+ *     never bridges into the next row's day label, and a
+ *     closed-day list never absorbs a following row
+ *     ("Closed on Sunday, Monday: 9 AM – 5 PM" is Sunday
+ *     closed plus a Monday row, each checked on its own).
+ *  R3 A genuine same-statement mixed claim ("Monday: 9 AM –
+ *     5 PM, Closed") still checks BOTH halves — flagged when
+ *     either half is untraceable, passing when both trace.
+ *     Boundary discipline splits statements; it never drops
+ *     one: every statement on the page is still checked
+ *     (round 14 coverage stands).
+ */
+
+const flaggedHtml = (html: string, facts: string) =>
+  validateNoFabricatedContent({
+    files: [{ path: "index.html", content: html }],
+    providedFacts: facts,
+  })
+    .violations.map((v) => v.section)
+    .includes("Opening hours");
+
+describe("round 15 — a closure statement after a range row is its own claim", () => {
+  const facts = "Monday 9 AM to 5 PM. Closed on Sundays.";
+  it("the claim itself: valid hours plus a stated closure pass (paragraphs)", () => {
+    expect(
+      flaggedHtml("<p>Monday: 9 AM – 5 PM</p><p>Closed on Sundays</p>", facts),
+    ).toBe(false);
+  });
+  it("controls: each statement alone passes; the reverse order passes", () => {
+    expect(flaggedHtml("<p>Monday: 9 AM – 5 PM</p>", facts)).toBe(false);
+    expect(flaggedHtml("<p>Closed on Sundays</p>", facts)).toBe(false);
+    expect(
+      flaggedHtml("<p>Closed on Sundays</p><p>Monday: 9 AM – 5 PM</p>", facts),
+    ).toBe(false);
+  });
+  it("list and table-cell projections pass the same way", () => {
+    expect(
+      flaggedHtml(
+        "<ul><li>Monday: 9 AM – 5 PM</li><li>Closed on Sundays</li></ul>",
+        facts,
+      ),
+    ).toBe(false);
+    expect(
+      flaggedHtml(
+        "<table><tr><td>Monday</td><td>9 AM – 5 PM</td></tr>" +
+          "<tr><td>Sunday</td><td>Closed</td></tr></table>",
+        facts,
+      ),
+    ).toBe(false);
+  });
+  it("multiple rows, then the closure: still two kinds of statement, all pass", () => {
+    const multi = "Monday 9 AM to 5 PM. Tuesday 10 AM to 2 PM. Closed on Sundays.";
+    expect(
+      flaggedHtml(
+        "<p>Monday: 9 AM – 5 PM</p><p>Tuesday: 10 AM – 2 PM</p><p>Closed on Sundays</p>",
+        multi,
+      ),
+    ).toBe(false);
+  });
+  it("closure with a day list or day range after a row passes when stated", () => {
+    const weekend = "Monday 9 AM to 5 PM. Closed on Saturday, Sunday.";
+    expect(
+      flaggedHtml("<p>Monday: 9 AM – 5 PM</p><p>Closed on Saturday, Sunday</p>", weekend),
+    ).toBe(false);
+    expect(
+      flaggedHtml(
+        "<p>Monday: 9 AM – 5 PM</p><p>Closed on Saturday and Sunday</p>",
+        weekend,
+      ),
+    ).toBe(false);
+    expect(
+      flaggedHtml("<p>Monday: 9 AM – 5 PM</p><p>Closed Saturday – Sunday</p>", weekend),
+    ).toBe(false);
+  });
+  it("no-'on' and comma-joined closure statements pass when stated", () => {
+    expect(flagged("Monday: 9 AM – 5 PM Closed Sundays", facts)).toBe(false);
+    expect(flagged("Monday: 9 AM – 5 PM, Closed on Sundays", facts)).toBe(false);
+  });
+  it("a collective closure statement does not merge into the row before it", () => {
+    expect(
+      flaggedHtml("<p>Monday: 9 AM – 5 PM</p><p>Closed on weekends</p>", "Monday 9 AM to 5 PM."),
+    ).toBe(false);
+  });
+  it("split-shift and day-list rows keep their boundary before a closure", () => {
+    expect(
+      flaggedHtml(
+        "<p>Monday: 9 AM – 1 PM, 2 PM – 5 PM</p><p>Closed on Sundays</p>",
+        "Monday: 9 AM to 1 PM, 2 PM to 5 PM. Closed on Sundays.",
+      ),
+    ).toBe(false);
+    expect(
+      flaggedHtml(
+        "<p>Monday, Tuesday: 9 AM – 5 PM</p><p>Closed on Sundays</p>",
+        "Monday 9 AM to 5 PM. Tuesday 9 AM to 5 PM. Closed on Sundays.",
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("round 15 — splitting statements never drops one (coverage stands)", () => {
+  it("a FALSE closure after a tracing row still flags", () => {
+    const facts = "Monday 9 AM to 5 PM. Tuesday 10 AM to 2 PM.";
+    expect(
+      flaggedHtml("<p>Monday: 9 AM – 5 PM</p><p>Closed on Tuesdays</p>", facts),
+    ).toBe(true);
+  });
+  it("invented times before a tracing closure still flag", () => {
+    const facts = "Monday 9 AM to 5 PM. Closed on Sundays.";
+    expect(
+      flaggedHtml("<p>Monday: 8 AM – 8 PM</p><p>Closed on Sundays</p>", facts),
+    ).toBe(true);
+  });
+  it("a false closure in a list after rows still flags", () => {
+    const facts = "Monday 9 AM to 5 PM. Closed on Sundays.";
+    expect(
+      flaggedHtml(
+        "<p>Monday: 9 AM – 5 PM</p><p>Closed on Saturday, Sunday</p>",
+        facts,
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("round 15 — genuine same-statement mixed claims check both halves", () => {
+  it("flagged when the closure half is untraceable (comma and bare forms)", () => {
+    const facts = "Monday 9 AM to 5 PM.";
+    expect(flagged("Monday: 9 AM – 5 PM, Closed", facts)).toBe(true);
+    expect(flagged("Monday: 9 AM – 5 PM Closed", facts)).toBe(true);
+  });
+  it("flagged when the times half is untraceable beside a tracing closure", () => {
+    const facts = "Closed on Mondays. Tuesday 9 AM to 5 PM.";
+    expect(flagged("Monday: Closed, 9 AM – 5 PM", facts)).toBe(true);
+    expect(flagged("Monday: 9 AM – 5 PM, Closed", facts)).toBe(true);
+  });
+  it("passing when both halves trace to the facts as stated", () => {
+    // The owner stated the mixed row verbatim (provenance), and
+    // the schedule form: facts state both the range and the
+    // closure for the day.
+    expect(flagged("Monday: 9 AM – 5 PM, Closed", "Monday: 9 AM – 5 PM, Closed")).toBe(false);
+    expect(
+      flagged("Monday: 9 AM – 5 PM, Closed", "Monday 9 AM to 5 PM. Closed on Mondays."),
+    ).toBe(false);
+  });
+});
+
+describe("round 15 — sibling doors: no claim bridges into the next row", () => {
+  const facts = "Monday 9 AM to 5 PM. Closed on Sundays.";
+  it("a day-first closure row does not bridge into the next row's label", () => {
+    expect(
+      flaggedHtml("<p>Sunday: Closed</p><p>Monday: 9 AM – 5 PM</p>", facts),
+    ).toBe(false);
+    expect(
+      flaggedHtml(
+        "<ul><li>Saturday: Closed</li><li>Sunday: Closed</li><li>Monday: 9 AM – 5 PM</li></ul>",
+        "Monday 9 AM to 5 PM. Closed on Saturday, Sunday.",
+      ),
+    ).toBe(false);
+  });
+  it("a closed-day list does not absorb the row after it", () => {
+    expect(flagged("Closed on Sunday, Monday: 9 AM – 5 PM", facts)).toBe(false);
+    expect(flagged("Closed on Sunday and Monday: 9 AM – 5 PM", facts)).toBe(false);
+  });
+  it("but a genuine closure list still checks every listed day", () => {
+    expect(flagged("Closed on Saturday, Sunday", facts)).toBe(true);
+    expect(flagged("Closed on Saturday and Sunday", facts)).toBe(true);
+    expect(flagged("Closed on Sunday, Monday: Closed", facts)).toBe(true);
+  });
+  it("an invented closure bridged shape still flags on its own claim", () => {
+    // Sunday is open in these facts; the day-first row is the
+    // false statement and must flag even beside a tracing row.
+    const openSunday = "Monday 9 AM to 5 PM. Sunday 10 AM to 2 PM.";
+    expect(
+      flaggedHtml("<p>Sunday: Closed</p><p>Monday: 9 AM – 5 PM</p>", openSunday),
+    ).toBe(true);
+  });
+});

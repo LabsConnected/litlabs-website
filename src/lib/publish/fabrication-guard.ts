@@ -725,6 +725,24 @@ export interface HoursClaimMatch {
  * share one claim grammar and cannot drift apart. Claims are
  * returned in text order; a claim wholly contained in an
  * earlier, longer claim is the same statement and is dropped.
+ *
+ * Round 15 (statement boundaries): a claim never crosses
+ * into the next statement. The visible-text projection
+ * collapses paragraph/list breaks to spaces, so adjacency is
+ * not attachment: a trailing "closed" binds to the range
+ * claim before it only when it closes THAT statement — when
+ * a day, a collective, or a closure phrase follows it
+ * ("…5 PM Closed on Sundays"), the closure is its own
+ * statement and its own claim. The same boundary holds at
+ * the other doors: a day-first closure row never bridges
+ * into the next row's label ("Sunday: Closed Monday: …" is
+ * not "Closed Monday"), and a closed-day list never absorbs
+ * a following row ("Closed on Sunday, Monday: 9 AM – 5 PM"
+ * is Sunday closed plus a Monday row). Splitting statements
+ * never drops one — each is enumerated and checked on its
+ * own (round 14 coverage stands), and a genuine
+ * same-statement mixed claim ("Monday: 9 AM – 5 PM,
+ * Closed") still checks both halves.
  */
 export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   const weekday = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?`;
@@ -741,8 +759,19 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   // A continuation must start with a time, so the next row's
   // weekday always ends the claim.
   const ranges = range + String.raw`(?:\s*(?:,|;|&|\/|\band\b)?\s*` + range + String.raw`)*`;
+  // Round 15: in a closed-day list, a list-joined weekday that
+  // opens its own row ("…, Monday: 9 AM – 5 PM" / "… and
+  // Monday: Closed") starts the next statement; the closure
+  // list ends before it and that row is enumerated on its own.
+  const rowStart = String.raw`(?!\s*:\s*(?:closed\b|` + range + String.raw`))`;
+  const closedDaySpec =
+    weekday +
+    String.raw`(?:\s*[-\u2013\u2014]\s*` + weekday +
+    String.raw`|\s+(?:to|through|thru)\s+` + weekday +
+    String.raw`|\s*(?:,|&|\/)\s*(?:and\s+)?` + weekday + rowStart +
+    String.raw`|\s+and\s+` + weekday + rowStart + String.raw`)*`;
   const patterns = [
-    new RegExp(String.raw`\bclosed\s+(?:on\s+)?` + daySpec + String.raw`\b`, "gi"),
+    new RegExp(String.raw`\bclosed\s+(?:on\s+)?` + closedDaySpec + String.raw`\b`, "gi"),
     new RegExp(
       String.raw`\bopen\s+(?:daily|every\s+day|7\s*days|seven\s+days)\b(?:\s*,?\s*:?\s*` +
         ranges + String.raw`)?`,
@@ -750,7 +779,15 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     ),
     new RegExp(
       String.raw`\b` + daySpec + String.raw`\s*,?\s*:?\s*` + ranges +
-        String.raw`(?:\s*,?\s*closed\b)?`,
+        // Round 15: the trailing "closed" of a mixed claim binds
+        // only when nothing makes it the next statement's
+        // closure — a following day, collective, or closure
+        // phrase ("on Sundays", "Sundays", "on weekends",
+        // "for lunch", "today") means the closure stands alone
+        // and is enumerated as its own claim.
+        String.raw`(?:\s*,?\s*closed\b(?!\s+(?:on|for)\b)` +
+        String.raw`(?!\s+(?:` + weekday +
+        String.raw`|weekends?|weekdays?|holidays?|today|tomorrow)\b))?`,
       "gi",
     ),
     new RegExp(
@@ -760,11 +797,59 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     ),
   ];
   const found: HoursClaimMatch[] = [];
-  for (const re of patterns) {
+  patterns.forEach((re, patternIndex) => {
     for (const m of text.matchAll(re)) {
-      found.push({ text: m[0], index: m.index ?? 0 });
+      const index = m.index ?? 0;
+      // Round 15: a closed-day match whose "closed" already
+      // belongs to a day-first closure row ("Sunday: Closed
+      // Monday: 9 AM – 5 PM" bridging to "Closed Monday") is
+      // not a statement — the day-first claim and the next row
+      // are enumerated on their own. The bridge shape is exact:
+      // no "on", a weekday label immediately before, and a row
+      // shape (colon, "closed", or a range) right after the day.
+      if (
+        patternIndex === 0 &&
+        /^closed\s+(?!on\b)/i.test(m[0]) &&
+        new RegExp(weekday + String.raw`\s*,?\s*:?\s*$`, "i").test(
+          text.slice(0, index),
+        ) &&
+        new RegExp(String.raw`^\s*(?::|closed\b|` + range + String.raw`)`, "i").test(
+          text.slice(index + m[0].length),
+        )
+      ) {
+        continue;
+      }
+      // Round 15, same door from the other side: a day-list
+      // claim whose first day is the object of a closure
+      // statement ("Closed on Sunday, Monday: 9 AM – 5 PM"
+      // re-read as a "Sunday, Monday" row) is the closure's
+      // day plus the next row, not a list sharing the row.
+      // The closure claim and the row claim are enumerated on
+      // their own; a genuine list row is never preceded by
+      // "closed (on)".
+      if (
+        (patternIndex === 2 || patternIndex === 3) &&
+        /\bclosed\s+(?:on\s+)?$/i.test(text.slice(0, index)) &&
+        new RegExp(
+          String.raw`^` + weekday +
+            String.raw`\s*(?:,|&|\/|\band\b)\s*(?:and\s+)?` + weekday + String.raw`\b`,
+          "i",
+        ).test(m[0])
+      ) {
+        // Keep the row itself: the claim from its last listed
+        // day onward ("Monday: 9 AM – 5 PM"), which the
+        // pattern's own scan consumed inside the list match.
+        const head = m[0].split(/[:\d]/, 1)[0];
+        const days = [...head.matchAll(new RegExp(weekday, "gi"))];
+        const last = days[days.length - 1];
+        if (last?.index !== undefined && last.index > 0) {
+          found.push({ text: m[0].slice(last.index), index: index + last.index });
+        }
+        continue;
+      }
+      found.push({ text: m[0], index });
     }
-  }
+  });
   found.sort((a, b) => a.index - b.index || b.text.length - a.text.length);
   const claims: HoursClaimMatch[] = [];
   for (const c of found) {

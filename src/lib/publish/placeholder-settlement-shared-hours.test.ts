@@ -165,3 +165,30 @@ describe("round 14 — settlement substitutes every untraceable claim", () => {
     expect(files[0].content).not.toContain("yourdomain.com");
   });
 });
+
+describe("round 15 — settlement leaves valid hours plus closure untouched", () => {
+  const facts = "Monday 9 AM to 5 PM. Closed on Sundays.";
+  it("the claim page settles byte-identical: no substitution, no mangled 'on Sundays'", () => {
+    const page =
+      "<html><body><p>Monday: 9 AM – 5 PM</p><p>Closed on Sundays</p></body></html>";
+    const { files, substitutions } = sub(page, facts);
+    expect(substitutions).toEqual([]);
+    expect(files[0].content).toBe(page);
+  });
+  it("a day-first closure row before a tracing row is untouched", () => {
+    const page =
+      "<html><body><p>Sunday: Closed</p><p>Monday: 9 AM – 5 PM</p></body></html>";
+    const { files, substitutions } = sub(page, facts);
+    expect(substitutions).toEqual([]);
+    expect(files[0].content).toBe(page);
+  });
+  it("an invented closure after a tracing row is substituted, the row stands", () => {
+    const openTuesday = "Monday 9 AM to 5 PM. Tuesday 10 AM to 2 PM.";
+    const page =
+      "<html><body><p>Monday: 9 AM – 5 PM</p><p>Closed on Tuesdays</p></body></html>";
+    const { files, substitutions } = sub(page, openTuesday);
+    expect(substitutions.filter((s) => s.kind === "hours")).toHaveLength(1);
+    expect(files[0].content).toContain("Monday: 9 AM – 5 PM");
+    expect(files[0].content).not.toMatch(/Closed on Tuesdays/i);
+  });
+});
