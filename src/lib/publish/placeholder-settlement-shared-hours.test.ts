@@ -113,3 +113,55 @@ describe("fix 2 — settlement applies Fix 1's exact-range rule to split shifts"
     expect(files[0].content).toBe(page);
   });
 });
+
+/**
+ * PR #1362 round 14 (Larry order, 2026-12-23): settlement
+ * coverage. Settlement substitutes EVERY untraceable claim
+ * occurrence, not the first: a tracing row never shields a
+ * false closure beside it, a stitched row's unsupported range
+ * is substituted with the claim, and a second fake phone /
+ * example email / made-up address is substituted too. The
+ * hours claim shapes are the guard's own enumeration, shared
+ * so detection and substitution cannot drift.
+ */
+describe("round 14 — settlement substitutes every untraceable claim", () => {
+  it("a false closure beside a tracing row is substituted, the row untouched", () => {
+    const facts = "Monday 9 AM to 5 PM. Tuesday 10 AM to 2 PM.";
+    const page = `<html><body><p>Monday: 09:00–17:00</p><p>Tuesday: Closed</p></body></html>`;
+    const { files, substitutions } = sub(page, facts);
+    expect(substitutions.filter((s) => s.kind === "hours")).toHaveLength(1);
+    expect(files[0].content).toContain("Monday: 09:00–17:00");
+    expect(files[0].content).toContain("Tuesday: [Your opening hours]");
+    expect(files[0].content).not.toContain("Closed");
+  });
+  it("a stitched row with an unsupported range is substituted whole", () => {
+    const facts = "Monday 9 AM to 1 PM";
+    const page = `<html><body><p>Monday: 9 AM – 1 PM, 2 PM – 5 PM</p></body></html>`;
+    const { files, substitutions } = sub(page, facts);
+    expect(substitutions.filter((s) => s.kind === "hours")).toHaveLength(1);
+    expect(files[0].content).toContain("Monday: [Your opening hours]");
+    expect(files[0].content).not.toContain("2 PM");
+  });
+  it("a fully supported split-shift row is untouched", () => {
+    const facts = "Monday: 9 AM to 1 PM, 2 PM to 5 PM.";
+    const page = `<html><body><p>Monday: 9 AM – 1 PM, 2 PM – 5 PM</p></body></html>`;
+    const { files, substitutions } = sub(page, facts);
+    expect(substitutions).toEqual([]);
+    expect(files[0].content).toBe(page);
+  });
+  it("every fake phone, example email, and made-up address is substituted", () => {
+    const page =
+      `<html><body><p>Call 231-555-0134 or 231-555-1234 or 616-555-9876.</p>` +
+      `<p>Write to hello@example.com or sales@yourdomain.com.</p>` +
+      `<p>Find us at 123 Main Street or 1234 Oak Avenue.</p></body></html>`;
+    const { files, substitutions } = sub(page, "A dog grooming business in Spring Lake.");
+    expect(substitutions.filter((s) => s.kind === "phone")).toHaveLength(2);
+    expect(substitutions.filter((s) => s.kind === "email")).toHaveLength(2);
+    expect(substitutions.filter((s) => s.kind === "address")).toHaveLength(2);
+    expect(files[0].content).toContain("231-555-0134");
+    expect(files[0].content).not.toContain("555-1234");
+    expect(files[0].content).not.toContain("555-9876");
+    expect(files[0].content).not.toContain("example.com");
+    expect(files[0].content).not.toContain("yourdomain.com");
+  });
+});

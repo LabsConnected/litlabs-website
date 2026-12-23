@@ -1029,24 +1029,51 @@ export function parseBriefHours(brief: string): BriefHours {
   return { byDay, closedDays: new Set(schedule.closedDays) };
 }
 
-/** Does one plan hours row state only what the brief stated for its day? */
+/**
+ * Does one plan hours row state only what the brief stated for
+ * its day? Round 14 (coverage): EVERY range in the row must
+ * trace, not only the first pair — a stitched row ("9 AM –
+ * 1 PM, 2 PM – 5 PM" over a brief stating only the morning)
+ * used to survive repair verbatim because only times[0] and
+ * times[1] were checked, and the unsupported afternoon reached
+ * the page. The row is the whole rendered claim: days or times
+ * stated in either rendered field (day or hours) are checked,
+ * a mixed closed-plus-times row never traces, and an odd time
+ * count (an unpaired time) never traces. A row that does not
+ * trace is dropped by repair — never trimmed to its supported
+ * ranges, because repair does not rewrite model row copy and a
+ * trimmed split shift would misstate the day; surviving rows
+ * stand, and if none survive the section collapses to the
+ * by-appointment line (the existing honest fallback).
+ */
 function hoursRowTracesToBrief(
   it: Record<string, unknown>,
   briefHours: BriefHours,
 ): boolean {
   const dayText = String(it.day ?? it.label ?? it.title ?? "");
   const hoursText = String(it.hours ?? it.value ?? it.text ?? "");
-  const days = daySetFromText(dayText, { collectives: true, abbreviated: true });
-  const times = extractTimesInText(hoursText);
+  const rowText = `${dayText} ${hoursText}`;
+  const days = daySetFromText(rowText, { collectives: true, abbreviated: true });
+  const times = extractTimesInText(rowText);
   // No day and no time claimed (the by-appointment line) — nothing
   // to trace, nothing invented.
   if (days.size === 0 && times.length === 0) return true;
-  if (/\bclosed\b/i.test(hoursText)) {
+  if (/\bclosed\b/i.test(rowText)) {
+    // A closure claim with times attached is two claims, and
+    // they contradict: it never traces as either.
+    if (times.length > 0) return false;
     return days.size > 0 && [...days].every((d) => briefHours.closedDays.has(d));
   }
-  if (days.size === 0 || times.length < 2) return false;
-  const key = `${times[0]}-${times[1]}`;
-  return [...days].every((d) => briefHours.byDay.get(d)?.has(key) === true);
+  if (days.size === 0 || times.length < 2 || times.length % 2 !== 0) return false;
+  // Times pair up in text order; every pair must be one range
+  // the brief states for every day the row names.
+  for (let i = 0; i + 1 < times.length; i += 2) {
+    const key = `${times[i]}-${times[i + 1]}`;
+    if (![...days].every((d) => briefHours.byDay.get(d)?.has(key) === true)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function stripPhones(value: unknown): unknown {

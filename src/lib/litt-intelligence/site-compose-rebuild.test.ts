@@ -137,3 +137,100 @@ describe("rebuild claim 4 — split hours under a collective (composer)", () => 
     expect(hoursItems(mon)).toEqual([{ day: "Monday", hours: "2 PM – 5 PM" }]);
   });
 });
+
+/**
+ * PR #1362 round 14 (Larry order, 2026-12-23): coverage in the
+ * composer. Rules, stated before the fix:
+ *  R1 EVERY range in a plan hours row must trace to the brief,
+ *     not only the first pair — a row carrying any unsupported
+ *     range does not survive repair. Repair drops the row
+ *     (the existing honest fallback: surviving rows stand, and
+ *     if none survive the section collapses to by-appointment);
+ *     it never trims a row's text to the supported ranges,
+ *     because repair does not rewrite model row copy and a
+ *     trimmed split shift would misstate the day.
+ *  R2 A row is the whole rendered claim: days or times stated
+ *     in either rendered field (day or hours) are checked, a
+ *     mixed closed-plus-times row never survives, and an odd
+ *     time count (an unpaired time) never traces.
+ */
+describe("round 14 claim 2 — every range in a plan row must trace (composer)", () => {
+  const brief = `${PREFIX}Monday 9 AM to 1 PM`;
+  it("a stitched row with an unsupported afternoon collapses to by-appointment", () => {
+    const repaired = repairSitePlan(
+      planWithHours([{ day: "Monday", hours: "9 AM – 1 PM, 2 PM – 5 PM" }]),
+      PACK,
+      { userBrief: brief },
+    );
+    expect(hoursItems(repaired)).toEqual(BY_APPOINTMENT);
+  });
+  it("an unsupported range first or middle also drops the row", () => {
+    const first = repairSitePlan(
+      planWithHours([{ day: "Monday", hours: "2 PM – 5 PM, 9 AM – 1 PM" }]),
+      PACK,
+      { userBrief: brief },
+    );
+    expect(hoursItems(first)).toEqual(BY_APPOINTMENT);
+    const splitBrief = `${PREFIX}Monday: 9 AM to 1 PM, 2 PM to 5 PM`;
+    const middle = repairSitePlan(
+      planWithHours([{ day: "Monday", hours: "9 AM – 1 PM, 6 PM – 8 PM, 2 PM – 5 PM" }]),
+      PACK,
+      { userBrief: splitBrief },
+    );
+    expect(hoursItems(middle)).toEqual(BY_APPOINTMENT);
+  });
+  it("a fully supported split-shift row survives verbatim (preserved behaviour)", () => {
+    const splitBrief = `${PREFIX}Monday: 9 AM to 1 PM, 2 PM to 5 PM`;
+    const repaired = repairSitePlan(
+      planWithHours([{ day: "Monday", hours: "9 AM – 1 PM, 2 PM – 5 PM" }]),
+      PACK,
+      { userBrief: splitBrief },
+    );
+    expect(hoursItems(repaired)).toEqual([
+      { day: "Monday", hours: "9 AM – 1 PM, 2 PM – 5 PM" },
+    ]);
+  });
+  it("other supported rows survive when a stitched row drops", () => {
+    const twoDayBrief = `${PREFIX}Monday 9 AM to 1 PM. Tuesday 10 AM to 2 PM.`;
+    const repaired = repairSitePlan(
+      planWithHours([
+        { day: "Monday", hours: "9 AM – 1 PM, 2 PM – 5 PM" },
+        { day: "Tuesday", hours: "10 AM – 2 PM" },
+      ]),
+      PACK,
+      { userBrief: twoDayBrief },
+    );
+    expect(hoursItems(repaired)).toEqual([{ day: "Tuesday", hours: "10 AM – 2 PM" }]);
+  });
+  it("an unpaired third time never traces", () => {
+    const repaired = repairSitePlan(
+      planWithHours([{ day: "Monday", hours: "9 AM – 1 PM, 2 PM" }]),
+      PACK,
+      { userBrief: brief },
+    );
+    expect(hoursItems(repaired)).toEqual(BY_APPOINTMENT);
+  });
+  it("a mixed closed-plus-times row never survives", () => {
+    const closedBrief = `${PREFIX}Closed on Mondays.`;
+    const repaired = repairSitePlan(
+      planWithHours([{ day: "Monday", hours: "Closed, 9 AM – 5 PM" }]),
+      PACK,
+      { userBrief: closedBrief },
+    );
+    expect(hoursItems(repaired)).toEqual(BY_APPOINTMENT);
+  });
+  it("days or times stated in the other rendered field are checked too", () => {
+    const otherDay = repairSitePlan(
+      planWithHours([{ day: "Monday", hours: "Tuesday 9 AM – 1 PM" }]),
+      PACK,
+      { userBrief: brief },
+    );
+    expect(hoursItems(otherDay)).toEqual(BY_APPOINTMENT);
+    const dayFieldTimes = repairSitePlan(
+      planWithHours([{ day: "Monday 8 AM – 8 PM", hours: "9 AM – 1 PM" }]),
+      PACK,
+      { userBrief: brief },
+    );
+    expect(hoursItems(dayFieldTimes)).toEqual(BY_APPOINTMENT);
+  });
+});

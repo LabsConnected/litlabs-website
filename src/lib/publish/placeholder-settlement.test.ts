@@ -214,7 +214,15 @@ describe("placeholder settlement — run 6 split-element hours", () => {
   });
 
   it("leaves hours the customer actually provided untouched, split elements or not", () => {
-    const facts = `${FACTS} We are open Monday to Friday, 9 AM to 5 PM.`;
+    // Round 14 (coverage): the facts now state ALL of the page's
+    // hours. As written before, they stated only Monday–Friday
+    // while the page also claimed Saturday 9–3 and Sunday
+    // Closed, and the expectation passed only because the
+    // guard checked the first claim and never reached the
+    // invented rows — the exact shielding defect round 14
+    // fixes. The test's intent (provided hours untouched) is
+    // unchanged; its facts now actually provide them.
+    const facts = `${FACTS} We are open Monday to Friday, 9 AM to 5 PM. Saturday 9 AM to 3 PM. Closed on Sundays.`;
     const { guard } = settle(RUN6_PAGE, facts);
     expect(guard.violations.map((v) => v.section)).not.toContain("Opening hours");
   });

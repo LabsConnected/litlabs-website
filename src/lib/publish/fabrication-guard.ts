@@ -313,18 +313,23 @@ export function validateNoFabricatedContent(input: {
     //    codebase's own test corpus uses them as stand-ins, so they are
     //    NOT flagged; any other 555 line number (555-1234 and friends)
     //    is a placeholder that must not ship as a real phone number.
-    const phoneMatch = visibleContent.match(/\b\d{3}\D{0,2}555[-.\s](\d{4})\b/);
+    // Round 14: EVERY 555 number is checked — a fictional-safe
+    // first number (0100–0199) must not shield a placeholder
+    // second one.
+    const phoneMatch = [...visibleContent.matchAll(/\b\d{3}\D{0,2}555[-.\s](\d{4})\b/g)].find(
+      (m) => {
+        const line = parseInt(m[1], 10);
+        return !(line >= 100 && line <= 199);
+      },
+    );
     if (phoneMatch) {
-      const line = parseInt(phoneMatch[1], 10);
-      if (!(line >= 100 && line <= 199)) {
-        add(
+      add(
           "Contact details",
           `Your Contact details section still shows a made-up phone number (${phoneMatch[0].trim()}). ` +
             `Replace it with your real business phone number before publishing.`,
           file.path,
-          excerpt(visibleContent, phoneMatch[0]),
-        );
-      }
+        excerpt(visibleContent, phoneMatch[0]),
+      );
     }
 
     const emailMatch = visibleContent.match(/[\w.+-]+@(?:example\.(?:com|org|net)|yourdomain\.com)\b/i);
@@ -370,15 +375,23 @@ export function validateNoFabricatedContent(input: {
     //    number must sit next to stars, a "/5", or the word "reviews".
     //    A generated roofing site shipped "4.9 ★ / 300+ reviews" that
     //    no customer ever gave it (staging, 2026-12-05).
-    const ratingMatch =
-      visibleContent.match(/\b[0-5]\.\d\s*(?:\/\s*5\b|out of\s+5\b|stars?\b)/i) ??
-      visibleContent.match(/\b[1-5](?:\.\d)?\s*[-–]\s*star\b/i) ??
-      visibleContent.match(/\brating\s*(?:of|:)?\s*[0-5]\.\d\b/i) ??
-      visibleContent.match(/\brated\s+(?:at\s+)?[0-5]\.\d\b/i) ??
-      visibleContent.match(/(?:★|☆)\s*[0-5]\.\d/) ??
-      visibleContent.match(/\b[0-5]\.\d\s*(?:★|☆)/) ??
-      visibleContent.match(/★{3,}/);
-    if (ratingMatch && !ratingIsTraceable(ratingMatch[0], facts, traceable)) {
+    // Round 14: EVERY rating claim is checked, in page order —
+    // the old ?? chain evaluated only the first matched pattern's
+    // first occurrence, so a traceable rating shielded an
+    // invented second one.
+    const ratingMatch = [
+      /\b[0-5]\.\d\s*(?:\/\s*5\b|out of\s+5\b|stars?\b)/gi,
+      /\b[1-5](?:\.\d)?\s*[-–]\s*star\b/gi,
+      /\brating\s*(?:of|:)?\s*[0-5]\.\d\b/gi,
+      /\brated\s+(?:at\s+)?[0-5]\.\d\b/gi,
+      /(?:★|☆)\s*[0-5]\.\d/g,
+      /\b[0-5]\.\d\s*(?:★|☆)/g,
+      /★{3,}/g,
+    ]
+      .flatMap((re) => [...visibleContent.matchAll(re)])
+      .sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
+      .find((m) => !ratingIsTraceable(m[0], facts, traceable));
+    if (ratingMatch) {
       add(
         "Ratings and reviews",
         `Your site shows a customer rating ("${ratingMatch[0].trim()}") that did not come from your real reviews. ` +
@@ -388,38 +401,41 @@ export function validateNoFabricatedContent(input: {
       );
     }
 
-    const reviewCountMatch = visibleContent.match(
-      /\b\d[\d,]*\+?\s+(?:verified\s+|customer\s+|google\s+)?reviews?\b/i,
-    );
+    // Round 14: every review-count claim is checked — a
+    // traceable first count must not shield an invented second.
+    const reviewCountMatch = [
+      ...visibleContent.matchAll(
+        /\b\d[\d,]*\+?\s+(?:verified\s+|customer\s+|google\s+)?reviews?\b/gi,
+      ),
+    ].find((m) => {
+      const countToken = m[0].match(/\d[\d,]*/)?.[0] ?? "";
+      return !(traceable(countToken) || traceable(countToken.replace(/,/g, "")));
+    });
     if (reviewCountMatch) {
-      const countToken = reviewCountMatch[0].match(/\d[\d,]*/)?.[0] ?? "";
-      const countTraceable =
-        traceable(countToken) || traceable(countToken.replace(/,/g, ""));
-      if (!countTraceable) {
-        add(
+      add(
           "Ratings and reviews",
           `Your site claims "${reviewCountMatch[0].trim()}" — a review count that did not come from your real reviews. ` +
             `Replace it with your actual count, or take it out before publishing.`,
           file.path,
-          excerpt(visibleContent, reviewCountMatch[0]),
-        );
-      }
+        excerpt(visibleContent, reviewCountMatch[0]),
+      );
     }
 
     // 8. Invented experience claims: years in business / serving /
     //    founding year (FR-074). Anchored to claim phrasing — a bare
     //    duration ("10-year warranty") never matches.
-    const yearsMatch =
-      visibleContent.match(
-        /\b(?:over\s+|more than\s+)?\d{1,3}\+?\s+years?\s+(?:in business|of experience|of service|serving|in the (?:business|trade|industry))\b/i,
-      ) ??
-      visibleContent.match(
-        /\bserving\s+[^<.]{0,50}?\bfor\s+(?:over\s+|more than\s+)?\d{1,3}\+?\s+years?\b/i,
-      ) ??
-      visibleContent.match(
-        /\b(?:family[- ]owned\s+since|established\s+in|founded\s+in|est\.?|since)\s+(?:19|20)\d{2}\b/i,
-      );
-    if (yearsMatch && !yearsClaimIsTraceable(yearsMatch[0], traceable)) {
+    // Round 14: EVERY experience claim is checked, in page
+    // order — a traceable first claim must not shield an
+    // invented founding year behind it.
+    const yearsMatch = [
+      /\b(?:over\s+|more than\s+)?\d{1,3}\+?\s+years?\s+(?:in business|of experience|of service|serving|in the (?:business|trade|industry))\b/gi,
+      /\bserving\s+[^<.]{0,50}?\bfor\s+(?:over\s+|more than\s+)?\d{1,3}\+?\s+years?\b/gi,
+      /\b(?:family[- ]owned\s+since|established\s+in|founded\s+in|est\.?|since)\s+(?:19|20)\d{2}\b/gi,
+    ]
+      .flatMap((re) => [...visibleContent.matchAll(re)])
+      .sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
+      .find((m) => !yearsClaimIsTraceable(m[0], traceable));
+    if (yearsMatch) {
       add(
         "Experience claims",
         `Your site claims "${yearsMatch[0].trim()}" — a track record that was not provided for your business. ` +
@@ -437,13 +453,18 @@ export function validateNoFabricatedContent(input: {
     //    template names anywhere; this class catches NEW names, but
     //    only in a quote+attribution shape, so ordinary prose that
     //    mentions a person's name is never flagged.
-    const testimonialMatch = matchAttributedTestimonial(visibleContent);
-    // A clearly labeled sample review is not fabrication — it tells
-    // the owner exactly what to replace (2026-12-12 build truth).
-    const labeledSample = testimonialMatch
-      ? /\b(sample|example) review\b/i.test(testimonialMatch.matched) || /\b(sample|example)\b/i.test(testimonialMatch.name)
-      : false;
-    if (testimonialMatch && !labeledSample && !traceable(testimonialMatch.name)) {
+    // Round 14: EVERY attributed testimonial is checked — a
+    // traceable (or labeled-sample) first review must not shield
+    // an invented second one.
+    const testimonialMatch = matchAttributedTestimonials(visibleContent).find((t) => {
+      // A clearly labeled sample review is not fabrication — it
+      // tells the owner exactly what to replace (2026-12-12).
+      const labeledSample =
+        /\b(sample|example) review\b/i.test(t.matched) ||
+        /\b(sample|example)\b/i.test(t.name);
+      return !labeledSample && !traceable(t.name);
+    });
+    if (testimonialMatch) {
       add(
         "Testimonials",
         `Your Testimonials section shows a review attributed to "${testimonialMatch.name}" that did not come from one of your customers. ` +
@@ -465,8 +486,12 @@ export function validateNoFabricatedContent(input: {
     //     attribution and no trace to the provided facts, is
     //     flagged. Attributed blocks stay class 9's; labeled samples
     //     stay class 13's (when enabled).
-    const unattributed = matchUnattributedTestimonial(visibleContent);
-    if (unattributed && !quoteTracesToFacts(unattributed.text, facts)) {
+    // Round 14: every unattributed endorsement is checked — a
+    // traced first quote must not shield an invented second.
+    const unattributed = matchUnattributedTestimonials(visibleContent).find(
+      (u) => !quoteTracesToFacts(u.text, facts),
+    );
+    if (unattributed) {
       add(
         "Testimonials",
         `Your Testimonials section shows a customer review ("${unattributed.text.slice(0, 80)}") that was not provided for your business. ` +
@@ -520,28 +545,30 @@ export function validateNoFabricatedContent(input: {
       //     caught. The projection also admits the day-first closed
       //     form ("Sunday Closed") the old patterns never covered.
       const hoursText = visibleTextProjection(visibleContent);
-      const hoursMatch =
-        hoursText.match(/\bclosed\s+(?:on\s+)?(?:mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b/i) ??
-        hoursText.match(/\bopen\s+(?:daily|7\s*days|seven\s+days)\b/i) ??
-        hoursText.match(/\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s*[-\u2013]\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))?\s*:?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*(?:[-\u2013\u2014]|\bto\b)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b/i) ??
-        hoursText.match(/\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\s*:?\s*closed\b/i);
+      // Round 14 (coverage): EVERY hours claim on the page is
+      // checked, in page order — the old ?? chain evaluated only
+      // the first matched pattern's first occurrence, so a
+      // tracing Monday row shielded a false "Tuesday: Closed"
+      // beside it, and a stitched row's unsupported second range
+      // was never seen. hoursClaimsInText enumerates each whole
+      // claim (full day list/range, every stitched continuation
+      // range); the trace is still the claim's OWN times and
+      // days against the facts (round 2).
+      const hoursMatch = hoursClaimsInText(hoursText).find(
+        (c) =>
+          !hoursClaimIsTraceable(
+            c.text.trim().toLowerCase().replace(/\s+/g, " "),
+            facts,
+          ),
+      );
       if (hoursMatch) {
-        const claim = hoursMatch[0].trim().toLowerCase().replace(/\s+/g, " ");
-        // Round 2 (PR #1362 Greptile): the trace is the claim's OWN
-        // times and days against the facts — the round-1 fallback
-        // (weekday appears in the facts + the facts contain any
-        // digit) traced "Monday 8 AM – 8 PM" from facts stating
-        // "Monday 9 AM to 5 PM" and a phone number.
-        const traced = hoursClaimIsTraceable(claim, facts);
-        if (!traced) {
-          add(
-            "Opening hours",
-            `Your site states opening hours ("${hoursMatch[0].trim()}") that were not provided for your business. ` +
-              `Replace them with your real hours, or mark them [Your opening hours] until you set them.`,
-            file.path,
-            excerpt(visibleContent, hoursMatch[0]),
-          );
-        }
+        add(
+          "Opening hours",
+          `Your site states opening hours ("${hoursMatch.text.trim()}") that were not provided for your business. ` +
+            `Replace them with your real hours, or mark them [Your opening hours] until you set them.`,
+          file.path,
+          excerpt(visibleContent, hoursMatch.text),
+        );
       }
     }
 
@@ -672,6 +699,83 @@ const GUARD_HOURS_OPTIONS = {
   daylessRangeAppliesToAllDays: false,
 } as const;
 
+
+export interface HoursClaimMatch {
+  /** The whole claim as it appears in the text. */
+  text: string;
+  /** Offset of the claim in the text it was matched against. */
+  index: number;
+}
+
+/**
+ * Enumerate EVERY opening-hours claim in a text (round 14,
+ * coverage): closed-day, open-daily, weekday time-range, and
+ * day-first closed shapes. A claim is the WHOLE statement —
+ * its full day list or day range ("Monday, Tuesday: …",
+ * "Monday to Friday: …", "Closed on Saturday, Sunday") and
+ * every stitched continuation range attached to it
+ * ("9 AM – 1 PM, 2 PM – 5 PM" is one claim whose two ranges
+ * must each trace). An "open daily" claim carries the ranges
+ * stated with it, so its times are checked against every day
+ * instead of riding on the verbatim words "open daily".
+ *
+ * Shared by class 11 above and the placeholder settlement,
+ * whose locator substitutes exactly the claims this
+ * enumeration finds untraceable — detection and substitution
+ * share one claim grammar and cannot drift apart. Claims are
+ * returned in text order; a claim wholly contained in an
+ * earlier, longer claim is the same statement and is dropped.
+ */
+export function hoursClaimsInText(text: string): HoursClaimMatch[] {
+  const weekday = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?`;
+  const daySpec =
+    weekday +
+    String.raw`(?:\s*[-\u2013\u2014]\s*` + weekday +
+    String.raw`|\s+(?:to|through|thru)\s+` + weekday +
+    String.raw`|\s*(?:,|&|\/)\s*(?:and\s+)?` + weekday +
+    String.raw`|\s+and\s+` + weekday + String.raw`)*`;
+  const time = String.raw`\d{1,2}(?::\d{2})?\s*(?:am|pm)?`;
+  const range = time + String.raw`\s*(?:[-\u2013\u2014]|\bto\b)\s*` + time + String.raw`\b`;
+  // Stitched continuation ranges: split-shift halves joined by a
+  // comma, semicolon, slash, ampersand, "and", or bare spacing.
+  // A continuation must start with a time, so the next row's
+  // weekday always ends the claim.
+  const ranges = range + String.raw`(?:\s*(?:,|;|&|\/|\band\b)?\s*` + range + String.raw`)*`;
+  const patterns = [
+    new RegExp(String.raw`\bclosed\s+(?:on\s+)?` + daySpec + String.raw`\b`, "gi"),
+    new RegExp(
+      String.raw`\bopen\s+(?:daily|every\s+day|7\s*days|seven\s+days)\b(?:\s*,?\s*:?\s*` +
+        ranges + String.raw`)?`,
+      "gi",
+    ),
+    new RegExp(
+      String.raw`\b` + daySpec + String.raw`\s*,?\s*:?\s*` + ranges +
+        String.raw`(?:\s*,?\s*closed\b)?`,
+      "gi",
+    ),
+    new RegExp(
+      String.raw`\b` + daySpec + String.raw`\s*,?\s*:?\s*closed\b(?:\s*,?\s*` +
+        ranges + String.raw`)?`,
+      "gi",
+    ),
+  ];
+  const found: HoursClaimMatch[] = [];
+  for (const re of patterns) {
+    for (const m of text.matchAll(re)) {
+      found.push({ text: m[0], index: m.index ?? 0 });
+    }
+  }
+  found.sort((a, b) => a.index - b.index || b.text.length - a.text.length);
+  const claims: HoursClaimMatch[] = [];
+  for (const c of found) {
+    const contained = claims.some(
+      (k) => c.index >= k.index && c.index + c.text.length <= k.index + k.text.length,
+    );
+    if (!contained) claims.push(c);
+  }
+  return claims;
+}
+
 /**
  * Is an opening-hours claim traceable to the provided facts? The
  * claim traces verbatim, or — for a time-range claim — when every
@@ -695,8 +799,25 @@ const GUARD_HOURS_OPTIONS = {
 export function hoursClaimIsTraceable(claim: string, facts: string): boolean {
   if (facts.includes(claim)) return true;
   const claimTimes = extractTimesInText(claim);
+  const claimDays = daySetFromText(claim, { collectives: true });
+  const schedule = parseBusinessHours(facts, GUARD_HOURS_OPTIONS);
+  // Round 14: a mixed closed-plus-times claim must trace BOTH
+  // halves. Checking only the times let a false closure ride
+  // on tracing hours; checking only the closure let invented
+  // times ride on a tracing closed day.
+  if (/\bclosed\b/.test(claim)) {
+    // A closed claim traces when the facts state THAT day
+    // closed (round 8: the previous test — the day named
+    // anywhere in the facts plus "closed" anywhere — traced
+    // "Monday: Closed" from facts that closed only the
+    // weekend).
+    const closedTraces =
+      claimDays.size > 0 &&
+      [...claimDays].every((d) => schedule.closedDays.has(d));
+    if (!closedTraces) return false;
+    if (claimTimes.length === 0) return true;
+  }
   if (claimTimes.length >= 2) {
-    const claimDays = daySetFromText(claim);
     if (claimDays.size === 0) {
       // No weekday named: keep the pooled test. The class-11
       // patterns always name a day, so this is defensive only.
@@ -707,7 +828,6 @@ export function hoursClaimIsTraceable(claim: string, facts: string): boolean {
     // each pair must be one range the facts state for the day.
     // An odd count cannot pair up — it does not trace.
     if (claimTimes.length % 2 !== 0) return false;
-    const schedule = parseBusinessHours(facts, GUARD_HOURS_OPTIONS);
     return [...claimDays].every((d) => {
       for (let i = 0; i + 1 < claimTimes.length; i += 2) {
         if (!scheduleHasExactRange(schedule, d, claimTimes[i], claimTimes[i + 1])) {
@@ -716,19 +836,6 @@ export function hoursClaimIsTraceable(claim: string, facts: string): boolean {
       }
       return true;
     });
-  }
-  if (/\bclosed\b/.test(claim)) {
-    // A closed claim traces when the facts state THAT day
-    // closed (round 8: the previous test — the day named
-    // anywhere in the facts plus "closed" anywhere — traced
-    // "Monday: Closed" from facts that closed only the
-    // weekend).
-    const claimDays = daySetFromText(claim);
-    const schedule = parseBusinessHours(facts, GUARD_HOURS_OPTIONS);
-    return (
-      claimDays.size > 0 &&
-      [...claimDays].every((d) => schedule.closedDays.has(d))
-    );
   }
   return false;
 }
@@ -798,9 +905,9 @@ const REVIEW_HEADING_RE =
  * those shapes ARE reviews by construction, and they carry the
  * thread-3 backstop.
  */
-function matchUnattributedTestimonial(
+function matchUnattributedTestimonials(
   content: string,
-): { text: string; raw: string } | null {
+): Array<{ text: string; raw: string }> {
   const plain = (s: string): string =>
     s
       .replace(/<[^>]*>/g, " ")
@@ -849,6 +956,11 @@ function matchUnattributedTestimonial(
     }
     blocks.push({ html: m[1], containerOnly: false });
   }
+  // Round 14: EVERY unattributed endorsement is returned, in
+  // block order — every quoted passage in a container block,
+  // not only the first — so a traced quote cannot shield an
+  // invented one behind it.
+  const found: Array<{ text: string; raw: string }> = [];
   for (const { html: block, containerOnly } of blocks) {
     if (/<cite\b/i.test(block)) continue;
     // Passages are extracted from the block's PLAIN text: on raw
@@ -857,15 +969,20 @@ function matchUnattributedTestimonial(
     const text = plain(block);
     if (new RegExp(`(?:—|–|―|--)\\s*${PERSON_NAME_RE.source}`).test(text)) continue;
     if (/\b(sample|example) review\b/i.test(block)) continue;
-    const quoted = text.match(/"([^"]{20,600})"/) ?? text.match(/“([^“”]{20,600})”/);
-    if (quoted) {
-      const passage = quoted[1].trim();
-      if (passage.length >= 20) return { text: passage, raw: quoted[0] };
+    const quoted = [
+      ...text.matchAll(/"([^"]{20,600})"/g),
+      ...text.matchAll(/“([^“”]{20,600})”/g),
+    ].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+    if (quoted.length > 0) {
+      for (const q of quoted) {
+        const passage = q[1].trim();
+        if (passage.length >= 20) found.push({ text: passage, raw: q[0] });
+      }
     } else if (!containerOnly && text.length >= 20) {
-      return { text, raw: text.slice(0, 60) };
+      found.push({ text, raw: text.slice(0, 60) });
     }
   }
-  return null;
+  return found;
 }
 
 /**
@@ -879,22 +996,25 @@ function matchUnattributedTestimonial(
  * - A typographic/straight-quoted passage (≥ 20 chars) followed
  *   within ~200 chars by "— Name" / "– Name" / "-- Name".
  *
- * Returns the attributed name and the text to excerpt, or null.
+ * Returns every attributed endorsement (round 14: a traceable
+ * or labeled first review must not shield an invented second),
+ * each with the attributed name and the text to excerpt.
  */
-function matchAttributedTestimonial(
+function matchAttributedTestimonials(
   rawContent: string,
-): { name: string; matched: string } | null {
+): Array<{ name: string; matched: string }> {
   // Attribute values are not endorsements: a gallery alt like
   // "Spring Lake Dog Grooming — Pet Services in Spring Lake, MI photo 1"
   // otherwise reads as a quoted review attributed to "Pet Services"
   // (2026-12-12 dog build). Strip attributes, keep bare tags so the
   // <cite>/<blockquote> shapes still match.
   const content = rawContent.replace(/<(\/?)([a-zA-Z][\w-]*)(?:\s[^>]*)?>/g, "<$1$2>");
+  const found: Array<{ name: string; matched: string; index: number }> = [];
   // <cite> attribution holding a personal name.
   const citeRe = /<cite[^>]*>\s*([^<]{2,80}?)\s*<\/cite>/gi;
   for (let m = citeRe.exec(content); m !== null; m = citeRe.exec(content)) {
     const name = m[1].match(PERSON_NAME_RE);
-    if (name) return { name: name[0], matched: m[0] };
+    if (name) found.push({ name: name[0], matched: m[0], index: m.index });
   }
 
   // Quote segments: blockquote bodies and quoted passages.
@@ -908,19 +1028,29 @@ function matchAttributedTestimonial(
     const insideDash = quoteText.match(
       new RegExp(`(?:—|–|―|--)\\s*(${PERSON_NAME_RE.source})`),
     );
-    if (insideDash) return { name: insideDash[1], matched: m[0] };
+    if (insideDash) {
+      found.push({ name: insideDash[1], matched: m[0], index: m.index });
+      continue;
+    }
     const insideCite = quoteText.match(/<cite[^>]*>\s*([^<]{2,80}?)\s*<\/cite>/i);
     if (insideCite) {
       const name = insideCite[1].match(PERSON_NAME_RE);
-      if (name) return { name: name[0], matched: m[0] };
+      if (name) {
+        found.push({ name: name[0], matched: m[0], index: m.index });
+        continue;
+      }
     }
     const afterDash = after.match(
       new RegExp(`^\\s*(?:<[^>]+>\\s*)*(?:—|–|―|--)\\s*(${PERSON_NAME_RE.source})`),
     );
-    if (afterDash) return { name: afterDash[1], matched: m[0] + after.slice(0, 60) };
+    if (afterDash) {
+      found.push({ name: afterDash[1], matched: m[0] + after.slice(0, 60), index: m.index });
+    }
   }
 
-  return null;
+  return found
+    .sort((a, b) => a.index - b.index)
+    .map(({ name, matched }) => ({ name, matched }));
 }
 
 export interface FabricationCheckpointResult {

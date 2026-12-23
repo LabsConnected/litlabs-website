@@ -712,3 +712,83 @@ describe("validateNoFabricatedContent — placeholder markers (run 13 follow-up,
     expect(result.violations).toEqual([]);
   });
 });
+
+/**
+ * PR #1362 round 14 sibling audit (Larry order, 2026-12-23): the
+ * first-only defect family in the guard's other traceable claim
+ * classes. A traceable (or exempt) first claim must never shield
+ * a fabricated second one — every claim is evaluated, and one
+ * untraceable claim flags. Existence-only classes (example
+ * email/address, filler, placeholders, fingerprints) need no
+ * enumeration: their first match is itself the violation and
+ * nothing traceable can stand in front of it.
+ */
+describe("round 14 sibling audit — every traceable claim is checked", () => {
+  const sections = (content: string, providedFacts?: string) =>
+    validateNoFabricatedContent({
+      files: [file("index.html", `<html><body>${content}</body></html>`)],
+      providedFacts,
+    }).violations.map((v) => v.section);
+
+  it("phone: a fictional-safe 555 number does not shield a placeholder second number", () => {
+    expect(sections(`<p>Call 231-555-0134 or 231-555-1234 today.</p>`)).toContain(
+      "Contact details",
+    );
+    expect(sections(`<p>Call 231-555-0134 today.</p>`)).not.toContain("Contact details");
+  });
+
+  it("rating: a traceable first rating does not shield an invented second rating", () => {
+    const facts = "Our customers rate us 4.9.";
+    expect(sections(`<p>4.9 stars on Google. 3.2 stars on Yelp.</p>`, facts)).toContain(
+      "Ratings and reviews",
+    );
+    expect(sections(`<p>4.9 stars on Google.</p>`, facts)).not.toContain("Ratings and reviews");
+  });
+
+  it("review count: a traceable first count does not shield an invented second count", () => {
+    const facts = "We have 300 reviews from happy customers.";
+    expect(sections(`<p>300 reviews and counting. 900 reviews in total.</p>`, facts)).toContain(
+      "Ratings and reviews",
+    );
+    expect(sections(`<p>300 reviews and counting.</p>`, facts)).not.toContain(
+      "Ratings and reviews",
+    );
+  });
+
+  it("years: a traceable first claim does not shield an invented founding year", () => {
+    const facts = "Family run for 25 years.";
+    expect(
+      sections(`<p>25 years in business. Founded in 1990.</p>`, facts),
+    ).toContain("Experience claims");
+    expect(sections(`<p>25 years in business.</p>`, facts)).not.toContain("Experience claims");
+  });
+
+  it("attributed testimonials: a traceable first review does not shield an invented second", () => {
+    const facts = "Priya Nair is a regular customer who loves the grooming.";
+    const page =
+      `<blockquote>"They treat my dog like family every single visit." — Priya Nair</blockquote>` +
+      `<blockquote>"Best grooming in the whole county, hands down." — Marcus Webb</blockquote>`;
+    expect(sections(page, facts)).toContain("Testimonials");
+    const clean =
+      `<blockquote>"They treat my dog like family every single visit." — Priya Nair</blockquote>`;
+    expect(sections(clean, facts)).not.toContain("Testimonials");
+  });
+
+  it("attributed testimonials: a labeled sample does not shield an invented review", () => {
+    const page =
+      `<blockquote>Sample review — "Great service for every dog that walks in." — Jane Doe</blockquote>` +
+      `<blockquote>"Best grooming in the whole county, hands down." — Marcus Webb</blockquote>`;
+    expect(sections(page, "A dog grooming business in Spring Lake.")).toContain("Testimonials");
+  });
+
+  it("unattributed testimonials: a traced first quote does not shield an invented second", () => {
+    const realQuote = "They treat my dog like family every single visit we come in";
+    const facts = `A customer told us: ${realQuote}.`;
+    const page =
+      `<section class="testimonials"><p>"${realQuote}."</p>` +
+      `<p>"Absolutely the finest grooming salon anywhere in Michigan state."</p></section>`;
+    expect(sections(page, facts)).toContain("Testimonials");
+    const clean = `<section class="testimonials"><p>"${realQuote}."</p></section>`;
+    expect(sections(clean, facts)).not.toContain("Testimonials");
+  });
+});
