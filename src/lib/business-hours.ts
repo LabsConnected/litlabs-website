@@ -416,8 +416,33 @@ const DIRECT_TRAIL_GAP = /^[\s,:;]*(?:from)?[\s,:;]*$/i;
  * days this phrase names", where the old code had a regex
  * sweep per consumer.
  */
-function dayRunsFrom(tokens: DayToken[], text: string): Array<{ days: Set<number>; start: number; end: number }> {
-  const runs: Array<{ days: Set<number>; start: number; end: number }> = [];
+interface DayRun {
+  days: Set<number>;
+  start: number;
+  end: number;
+  tokens: DayToken[];
+}
+
+function daysFromRunTokens(run: DayToken[], text: string): Set<number> {
+  const days = new Set<number>();
+  run.forEach((tok, k) => {
+    for (const d of tok.days) days.add(d);
+    const next = run[k + 1];
+    if (next && tok.named && next.named && tok.days.length === 1 && next.days.length === 1) {
+      if (RANGE_JOIN.test(text.slice(tok.end, next.index))) {
+        let d = tok.days[0];
+        while (d !== next.days[0]) {
+          d = (d + 1) % 7;
+          days.add(d);
+        }
+      }
+    }
+  });
+  return days;
+}
+
+function dayRunsFrom(tokens: DayToken[], text: string): DayRun[] {
+  const runs: DayRun[] = [];
   let i = 0;
   while (i < tokens.length) {
     const run = [tokens[i]];
@@ -429,21 +454,12 @@ function dayRunsFrom(tokens: DayToken[], text: string): Array<{ days: Set<number
       run.push(tokens[j + 1]);
       j++;
     }
-    const days = new Set<number>();
-    run.forEach((tok, k) => {
-      for (const d of tok.days) days.add(d);
-      const next = run[k + 1];
-      if (next && tok.named && next.named && tok.days.length === 1 && next.days.length === 1) {
-        if (RANGE_JOIN.test(text.slice(tok.end, next.index))) {
-          let d = tok.days[0];
-          while (d !== next.days[0]) {
-            d = (d + 1) % 7;
-            days.add(d);
-          }
-        }
-      }
+    runs.push({
+      days: daysFromRunTokens(run, text),
+      start: run[0].index,
+      end: run[run.length - 1].end,
+      tokens: run,
     });
-    runs.push({ days, start: run[0].index, end: run[run.length - 1].end });
     i = j + 1;
   }
   return runs;
@@ -473,12 +489,15 @@ export function daySetFromText(
 
 // ─── Statements: closures and exceptions ──────────────────────
 //
-// Extraction rules E1–E7 (full text in the module header and
-// in business-hours-round11-corpus.test.ts): the text is
-// segmented into sentences, sentences into clauses, and each
-// predicate is read by its grammatical position inside its
-// own clause. Nothing below measures a character gap to
-// decide attachment; the only gap tests left are the two
+// Extraction rules E1–E14 (full text in the module header, in
+// business-hours-round11-corpus.test.ts and in
+// business-hours-round12-boundary.test.ts): the text is
+// segmented into statements by grammatical completeness —
+// [.!?;] and newlines separate complete statements, a comma
+// separates statements when what follows starts its own — and
+// each predicate is read by its grammatical position inside
+// its own statement. Nothing below measures a character gap
+// to decide attachment; the only gap tests left are the two
 // GLUE alphabets that define the subject form and the
 // introducing form of a closure phrase, and the label gap
 // that defines the run an "except" directly introduces.
@@ -488,36 +507,168 @@ interface TextSpan {
   end: number;
 }
 
-/** Sentences of the text: maximal spans ending at [.!?]
- *  (or at the end of the text). */
-function sentenceSpansIn(text: string): TextSpan[] {
-  const spans: TextSpan[] = [];
+/**
+ * Statement spans of the text (rules E1/E9): maximal spans
+ * separated by [.!?;] or a newline. A FRAGMENT segment — only
+ * a predicate fragment ("closed", "closed on", "except") or
+ * only a day-spec — joins the adjacent segment it completes
+ * ("Monday\nclosed", "Closed\nSunday"); a complete statement
+ * never joins another complete statement, so a closure on its
+ * own line cannot reach back into the hours statement above
+ * it (round-12 claim 2).
+ */
+function statementSpansIn(text: string, tokens: DayToken[], items: TimedItem[]): TextSpan[] {
+  const raw: TextSpan[] = [];
   let start = 0;
-  for (const m of text.matchAll(/[.!?]+/g)) {
+  for (const m of text.matchAll(/[.!?;\r\n]+/g)) {
     const end = (m.index ?? 0) + m[0].length;
-    spans.push({ start, end });
+    raw.push({ start, end });
     start = end;
   }
-  if (start < text.length) spans.push({ start, end: text.length });
-  return spans.filter((s) => text.slice(s.start, s.end).trim().length > 0);
+  if (start < text.length) raw.push({ start, end: text.length });
+  const spans = raw.filter((s) => text.slice(s.start, s.end).trim().length > 0);
+
+  const isPredicateFragment = (span: TextSpan): boolean =>
+    /^\s*(?:(?:we are\s+)?closed(?:\s+(?:on|every|from|all\s+day))?|except(?:\s+on)?)\s*[.!?;]?\s*$/i.test(
+      text.slice(span.start, span.end),
+    );
+  const isDaySpecFragment = (span: TextSpan): boolean => {
+    const spanTokens = tokens.filter((t) => t.index >= span.start && t.end <= span.end);
+    if (spanTokens.length === 0) return false;
+    if (items.some((it) => it.start >= span.start && it.end <= span.end)) return false;
+    if (/\b(?:closed|except|open|opens)\b/i.test(text.slice(span.start, span.end))) return false;
+    // Nothing but the day tokens and list/range connectors.
+    let rest = text.slice(span.start, span.end);
+    for (const t of [...spanTokens].reverse()) {
+      rest = rest.slice(0, t.index - span.start) + " " + rest.slice(t.end - span.start);
+    }
+    return /^[\s,&:;-]*(?:(?:and|to|through|thru)[\s,&:;-]*)*$/i.test(rest);
+  };
+
+  const merged: TextSpan[] = [];
+  for (const span of spans) {
+    const prev = merged[merged.length - 1];
+    if (
+      prev &&
+      ((isPredicateFragment(span) && isDaySpecFragment(prev)) ||
+        (isPredicateFragment(prev) && !isPredicateFragment(span)))
+    ) {
+      prev.end = span.end;
+    } else {
+      merged.push({ ...span });
+    }
+  }
+  return merged;
 }
 
-/** Clauses of one sentence: the spans between semicolons. */
-function clauseSpansIn(text: string, sentence: TextSpan): TextSpan[] {
+/** Comma segments of one statement (rule E10): the spans
+ *  between commas. A comma segment is a candidate statement;
+ *  whether it IS one depends on grammatical completeness. */
+function commaSegmentsIn(text: string, statement: TextSpan): TextSpan[] {
   const spans: TextSpan[] = [];
-  let start = sentence.start;
-  for (let i = sentence.start; i < sentence.end; i++) {
-    if (text[i] === ";") {
+  let start = statement.start;
+  for (let i = statement.start; i < statement.end; i++) {
+    if (text[i] === ",") {
       spans.push({ start, end: i });
       start = i + 1;
     }
   }
-  spans.push({ start, end: sentence.end });
+  spans.push({ start, end: statement.end });
   return spans;
 }
 
-const clauseOf = (clauses: TextSpan[], pos: number): TextSpan =>
-  clauses.find((c) => pos >= c.start && pos < c.end) ?? clauses[clauses.length - 1];
+/**
+ * Does the comma segment starting at `from` head its own
+ * statement (rule E10)? It does when it carries a time item
+ * (a day-spec heading its own hours: "…, Tuesday 10 AM to
+ * 2 PM") or its own closure/exception predicate ("…, Tuesday
+ * closed") before the segment ends. A bare day list segment
+ * ("…, Tuesday") heads nothing — the comma was a list
+ * connector.
+ */
+function segmentHeadsOwnStatement(
+  text: string,
+  items: TimedItem[],
+  from: number,
+  statementEnd: number,
+): boolean {
+  let segEnd = statementEnd;
+  for (let i = from; i < statementEnd; i++) {
+    if (text[i] === "," || /[.!?;\r\n]/.test(text[i])) {
+      segEnd = i;
+      break;
+    }
+  }
+  if (items.some((it) => it.start >= from && it.start < segEnd)) return true;
+  return /\b(?:closed|except)\b/i.test(text.slice(from, segEnd));
+}
+
+/**
+ * Trim a predicate-introduced run at an E10 boundary (rule
+ * E11): the run stops before the first comma segment that
+ * heads its own statement. "Closed all day Monday, Tuesday
+ * 10 AM to 2 PM" governs Monday only; "Closed Monday,
+ * Tuesday" (no following own-statement segment) governs both.
+ */
+function trimIntroducedRun(run: DayRun, text: string, items: TimedItem[], statementEnd: number): DayRun {
+  for (let k = 1; k < run.tokens.length; k++) {
+    const gap = text.slice(run.tokens[k - 1].end, run.tokens[k].index);
+    if (!gap.includes(",")) continue;
+    if (segmentHeadsOwnStatement(text, items, run.tokens[k].index, statementEnd)) {
+      const kept = run.tokens.slice(0, k);
+      return {
+        days: daysFromRunTokens(kept, text),
+        start: kept[0].index,
+        end: kept[kept.length - 1].end,
+        tokens: kept,
+      };
+    }
+  }
+  return run;
+}
+
+/**
+ * Trim a closure's subject run at an E10 boundary: when the
+ * run's first comma segment already belongs to a complete
+ * statement ("Open 9 AM to 5 PM on Monday, Tuesday closed" /
+ * "Open Monday, Tuesday closed"), the closure's subject is
+ * the segment that trails into it, not the whole grouped run.
+ * A bare list subject ("Monday, Tuesday closed") is governed
+ * whole.
+ */
+function trimSubjectRun(
+  run: DayRun,
+  text: string,
+  items: TimedItem[],
+  statement: TextSpan,
+): DayRun {
+  const firstComma = run.tokens.findIndex(
+    (tok, k) => k > 0 && text.slice(run.tokens[k - 1].end, tok.index).includes(","),
+  );
+  if (firstComma < 0) return run;
+  // Is the run's first segment part of a complete statement?
+  // An "open" or a time item in the text from the last hard or
+  // comma boundary before the run, through the first segment.
+  let segStart = statement.start;
+  for (let i = run.start - 1; i >= statement.start; i--) {
+    if (text[i] === "," || /[.!?;\r\n]/.test(text[i])) {
+      segStart = i + 1;
+      break;
+    }
+  }
+  const head = text.slice(segStart, run.tokens[firstComma].index);
+  const complete =
+    /\b(?:open|opens)\b/i.test(head) ||
+    items.some((it) => it.start >= segStart && it.end <= run.tokens[firstComma].index);
+  if (!complete) return run;
+  const kept = run.tokens.slice(firstComma);
+  return {
+    days: daysFromRunTokens(kept, text),
+    start: kept[0].index,
+    end: kept[kept.length - 1].end,
+    tokens: kept,
+  };
+}
 
 /** Subject glue (rule E3): the only text that may join a
  *  day-run to a FOLLOWING "closed" for the run to be the
@@ -535,85 +686,125 @@ const CLOSURE_SUBJECT_GLUE = /^[\s]*[-–—:]?[\s]*(?:(?:is|are|was|were|we are
  *  introduces Monday exactly as "Closed on Monday" does). */
 const CLOSURE_INTRO_GLUE = /^[\s,:;-]*(?:(?:on|every|from)\s+|all\s+day\s+)*[\s,:;-]*$/i;
 
+/** A day-spec run a closure governs, with its span — claim
+ *  ownership consumes the span to keep a neighbouring range
+ *  from walking back into a closure statement (rule E13). */
+interface ClosedRun {
+  days: Set<number>;
+  start: number;
+  end: number;
+}
+
 /**
- * Days a text states as closed, read statement by statement
- * (rules E1–E6 in the corpus file). Each "closed" governs
- * ONE day-spec run in its own clause: the run it directly
- * trails as a subject (E3), else the run it directly
- * introduces (E4) — the subject form wins when both could
- * apply, because a closure trailing its subject is a complete
- * statement about that day and a following run opens the next
- * statement ("Monday is closed, Tuesday 10 AM to 2 PM"
- * closes Monday; round-11 claim 2, where the round-10
- * forward-attachment-wins rule closed Tuesday). The run is
- * consumed WHOLE: "Closed Monday through Wednesday" closes
- * all three days (the pre-rebuild extraction's lazy match
- * traced only Monday — round-8 claim 2), and a collective
- * run closes its whole set ("closed weekends"). A closure
- * that parses to no run by E3/E4 still governs the nearest
- * run in its clause that no time item separates from it
- * (E6, the fail-safe); a closure remark trailing a complete
- * hours statement, with every run in reach separated by the
- * statement's own time item, records nothing.
+ * Day-spec runs a text states as closed, read statement by
+ * statement (rules E1–E6, E9–E12 in the corpus files). Each
+ * "closed" governs ONE day-spec run in its own statement: the
+ * run it directly trails as a subject (E3), else the run it
+ * directly introduces (E4) — the subject form wins when both
+ * could apply, because a closure trailing its subject is a
+ * complete statement about that day and a following run opens
+ * the next statement ("Monday is closed, Tuesday 10 AM to
+ * 2 PM" closes Monday; round-11 claim 2). Governance stops
+ * at a comma boundary into a following own-statement segment
+ * (E11, round-12 claim 4). The run is consumed WHOLE within
+ * its statement: "Closed Monday through Wednesday" closes
+ * all three days, and a collective run closes its whole set.
+ * A closure that parses to no run by E3/E4 still governs the
+ * nearest run in its OWN comma segment that no time item
+ * separates from it (E6 bounded by E12); it never reaches
+ * into a following open/hours statement, so a closure whose
+ * object is not a weekday ("Closed on public holidays, open
+ * weekdays …") records no weekday closure (round-12 claim 3).
  */
-function closedDaysFromText(text: string, tokens: DayToken[], items: TimedItem[]): Set<number> {
-  const closed = new Set<number>();
+function closedRunsFromText(text: string, tokens: DayToken[], items: TimedItem[]): ClosedRun[] {
+  const governed: ClosedRun[] = [];
   const closedAt: TextSpan[] = [];
   for (const m of text.matchAll(/\bclosed\b/gi)) {
     closedAt.push({ start: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
   }
-  if (closedAt.length === 0) return closed;
+  if (closedAt.length === 0) return governed;
   const timeBetween = (from: number, to: number): boolean =>
     items.some((it) => it.start < to && it.end > from);
 
-  for (const sentence of sentenceSpansIn(text)) {
-    const sTokens = tokens.filter((t) => t.index >= sentence.start && t.end <= sentence.end);
+  for (const statement of statementSpansIn(text, tokens, items)) {
+    const sTokens = tokens.filter((t) => t.index >= statement.start && t.end <= statement.end);
     if (sTokens.length === 0) continue;
     const runs = dayRunsFrom(sTokens, text);
-    const clauses = clauseSpansIn(text, sentence);
+    const segments = commaSegmentsIn(text, statement);
     for (const c of closedAt) {
-      if (c.start < sentence.start || c.start >= sentence.end) continue;
-      const clause = clauseOf(clauses, c.start);
-      const clauseRuns = runs.filter((r) => r.start >= clause.start && r.end <= clause.end);
-      if (clauseRuns.length === 0) continue;
+      if (c.start < statement.start || c.start >= statement.end) continue;
 
       // E3, the subject form: the last run ending before the
       // closure, joined by subject glue, no time item between.
-      const subject = [...clauseRuns].reverse().find((r) => r.end <= c.start);
+      const subject = [...runs].reverse().find((r) => r.end <= c.start);
       if (
         subject &&
         !timeBetween(subject.end, c.start) &&
         CLOSURE_SUBJECT_GLUE.test(text.slice(subject.end, c.start))
       ) {
-        for (const d of subject.days) closed.add(d);
+        const trimmed = trimSubjectRun(subject, text, items, statement);
+        governed.push({ days: trimmed.days, start: trimmed.start, end: trimmed.end });
         continue;
       }
 
       // E4, the introducing form: the first run starting
       // after the closure, joined by closure-phrase glue, no
-      // time item between.
-      const introduced = clauseRuns.find((r) => r.start >= c.end);
+      // time item between, trimmed at an E10 boundary (E11).
+      const introduced = runs.find((r) => r.start >= c.end);
       if (
         introduced &&
         !timeBetween(c.end, introduced.start) &&
         CLOSURE_INTRO_GLUE.test(text.slice(c.end, introduced.start))
       ) {
-        for (const d of introduced.days) closed.add(d);
+        const trimmed = trimIntroducedRun(introduced, text, items, statement.end);
+        governed.push({ days: trimmed.days, start: trimmed.start, end: trimmed.end });
         continue;
       }
 
-      // E6, the fail-safe: the nearest run in the clause that
+      // E6, the fail-safe, bounded to the closure's own comma
+      // segment (E12): the nearest run in that segment that
       // no time item separates from the closure (backward
-      // first, mirroring E3-before-E4).
-      const back = [...clauseRuns]
+      // first, mirroring E3-before-E4), excluding a run that
+      // heads its own hours statement. If the segment holds
+      // no run, an adjacent BARE day-spec segment completes
+      // the fragment ("Weekdays, closed for inventory");
+      // a following open/hours statement is never governed.
+      const segIdx = segments.findIndex((s) => c.start >= s.start && c.start < s.end);
+      const segment = segments[segIdx] ?? statement;
+      const headsHours = (r: DayRun): boolean =>
+        items.some(
+          (it) =>
+            it.start >= r.end &&
+            it.start < segment.end &&
+            /^[\s:;-]*(?:from|open|opens)?[\s:;-]*$/i.test(text.slice(r.end, it.start)),
+        ) || /\b(?:open|opens)\b/i.test(text.slice(segment.start, r.start));
+      const segRuns = runs.filter((r) => r.start >= segment.start && r.end <= segment.end);
+      const back = [...segRuns]
         .reverse()
         .find((r) => r.end <= c.start && !timeBetween(r.end, c.start));
-      const fwd = clauseRuns.find((r) => r.start >= c.end && !timeBetween(c.end, r.start));
+      const fwd = segRuns.find(
+        (r) => r.start >= c.end && !timeBetween(c.end, r.start) && !headsHours(r),
+      );
       const nearest = back ?? fwd;
-      if (nearest) for (const d of nearest.days) closed.add(d);
+      if (nearest) {
+        const trimmed = trimIntroducedRun(nearest, text, items, statement.end);
+        governed.push({ days: trimmed.days, start: trimmed.start, end: trimmed.end });
+        continue;
+      }
+      for (const adj of [segments[segIdx - 1], segments[segIdx + 1]]) {
+        if (!adj) continue;
+        const adjText = text.slice(adj.start, adj.end);
+        if (/\b(?:open|opens|closed|except)\b/i.test(adjText)) continue;
+        if (items.some((it) => it.start >= adj.start && it.end <= adj.end)) continue;
+        const adjRun = runs.find((r) => r.start >= adj.start && r.end <= adj.end);
+        if (adjRun) {
+          governed.push({ days: adjRun.days, start: adjRun.start, end: adjRun.end });
+          break;
+        }
+      }
     }
   }
-  return closed;
+  return governed;
 }
 
 /**
@@ -623,7 +814,10 @@ function closedDaysFromText(text: string, tokens: DayToken[], items: TimedItem[]
  * exception shield (precedence rule 4) both consume runs, not
  * just the day set: ownership must know WHICH tokens an
  * exception phrase claims as its own, and the shield must
- * know which ranges those tokens carry.
+ * know which ranges those tokens carry. Governance stops at
+ * an E10 comma boundary (rule E11): "except Monday, Tuesday
+ * 10 AM to 2 PM" excepts Monday; Tuesday heads its own
+ * statement.
  */
 interface ExceptionRun {
   days: Set<number>;
@@ -636,24 +830,23 @@ interface ExceptionRun {
 
 function exceptionRunsFrom(text: string, tokens: DayToken[], items: TimedItem[]): ExceptionRun[] {
   const out: ExceptionRun[] = [];
-  for (const sentence of sentenceSpansIn(text)) {
-    const sTokens = tokens.filter((t) => t.index >= sentence.start && t.end <= sentence.end);
+  for (const statement of statementSpansIn(text, tokens, items)) {
+    const sTokens = tokens.filter((t) => t.index >= statement.start && t.end <= statement.end);
     if (sTokens.length === 0) continue;
     const runs = dayRunsFrom(sTokens, text);
-    const clauses = clauseSpansIn(text, sentence);
     for (const m of text.matchAll(/\bexcept\b/gi)) {
       const exceptStart = m.index ?? 0;
-      if (exceptStart < sentence.start || exceptStart >= sentence.end) continue;
+      if (exceptStart < statement.start || exceptStart >= statement.end) continue;
       const after = exceptStart + m[0].length;
-      const clause = clauseOf(clauses, exceptStart);
       // The first run the "except" directly introduces in its
-      // own clause (rule E7): label punctuation or "on" only
+      // own statement (rule E7): label punctuation or "on" only
       // between the keyword and the run, and no time item.
-      const run = runs.find((r) => r.start >= after && r.start >= clause.start && r.end <= clause.end);
+      const run = runs.find((r) => r.start >= after && r.end <= statement.end);
       if (!run) continue;
       if (items.some((it) => it.start < run.start && it.end > after)) continue;
       if (!/^[\s,:;]*(?:on\s+)?$/i.test(text.slice(after, run.start))) continue;
-      out.push({ days: run.days, start: run.start, end: run.end, exceptStart });
+      const trimmed = trimIntroducedRun(run, text, items, statement.end);
+      out.push({ days: trimmed.days, start: trimmed.start, end: trimmed.end, exceptStart });
     }
   }
   return out;
@@ -711,7 +904,11 @@ const RANGE_RANK = 1;
 export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}): WeekSchedule {
   const tokens = dayTokensIn(text, opts.abbreviatedWeekdays ?? false);
   const items = timedItemsIn(text);
-  const closedDays = closedDaysFromText(text, tokens, items);
+  const closedRuns = closedRunsFromText(text, tokens, items);
+  const closedDays = new Set<number>();
+  for (const run of closedRuns) {
+    for (const d of run.days) closedDays.add(d);
+  }
   const exceptionRuns = exceptionRunsFrom(text, tokens, items);
   /** Days the text excepts from its collective statements:
    *  the union of the exception runs' expanded day sets. An
@@ -728,6 +925,10 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
    *  inside a run an "except" claims as its own. */
   const exceptionRunAt = (tok: DayToken): ExceptionRun | undefined =>
     exceptionRuns.find((r) => tok.index >= r.start && tok.end <= r.end);
+  /** The closure run governing a token, if any (rule E13:
+   *  a neighbouring range may not walk back into it). */
+  const closedRunAt = (tok: DayToken): ClosedRun | undefined =>
+    closedRuns.find((r) => tok.index >= r.start && tok.end <= r.end);
 
   // credits per item: day -> specificity rank (lower = more
   // specific). Named token = 0; collective = its day-set size;
@@ -810,13 +1011,27 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
       }
 
       // Rule 1: the range directly trails an unclaimed token —
-      // it owns that token's run.
+      // it owns that token's run. The walk back stops at a
+      // statement boundary (E9/E10/E13): a hard separator, a
+      // bare newline with no list connector, or a token a
+      // closure/exception predicate governs in a prior
+      // statement ("Closed Monday, Tuesday 10 AM to 2 PM" —
+      // Tuesday's range must not walk back and credit Monday).
+      // Walking WITHIN one governed run stays allowed: an
+      // exception's replacement range claims its whole run.
       if (prevTi >= 0 && !owner.has(prevTi)) {
         const gap = gapText(tokens[prevTi].end, item.start);
         if (DIRECT_TRAIL_GAP.test(gap)) {
           const run = [prevTi];
           for (let j = prevTi; j > 0 && !owner.has(j - 1); j--) {
-            if (!LIST_OR_RANGE_GAP.test(gapText(tokens[j - 1].end, tokens[j].index))) break;
+            const joinGap = gapText(tokens[j - 1].end, tokens[j].index);
+            if (!LIST_OR_RANGE_GAP.test(joinGap)) break;
+            if (/[.!?;]/.test(joinGap)) break;
+            if (/[\r\n]/.test(joinGap) && !/[,]|\b(?:and|to|through|thru)\b|[-–—]/i.test(joinGap)) break;
+            const prevGoverned = closedRunAt(tokens[j - 1]) ?? exceptionRunAt(tokens[j - 1]);
+            const curGoverned = closedRunAt(tokens[j]) ?? exceptionRunAt(tokens[j]);
+            if (prevGoverned && prevGoverned !== curGoverned) break;
+            if (curGoverned && prevGoverned !== curGoverned) break;
             run.unshift(j - 1);
           }
           claimRun(ii, run, "trail");
@@ -826,20 +1041,50 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
 
       // Rule 2: the range precedes an unclaimed token — it
       // owns the run that starts there. A forward claim cannot
-      // cross a sentence boundary or a closure clause (round
-      // 8: in "Monday: 9 AM to 1 PM, 2 PM to 5 PM. Tuesday is
+      // cross a statement boundary or a predicate (round 8: in
+      // "Monday: 9 AM to 1 PM, 2 PM to 5 PM. Tuesday is
       // closed." the afternoon range forward-claimed Tuesday
       // across the period; blocked, it joins the preceding
-      // claim instead — split hours).
+      // claim instead — split hours). Round 12 (E13): the
+      // token an "except" governs is never forward-claimable
+      // by another range ("Daily hours are 9 AM to 5 PM
+      // except Tuesday through Thursday 10 AM to 2 PM" — the
+      // 9–5 belongs to "daily", not to Tuesday), and the run
+      // extension stops before a token heading its own
+      // closure/exception statement across a comma ("9 AM to
+      // 5 PM on Monday, Tuesday closed").
+      const forwardGap = nextTi >= 0 ? gapText(item.end, tokens[nextTi].index) : "";
+      const forwardCrossesLineIntoStatement =
+        /[\r\n]/.test(forwardGap) &&
+        nextTi >= 0 &&
+        segmentHeadsOwnStatement(text, items, tokens[nextTi].index, text.length);
       if (
         nextTi >= 0 &&
         !owner.has(nextTi) &&
+        !exceptionRunAt(tokens[nextTi]) &&
         !itemInside(item.end, tokens[nextTi].index) &&
-        !/(?:[.!?]|\bclosed\b)/i.test(gapText(item.end, tokens[nextTi].index))
+        !/(?:[.!?;]|\bclosed\b|\bexcept\b)/i.test(forwardGap) &&
+        !forwardCrossesLineIntoStatement
       ) {
         const run = [nextTi];
         for (let j = nextTi; j + 1 < tokens.length && !owner.has(j + 1); j++) {
-          if (!LIST_OR_RANGE_GAP.test(gapText(tokens[j].end, tokens[j + 1].index))) break;
+          const joinGap = gapText(tokens[j].end, tokens[j + 1].index);
+          if (!LIST_OR_RANGE_GAP.test(joinGap)) break;
+          if (/[.!?;]/.test(joinGap)) break;
+          if (/[\r\n]/.test(joinGap) && !/[,]|\b(?:and|to|through|thru)\b|[-–—]/i.test(joinGap)) break;
+          if (exceptionRunAt(tokens[j + 1])) break;
+          if (
+            joinGap.includes(",") &&
+            (closedRunAt(tokens[j + 1]) ||
+              /\bclosed\b/i.test(
+                text.slice(
+                  tokens[j + 1].end,
+                  Math.min(text.length, tokens[j + 1].end + 24),
+                ),
+              ))
+          ) {
+            break;
+          }
           run.push(j + 1);
         }
         claimRun(ii, run, "forward");
@@ -849,7 +1094,11 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
       // Rule 3, first half: the range directly trails a
       // forward-claimed token — the token heads its own unit,
       // so it changes hands.
-      if (prevTi >= 0 && claimKind.get(prevTi) === "forward") {
+      if (
+        prevTi >= 0 &&
+        claimKind.get(prevTi) === "forward" &&
+        !exceptionRunAt(tokens[prevTi])
+      ) {
         const gap = gapText(tokens[prevTi].end, item.start);
         if (DIRECT_TRAIL_GAP.test(gap)) {
           owner.set(prevTi, ii);
@@ -904,24 +1153,32 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
       .filter((ii) => ii >= 0);
     rangeItemIdxs.forEach((ii, k) => {
       const item = items[ii];
+      // The statement span stops at hard boundaries (E9):
+      // a collective in a neighbouring line/sentence does not
+      // credit this range, and a collective a closure or
+      // exception governs never credits through the span.
       const before = text.slice(0, item.start);
       const lastBreak = Math.max(
         before.lastIndexOf(". "),
         before.lastIndexOf("! "),
         before.lastIndexOf("? "),
+        before.lastIndexOf(";"),
+        before.lastIndexOf("\n"),
+        before.lastIndexOf("\r"),
       );
       const spanStart = Math.max(
         k > 0 ? items[rangeItemIdxs[k - 1]].end : 0,
-        lastBreak >= 0 ? lastBreak + 2 : 0,
+        lastBreak >= 0 ? lastBreak + 1 : 0,
       );
       const after = text.slice(item.end);
-      const sentenceEndMatch = /[.!?]/.exec(after);
+      const sentenceEndMatch = /[.!?;\r\n]/.exec(after);
       const spanEnd = Math.min(
         k + 1 < rangeItemIdxs.length ? items[rangeItemIdxs[k + 1]].start : text.length,
         sentenceEndMatch ? item.end + sentenceEndMatch.index + 1 : text.length,
       );
       tokens.forEach((tok, ti) => {
         if (tok.named || owner.has(ti)) return;
+        if (closedRunAt(tok) || exceptionRunAt(tok)) return;
         if (tok.index >= spanStart && tok.index < spanEnd) {
           for (const d of tok.days) credit(ii, d, tok.days.length);
         }
@@ -989,17 +1246,34 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
       const shield = exceptionShield.get(j);
       if (shield) exceptionShield.set(ii, new Set(shield));
     };
+    // An uncredited range standing BEFORE an exception (or
+    // closure) statement may not inherit that statement's
+    // claim (E13): "9 AM to 5 PM except Tuesday 10 AM to
+    // 2 PM" — the day-less 9–5 is not Tuesday's split shift.
+    // A continuation AFTER the exception's range still
+    // inherits, shield included.
+    const canInherit = (ii: number, j: number): boolean =>
+      !tokens.some((t, ti) => {
+        if (owner.get(ti) !== j) return false;
+        const ex = exceptionRunAt(t);
+        if (ex && items[ii].start < ex.exceptStart) return true;
+        const cl = closedRunAt(t);
+        if (cl && items[ii].start < cl.start) return true;
+        return false;
+      });
     items.forEach((item, ii) => {
       if (credits[ii].size > 0) return;
       for (let j = ii - 1; j >= 0; j--) {
         if (credits[j].size === 0) continue;
         if (foreignTokenInside(items[j].end, item.start, j)) break;
+        if (!canInherit(ii, j)) break;
         inherit(ii, j);
         return;
       }
       for (let j = ii + 1; j < items.length; j++) {
         if (credits[j].size === 0) continue;
         if (foreignTokenInside(item.end, items[j].start, j)) break;
+        if (!canInherit(ii, j)) break;
         inherit(ii, j);
         return;
       }
