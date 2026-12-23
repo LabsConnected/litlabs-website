@@ -6,6 +6,8 @@ import type { Conversation, ConversationMessage } from "@/lib/studio/types";
 import type { SendResult } from "./useCanonicalConversation";
 import { useCanonicalConversation } from "./useCanonicalConversation";
 import type { StudioSelectionPayload } from "../context/StudioContext";
+import { MODELS, useStudioModelStore } from "../stores/useStudioModelStore";
+import { isSimpleChatEligible } from "@/lib/studio/simple-chat";
 
 // Minimal browser-environment mocks for rendering the real hook.
 // Every mocked hook must return a STABLE object — this hook's useCallback
@@ -2067,4 +2069,146 @@ it("does not dispatch an old-project send when auth resolves after switching pro
     authSpy.mockRestore();
     fetchSpy.mockRestore();
   }
+});
+
+// ── Voice round-3: the LiTT Auto selection must SEND as auto ──────
+// Diagnosis (2026-12-22): Larry's spoken greetings ("what's up",
+// "can you hear me") sat in Thinking for ~15–20s and settled
+// "Cancelled." The server has a fast lane for exactly these messages,
+// but it only accepts sends whose body carries NO explicit provider
+// pin (category "auto"). The client's isAutoBest check tested
+// id/category === "auto", while the real Auto selection is the
+// "litt-auto" alias (category "litt-alias") — so every default send
+// went out pinned (provider "gemini", category "litt-alias") and the
+// fast lane was dead code for default users. These tests pin the
+// body the client actually sends for the default selection, composed
+// with the server's own eligibility predicate.
+describe("send() model identity — LiTT Auto sends as auto (voice round-3)", () => {
+  const CONVERSATION: Conversation = {
+    id: "conv-1",
+    ownerId: "user-1",
+    projectId: "proj-1",
+    title: "Test",
+    activeAgentSlug: "litt",
+    activeAgentMode: "standard",
+    agentInstanceId: null,
+    revision: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    archivedAt: null,
+  };
+
+  const makeMsg = (overrides: Partial<ConversationMessage>): ConversationMessage => ({
+    id: "msg-x",
+    conversationId: "conv-1",
+    ownerId: "user-1",
+    projectId: "proj-1",
+    role: "assistant",
+    agentSlug: "litt",
+    agentMode: "standard",
+    agentInstanceId: null,
+    content: "",
+    status: "completed",
+    parentMessageId: null,
+    regenerationOfMessageId: null,
+    clientRequestId: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    ...overrides,
+  });
+
+  const jsonResponse = (body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  let capturedBody: Record<string, unknown> | null;
+
+  beforeEach(() => {
+    capturedBody = null;
+    useConversationStore.getState().resetForProject();
+    // The default selection every fresh client starts with.
+    const auto = MODELS.find((m) => m.id === "litt-auto");
+    if (auto) useStudioModelStore.getState().selectModel(auto);
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "POST" && /\/api\/studio\/conversations\/[^/]+\/messages$/.test(url)) {
+        capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const clientRequestId = capturedBody.clientRequestId as string;
+        const events: Record<string, unknown>[] = [
+          { type: "text", text: "Hey! All good here — what are we building?" },
+          {
+            type: "done",
+            userMessage: makeMsg({ id: "user-1", role: "user", clientRequestId, content: "what's up" }),
+            assistantMessage: makeMsg({
+              id: "asst-1",
+              role: "assistant",
+              parentMessageId: "user-1",
+              status: "completed",
+              content: "Hey! All good here — what are we building?",
+            }),
+            revision: 2,
+            turnKind: "tool_answer",
+          },
+        ];
+        const body = events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("") + "data: [DONE]\n\n";
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+        });
+      }
+      if (url.startsWith("/api/studio/conversations")) {
+        return jsonResponse({ conversations: [] });
+      }
+      return jsonResponse({});
+    }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    useConversationStore.getState().resetForProject();
+  });
+
+  async function renderAndSend(text: string): Promise<SendResult | undefined> {
+    const { result } = renderHook(() => useCanonicalConversation({ serverProjectId: "proj-1" }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    act(() => {
+      const st = useConversationStore.getState();
+      st.setConversations([CONVERSATION]);
+      st.selectConversation("conv-1");
+    });
+    let sendResult: SendResult | undefined;
+    await act(async () => {
+      sendResult = await result.current.send(text);
+    });
+    return sendResult;
+  }
+
+  it("sends no provider pin and category 'auto' under the default LiTT Auto selection", async () => {
+    const sendResult = await renderAndSend("what's up");
+    expect(sendResult?.accepted).toBe(true);
+    expect(capturedBody).not.toBeNull();
+    expect(capturedBody?.provider).toBeUndefined();
+    expect(capturedBody?.category).toBe("auto");
+  });
+
+  it("makes Larry's spoken greetings fast-lane eligible with the body actually sent", async () => {
+    await renderAndSend("what's up");
+    const body = capturedBody as { category?: unknown; provider?: unknown; model?: unknown };
+    expect(isSimpleChatEligible("what's up", body)).toBe(true);
+    expect(isSimpleChatEligible("can you hear me", body)).toBe(true);
+  });
+
+  it("still sends an explicit pin for an explicitly picked provider model", async () => {
+    const pinned = MODELS.find((m) => m.id === "gemini-flash-latest");
+    if (pinned) useStudioModelStore.getState().selectModel(pinned);
+    await renderAndSend("what's up");
+    expect(capturedBody?.provider).toBe("gemini");
+    expect(capturedBody?.category).toBe("advanced");
+    const body = capturedBody as { category?: unknown; provider?: unknown; model?: unknown };
+    expect(isSimpleChatEligible("what's up", body)).toBe(false);
+  });
 });

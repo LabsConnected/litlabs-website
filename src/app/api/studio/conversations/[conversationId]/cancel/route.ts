@@ -32,6 +32,14 @@ interface RouteParams {
  *   never kill a newer run for the same conversation, and no wildcard
  *   pending cancellation is ever recorded.
  *
+ * Body (optional): { source: string }
+ *   Which client control invoked the cancel (voice round 3 tagging:
+ *   composer_stop | status_header_stop | operator_stop | litt_live_stop
+ *   | programmatic:<caller>). Recorded in the
+ *   message:execution_cancel_requested log line so a cancellation is
+ *   attributable from server logs alone. Absent or malformed values are
+ *   logged as "untagged", keeping older clients distinguishable.
+ *
  * Idempotent: safe to call when no run is active (returns
  * status "recorded"/"not_found" rather than an error), safe to call
  * repeatedly.
@@ -52,10 +60,17 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  const body = await req.json().catch(() => null) as { clientRequestId?: unknown } | null;
+  const body = await req.json().catch(() => null) as { clientRequestId?: unknown; source?: unknown } | null;
   const clientRequestId = typeof body?.clientRequestId === "string" && body.clientRequestId.trim()
     ? body.clientRequestId
     : undefined;
+  // Cancel-source tag (voice round 3): a bounded free-form string from
+  // the client, never trusted for authorization — it only names the
+  // invoking control in the log line below. Anything absent or
+  // malformed is recorded as "untagged".
+  const source = typeof body?.source === "string" && body.source.trim()
+    ? body.source.trim().slice(0, 80)
+    : "untagged";
 
   // Exact request identity is mandatory — without it there is no safe way
   // to scope a cancellation, and recording a wildcard pending stamp could
@@ -134,6 +149,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     projectId: conversation.projectId,
     userId,
     clientRequestId,
+    source,
     status: result.status,
     actionRunId: actionRunId ?? undefined,
     actionRunCancellation,

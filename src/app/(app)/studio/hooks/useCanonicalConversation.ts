@@ -46,6 +46,11 @@ import {
   reconciledAssistantStatus,
   type ReconcileResult,
 } from "../lib/reconcile-run";
+import {
+  isVoiceSessionLiveForCancelGuard,
+  shouldBlockCancelDuringVoiceSession,
+  type ConversationCancelSource,
+} from "../lib/voice-cancel-guard";
 
 export type SendErrorKind = "auth" | "conflict" | "network" | "provider" | "validation" | "cancelled" | "loading" | "project_decision" | "refusal";
 
@@ -1748,7 +1753,19 @@ export function useCanonicalConversation({
       try {
         const s = getStore();
         const expectedRevision = s.revision;
-        const isAutoBest = selectedModel.id === "auto" || selectedModel.category === "auto";
+        // The Auto selection's real identity is the "litt-auto" alias
+        // (id "litt-auto", category "litt-alias" — see studio-models.ts
+        // and useStudioModelStore's DEFAULT_MODEL). Checking only for
+        // id/category "auto" never matched it, so EVERY default send
+        // went out as an explicit pin (provider "gemini", category
+        // "litt-alias", model "gemini-flash-latest") — and the server's
+        // simple-chat eligibility rejects any non-auto pin, which made
+        // the greeting fast lane dead code for default users: spoken
+        // greetings rode the heavy pinned-provider path instead
+        // (voice round-3 diagnosis, 2026-12-22). model-health.ts
+        // already treats the litt-alias family as auto-routed; this
+        // check now names the alias it actually ships.
+        const isAutoBest = selectedModel.id === "auto" || selectedModel.id === "litt-auto" || selectedModel.category === "auto";
         // Stall watchdog — abort only after 120s with NO streamed bytes.
         // A real build can legitimately stream for several minutes (the
         // launch flow runs under a 10-minute server-side budget), so a fixed
@@ -2614,17 +2631,32 @@ export function useCanonicalConversation({
   //      cancelled/failed/completed state.
   // "Cancelled" is only ever displayed after canonical state confirms it;
   // while the server still reports the run active the UI shows "Stopping…".
-  const cancel = useCallback(() => {
+  const cancel = useCallback((source: ConversationCancelSource = "untagged") => {
     const run = activeRunRef.current;
     const controller = requestAbortRef.current;
     // Diagnose the ghost mid-run cancel (Local AI Optimization): capture the
     // caller stack + the run identity so a non-Stop invocation is provable.
     // A legitimate user Stop produces the same log — it is not suppressed.
+    // Voice round 3: the invocation also carries its tagged source, which
+    // rides the cancel POST so the server log names the exact control.
     console.warn(
       "[conv.cancel] invoked",
-      { clientRequestId: run?.clientRequestId, conversationId: run?.conversationId },
+      { clientRequestId: run?.clientRequestId, conversationId: run?.conversationId, source },
       new Error("cancel-stack").stack,
     );
+    // Voice cancel guard (round 3): while a voice session is live, only
+    // a deliberate press on a visible Stop control may cancel the
+    // in-flight turn. An untagged or programmatic invocation is refused
+    // outright — no cancel POST, no local abort, no explicit-cancel
+    // flag — so an indirect path can end the voice session through the
+    // voice layer's own controls but can never kill the turn.
+    if (shouldBlockCancelDuringVoiceSession(source, isVoiceSessionLiveForCancelGuard())) {
+      console.warn(
+        "[conv.cancel] blocked — voice session live, source is not a deliberate Stop control",
+        { clientRequestId: run?.clientRequestId, conversationId: run?.conversationId, source },
+      );
+      return;
+    }
     explicitCancelRef.current = true;
     if (!run) {
       // No tracked server-side run — just release the local reader if one
@@ -2638,7 +2670,7 @@ export function useCanonicalConversation({
           method: "POST",
           credentials: "include",
           headers: await authHeaders(true),
-          body: JSON.stringify({ clientRequestId: run.clientRequestId }),
+          body: JSON.stringify({ clientRequestId: run.clientRequestId, source }),
         });
       } catch {
         // Best-effort — reconciliation below surfaces the canonical state.
