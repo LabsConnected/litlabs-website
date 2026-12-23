@@ -20,6 +20,7 @@ import {
   type VoiceState,
 } from "@/app/(app)/studio/context/VoiceSessionContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
+import type { ConversationCancelSource } from "../lib/voice-cancel-guard";
 import { persistVoicePresetSelection, storedVoicePreset, voicePresetById, VOICE_PRESET_CHANGED_EVENT, type VoicePresetId } from "@/features/voice/lib/browser-voice";
 import { normalizeTranscriptForDedup } from "@/features/voice/lib/turn-detection";
 import { speakVoicePreset, stopEdgeVoice } from "@/features/voice/lib/edge-voice-client";
@@ -183,7 +184,10 @@ interface CommandComposerProps {
   value: string;
   onChange: (value: string) => void;
   onSend: (value: string, attachments?: string[]) => Promise<import("../hooks/useCanonicalConversation").SendResult | undefined>;
-  onCancel?: () => void;
+  /** Tagged cancel (voice round 3): each Stop control passes its own
+   *  source so the cancel POST — and the server log — name the exact
+   *  control that fired. */
+  onCancel?: (source: ConversationCancelSource) => void;
   busy?: boolean;
   disabled?: boolean;
   onAgentChange?: (agentId: import("../stores/useStudioAgentStore").AgentId) => void;
@@ -1245,8 +1249,8 @@ export default function CommandComposer({
                 }
           }
           onStopSpeaking={stopSpeakingNow}
-          onStopThinking={onCancel}
-          onStopBuilding={onCancel}
+          onStopThinking={() => onCancel?.("status_header_stop")}
+          onStopBuilding={() => onCancel?.("status_header_stop")}
         />
 
         {/* The attach button and the model chip render in the
@@ -1654,7 +1658,7 @@ export default function CommandComposer({
         <button
           type="button"
           data-testid="studio-send-button"
-          onClick={busy ? onCancel : submit}
+          onClick={busy ? () => onCancel?.("composer_stop") : submit}
           disabled={disabled || (!busy && !value.trim() && snapshots.length === 0 && attachments.length === 0)}
           className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
           aria-label={busy ? "Cancel response" : "Send message"}

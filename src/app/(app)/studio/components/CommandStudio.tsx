@@ -4173,7 +4173,7 @@ function CommandStudioContent() {
       }}
       onOpenTerminal={handleOpenTerminal}
       onStop={() => {
-        conversation.cancel();
+        conversation.cancel("litt_live_stop");
         useExecutionStore.getState().endRun("cancelled");
       }}
       onRollback={handleRollback}
@@ -4197,7 +4197,7 @@ function CommandStudioContent() {
       }
       onRollback={handleRollback}
       onStop={() => {
-        conversation.cancel();
+        conversation.cancel("operator_stop");
         useExecutionStore.getState().endRun("cancelled");
       }}
       // ACC-06a item 4: the operator bar reads the store gate itself;

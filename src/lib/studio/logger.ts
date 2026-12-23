@@ -7,6 +7,10 @@ export interface LogContext {
   billingRunId?: string;
   billingStatus?: "confirmed" | "failed" | "pending_reconciliation";
   actionRunCancellation?: "not_applicable" | "requested" | "failed";
+  /** Cancel-source tag (voice round 3): which client control invoked a
+   *  cancellation — composer_stop | status_header_stop | operator_stop |
+   *  litt_live_stop | programmatic:<caller> | untagged. */
+  source?: string;
   userId?: string;
   agentSlug?: string;
   agentInstanceId?: string | null;
