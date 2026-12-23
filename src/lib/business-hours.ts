@@ -31,8 +31,9 @@
  * normalized seven-day schedule: for each weekday, the open
  * ranges the text states for it (several = split shifts), a
  * closed flag, and any standalone times attributed to it, with
- * each range carrying its provenance (named / collective /
- * fallback). Consumers are then pure lookups over that model.
+ * each range carrying its provenance (named / range /
+ * collective / fallback). Consumers are then pure lookups over
+ * that model.
  *
  * PRECEDENCE — the layering real schedule language means,
  * stated as the construction rules of the schedule:
@@ -40,19 +41,38 @@
  *     (below): the tokens it directly trails, else the tokens
  *     it precedes, with split-shift continuations joining the
  *     claim they continue.
- *  2. Every credit carries a specificity rank: a NAMED day is
- *     rank 0; a collective word ranks by the size of its day
- *     set (weekends 2, weekdays 5, daily 7); the day-less
- *     fallback (composer profile only) ranks last.
+ *  2. Every credit carries a specificity rank AND an origin.
+ *     A NAMED day (a mention that heads the statement claiming
+ *     the range, including a day-range's named endpoints) is
+ *     rank 0, origin "named"; a day a range phrase merely
+ *     IMPLIES ("Monday to Saturday" implies Tuesday–Friday)
+ *     is rank 1, origin "range" — an explicit enumeration,
+ *     more specific than a collective word, but NOT a named
+ *     statement of its own (round 10: the rebuild credited
+ *     implied days at rank 0, which made them immune to the
+ *     subtraction in rule 4 — a closed Wednesday inside
+ *     "Monday to Saturday" kept its hours); a collective word
+ *     ranks by the size of its day set (weekends 2, weekdays
+ *     5, daily 7), origin "collective"; the day-less fallback
+ *     (composer profile only) ranks last, origin "fallback".
  *  3. Per day, only the most specific credits survive —
  *     explicit day exceptions OVERRIDE collective hours for
  *     that day instead of adding to them — while credits of
  *     equal specificity accumulate (split shifts).
  *  4. Closures and "except" exceptions subtract: a day a
- *     closure or exception names loses its collective- and
- *     fallback-derived ranges (never ranges it was given by
- *     name — the round-8 rule), and is reported closed when a
- *     closure names it.
+ *     closure or exception names loses its range-implied,
+ *     collective- and fallback-derived ranges (never ranges
+ *     a statement gave it BY NAME — the round-8 rule), and is
+ *     reported closed when a closure names it. Two round-10
+ *     refinements: a range an exception statement ITSELF
+ *     carries for its day ("except weekends: 10 AM to 2 PM")
+ *     is the exception's replacement entry and is shielded
+ *     from that exception's subtraction (a closure naming the
+ *     same day still subtracts it — "closed" is the stronger
+ *     statement); and an "except" that INTERRUPTS a statement
+ *     ("Open daily except Sunday 9 AM to 5 PM") carves its
+ *     days out of that statement's range instead of claiming
+ *     the range for them — see claim ownership rule 1b.
  *
  * CLAIM OWNERSHIP (rounds 7–8, preserved in substance — the
  * phrasing matrices pin it): over the unified token stream of
@@ -65,6 +85,19 @@
  *     "Open Monday from 9 AM to 5 PM"). A range that completes
  *     its own day unit is never stolen by an "on" attachment
  *     that follows it (", and on Tuesday" opens the next unit).
+ *  1b. An exception run is transparent to rule 1 when it
+ *     interrupts an unfinished statement: if the token the
+ *     range directly trails belongs to an "except" phrase and
+ *     the token heading that phrase's statement is still
+ *     unclaimed, in the same clause, with no other range in
+ *     between, the range claims the STATEMENT's run and the
+ *     excepted days are left to rule 4's subtraction ("Open
+ *     daily except Sunday 9 AM to 5 PM" — the 9–5 is the daily
+ *     statement's range, Sunday carved out). When the head
+ *     token is already claimed, the statement is complete and
+ *     the exception run claims the range as its own
+ *     replacement entry ("Open daily 9 AM to 5 PM except
+ *     Saturday 10 AM to 2 PM").
  *  2. A range that trails no unclaimed token owns the tokens
  *     it precedes: the run starting just after it ("9 AM to
  *     5 PM on Monday"). A forward claim cannot cross a sentence
@@ -74,8 +107,14 @@
  *     that token ("9 AM to 5 PM on Monday, Tuesday: 10 AM to
  *     2 PM" — Tuesday heads its own unit). A range that claims
  *     no token joins the claim of the nearest claimed range
- *     with no day token between them (split hours), inheriting
- *     that claim's days INCLUDING their collective provenance.
+ *     with no day token between them that belongs to a
+ *     DIFFERENT claim (split hours), inheriting that claim's
+ *     days INCLUDING their collective provenance. Round 10:
+ *     the claim's OWN token standing between the two ranges
+ *     is not a barrier — "9 AM to 1 PM on weekdays, and again
+ *     2 PM to 5 PM" has "weekdays" between the ranges, and the
+ *     continuation is the weekdays' afternoon, not a day-less
+ *     range that spills into the weekend.
  * A collective word no range claims still credits the range in
  * whose statement span it sits (the span between neighbouring
  * ranges inside one sentence) — at collective rank, and
@@ -404,13 +443,31 @@ export function daySetFromText(
 
 // ─── Closures and exceptions ──────────────────────────────────
 
+/** The only text that may sit between "closed" and the day run
+ *  it governs inside one clause: whitespace, commas, and the
+ *  light connectives schedule language uses ("is", "are",
+ *  "on", …). Anything else — a verb phrase, a semicolon, a
+ *  sentence boundary — means the "closed" belongs to a
+ *  different clause than the run. Round 10: the pre-fix gap
+ *  test checked only length, sentence punctuation and time
+ *  items, so in "Open 9 AM to 5 PM on weekdays; closed on
+ *  Sunday." the gap "; " passed and the closure reached BACK
+ *  across the semicolon and closed the weekdays too. */
+const CLOSURE_FILLER_GAP = /^[\s,]*(?:(?:is|are|was|were|be|on)\b[\s,]*)*$/i;
+
 /**
- * Days a text states as closed. A day-spec run is closed when
- * the word "closed" directly governs it — adjacent on either
- * side within the same clause (a short filler gap: "is",
- * "are", "on", …; never across a sentence boundary, and never
- * across a time item, so "Monday 9 AM to 5 PM, closed Tuesday"
- * closes Tuesday, not Monday). The run is consumed WHOLE:
+ * Days a text states as closed. Each "closed" occurrence
+ * governs ONE day-spec run: the run it directly precedes
+ * within the same clause ("closed on Sunday", "Closed Monday
+ * through Wednesday"), or — only when it precedes no run —
+ * the run it directly follows ("Tuesday is closed"). Forward
+ * attachment wins because "closed" introduces its run:
+ * in "Open weekdays, closed Sunday" the closure belongs to
+ * Sunday, not to the weekdays it happens to follow. The gap
+ * on either side must be clause-local filler (above): never
+ * across a semicolon or sentence boundary, and never across
+ * a time item, so "Monday 9 AM to 5 PM, closed Tuesday"
+ * closes Tuesday, not Monday. The run is consumed WHOLE:
  * "Closed Monday through Wednesday" closes all three days —
  * the pre-rebuild extraction stopped its lazy match at the
  * first named day and traced only Monday (round-9 claim 2).
@@ -424,36 +481,70 @@ function closedDaysFromText(text: string, tokens: DayToken[], items: TimedItem[]
   }
   if (closedAt.length === 0) return closed;
   const gapIsClauseLocal = (from: number, to: number): boolean => {
-    if (to - from > 20) return false;
+    if (to - from > 24) return false;
     const gap = text.slice(from, to);
-    if (/[.!?]/.test(gap)) return false;
+    if (/[.!?;]/.test(gap)) return false;
+    if (!CLOSURE_FILLER_GAP.test(gap)) return false;
     return !items.some((it) => it.start < to && it.end > from);
   };
-  for (const run of dayRunsFrom(tokens, text)) {
-    const governed =
-      closedAt.some((c) => c.end <= run.start && gapIsClauseLocal(c.end, run.start)) ||
-      closedAt.some((c) => c.start >= run.end && gapIsClauseLocal(run.end, c.start));
-    if (governed) for (const d of run.days) closed.add(d);
+  const runs = dayRunsFrom(tokens, text);
+  for (const c of closedAt) {
+    const forward = runs.find((r) => r.start >= c.end && gapIsClauseLocal(c.end, r.start));
+    if (forward) {
+      for (const d of forward.days) closed.add(d);
+      continue;
+    }
+    const backward = [...runs]
+      .reverse()
+      .find((r) => r.end <= c.start && gapIsClauseLocal(r.end, c.start));
+    if (backward) for (const d of backward.days) closed.add(d);
   }
   return closed;
 }
 
 /**
- * Days a text excepts from its collective statements: the
- * day-spec run an "except" directly governs ("except Saturday",
- * "except weekends"). An excepted day loses collective- and
- * fallback-derived hours; a range the exception itself carries
- * ("except Saturday 10 AM to 2 PM") is the day's own named
- * entry and stands — precedence rule 4 in the header.
+ * The day-spec runs an "except" directly governs ("except
+ * Saturday", "except weekends"), with the span of the
+ * "except" keyword itself. Claim ownership (rule 1b) and the
+ * exception shield (precedence rule 4) both consume runs, not
+ * just the day set: ownership must know WHICH tokens an
+ * exception phrase claims as its own, and the shield must
+ * know which ranges those tokens carry.
  */
-function exceptedDaysFromText(text: string, tokens: DayToken[]): Set<number> {
-  const excepted = new Set<number>();
+interface ExceptionRun {
+  days: Set<number>;
+  /** Span of the governed day-spec run. */
+  start: number;
+  end: number;
+  /** Start of the "except" keyword governing the run. */
+  exceptStart: number;
+}
+
+function exceptionRunsFrom(text: string, tokens: DayToken[]): ExceptionRun[] {
+  const out: ExceptionRun[] = [];
   const runs = dayRunsFrom(tokens, text);
   for (const m of text.matchAll(/\bexcept\b/gi)) {
-    const after = (m.index ?? 0) + m[0].length;
+    const exceptStart = m.index ?? 0;
+    const after = exceptStart + m[0].length;
     const run = runs.find((r) => r.start >= after);
     if (!run) continue;
     if (!/^[\s,:;]*(?:on\s+)?$/i.test(text.slice(after, run.start))) continue;
+    out.push({ days: run.days, start: run.start, end: run.end, exceptStart });
+  }
+  return out;
+}
+
+/**
+ * Days a text excepts from its collective statements. An
+ * excepted day loses range-implied, collective- and
+ * fallback-derived hours; a range the exception itself
+ * carries ("except Saturday 10 AM to 2 PM") is the day's
+ * replacement entry and stands — precedence rule 4 in the
+ * header.
+ */
+function exceptedDaysFromText(text: string, tokens: DayToken[]): Set<number> {
+  const excepted = new Set<number>();
+  for (const run of exceptionRunsFrom(text, tokens)) {
     for (const d of run.days) excepted.add(d);
   }
   return excepted;
@@ -464,8 +555,13 @@ function exceptedDaysFromText(text: string, tokens: DayToken[]): Set<number> {
 export interface HourRange {
   open: number;
   close: number;
-  /** How the text stated this range for this day. */
-  origin: "named" | "collective" | "fallback";
+  /** How the text stated this range for this day: "named" —
+   *  a statement headed by the day's own mention (a day-range's
+   *  endpoints included); "range" — the day is implied by a
+   *  day-range phrase ("Monday to Saturday" implies Tuesday);
+   *  "collective" — a collective word's day set; "fallback" —
+   *  the composer's day-less reading. */
+  origin: "named" | "range" | "collective" | "fallback";
 }
 
 export interface DaySchedule {
@@ -495,17 +591,34 @@ export interface BusinessHoursOptions {
 }
 
 const FALLBACK_RANK = 8;
+/** Rank of a day a day-range phrase implies but does not name
+ *  ("Monday to Saturday" → Tuesday–Friday): below a named
+ *  statement (0), above every collective (2/5/7) — an explicit
+ *  enumeration beats a collective word — and, unlike the
+ *  rebuild's rank 0, REACHABLE by closure/exception
+ *  subtraction (round 10, claims 4a/4b). */
+const RANGE_RANK = 1;
 
 export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}): WeekSchedule {
   const tokens = dayTokensIn(text, opts.abbreviatedWeekdays ?? false);
   const items = timedItemsIn(text);
   const closedDays = closedDaysFromText(text, tokens, items);
+  const exceptionRuns = exceptionRunsFrom(text, tokens);
   const exceptedDays = exceptedDaysFromText(text, tokens);
+  /** The exception run governing a token, if the token lies
+   *  inside a run an "except" claims as its own. */
+  const exceptionRunAt = (tok: DayToken): ExceptionRun | undefined =>
+    exceptionRuns.find((r) => tok.index >= r.start && tok.end <= r.end);
 
   // credits per item: day -> specificity rank (lower = more
   // specific). Named token = 0; collective = its day-set size;
   // the day-less fallback = FALLBACK_RANK.
   const credits: Array<Map<number, number>> = items.map(() => new Map());
+  // The exception shield (precedence rule 4): item index ->
+  // the days that item credits through a token an "except"
+  // phrase governs. Populated with the credits below; read by
+  // the layering step.
+  const exceptionShield = new Map<number, Set<number>>();
   const credit = (ii: number, day: number, rank: number) => {
     const map = credits[ii];
     const prev = map.get(day);
@@ -537,6 +650,45 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
         if (t.end <= item.start) prevTi = ti;
         else if (nextTi === -1) nextTi = ti;
       });
+
+      // Rule 1b (round 10, claim 4c): the range directly
+      // trails an EXCEPTION run that interrupts an unfinished
+      // statement — "<token> except <run> <range>". The range
+      // completes the interrupted statement, so it claims the
+      // statement head's run (walked back as in rule 1); the
+      // excepted run claims nothing here and its days are
+      // carved out by the exception subtraction instead. The
+      // statement is unfinished only while its head token is
+      // unclaimed, in the same clause, with no other range in
+      // between; once the head is claimed ("Open daily 9 AM
+      // to 5 PM except Saturday 10 AM to 2 PM") the exception
+      // run falls through to rule 1 and claims the range as
+      // its own replacement entry.
+      if (prevTi >= 0 && !owner.has(prevTi)) {
+        const exRun = exceptionRunAt(tokens[prevTi]);
+        if (exRun && DIRECT_TRAIL_GAP.test(gapText(tokens[prevTi].end, item.start))) {
+          let headTi = -1;
+          tokens.forEach((t, ti) => {
+            if (t.end <= exRun.exceptStart) headTi = ti;
+          });
+          if (
+            headTi >= 0 &&
+            !owner.has(headTi) &&
+            !exceptionRunAt(tokens[headTi]) &&
+            !/[.!?;]/.test(gapText(tokens[headTi].end, item.start)) &&
+            !itemInside(tokens[headTi].end, item.start)
+          ) {
+            const run = [headTi];
+            for (let j = headTi; j > 0 && !owner.has(j - 1); j--) {
+              if (exceptionRunAt(tokens[j - 1])) break;
+              if (!LIST_OR_RANGE_GAP.test(gapText(tokens[j - 1].end, tokens[j].index))) break;
+              run.unshift(j - 1);
+            }
+            claimRun(ii, run, "trail");
+            return;
+          }
+        }
+      }
 
       // Rule 1: the range directly trails an unclaimed token —
       // it owns that token's run.
@@ -590,7 +742,8 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
     // Credits from owned tokens: each token credits its days
     // at its own rank; a range join between two consecutive
     // owned named mentions expands the days in between at
-    // named rank.
+    // RANGE rank — implied by the phrase, not named by their
+    // own statement (round 10, claims 4a/4b).
     items.forEach((item, ii) => {
       const owned: number[] = [];
       tokens.forEach((t, ti) => {
@@ -600,6 +753,15 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
         const tok = tokens[ti];
         const rank = tok.named ? 0 : tok.days.length;
         for (const d of tok.days) credit(ii, d, rank);
+        const exRun = exceptionRunAt(tok);
+        if (exRun) {
+          let set = exceptionShield.get(ii);
+          if (!set) {
+            set = new Set<number>();
+            exceptionShield.set(ii, set);
+          }
+          for (const d of tok.days) if (exRun.days.has(d)) set.add(d);
+        }
         const nextOwned = owned[k + 1];
         if (nextOwned === ti + 1) {
           const next = tokens[nextOwned];
@@ -611,7 +773,7 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
             let d = tok.days[0];
             while (d !== next.days[0]) {
               d = (d + 1) % 7;
-              credit(ii, d, 0);
+              credit(ii, d, RANGE_RANK);
             }
           }
         }
@@ -658,25 +820,43 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
 
     // Rule 3, second half: an item that claimed nothing (a
     // split-hours continuation) joins the claim of the nearest
-    // claimed item with no day token between them, inheriting
-    // its credits wholesale — collective provenance included
-    // (round-9 claim 4: the continuation under "Open weekdays
-    // 9 AM to 1 PM, 2 PM to 5 PM" used to lose the collective
-    // and fall into the day-less fallback).
-    const tokenInside = (from: number, to: number) =>
-      tokens.some((t) => t.index >= from && t.end <= to);
+    // claimed item with no day token between them that belongs
+    // to a DIFFERENT claim, inheriting its credits wholesale —
+    // collective provenance included (round-9 claim 4: the
+    // continuation under "Open weekdays 9 AM to 1 PM, 2 PM to
+    // 5 PM" used to lose the collective and fall into the
+    // day-less fallback). Round 10 (claim 2): the barrier used
+    // to be ANY day token, so in "9 AM to 1 PM on weekdays,
+    // and again 2 PM to 5 PM" the claim's OWN "weekdays" token
+    // — standing between the two ranges precisely because the
+    // first range forward-claimed it — blocked the join and
+    // the continuation fell into the day-less fallback,
+    // spilling onto Saturday and Sunday. A token the candidate
+    // claim itself owns is part of that claim, not a barrier.
+    // The exception shield travels with inherited credits: a
+    // continuation of an exception's range is still the
+    // exception's own entry.
+    const foreignTokenInside = (from: number, to: number, claimItem: number) =>
+      tokens.some(
+        (t, ti) => t.index >= from && t.end <= to && owner.get(ti) !== claimItem,
+      );
+    const inherit = (ii: number, j: number) => {
+      credits[ii] = new Map(credits[j]);
+      const shield = exceptionShield.get(j);
+      if (shield) exceptionShield.set(ii, new Set(shield));
+    };
     items.forEach((item, ii) => {
       if (credits[ii].size > 0) return;
       for (let j = ii - 1; j >= 0; j--) {
         if (credits[j].size === 0) continue;
-        if (tokenInside(items[j].end, item.start)) break;
-        credits[ii] = new Map(credits[j]);
+        if (foreignTokenInside(items[j].end, item.start, j)) break;
+        inherit(ii, j);
         return;
       }
       for (let j = ii + 1; j < items.length; j++) {
         if (credits[j].size === 0) continue;
-        if (tokenInside(item.end, items[j].start)) break;
-        credits[ii] = new Map(credits[j]);
+        if (foreignTokenInside(item.end, items[j].start, j)) break;
+        inherit(ii, j);
         return;
       }
     });
@@ -697,19 +877,30 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
     });
   }
 
-  // Layering: per day, drop collective/fallback credits a
-  // closure or exception subtracts, then keep only the most
-  // specific surviving credits (named beats collective beats
-  // fallback); equal ranks accumulate.
+  // Layering: per day, drop the credits a closure or an
+  // exception subtracts, then keep only the most specific
+  // surviving credits (named beats range-implied beats
+  // collective beats fallback); equal ranks accumulate.
+  // Subtraction reaches every credit below a named statement
+  // (rank > 0) — round 10: range-implied credits (rank 1) are
+  // subtracted too, where the rebuild's rank-0 expansion made
+  // them immune (claims 4a/4b). The two subtractions differ in
+  // one place: an exception does not subtract the range its
+  // own statement carries for the day (the exception shield,
+  // claim 3), while a closure does — "closed" is the stronger
+  // statement, and a day a closure names keeps only hours a
+  // statement gave it by name.
   const days: DaySchedule[] = [];
   for (let d = 0; d < 7; d++) {
-    const subtracted = closedDays.has(d) || exceptedDays.has(d);
+    const isClosed = closedDays.has(d);
+    const isExcepted = exceptedDays.has(d);
     const surviving: Array<{ open: number; close: number; rank: number }> = [];
     items.forEach((item, ii) => {
       if (!item.isRange) return;
       const rank = credits[ii].get(d);
       if (rank === undefined) return;
-      if (subtracted && rank > 0) return;
+      if (isClosed && rank > 0) return;
+      if (isExcepted && rank > 0 && !exceptionShield.get(ii)?.has(d)) return;
       surviving.push({ open: item.times[0], close: item.times[1], rank });
     });
     let ranges: HourRange[] = [];
@@ -720,7 +911,14 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
         .map((s) => ({
           open: s.open,
           close: s.close,
-          origin: s.rank === 0 ? "named" : s.rank === FALLBACK_RANK ? "fallback" : "collective",
+          origin:
+            s.rank === 0
+              ? "named"
+              : s.rank === RANGE_RANK
+                ? "range"
+                : s.rank === FALLBACK_RANK
+                  ? "fallback"
+                  : "collective",
         }));
     }
     const looseTimes: number[] = [];
