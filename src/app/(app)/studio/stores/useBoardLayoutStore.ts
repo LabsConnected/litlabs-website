@@ -19,9 +19,14 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import {
+  boardDeckOf,
+  clampDeckSlotRatio,
   clampPanelsToArea,
   clampRect,
+  deckAfterPanelHidden,
+  deckWithSlotPanel,
   defaultBoardLayout,
+  deriveBoardDeck,
   findOpenPosition,
   overviewViewport,
   seedPanelRect,
@@ -194,7 +199,7 @@ function fillMissingInventoryPanels(layout: BoardLayoutState): BoardLayoutState 
   return { ...layout, panels, presets };
 }
 
-export function migrateBoardLayoutPersistedState(
+function migrateBoardLayoutToV6(
   persistedState: unknown,
   version: number,
 ): BoardLayoutPersistedState {
@@ -282,6 +287,44 @@ export function migrateBoardLayoutPersistedState(
   return { ...state, scopes };
 }
 
+export function migrateBoardLayoutPersistedState(
+  persistedState: unknown,
+  version: number,
+): BoardLayoutPersistedState {
+  const migrated = migrateBoardLayoutToV6(persistedState, version);
+  if (
+    version >= 7 ||
+    !migrated ||
+    typeof migrated !== "object" ||
+    !("scopes" in migrated) ||
+    !migrated.scopes ||
+    typeof migrated.scopes !== "object"
+  ) {
+    return migrated;
+  }
+  // v6 → v7 (the Deck, Larry 2026-12-18): every scope gains its Deck
+  // presentation, DERIVED from the panels exactly as saved — the
+  // front-most open windows become the phone's one window and the
+  // desktop's two slots. Nothing else is touched: panels (rects,
+  // open/minimized state, z), presets, viewports and the enabled
+  // flags pass through with their exact object identity, so a saved
+  // layout — eight windows open and all — migrates with zero data
+  // loss; the Deck only governs what is on screen, never what
+  // exists. A scope that already carries a Deck keeps it.
+  let changed = false;
+  const scopes: Record<string, BoardLayoutState> = {};
+  for (const [key, layout] of Object.entries(migrated.scopes)) {
+    if (!layout || !layout.panels || layout.deck) {
+      scopes[key] = layout;
+      continue;
+    }
+    changed = true;
+    scopes[key] = { ...layout, deck: deriveBoardDeck(layout.panels) };
+  }
+  if (!changed) return migrated;
+  return { ...migrated, scopes };
+}
+
 interface BoardLayoutStore {
   /** Per-user board toggle. Absent/false = OFF (the B2 default). */
   enabledByUser: Record<string, boolean>;
@@ -297,6 +340,20 @@ interface BoardLayoutStore {
   closePanel: (scope: string, id: BoardPanelId) => void;
   minimizePanel: (scope: string, id: BoardPanelId) => void;
   restorePanel: (scope: string, id: BoardPanelId) => void;
+
+  /** The Deck (Larry, 2026-12-18): presentation actions. Assigning
+   *  a panel to a slot surfaces it there (opening it first when it
+   *  was closed) and makes it the phone's one window too — one
+   *  summon, both form factors. A panel already in the other slot
+   *  swaps instead of duplicating. */
+  setDeckSlotPanel: (scope: string, slot: 0 | 1, id: BoardPanelId) => void;
+  setDeckActiveSlot: (scope: string, slot: 0 | 1) => void;
+  setDeckSlotRatio: (scope: string, ratio: number) => void;
+  /** Phone tool-strip switch: surface this panel as the one window. */
+  setDeckMobileActive: (scope: string, id: BoardPanelId) => void;
+  /** Deck maximize: expand a slot to the whole board, or restore
+   *  the two-slot split when the expanded slot is toggled again. */
+  toggleDeckSlotExpanded: (scope: string, slot: 0 | 1) => void;
   /** Maximize fills the passed REGION in board coordinates (origin +
    *  size) — the board chrome passes its visible region, so a
    *  maximized panel snaps to exactly what the user sees, pan and
@@ -349,6 +406,96 @@ function withScope(
   return { scopes: { ...state.scopes, [scope]: fn(layout) } };
 }
 
+/**
+ * Open (or raise) a panel inside a layout — the summon semantics the
+ * openPanel action has always had: a re-summon of an open panel only
+ * raises it; a summon from closed resets it to its full default size
+ * and, when it still sits at its untouched default position, searches
+ * for a non-stacking spot. Extracted so the Deck actions surface a
+ * panel through the exact same path.
+ */
+function openPanelInLayout(layout: BoardLayoutState, id: BoardPanelId): BoardLayoutState {
+  const panel = layout.panels[id];
+  if (!panel) return layout;
+  if (panel.open) {
+    // Re-summon of an already-open panel only raises it (and
+    // un-minimizes) — its size is the user's current choice,
+    // not a summon-from-closed (mapping §8.2).
+    return updatePanel(layout, id, {
+      open: true,
+      minimized: false,
+      z: topZ(layout) + 1,
+    });
+  }
+  // Summon from CLOSED resets the panel to its FULL default
+  // size (spec §4b: panels open full size — a panel once
+  // shrunk must not reopen shrunk forever). Position is
+  // kept; tray restore and preset application deliberately
+  // do NOT reset size (mapping §8.3).
+  const def = boardDefinition(id);
+  let rect = clampRect({
+    x: panel.rect.x,
+    y: panel.rect.y,
+    width: def.defaultRect.width,
+    height: def.defaultRect.height,
+  });
+  // Placement guard (live defect, Larry 2026-11-20): a
+  // panel still sitting at its UNTOUCHED default position
+  // was never placed by the user, and several defaults
+  // share one rect (preview / code / browser / world at
+  // 436,72) — summoning it landed it exactly on an
+  // already-open panel, burying that panel. Search for a
+  // non-stacking spot instead. A position the user chose
+  // (moved panel, tray restore, preset) is kept exactly.
+  if (rect.x === def.defaultRect.x && rect.y === def.defaultRect.y) {
+    const occupied = Object.values(layout.panels)
+      // Chat is not a board window in the hybrid shell —
+      // it is the fixed column beside the board, and its
+      // saved rect is kept in the store untouched but
+      // never rendered. Counting that ghost rect as
+      // occupied shoved summoned panels off the board's
+      // free left column and onto the visible windows
+      // (Duet, 2026-12-17: Code opened covering Static
+      // View and Media). Every other open panel counts.
+      .filter((p) => p.id !== id && p.id !== "chat" && p.open && !p.minimized)
+      .map((p) => p.rect);
+    rect = findOpenPosition(rect, occupied, BOARD_DESIGN_AREA);
+  }
+  return updatePanel(layout, id, {
+    open: true,
+    minimized: false,
+    maximized: false,
+    restoreRect: null,
+    rect,
+    z: topZ(layout) + 1,
+  });
+}
+
+/**
+ * Surface a panel in the Deck: it becomes the phone's one window
+ * and takes the active desktop slot (swapping with the other slot
+ * when it already lives there — never duplicated). Chat is the
+ * fixed column beside the board, never a Deck window: surfacing it
+ * only opens its (unrendered) panel state, as before.
+ */
+function surfacePanelInLayout(layout: BoardLayoutState, id: BoardPanelId): BoardLayoutState {
+  const opened = openPanelInLayout(layout, id);
+  if (id === "chat") return opened;
+  const deck = boardDeckOf(opened);
+  const next = deckWithSlotPanel(deck, deck.activeSlot, id);
+  if (next === deck && deck.mobileActive === id) return opened;
+  return { ...opened, deck: { ...next, mobileActive: id } };
+}
+
+/** Repair the Deck after a panel closes or minimizes: its slot (and
+ *  the phone's window) refills from the panels that remain on
+ *  screen — or honestly empties when none do. */
+function hidePanelInLayout(layout: BoardLayoutState, id: BoardPanelId): BoardLayoutState {
+  const deck = boardDeckOf(layout);
+  const next = deckAfterPanelHidden(deck, layout.panels, id);
+  return next === deck ? layout : { ...layout, deck: next };
+}
+
 export const useBoardLayoutStore = create<BoardLayoutStore>()(
   persist(
     (set) => ({
@@ -365,89 +512,109 @@ export const useBoardLayoutStore = create<BoardLayoutStore>()(
           if (!existing) {
             return { scopes: { ...s.scopes, [scope]: defaultBoardLayout(projectType) } };
           }
-          if (existing.projectType !== projectType) {
-            return { scopes: { ...s.scopes, [scope]: { ...existing, projectType } } };
+          // A scope that predates the Deck (or was assembled by a
+          // caller that only knows panels) gains its derived Deck —
+          // panels, presets and viewport pass through untouched.
+          const withDeck = existing.deck
+            ? existing
+            : { ...existing, deck: deriveBoardDeck(existing.panels) };
+          if (withDeck.projectType !== projectType) {
+            return { scopes: { ...s.scopes, [scope]: { ...withDeck, projectType } } };
+          }
+          if (withDeck !== existing) {
+            return { scopes: { ...s.scopes, [scope]: withDeck } };
           }
           return {};
         }),
 
       openPanel: (scope, id) =>
-        set((s) =>
-          withScope(s, scope, (layout) => {
-            const panel = layout.panels[id];
-            if (!panel) return layout;
-            if (panel.open) {
-              // Re-summon of an already-open panel only raises it (and
-              // un-minimizes) — its size is the user's current choice,
-              // not a summon-from-closed (mapping §8.2).
-              return updatePanel(layout, id, {
-                open: true,
-                minimized: false,
-                z: topZ(layout) + 1,
-              });
-            }
-            // Summon from CLOSED resets the panel to its FULL default
-            // size (spec §4b: panels open full size — a panel once
-            // shrunk must not reopen shrunk forever). Position is
-            // kept; tray restore and preset application deliberately
-            // do NOT reset size (mapping §8.3).
-            const def = boardDefinition(id);
-            let rect = clampRect({
-              x: panel.rect.x,
-              y: panel.rect.y,
-              width: def.defaultRect.width,
-              height: def.defaultRect.height,
-            });
-            // Placement guard (live defect, Larry 2026-11-20): a
-            // panel still sitting at its UNTOUCHED default position
-            // was never placed by the user, and several defaults
-            // share one rect (preview / code / browser / world at
-            // 436,72) — summoning it landed it exactly on an
-            // already-open panel, burying that panel. Search for a
-            // non-stacking spot instead. A position the user chose
-            // (moved panel, tray restore, preset) is kept exactly.
-            if (rect.x === def.defaultRect.x && rect.y === def.defaultRect.y) {
-              const occupied = Object.values(layout.panels)
-                // Chat is not a board window in the hybrid shell —
-                // it is the fixed column beside the board, and its
-                // saved rect is kept in the store untouched but
-                // never rendered. Counting that ghost rect as
-                // occupied shoved summoned panels off the board's
-                // free left column and onto the visible windows
-                // (Duet, 2026-12-17: Code opened covering Static
-                // View and Media). Every other open panel counts.
-                .filter((p) => p.id !== id && p.id !== "chat" && p.open && !p.minimized)
-                .map((p) => p.rect);
-              rect = findOpenPosition(rect, occupied, BOARD_DESIGN_AREA);
-            }
-            return updatePanel(layout, id, {
-              open: true,
-              minimized: false,
-              maximized: false,
-              restoreRect: null,
-              rect,
-              z: topZ(layout) + 1,
-            });
-          }),
-        ),
+        set((s) => withScope(s, scope, (layout) => surfacePanelInLayout(layout, id))),
 
       closePanel: (scope, id) =>
         set((s) =>
           withScope(s, scope, (layout) =>
-            updatePanel(layout, id, { open: false, minimized: false, maximized: false }),
+            hidePanelInLayout(
+              updatePanel(layout, id, { open: false, minimized: false, maximized: false }),
+              id,
+            ),
           ),
         ),
 
       minimizePanel: (scope, id) =>
         set((s) =>
-          withScope(s, scope, (layout) => updatePanel(layout, id, { minimized: true })),
+          withScope(s, scope, (layout) =>
+            hidePanelInLayout(updatePanel(layout, id, { minimized: true }), id),
+          ),
         ),
 
       restorePanel: (scope, id) =>
         set((s) =>
-          withScope(s, scope, (layout) =>
-            updatePanel(layout, id, { minimized: false, open: true, z: topZ(layout) + 1 }),
-          ),
+          withScope(s, scope, (layout) => {
+            const restored = updatePanel(layout, id, {
+              minimized: false,
+              open: true,
+              z: topZ(layout) + 1,
+            });
+            // Tray restore surfaces the panel in the Deck like any
+            // summon — it comes back ON screen, not just unminimized
+            // behind the strip (chat excepted, as everywhere).
+            if (id === "chat") return restored;
+            const deck = boardDeckOf(restored);
+            return {
+              ...restored,
+              deck: { ...deckWithSlotPanel(deck, deck.activeSlot, id), mobileActive: id },
+            };
+          }),
+        ),
+
+      setDeckSlotPanel: (scope, slot, id) =>
+        set((s) =>
+          withScope(s, scope, (layout) => {
+            if (id === "chat") return layout;
+            const opened = openPanelInLayout(layout, id);
+            const deck = boardDeckOf(opened);
+            return {
+              ...opened,
+              deck: { ...deckWithSlotPanel(deck, slot, id), mobileActive: id },
+            };
+          }),
+        ),
+
+      setDeckActiveSlot: (scope, slot) =>
+        set((s) =>
+          withScope(s, scope, (layout) => {
+            const deck = boardDeckOf(layout);
+            if (deck.activeSlot === slot) return layout;
+            return { ...layout, deck: { ...deck, activeSlot: slot } };
+          }),
+        ),
+
+      setDeckSlotRatio: (scope, ratio) =>
+        set((s) =>
+          withScope(s, scope, (layout) => {
+            const deck = boardDeckOf(layout);
+            const next = clampDeckSlotRatio(ratio);
+            if (deck.slotRatio === next) return layout;
+            return { ...layout, deck: { ...deck, slotRatio: next } };
+          }),
+        ),
+
+      setDeckMobileActive: (scope, id) =>
+        set((s) => withScope(s, scope, (layout) => surfacePanelInLayout(layout, id))),
+
+      toggleDeckSlotExpanded: (scope, slot) =>
+        set((s) =>
+          withScope(s, scope, (layout) => {
+            const deck = boardDeckOf(layout);
+            return {
+              ...layout,
+              deck: {
+                ...deck,
+                expandedSlot: deck.expandedSlot === slot ? null : slot,
+                activeSlot: slot,
+              },
+            };
+          }),
         ),
 
       toggleMaximize: (scope, id, region) =>
@@ -571,15 +738,25 @@ export const useBoardLayoutStore = create<BoardLayoutStore>()(
           withScope(s, scope, (layout) => {
             const preset = layout.presets[name];
             if (!preset) return layout;
+            const panels = {
+              ...defaultBoardLayout(layout.projectType).panels,
+              ...dropRemovedPanels(structuredClone(preset.panels)),
+            };
             return {
               ...layout,
               // Backfill panels the preset predates (v2-era presets do
               // not know chat / activity / browser) so the record is
               // always complete — and drop retired ids a pre-v5 preset
               // still carries (inspector / plan / canvas).
-              panels: {
-                ...defaultBoardLayout(layout.projectType).panels,
-                ...dropRemovedPanels(structuredClone(preset.panels)),
+              panels,
+              // The Deck re-derives from the preset's own front
+              // windows — a preset is a chosen arrangement, so its
+              // front-most panels take the slots. The user's divider
+              // position is a device preference, not part of the
+              // arrangement, and survives.
+              deck: {
+                ...deriveBoardDeck(panels),
+                slotRatio: boardDeckOf(layout).slotRatio,
               },
               activePresetName: name,
               overviewReturnViewport: null,
@@ -613,7 +790,7 @@ export const useBoardLayoutStore = create<BoardLayoutStore>()(
     }),
     {
       name: BOARD_LAYOUT_STORAGE_KEY,
-      version: 6,
+      version: 7,
       migrate: migrateBoardLayoutPersistedState,
       partialize: (s) => ({ enabledByUser: s.enabledByUser, scopes: s.scopes }),
     },

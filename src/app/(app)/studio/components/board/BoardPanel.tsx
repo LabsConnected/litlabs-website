@@ -152,6 +152,21 @@ export interface BoardPanelProps {
    *  drag, no resize handles. The board stacks panels vertically and
    *  the user scrolls between them. */
   stacked?: boolean;
+  /** The Deck (Larry, 2026-12-18): the panel fills the slot or the
+   *  phone window its parent gives it — full width and height of
+   *  the cell, in normal flow. Geometry belongs to the Deck (the
+   *  two slots and their divider on desktop, the one window on the
+   *  phone), never to the panel: no drag, no resize handles, and
+   *  the header is a plain name bar. Minimize / maximize / close
+   *  keep their buttons — maximize means "expand this slot" and is
+   *  the parent's call, exactly like the floating mode. */
+  deck?: boolean;
+  /** Hide the maximize button (the Deck on the phone: the one
+   *  window already fills the board's sheet, whose own drag handle
+   *  is the expand affordance — a maximize button here would be a
+   *  control that does nothing). The title double-click path is
+   *  gated by the same flag. */
+  hideMaximize?: boolean;
   /** Panel icon for the header (Kimi wiring item 2): the same glyph the
    *  toolbar summons this panel with, so headers and toolbar read as
    *  one system. */
@@ -180,6 +195,8 @@ export default function BoardPanel({
   maximized,
   scale = 1,
   stacked = false,
+  deck = false,
+  hideMaximize = false,
   icon,
   status,
   front = false,
@@ -221,7 +238,7 @@ export default function BoardPanel({
     event: ReactPointerEvent,
     edge: ResizeEdge | null = null,
   ) => {
-    if (maximized || stacked) return;
+    if (maximized || stacked || deck) return;
     // Pointer capture is load-bearing, not decoration (drag-sticking
     // defect, Larry 2026-11-14): without it, a drag that crosses the
     // Preview panel's cross-origin iframe delivers pointermove to the
@@ -327,21 +344,30 @@ export default function BoardPanel({
       data-panel-id={id}
       aria-label={`${title} panel`}
       className={
-        (stacked
-          ? "relative flex w-full shrink-0 flex-col overflow-hidden rounded-xl border shadow-lg"
-          : "absolute flex flex-col overflow-hidden rounded-xl border shadow-lg") +
+        (deck
+          ? "relative flex h-full w-full flex-col overflow-hidden rounded-xl border shadow-lg"
+          : stacked
+            ? "relative flex w-full shrink-0 flex-col overflow-hidden rounded-xl border shadow-lg"
+            : "absolute flex flex-col overflow-hidden rounded-xl border shadow-lg") +
         (settling ? " board-panel-settling" : "")
       }
       style={
-        stacked
+        deck
           ? {
-              height: Math.min(Math.max(rect.height, 340), 620),
               zIndex,
               backgroundColor: tokens.surface,
               borderColor: front ? BOARD_ACCENT_VIOLET : tokens.border,
               color: tokens.text,
             }
-          : {
+          : stacked
+            ? {
+                height: Math.min(Math.max(rect.height, 340), 620),
+                zIndex,
+                backgroundColor: tokens.surface,
+                borderColor: front ? BOARD_ACCENT_VIOLET : tokens.border,
+                color: tokens.text,
+              }
+            : {
               left: rect.x,
               top: rect.y,
               width: rect.width,
@@ -378,7 +404,11 @@ export default function BoardPanel({
     >
       <header
         data-testid={`board-panel-header-${id}`}
-        className="flex h-11 shrink-0 cursor-grab touch-none items-center gap-1 border-b px-2.5 active:cursor-grabbing md:h-9"
+        className={
+          deck
+            ? "flex h-11 shrink-0 items-center gap-1 border-b px-2.5 md:h-9"
+            : "flex h-11 shrink-0 cursor-grab touch-none items-center gap-1 border-b px-2.5 active:cursor-grabbing md:h-9"
+        }
         style={{ borderColor: tokens.border }}
         onPointerDown={(event) => beginSession("move", event)}
       >
@@ -412,7 +442,9 @@ export default function BoardPanel({
         <span
           data-testid={`board-panel-title-${id}`}
           className="min-w-0 flex-1 truncate text-xs font-semibold tracking-wide"
-          onDoubleClick={() => onToggleMaximize(id)}
+          onDoubleClick={() => {
+            if (!hideMaximize) onToggleMaximize(id);
+          }}
         >
           {title}
         </span>
@@ -426,16 +458,18 @@ export default function BoardPanel({
         >
           <Minus size={13} />
         </button>
-        <button
-          type="button"
-          aria-label={maximized ? `Restore ${title}` : `Maximize ${title}`}
-          data-testid={`board-panel-maximize-${id}`}
-          className={headerButton}
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={() => onToggleMaximize(id)}
-        >
-          {maximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-        </button>
+        {!hideMaximize && (
+          <button
+            type="button"
+            aria-label={maximized ? `Restore ${title}` : `Maximize ${title}`}
+            data-testid={`board-panel-maximize-${id}`}
+            className={headerButton}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => onToggleMaximize(id)}
+          >
+            {maximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+          </button>
+        )}
         <button
           type="button"
           aria-label={`Close ${title}`}
@@ -448,7 +482,7 @@ export default function BoardPanel({
         </button>
       </header>
       <div className="relative min-h-0 flex-1 overflow-hidden">{children}</div>
-      {!maximized && !stacked &&
+      {!maximized && !stacked && !deck &&
         (
           [
             ["n", "absolute left-3 right-3 top-0 h-1.5 cursor-ns-resize"],
