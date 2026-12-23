@@ -62,6 +62,7 @@ import {
 } from "@/features/voice/lib/browser-voice";
 import { speakVoicePreset, speechChunkBudgetMs, stopEdgeVoice } from "@/features/voice/lib/edge-voice-client";
 import { useVoiceStore } from "@/features/voice/store/useVoiceStore";
+import { setVoiceSessionLiveForCancelGuard } from "../lib/voice-cancel-guard";
 import { createInitialTimingMetrics, computeLatencies, type VoiceTimingMetrics } from "@/features/voice/types";
 import { isIncompleteUtterance, normalizeTranscriptForDedup } from "@/features/voice/lib/turn-detection";
 import { VOICE_GATE_CONFIG } from "@/features/voice/lib/voice-gate-config";
@@ -536,6 +537,15 @@ export function VoiceSessionProvider({
   const setConversation = useCallback((next: boolean) => {
     conversationModeRef.current = next;
     setConversationMode(next);
+    // Voice cancel guard mirror (round 3): every conversation-mode
+    // transition funnels through here, so this is the one place the
+    // conversation hook's guard learns whether a voice session is
+    // live. An approval pause still counts as live — pauseConversation
+    // sets conversationPausedRef BEFORE calling setConversation(false),
+    // while exitConversation / cancelRecording clear it first — so the
+    // paused run stays protected and a deliberately ended session does
+    // not.
+    setVoiceSessionLiveForCancelGuard(next || conversationPausedRef.current);
   }, []);
   const clearDictationSilenceTimer = useCallback(() => {
     if (dictationSilenceTimerRef.current) {
@@ -2004,6 +2014,9 @@ export function VoiceSessionProvider({
       activeRef.current = false;
       micActiveRef.current = false;
       micStartInProgressRef.current = false;
+      // The provider is gone — no voice session can be live, and the
+      // cancel guard must not keep blocking untagged cancels.
+      setVoiceSessionLiveForCancelGuard(false);
       cleanup();
       clearDictationSilenceTimer();
       clearSpeechWatchdog();

@@ -141,6 +141,42 @@ describe("CommandComposer — Phase 1.1 functional tests", () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it("tags the send-button Stop as composer_stop (voice round 3)", async () => {
+    const onCancel = vi.fn();
+    render(
+      <CommandComposer
+        value="Hello"
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+        onCancel={onCancel}
+        busy={true}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /cancel response/i }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onCancel).toHaveBeenCalledWith("composer_stop");
+  });
+
+  it("tags the status-header Stop as status_header_stop (voice round 3)", async () => {
+    const onCancel = vi.fn();
+    render(
+      <CommandComposer
+        value="Hello"
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+        onCancel={onCancel}
+        busy={true}
+      />,
+    );
+    const header = screen.getByTestId("composer-status-header");
+    expect(header).toHaveAttribute("data-state", "thinking");
+    fireEvent.click(screen.getByRole("button", { name: /stop response/i }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onCancel).toHaveBeenCalledWith("status_header_stop");
+  });
+
   it("clears text after successful submission", async () => {
     const onChange = vi.fn();
     const onSend = vi.fn().mockResolvedValue({ accepted: true, reply: "response" });

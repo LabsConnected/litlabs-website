@@ -99,6 +99,7 @@ import {
   turnDeadlineMs,
   hardTimeoutError,
   isTimeoutAbort,
+  describeExecutionAbort,
   cancelledRunActivity,
 } from "@/lib/studio/turn-deadline";
 import { deriveProjectNameFromBrief, shouldAutoNameProjectFromBrief } from "@/lib/studio/project-name-from-brief";
@@ -3245,7 +3246,21 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           });
 
           if (cancelledV1) {
-            safeEvent({ type: "cancelled", reason: "user_stop" });
+            // The reason taxonomy matches the outer catch: a deadline
+            // abort is a timeout, never a user stop (this branch used
+            // to hardcode "user_stop" for every abort source, and
+            // logged nothing — a V1-lane cancellation was invisible in
+            // logs and mislabeled on the wire).
+            studioLog("message:cancelled", {
+              conversationId: conversation.id,
+              userId,
+              agentSlug,
+              ...describeExecutionAbort(executionAbort.signal),
+            });
+            safeEvent({
+              type: "cancelled",
+              reason: isTimeoutAbort(executionAbort.signal) ? "timeout" : "user_stop",
+            });
           }
           if (v1MarkupHit) {
             // Same contract as V2's tool_call_parse_failed — the run could
@@ -3413,6 +3428,17 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           userId,
           agentSlug,
           errorClass: cancelledBySignal ? undefined : errorMsg,
+          // Voice round-3 diagnosis (2026-12-22): a cancelled settlement
+          // here has three mutually exclusive sources, distinguishable
+          // ONLY by the abort reason — the cancel endpoint (bare abort;
+          // reason is an AbortError), the turn deadline
+          // (hard_timeout_<ms>), and graceful shutdown (an Error naming
+          // the received signal). The reason used to be discarded at
+          // this exact point, which made a no-Stop "Cancelled."
+          // settlement (Larry's 2026-12-22 voice retest) impossible to
+          // attribute from logs. Record kind + reason so the next
+          // occurrence is provable from this one line.
+          ...(cancelledBySignal ? describeExecutionAbort(executionAbort.signal) : {}),
         });
         if (cancelledBySignal) {
           safeEvent({ type: "cancelled", reason: timedOutBySignal ? "timeout" : "user_stop" });

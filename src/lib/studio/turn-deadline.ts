@@ -80,3 +80,39 @@ export function cancelledRunActivity(signal: AbortSignal | null | undefined): st
     ? "Task timed out at the turn limit"
     : "Task cancelled by user";
 }
+
+/**
+ * Describe WHY an execution AbortSignal fired, for settlement logs
+ * (voice round-3 diagnosis, 2026-12-22). A cancelled run has three
+ * mutually exclusive sources, distinguishable only by the abort
+ * reason: the cancel endpoint (bare abort — reason is an AbortError),
+ * the turn deadline (hard_timeout_<ms>), and graceful shutdown (an
+ * Error naming the received signal). Settlement paths used to discard
+ * the reason, so a "Cancelled." the user never requested (Larry's
+ * 2026-12-22 voice retest) could not be attributed from logs. The
+ * messages route now spreads this into its `message:cancelled` log at
+ * every settle site.
+ */
+export function describeExecutionAbort(signal: AbortSignal): {
+  abortKind: AbortKind;
+  abortReason: string;
+} {
+  const reason: unknown = signal.reason;
+  // A bare abort()'s reason is a DOMException (name "AbortError"),
+  // which is not an Error instance in Node — read name/message off
+  // any error-shaped reason so the cancel-endpoint source still
+  // identifies itself.
+  const errorShaped =
+    reason !== null &&
+    typeof reason === "object" &&
+    "name" in reason &&
+    typeof (reason as { name: unknown }).name === "string"
+      ? (reason as { name: string; message?: unknown })
+      : null;
+  return {
+    abortKind: abortKind(signal),
+    abortReason: errorShaped
+      ? `${errorShaped.name}: ${typeof errorShaped.message === "string" ? errorShaped.message : ""}`.slice(0, 200)
+      : String(reason ?? "").slice(0, 200),
+  };
+}

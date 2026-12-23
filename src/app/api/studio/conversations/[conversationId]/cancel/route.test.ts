@@ -38,6 +38,7 @@ vi.mock("@/lib/action-runtime", () => ({
 
 import { auth } from "@/lib/auth";
 import { getConversation } from "@/lib/studio/conversation-service";
+import { studioLog } from "@/lib/studio/logger";
 import {
   registerExecution,
   requestExecutionCancellation,
@@ -334,5 +335,58 @@ describe("POST /api/studio/conversations/[conversationId]/cancel", () => {
     });
     expect(controller.signal.aborted).toBe(false);
     expect(getActiveExecution("conv-123")?.controller.signal.aborted).toBe(false);
+  });
+
+  it("logs the tagged cancel source inside execution_cancel_requested", async () => {
+    const controller = new AbortController();
+    registerExecution({
+      conversationId: "conv-123",
+      userId: "user_123",
+      clientRequestId: "req-tagged",
+      assistantMessageId: "msg-tagged",
+      controller,
+    });
+
+    const res = await POST(
+      makeRequest({ clientRequestId: "req-tagged", source: "composer_stop" }),
+      params,
+    );
+    expect(res.status).toBe(200);
+    expect(controller.signal.aborted).toBe(true);
+    expect(studioLog).toHaveBeenCalledWith(
+      "message:execution_cancel_requested",
+      expect.objectContaining({ source: "composer_stop", clientRequestId: "req-tagged" }),
+    );
+  });
+
+  it("logs source 'untagged' when the client sends no source (older clients)", async () => {
+    const res = await POST(makeRequest({ clientRequestId: "req-legacy" }), params);
+    expect(res.status).toBe(200);
+    expect(studioLog).toHaveBeenCalledWith(
+      "message:execution_cancel_requested",
+      expect.objectContaining({ source: "untagged", clientRequestId: "req-legacy" }),
+    );
+  });
+
+  it("logs source 'untagged' for a malformed source and still cancels", async () => {
+    const controller = new AbortController();
+    registerExecution({
+      conversationId: "conv-123",
+      userId: "user_123",
+      clientRequestId: "req-malformed",
+      assistantMessageId: "msg-malformed",
+      controller,
+    });
+
+    const res = await POST(
+      makeRequest({ clientRequestId: "req-malformed", source: 42 }),
+      params,
+    );
+    expect(res.status).toBe(200);
+    expect(controller.signal.aborted).toBe(true);
+    expect(studioLog).toHaveBeenCalledWith(
+      "message:execution_cancel_requested",
+      expect.objectContaining({ source: "untagged" }),
+    );
   });
 });
