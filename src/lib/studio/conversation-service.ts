@@ -32,6 +32,14 @@ interface DbMessage {
   client_request_id: string | null;
   /** jsonb — untrusted shape at rest; sanitized in mapMessage. */
   sources?: unknown;
+  /**
+   * jsonb — untrusted shape at rest; sanitized in mapMessage. The
+   * column is additive and may not exist yet (rows then carry no
+   * key): check verdicts are re-attached at read time by the
+   * messages GET from the action run's durable events, so a missing
+   * column degrades to that read-back, never to a lost verdict.
+   */
+  tool_activity?: unknown;
   created_at: string;
   updated_at: string;
 }
@@ -54,6 +62,36 @@ function sanitizeMessageSources(value: unknown): MessageSource[] | null {
     }
   }
   return sources.length > 0 ? sources : null;
+}
+
+/**
+ * Stored tool activity is jsonb written by this service, but the
+ * column is additive and rows may predate it or hold a partial
+ * write — keep only well-formed {toolId, summary} records (success
+ * only when boolean) and degrade to null rather than letting a
+ * malformed value break the message list or fake a verdict.
+ */
+function sanitizeToolActivity(
+  value: unknown,
+): ConversationMessage["toolActivity"] {
+  if (!Array.isArray(value)) return null;
+  const records: NonNullable<ConversationMessage["toolActivity"]> = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue;
+    const { toolId, success, summary } = entry as {
+      toolId?: unknown;
+      success?: unknown;
+      summary?: unknown;
+    };
+    if (typeof toolId === "string" && toolId && typeof summary === "string") {
+      records.push({
+        toolId,
+        ...(typeof success === "boolean" ? { success } : {}),
+        summary,
+      });
+    }
+  }
+  return records.length > 0 ? records : null;
 }
 
 function mapConversation(row: DbConversation): Conversation {
@@ -88,6 +126,7 @@ function mapMessage(row: DbMessage): ConversationMessage {
     regenerationOfMessageId: row.regeneration_of_message_id,
     clientRequestId: row.client_request_id,
     sources: sanitizeMessageSources(row.sources),
+    toolActivity: sanitizeToolActivity(row.tool_activity),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

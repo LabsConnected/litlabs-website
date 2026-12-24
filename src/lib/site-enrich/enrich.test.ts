@@ -77,6 +77,32 @@ function pexelsEchoResponse(url: string) {
 function isPexels(url: string) {
   return url.includes("api.pexels.com");
 }
+function isPixabay(url: string) {
+  return url.includes("pixabay.com/api");
+}
+function pixabayDogResponse() {
+  return {
+    ok: true,
+    status: 200,
+    headers: new Map([["content-type", "application/json"]]),
+    json: async () => ({
+      hits: [
+        {
+          largeImageURL: "https://cdn.pixabay.com/photo/groomed-dog.jpg",
+          tags: "dog, grooming, bath, pet",
+          user: "PixTester",
+          type: "photo",
+        },
+        {
+          largeImageURL: "https://cdn.pixabay.com/photo/cartoon-dog.png",
+          tags: "dog, grooming, bath",
+          user: "PixTester",
+          type: "illustration",
+        },
+      ],
+    }),
+  };
+}
 
 interface FakeTransport {
   files: Map<string, string>;
@@ -133,6 +159,7 @@ beforeEach(() => {
   vi.restoreAllMocks();
   mockInsertAssetFromUrl.mockReset();
   delete process.env.PEXELS_API_KEY;
+  delete process.env.PIXABAY_API_KEY;
 });
 
 describe("audit", () => {
@@ -284,6 +311,268 @@ describe("resolveSlotImage", () => {
     expect(resolved?.provider).toBe("loremflickr");
     // openverse(1) + loremflickr transient(1) + loremflickr retry(1)
     expect(fetches).toBe(3);
+  });
+
+  // Provider degradation (Larry directive 2026-12-24): either free
+  // metadata lane unavailable/rate-limited asks the other lane;
+  // both down resolves null — never an unrelated substitution and
+  // never a paid fallback. Mocked controlled responses only.
+  function openverseDog() {
+    return {
+      ok: true,
+      status: 200,
+      headers: new Map([["content-type", "application/json"]]),
+      json: async () => ({
+        results: [
+          {
+            url: "https://live.staticflickr.com/groomed-dog.jpg",
+            title: "Dog grooming bath",
+            creator: "Jane",
+            license: "by",
+            license_version: "2.0",
+            tags: [{ name: "dog" }, { name: "grooming" }],
+          },
+        ],
+      }),
+    };
+  }
+  function httpError(status: number) {
+    return { ok: false, status, headers: new Map(), json: async () => ({}) };
+  }
+
+  it.each([401, 429])(
+    "Pexels %s degrades to a relevant Openverse photo",
+    async (status) => {
+      process.env.PEXELS_API_KEY = "test-key";
+      const seen: string[] = [];
+      vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+        const u = String(url);
+        seen.push(u);
+        if (isPexels(u)) return httpError(status);
+        if (isOpenverse(u)) return openverseDog();
+        return fakeImageResponse(u);
+      }));
+      const attempts: Array<{ provider: string; status: "resolved" | "failed" | "unconfigured" }> = [];
+      const resolved = await resolveSlotImage("dog grooming bath", 0, undefined, attempts);
+      expect(seen.some(isPexels)).toBe(true);
+      expect(seen.some(isOpenverse)).toBe(true);
+      expect(resolved?.provider).toBe("openverse");
+      expect(resolved?.url).toBe("https://live.staticflickr.com/groomed-dog.jpg");
+      expect(attempts).toContainEqual({ provider: "pexels", status: "failed" });
+      expect(attempts).toContainEqual({ provider: "openverse", status: "resolved" });
+    },
+  );
+
+  it("Openverse throttled (429) degrades to a relevant Pexels photo", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      seen.push(u);
+      if (isOpenverse(u)) return httpError(429);
+      if (isPexels(u)) return pexelsEchoResponse(u);
+      return fakeImageResponse(u);
+    }));
+    const candidates = await resolveSlotCandidates("dog grooming bath", 0);
+    expect(seen.some(isPexels)).toBe(true);
+    expect(seen.some(isOpenverse)).toBe(true);
+    expect(candidates.length).toBeGreaterThan(0);
+    expect(candidates.every((c) => c.provider === "pexels")).toBe(true);
+    expect(candidates[0].signals?.altText).toContain("dog grooming");
+  });
+
+  it("both metadata lanes down plus LoremFlickr 401 resolves null, no substitution", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (isPexels(u)) return httpError(429);
+      if (isOpenverse(u)) return httpError(429);
+      return httpError(401);
+    }));
+    const attempts: Array<{ provider: string; status: "resolved" | "failed" | "unconfigured" }> = [];
+    const resolved = await resolveSlotImage("dog grooming bath", 0, undefined, attempts);
+    expect(resolved).toBeNull();
+    expect(attempts).toContainEqual({ provider: "pexels", status: "failed" });
+    expect(attempts).toContainEqual({ provider: "openverse", status: "failed" });
+    expect(attempts.map((a) => a.provider)).not.toContain("pollinations");
+    expect(attempts.map((a) => a.provider)).not.toContain("picsum-resolved");
+  });
+
+  it("Pexels unconfigured asks Openverse and records unconfigured, not failed", async () => {
+    delete process.env.PEXELS_API_KEY;
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      seen.push(u);
+      if (isOpenverse(u)) return openverseDog();
+      return fakeImageResponse(u);
+    }));
+    const attempts: Array<{ provider: string; status: "resolved" | "failed" | "unconfigured" }> = [];
+    const resolved = await resolveSlotImage("dog grooming bath", 0, undefined, attempts);
+    expect(seen.some(isPexels)).toBe(false);
+    expect(resolved?.provider).toBe("openverse");
+    expect(attempts).toContainEqual({ provider: "pexels", status: "unconfigured" });
+  });
+
+  // Pixabay lane (Larry approval 2026-12-24): photo-only safesearch
+  // metadata lane between Pexels and Openverse, same relevance gate
+  // and degradation rules, unconfigured recorded never attempted.
+  it("Pixabay resolves a relevant photo with photo-only safesearch filters", async () => {
+    process.env.PIXABAY_API_KEY = "test-key";
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      seen.push(u);
+      if (isPixabay(u)) return pixabayDogResponse();
+      if (isOpenverse(u)) return openverseDog();
+      return fakeImageResponse(u);
+    }));
+    const attempts: Array<{ provider: string; status: "resolved" | "failed" | "unconfigured" }> = [];
+    const resolved = await resolveSlotImage("dog grooming bath", 0, undefined, attempts);
+    const pixabayUrl = seen.find(isPixabay) ?? "";
+    expect(pixabayUrl).toContain("image_type=photo");
+    expect(pixabayUrl).toContain("safesearch=true");
+    expect(resolved?.provider).toBe("pixabay");
+    expect(resolved?.url).toBe("https://cdn.pixabay.com/photo/groomed-dog.jpg");
+    expect(resolved?.attribution).toContain("PixTester");
+    expect(resolved?.signals?.tags).toContain("grooming");
+    expect(attempts).toContainEqual({ provider: "pixabay", status: "resolved" });
+  });
+
+  it.each([401, 429])("Pixabay %s degrades to a relevant Openverse photo", async (status) => {
+    process.env.PIXABAY_API_KEY = "test-key";
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (isPixabay(u)) return httpError(status);
+      if (isOpenverse(u)) return openverseDog();
+      return fakeImageResponse(u);
+    }));
+    const attempts: Array<{ provider: string; status: "resolved" | "failed" | "unconfigured" }> = [];
+    // Distinct subject: the 24h Pixabay response cache from the
+    // resolve test above must not answer this degradation case.
+    const resolved = await resolveSlotImage("grooming bath dog", 0, undefined, attempts);
+    expect(resolved?.provider).toBe("openverse");
+    expect(attempts).toContainEqual({ provider: "pixabay", status: "failed" });
+    expect(attempts).toContainEqual({ provider: "openverse", status: "resolved" });
+  });
+
+  it("Openverse throttled (429) still yields Pixabay candidates", async () => {
+    process.env.PIXABAY_API_KEY = "test-key";
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (isPixabay(u)) return pixabayDogResponse();
+      if (isOpenverse(u)) return httpError(429);
+      return fakeImageResponse(u);
+    }));
+    const candidates = await resolveSlotCandidates("dog grooming bath", 0);
+    expect(candidates.length).toBeGreaterThan(0);
+    expect(candidates.every((c) => c.provider === "pixabay")).toBe(true);
+    // Illustration hit filtered out even though its tags match.
+    expect(candidates.map((c) => c.url)).not.toContain("https://cdn.pixabay.com/photo/cartoon-dog.png");
+  });
+
+  it("Pixabay unconfigured is recorded, never attempted, Openverse answers", async () => {
+    delete process.env.PIXABAY_API_KEY;
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      seen.push(u);
+      if (isOpenverse(u)) return openverseDog();
+      return fakeImageResponse(u);
+    }));
+    const attempts: Array<{ provider: string; status: "resolved" | "failed" | "unconfigured" }> = [];
+    const resolved = await resolveSlotImage("dog grooming bath", 0, undefined, attempts);
+    expect(seen.some(isPixabay)).toBe(false);
+    expect(resolved?.provider).toBe("openverse");
+    expect(attempts).toContainEqual({ provider: "pixabay", status: "unconfigured" });
+  });
+
+  it("Pixabay AI-generated photo-category hit is rejected, real photo accepted", async () => {
+    process.env.PIXABAY_API_KEY = "test-key";
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (isPixabay(u)) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([["content-type", "application/json"]]),
+          json: async () => ({
+            hits: [
+              {
+                // AI stock inside the photo category: passes the
+                // image_type=photo + type filters, listed first with
+                // identical tags — only the isAiGenerated flag can
+                // keep it out of the slot.
+                largeImageURL: "https://cdn.pixabay.com/photo/ai-dog.jpg",
+                tags: "dog, bath, grooming",
+                user: "PixTester",
+                type: "photo",
+                isAiGenerated: true,
+              },
+              {
+                largeImageURL: "https://cdn.pixabay.com/photo/real-dog.jpg",
+                tags: "dog, bath, grooming",
+                user: "PixTester",
+                type: "photo",
+                isAiGenerated: false,
+              },
+            ],
+          }),
+        };
+      }
+      if (isOpenverse(u)) return openverseEmpty();
+      return fakeImageResponse(u);
+    }));
+    // Distinct subject: the 24h Pixabay response cache from the
+    // resolve test above must not answer this case.
+    const resolved = await resolveSlotImage("dog bath grooming", 0);
+    expect(resolved?.provider).toBe("pixabay");
+    expect(resolved?.url).toBe("https://cdn.pixabay.com/photo/real-dog.jpg");
+  });
+
+  it("Pixabay cache is bounded: oldest search evicted past the entry cap, newest still cached", async () => {
+    process.env.PIXABAY_API_KEY = "test-key";
+    const fetches = new Map<string, number>();
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (isPixabay(u)) {
+        const q = new URL(u).searchParams.get("q") ?? "";
+        fetches.set(q, (fetches.get(q) ?? 0) + 1);
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([["content-type", "application/json"]]),
+          json: async () => ({
+            hits: [
+              {
+                largeImageURL: `https://cdn.pixabay.com/photo/${q.replace(/\s+/g, "-")}.jpg`,
+                tags: q.split(" ").join(", "),
+                user: "PixTester",
+                type: "photo",
+                isAiGenerated: false,
+              },
+            ],
+          }),
+        };
+      }
+      if (isOpenverse(u)) return openverseEmpty();
+      return fakeImageResponse(u);
+    }));
+    // 101 distinct searches: one past the 100-entry cache cap, so the
+    // oldest of them must have been evicted (entries cached by the
+    // tests above only make the eviction happen sooner).
+    for (let i = 0; i <= 100; i++) {
+      const resolved = await resolveSlotImage(`cache subject${i}`, 0);
+      expect(resolved?.provider).toBe("pixabay");
+    }
+    expect(fetches.get("cache subject0")).toBe(1);
+    expect(fetches.get("cache subject100")).toBe(1);
+    // Evicted: resolving the oldest search again re-asks the API.
+    await resolveSlotImage("cache subject0", 0);
+    expect(fetches.get("cache subject0")).toBe(2);
+    // Still cached inside its 24h TTL: no new API request.
+    await resolveSlotImage("cache subject100", 0);
+    expect(fetches.get("cache subject100")).toBe(1);
   });
 });
 
@@ -962,8 +1251,10 @@ describe("enrichStaticSiteVisuals", () => {
     // arbitration arithmetic moved the landing ordinals again —
     // g10/g11/g13. The pinned contract is unchanged: past the old
     // cap, every owed photo lands and no resolve is counted failed.
+    // Runs 15/16: candidate lanes merged (Pexels + Openverse), so
+    // arbitration ordinals moved again — g10/g12/g13. Contract same.
     expect(html).toContain('src="assets/images/g10.jpg"');
-    expect(html).toContain('src="assets/images/g11.jpg"');
+    expect(html).toContain('src="assets/images/g12.jpg"');
     expect(html).toContain('src="assets/images/g13.jpg"');
   });
 

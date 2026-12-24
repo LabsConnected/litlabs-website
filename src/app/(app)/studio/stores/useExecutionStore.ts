@@ -957,6 +957,12 @@ export const useExecutionStore = create<ExecutionStore>((set, get) => ({
       approvalExpired: false,
     });
     mirrorTaskPhase(get, set);
+    // Runs 15/16 footer: the owning conversation's task must leave
+    // awaiting_approval too, not only the active task.
+    if (pending?.conversationId) {
+      const owningTaskId = get().taskConversationIndex[pending.conversationId];
+      if (owningTaskId) mirrorTaskPhase(get, set, owningTaskId);
+    }
   },
 
   settleResumedRun: (outcome, conversationId) => {

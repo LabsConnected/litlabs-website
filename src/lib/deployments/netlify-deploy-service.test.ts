@@ -196,6 +196,40 @@ describe("deployProjectToNetlify", () => {
     expect(row.publicUrl).toBe(SITE.sslUrl);
   });
 
+  it("absolutizes a root-relative og:image before upload (PR #1369 review)", async () => {
+    const index =
+      '<!doctype html><html><head><title>Ember</title>' +
+      '<meta property="og:image" content="/assets/hero.jpg"></head>' +
+      '<body><h1>Ember</h1></body></html>';
+    const stamped = index.replace(
+      'content="/assets/hero.jpg"',
+      `content="${SITE.sslUrl}/assets/hero.jpg"`,
+    );
+    const transport = fakeTransport({
+      async readFile(path: string) {
+        const content = path === "index.html" ? index : CSS;
+        return { content, size: content.length };
+      },
+    });
+    const client = fakeClient({
+      createDeploy: vi.fn(async () => ({
+        id: "ndeploy_1",
+        state: "preparing",
+        required: [sha1Hex(artifactFileBytes({ path: "index.html", content: stamped }))],
+        sslUrl: SITE.sslUrl,
+        deploySslUrl: "https://ndeploy_1--litt-ember-roast-abcd1234.netlify.app",
+        errorMessage: null,
+      })),
+    });
+    const deps = fakeDeps({ createClient: () => client });
+    const result = await deployProjectToNetlify(request(transport), deps);
+    if (!result.ok) throw new Error(result.errorClass + ": " + result.message);
+    expect(client.uploadDeployFile).toHaveBeenCalledTimes(1);
+    const uploaded = vi.mocked(client.uploadDeployFile).mock.calls[0][2] as Buffer;
+    expect(uploaded.toString("utf-8")).toContain(`${SITE.sslUrl}/assets/hero.jpg`);
+    expect(uploaded.toString("utf-8")).not.toContain('content="/assets/hero.jpg"');
+  });
+
   it("propagates Netlify's own error message onto the failed record", async () => {
     const client = fakeClient({
       getDeploy: vi.fn(async () => ({

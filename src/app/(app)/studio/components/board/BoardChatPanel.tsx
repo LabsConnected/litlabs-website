@@ -181,8 +181,19 @@ export default function BoardChatPanel({
   const planSteps = events
     .filter((e) => !e.lowLevel && e.summary?.trim())
     .slice(-6);
-  const runFinished = phase === "done" && !isRunning;
-  const showResultCard = runFinished && (planSteps.length > 0 || checkpoint !== null);
+  // Runs 15/16: never "Site ready!" over failed checks, and a failed
+  // run's verdict card persists (events rehydrate from the server, so
+  // the card survives reload instead of vanishing with client state).
+  const failedChecks = events
+    .filter(
+      (e) =>
+        (e.type === "build_result" && e.success === false) ||
+        /check failed|quality gate failed|thin image coverage|: failed\b/i.test(e.summary ?? ""),
+    )
+    .map((e) => e.summary ?? "Check failed");
+  const runFinished = (phase === "done" || phase === "failed") && !isRunning;
+  const showResultCard = runFinished && (planSteps.length > 0 || checkpoint !== null || failedChecks.length > 0);
+  const resultOk = phase === "done" && failedChecks.length === 0;
 
   return (
     <div
@@ -255,10 +266,14 @@ export default function BoardChatPanel({
                 />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-xs font-bold">
-                    {projectName ? `${projectName} — Site ready!` : "Site ready!"}
+                    {resultOk
+                      ? projectName ? `${projectName} — Site ready!` : "Site ready!"
+                      : projectName ? `${projectName} — built, checks need attention` : "Built — checks need attention"}
                   </p>
                   <p className="truncate text-[11px]" style={{ color: tokens.textMuted }}>
-                    {checkpoint?.label ?? "The latest run finished successfully."}
+                    {resultOk
+                      ? checkpoint?.label ?? "The latest run finished successfully."
+                      : failedChecks[failedChecks.length - 1] ?? "The latest run did not pass its quality checks."}
                   </p>
                 </div>
               </div>

@@ -30,6 +30,7 @@ import { runPublishGates } from "../publish/publish-gates";
 import {
   collectStaticArtifact,
   hashArtifact,
+  stampOgImageForPublish,
   waitForDeploymentResolved,
   type DeploymentRecord,
   type DeploymentStore,
@@ -278,11 +279,17 @@ export async function deployProjectToNetlify(
 
   try {
     // ── Digest deploy: create with the digest map, upload what's required ──
-    const filesMap = buildNetlifyFilesMap(validation.files);
+    // Absolutize og:image under the site's public URL, same as the
+    // LiTT publish path — a root-relative stamp must not ship as-is.
+    const siteUrl = site.sslUrl ?? site.url;
+    const publishFiles = siteUrl
+      ? stampOgImageForPublish(validation.files, siteUrl)
+      : validation.files;
+    const filesMap = buildNetlifyFilesMap(publishFiles);
     const deploy = await client.createDeploy(site.id, filesMap);
     const required = new Set(deploy.required);
     if (required.size > 0) {
-      for (const file of validation.files) {
+      for (const file of publishFiles) {
         const bytes = artifactFileBytes(file);
         if (!required.has(sha1Hex(bytes))) continue;
         const path = file.path.startsWith("/") ? file.path : `/${file.path}`;

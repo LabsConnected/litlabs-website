@@ -178,6 +178,27 @@ describe("BoardChatPanel (Command Center)", () => {
     expect(screen.queryByTestId("board-chat-result-files")).toBeNull();
   });
 
+  it("failed build_result checks never show Site ready (PR #1369 review)", () => {
+    useExecutionStore.setState({
+      phase: "done",
+      isRunning: false,
+      events: [
+        executionEvent("e1", "Build hero section"),
+        {
+          ...executionEvent("e2", "Completeness: failed"),
+          type: "build_result",
+          check: "Completeness",
+          success: false,
+        } as ExecutionEvent,
+      ],
+      checkpoint: { label: "Landing page build", gitSha: "abc123" },
+    });
+    wrap(<BoardChatPanel {...chatProps} />);
+    const card = screen.getByTestId("board-chat-result-card");
+    expect(card).not.toHaveTextContent("Site ready!");
+    expect(card).toHaveTextContent("Completeness: failed");
+  });
+
   it("no Site ready card in a DIFFERENT conversation than the one whose run finished (2026-12-19 stray card)", () => {
     // Live defect: the card appeared in a conversation/project where
     // no run was visible — the panel read the store's GLOBAL phase
