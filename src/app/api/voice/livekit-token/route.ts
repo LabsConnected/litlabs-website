@@ -52,6 +52,24 @@ export async function POST(req: NextRequest) {
       voice?: string;
     };
 
+    // Room ownership: a caller-supplied room name is only honored when it
+    // belongs to the requesting user. Legitimate clients generate names as
+    // `litt-<userId>-<agentSlug>-<timestamp>` (see
+    // LiTTRealtimeSessionController), and the server-generated fallback below
+    // uses the same shape — so a room is the caller's own exactly when it
+    // carries the caller's `litt-<userId>-` prefix. The room name embeds the
+    // owner's userId in plain sight, so it is an identifier, not a secret:
+    // without this check any signed-in user who learns another user's room
+    // name could mint themselves a full listen+speak token for that session.
+    // The rejection runs BEFORE room creation, agent dispatch, and token
+    // issuance so a rejected request has no side effects.
+    if (requestedRoom && !requestedRoom.startsWith(`litt-${session.userId}-`)) {
+      return NextResponse.json(
+        { error: "Room does not belong to the requesting user" },
+        { status: 403 },
+      );
+    }
+
     // Deterministic room name per user + agent so reconnection resumes the same room
     const roomName =
       requestedRoom ||
