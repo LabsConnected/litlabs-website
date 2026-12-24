@@ -543,11 +543,16 @@ describe("fabricationFailureMessage + helpers (FR-074)", () => {
     expect(fabricationFailureMessage([])).toContain("isn't real yet");
   });
 
-  it("NO_INVENTED_FACTS_PROMPT carries the placeholder convention", () => {
+  it("NO_INVENTED_FACTS_PROMPT carries the omission convention", () => {
+    // Run 13 follow-up (2026-12-22): missing facts are omitted, not
+    // bracketed — the prompt no longer teaches [Your phone number] /
+    // [Your opening hours] placeholders, because the build check
+    // (class 13) fails a stored page that carries them. The one
+    // surviving bracket is [Your price] for an unpriced item.
     expect(NO_INVENTED_FACTS_PROMPT).toContain("Never invent");
-    expect(NO_INVENTED_FACTS_PROMPT).toContain("[Your phone number]");
-    expect(NO_INVENTED_FACTS_PROMPT).toContain("[Your email]");
-    expect(NO_INVENTED_FACTS_PROMPT).toContain("[Your address]");
+    expect(NO_INVENTED_FACTS_PROMPT).toContain("leave it out entirely");
+    expect(NO_INVENTED_FACTS_PROMPT).not.toContain("in the form [Your phone number]");
+    expect(NO_INVENTED_FACTS_PROMPT).toContain("[Your price]");
   });
 
   it("providedFactsText composes the profile into one searchable blob", () => {
@@ -643,5 +648,147 @@ describe("validateNoFabricatedContent — labeled demo content (2026-12-12)", ()
       providedFacts: "Dog grooming with services and prices",
     });
     expect(badResult.violations.map((v) => v.section)).toContain("Prices");
+  });
+});
+
+describe("validateNoFabricatedContent — placeholder markers (run 13 follow-up, class 13)", () => {
+  // Run 13 shipped two "Sample review — replace this with a real
+  // customer review." testimonials and an "[Your opening hours]"
+  // line while the build-settlement check passed the page: class 9
+  // exempted labeled samples by design and the bracket class was
+  // publish-only. Class 13 closes that: markers already printed on
+  // the stored page fail the build check.
+  const run13Page = `<html><body>
+    <section id="testimonials"><figure><p>&ldquo;Sample review — replace this with a real customer review. Friendly, careful groomers.&rdquo;</p><cite>Sample review</cite></figure></section>
+    <section id="hours"><p>Hours: [Your opening hours]</p></section>
+  </body></html>`;
+
+  it("the build-settlement adapter fails a page carrying Run 13's placeholder markers", async () => {
+    const result = await checkFabricatedContent({
+      candidatePaths: ["index.html"],
+      readFile: async () => ({ content: run13Page }),
+    });
+    expect(result.applies).toBe(true);
+    expect(result.violations.map((v) => v.section)).toContain("Placeholder content");
+  });
+
+  it("flags each marker family: sample review, replace-this-with, and [Your ...] brackets", () => {
+    for (const snippet of [
+      `<p>Sample review — friendly, careful groomers.</p>`,
+      `<p>Replace this with your own story.</p>`,
+      `<p>Call us at [Your phone number] today.</p>`,
+      `<p>Hours: [Your opening hours]</p>`,
+    ]) {
+      const result = validateNoFabricatedContent({
+        files: [file("index.html", `<html><body>${snippet}</body></html>`)],
+        flagPlaceholderContent: true,
+      });
+      expect(result.violations.map((v) => v.section), snippet).toContain("Placeholder content");
+    }
+  });
+
+  it("is opt-in: without the flag the same page raises no Placeholder content violation", () => {
+    const result = validateNoFabricatedContent({
+      files: [file("index.html", run13Page)],
+    });
+    expect(result.violations.map((v) => v.section)).not.toContain("Placeholder content");
+  });
+
+  it("never flags the brief-services judge's own [Your price] marker", async () => {
+    const page = `<html><body><div class="card"><h3>Baths</h3><p>[Your price]</p></div></body></html>`;
+    const result = await checkFabricatedContent({
+      candidatePaths: ["index.html"],
+      readFile: async () => ({ content: page }),
+    });
+    expect(result.violations.map((v) => v.section)).not.toContain("Placeholder content");
+  });
+
+  it("passes a clean page through the adapter", async () => {
+    const page = `<html><body><h1>Spring Lake Dog Grooming</h1><p>By appointment — book online for current hours.</p></body></html>`;
+    const result = await checkFabricatedContent({
+      candidatePaths: ["index.html"],
+      readFile: async () => ({ content: page }),
+    });
+    expect(result.violations).toEqual([]);
+  });
+});
+
+/**
+ * PR #1362 round 14 sibling audit (Larry order, 2026-12-23): the
+ * first-only defect family in the guard's other traceable claim
+ * classes. A traceable (or exempt) first claim must never shield
+ * a fabricated second one — every claim is evaluated, and one
+ * untraceable claim flags. Existence-only classes (example
+ * email/address, filler, placeholders, fingerprints) need no
+ * enumeration: their first match is itself the violation and
+ * nothing traceable can stand in front of it.
+ */
+describe("round 14 sibling audit — every traceable claim is checked", () => {
+  const sections = (content: string, providedFacts?: string) =>
+    validateNoFabricatedContent({
+      files: [file("index.html", `<html><body>${content}</body></html>`)],
+      providedFacts,
+    }).violations.map((v) => v.section);
+
+  it("phone: a fictional-safe 555 number does not shield a placeholder second number", () => {
+    expect(sections(`<p>Call 231-555-0134 or 231-555-1234 today.</p>`)).toContain(
+      "Contact details",
+    );
+    expect(sections(`<p>Call 231-555-0134 today.</p>`)).not.toContain("Contact details");
+  });
+
+  it("rating: a traceable first rating does not shield an invented second rating", () => {
+    const facts = "Our customers rate us 4.9.";
+    expect(sections(`<p>4.9 stars on Google. 3.2 stars on Yelp.</p>`, facts)).toContain(
+      "Ratings and reviews",
+    );
+    expect(sections(`<p>4.9 stars on Google.</p>`, facts)).not.toContain("Ratings and reviews");
+  });
+
+  it("review count: a traceable first count does not shield an invented second count", () => {
+    const facts = "We have 300 reviews from happy customers.";
+    expect(sections(`<p>300 reviews and counting. 900 reviews in total.</p>`, facts)).toContain(
+      "Ratings and reviews",
+    );
+    expect(sections(`<p>300 reviews and counting.</p>`, facts)).not.toContain(
+      "Ratings and reviews",
+    );
+  });
+
+  it("years: a traceable first claim does not shield an invented founding year", () => {
+    const facts = "Family run for 25 years.";
+    expect(
+      sections(`<p>25 years in business. Founded in 1990.</p>`, facts),
+    ).toContain("Experience claims");
+    expect(sections(`<p>25 years in business.</p>`, facts)).not.toContain("Experience claims");
+  });
+
+  it("attributed testimonials: a traceable first review does not shield an invented second", () => {
+    const facts = "Priya Nair is a regular customer who loves the grooming.";
+    const page =
+      `<blockquote>"They treat my dog like family every single visit." — Priya Nair</blockquote>` +
+      `<blockquote>"Best grooming in the whole county, hands down." — Marcus Webb</blockquote>`;
+    expect(sections(page, facts)).toContain("Testimonials");
+    const clean =
+      `<blockquote>"They treat my dog like family every single visit." — Priya Nair</blockquote>`;
+    expect(sections(clean, facts)).not.toContain("Testimonials");
+  });
+
+  it("attributed testimonials: a labeled sample does not shield an invented review", () => {
+    const page =
+      `<blockquote>Sample review — "Great service for every dog that walks in." — Jane Doe</blockquote>` +
+      `<blockquote>"Best grooming in the whole county, hands down." — Marcus Webb</blockquote>`;
+    expect(sections(page, "A dog grooming business in Spring Lake.")).toContain("Testimonials");
+  });
+
+  it("unattributed testimonials: a traced first quote does not shield an invented second", () => {
+    const realQuote = "They treat my dog like family every single visit we come in";
+    const facts = `A customer told us: ${realQuote}.`;
+    const page =
+      `<section class="testimonials"><p>"${realQuote}."</p>` +
+      `<p>"Absolutely the finest grooming salon anywhere in Michigan state."</p></section>`;
+    expect(sections(page, facts)).toContain("Testimonials");
+    const clean = `<section class="testimonials"><p>"${realQuote}."</p></section>`;
+    expect(sections(clean, facts)).not.toContain("Testimonials");
   });
 });

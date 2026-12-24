@@ -135,6 +135,13 @@ function checkSectionReq(
     if (sec) break;
   }
   if (!sec) {
+    // Run 13 follow-up (2026-12-22): an absent testimonials section
+    // is honest — the pipeline cannot verify a review, so a plan
+    // that carries none must not fail for it. Placeholder sample
+    // reviews were the old way of satisfying this requirement, and
+    // they shipped as page content (Run 13). A PRESENT testimonials
+    // section still meets the full bar below (minItems, fields).
+    if (req.kind === "testimonials") return;
     errors.push(`${pack.id} pack: missing required section "${req.kind}" (${req.label})`);
     return;
   }
@@ -149,6 +156,13 @@ function checkSectionReq(
     const items = (sec.items ?? sec.plans ?? []) as Array<Record<string, unknown>>;
     items.forEach((it, i) => {
       for (const f of req.requiredFields!) {
+        // Run 13 follow-up (2026-12-22): a testimonial's "author"
+        // is optional. Repair deletes an attribution that does not
+        // trace to the brief (the name is a fact too), and an
+        // unattributed real review is honest — requiring the field
+        // would force an invented name back onto it. The quote
+        // itself stays required.
+        if (req.kind === "testimonials" && f === "author") continue;
         if (!String(it[f] ?? "").trim()) {
           errors.push(`${pack.id} pack: ${kindOf(sec)} item ${i + 1} is missing "${f}" (${req.label})`);
         }
@@ -242,7 +256,12 @@ function checkBlock(plan: SitePlan, pack: TopicPack, block: BlockReq, errors: st
       return;
     }
     case "reviews": {
-      const total = sectionsOfKind(plan, ["testimonials"]).reduce((n, s) => n + (s.items ?? []).length, 0);
+      // Run 13 follow-up (2026-12-22): presence-conditional, like
+      // the required-section check — no testimonials section at all
+      // is an honest plan; a present one must meet the floor.
+      const sections = sectionsOfKind(plan, ["testimonials"]);
+      if (sections.length === 0) return;
+      const total = sections.reduce((n, s) => n + (s.items ?? []).length, 0);
       const min = Math.max(1, pack.completeness.testimonialsMin);
       if (total < min) {
         errors.push(`${pack.id} pack: reviews has ${total} testimonials, needs at least ${min} (block "reviews")`);
@@ -345,8 +364,11 @@ export function validatePlanAgainstPack(plan: SitePlan, pack: TopicPack): string
     }
   }
   if (pack.completeness.testimonialsMin > 0) {
-    const total = sectionsOfKind(plan, ["testimonials"]).reduce((n, s) => n + (s.items ?? []).length, 0);
-    if (total < pack.completeness.testimonialsMin) {
+    // Run 13 follow-up (2026-12-22): the floor binds only a plan
+    // that carries a testimonials section; absence is honest.
+    const sections = sectionsOfKind(plan, ["testimonials"]);
+    const total = sections.reduce((n, s) => n + (s.items ?? []).length, 0);
+    if (sections.length > 0 && total < pack.completeness.testimonialsMin) {
       errors.push(`${pack.id} pack: testimonials has ${total} entries, needs at least ${pack.completeness.testimonialsMin}`);
     }
   }

@@ -2206,7 +2206,14 @@ export function deterministicComposeResponse(
   tools: ToolDefinition[],
 ): LLMToolCallResponse | null {
   const composeTool = tools.find((t) => t.id === "site.compose");
-  const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+  // Round 16: the deterministic shortcut fires only on the
+  // owner's own words — a loop-injected internal nudge
+  // (origin:"internal") never supplies the build intent, and
+  // never shadows the owner's brief either.
+  const lastUser =
+    [...messages]
+      .reverse()
+      .find((m) => m.role === "user" && m.origin === undefined)?.content ?? "";
   const alreadyComposed = messages.some((m) => m.role === "tool" && /site\.compose|Compose Site/i.test(m.content ?? ""));
   // The deterministic shortcut may fire only on the user's OWN words.
   // The turn resolver annotates referential follow-ups with prior-turn
@@ -2361,7 +2368,13 @@ export function deterministicComposeResponse(
       { title: "Quality checked", text: "Finished work is checked before it is called done." },
       { title: "Easy booking", text: "Request a time online in under a minute." },
     ] },
-    { kind: "areas", heading: "Service area", towns: town ? [town, "Grand Haven", "Ferrysburg", "Fruitport"] : ["Local area"] },
+    // Service area names ONLY the town the brief named (Run 13
+    // follow-up, 2026-12-22): the old list hardcoded three
+    // neighbouring towns onto every brief — a Spring Lake brief
+    // shipped "Grand Haven, Ferrysburg, Fruitport" the owner never
+    // claimed to serve. Towns the brief did not name are not the
+    // composer's to add.
+    { kind: "areas", heading: "Service area", towns: town ? [town] : ["Local area"] },
     { kind: "faq", heading: "Frequently asked questions", items: [
       { question: "How do I get started?", answer: "Use the booking form and we will confirm the next step." },
       { question: "What does it cost?", answer: dog ? "Prices are listed with each service; the final price depends on your dog's size and coat." : "Pricing depends on the job — ask for a quote; no price is promised here." },
@@ -2369,9 +2382,14 @@ export function deterministicComposeResponse(
       { question: "What areas do you serve?", answer: "See the service area section; ask if your town is not listed." },
       { question: "What should I prepare?", answer: dog ? "Bring your dog on a leash and tell us about any sensitivities." : "Share photos and details in your request so we can plan properly." },
     ] },
-    ...(briefSections.reviews ? [{ kind: "testimonials", heading: "Reviews", items: [
-      { quote: "Sample review — friendly, careful, and our dog came home happy.", author: "Sample review" },
-    ] }] : []),
+    // No testimonials section, even when the brief asks for
+    // reviews (Run 13 follow-up, 2026-12-22): the composer has no
+    // real customer words to put in it, and the old sample item
+    // ("Sample review — friendly, careful…") shipped as page
+    // content. An absent section is honest; repair and pack
+    // validation both accept the absence now. If the user provided
+    // actual review text, a model plan can carry it and repair
+    // keeps the items that trace to the brief.
     { kind: "booking", heading: "Book a visit", formKind: "reservation", button: "Request this time", fields: bookingFields },
     { kind: "contact", heading: "Contact", items: [
       { label: "Hours", value: "By appointment" },
@@ -2394,17 +2412,16 @@ export function deterministicComposeResponse(
   }
   if (briefSections.hours) {
     // Hours are facts, so the plan promises none it was not given —
-    // except the pack's own standard hours, which are template
-    // content the pack ships on purpose (2026-12-18: the live rerun
-    // asked for hours and got only "By appointment"). Without pack
-    // hours the honest by-appointment placeholder stands.
-    const packHours = dog ? PETS_ANIMALS_PACK.demoHours : undefined;
+    // The pack's demoHours no longer stand in (Run 13 follow-up,
+    // 2026-12-22): they are template day/time rows the brief never
+    // gave — the fabrication guard flags them as invented and the
+    // placeholder settlement rewrites them to "[Your opening
+    // hours]" on the stored page. The honest hours block is the
+    // by-appointment line, with no days or times claimed.
     const contactIdx = planSections.findIndex((s) => s.kind === "contact");
     planSections.splice(contactIdx >= 0 ? contactIdx : planSections.length, 0, {
       kind: "hours", heading: "Hours",
-      items: packHours?.length
-        ? packHours.map((d) => ({ ...d }))
-        : [{ day: "Visit", hours: "By appointment — book online for current hours" }],
+      items: [{ day: "Visit", hours: "By appointment — book online for current hours" }],
       text: "By appointment — book online for current availability.",
     });
   }

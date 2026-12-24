@@ -244,7 +244,14 @@ describe("ACC-07 Item 2 — automatic checks at build completion", () => {
     const buildResults = result.events.filter((e) => e.type === "build_result");
     // ACC-08: the tail layout verdict ("Layout") streams first, then
     // the Design Intelligence header/nav verdict, then the FR-074
-    // fabrication verdict, then the seven project checks in order.
+    // fabrication verdict, then the project checks in order.
+    // Run 13 follow-up (2026-12-22): the two not-configured checks
+    // (Accessibility, Performance in this fixture) no longer stream
+    // as build_result events — streamed with passed:false they
+    // persisted as "Check failed" entries for checks that never
+    // ran, contradicting the gate verdict and the closing's own
+    // not-configured note. They still persist in the saved check
+    // set (asserted below via saveProjectCheckRun).
     expect(buildResults.map((e) => (e as { check: string }).check)).toEqual([
       "Layout",
       "Header/nav",
@@ -254,12 +261,81 @@ describe("ACC-07 Item 2 — automatic checks at build completion", () => {
       "Lint",
       "Test",
       "Security",
-      "Accessibility",
-      "Performance",
     ]);
+    // No streamed result claims a failure for a check that ran and
+    // passed, and the not-configured pair appears nowhere in the
+    // stream — neither as pass nor as fail.
+    for (const e of buildResults) {
+      expect((e as { passed: boolean }).passed).toBe(true);
+    }
     expect(saveProjectCheckRunMock).toHaveBeenCalledWith(
       expect.objectContaining({ projectId: "p-test", userId: "u-test", conversationId: "conv-1" }),
     );
+  });
+
+  it("streams no 'failed' results when every check is not configured (run 13 follow-up)", async () => {
+    // Run 13's edit run: the Activity log listed 8 "Check failed"
+    // entries under a "Quality gate passed" verdict while the
+    // closing said the checks were "Not configured" — because
+    // not_configured checks streamed as build_result passed:false.
+    // A script-less static project (every check not configured)
+    // must stream NO project-check results at all, must not fail
+    // the run, and its closing must carry the loud not-configured
+    // note — one coherent story across log, panel, and closing.
+    const { transport } = memoryTransport();
+    const defs = [
+      ["build", "Build"],
+      ["typecheck", "TypeScript"],
+      ["lint", "Lint"],
+      ["test", "Test"],
+      ["security", "Security"],
+      ["accessibility", "Accessibility"],
+      ["performance", "Performance"],
+    ] as const;
+    runAllProjectChecksMock.mockResolvedValue({
+      checks: defs.map(([id, label]) => ({
+        id,
+        label,
+        status: "not_configured" as const,
+        source: "Workspace",
+        timestamp: new Date().toISOString(),
+        durationMs: 0,
+      })),
+      changedFiles: ["index.html"],
+      pendingApprovals: [],
+      checkpoints: [],
+      summary: { total: 7, passed: 0, failed: 0, notConfigured: 7, changedFileCount: 1 },
+      project: { id: "p-test", name: "Bakery", branch: "main", workspaceStatus: "ready" },
+      totalDurationMs: 10,
+    });
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(
+        toolCallReply("tc-1", "files.write", { projectId: "p-test", path: "index.html", content: PAGE }),
+      )
+      .mockResolvedValueOnce(doneReply);
+
+    const result = await runAgentLoopV2(
+      "Build a one-page website for a bakery called Sunny Crust Bakery",
+      transport,
+      config,
+    );
+
+    expect(result.failedHonestly).toBeUndefined();
+    const buildResults = result.events.filter((e) => e.type === "build_result");
+    // Only the three page judges stream; none of the seven project
+    // checks appears, and nothing in the stream reports a failure.
+    expect(buildResults.map((e) => (e as { check: string }).check)).toEqual([
+      "Layout",
+      "Header/nav",
+      "Fabricated content",
+    ]);
+    expect(buildResults.every((e) => (e as { passed: boolean }).passed)).toBe(true);
+    // The not-configured fact is still persisted and still loud in
+    // the closing — it is just no longer dressed as seven failures.
+    expect(saveProjectCheckRunMock).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: "p-test", userId: "u-test", conversationId: "conv-1" }),
+    );
+    expect(result.finalText).toContain("none of them are configured for this project");
   });
 
   it("settles honestly failed when a check fails — never a clean success", async () => {

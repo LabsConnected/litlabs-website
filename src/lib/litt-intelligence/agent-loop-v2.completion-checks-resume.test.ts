@@ -273,8 +273,11 @@ describe("ACC-08 Defect 1 — automatic checks on the approval-resumed path", ()
       "Lint",
       "Test",
       "Security",
-      "Accessibility",
-      "Performance",
+      // Run 13 follow-up (2026-12-22): Accessibility and Performance
+      // are not_configured in this fixture and no longer stream as
+      // build_result events — streamed as passed:false they
+      // persisted as "Check failed" entries for checks that never
+      // ran. They persist in the saved check set instead.
     ]);
     expect(saveProjectCheckRunMock).toHaveBeenCalledWith(
       expect.objectContaining({ projectId: "p-test", userId: "u-test", conversationId: "conv-2" }),

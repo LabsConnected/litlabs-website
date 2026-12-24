@@ -47,6 +47,19 @@ describe("pack validation — every pack", () => {
           const plan = buildCompletePlan(pack);
           plan.sections.splice(idx!, 1);
           const v = validateSitePlan(plan, { pack });
+          // Run 13 follow-up (2026-12-22): removing the testimonials
+          // section is the ONE removal that must NOT fail — an absent
+          // testimonials section is honest (the pipeline cannot
+          // verify a review, and the old fill was placeholder sample
+          // text that shipped). Every other required section still
+          // fails when removed.
+          if (req.kind === "testimonials") {
+            expect(
+              v.errors.some((e) => e.includes(pack.id) && /testimonial|reviews/i.test(e)),
+              `${pack.id}: removing "testimonials" (${req.label}) should NOT raise a testimonials error — got: ${v.errors.join(" | ")}`,
+            ).toBe(false);
+            return;
+          }
           expect(v.ok, `${pack.id}: removing "${req.kind}" (${req.label}) should fail`).toBe(false);
           expect(
             v.errors.some((e) => e.includes(pack.id)),

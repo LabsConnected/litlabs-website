@@ -35,7 +35,11 @@ describe("pack plan repair", () => {
     expect(html).not.toContain("555-0198");
     expect(html).not.toContain("8 AM - 6 PM");
     expect(html.toLowerCase()).not.toContain("cat resting");
-    expect(html).toContain("Sample review");
+    // Run 13 follow-up (2026-12-22): the plan's testimonial ("Great
+    // groom!" — Jane D.) traces to no brief, so it is dropped, not
+    // sample-labeled onto the page. No "Sample review" text ships.
+    expect(html).not.toContain("Sample review");
+    expect(html).not.toContain("Great groom!");
     expect(html).toContain("By appointment");
     expect(html).not.toContain("Hours to confirm");
   });
@@ -158,7 +162,12 @@ describe("kind-less section repair", () => {
     const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
     const kinds = (repaired.sections as Array<Record<string, unknown>>).map((s) => s.kind);
     expect(kinds).toContain("services");
-    expect(kinds).toContain("testimonials");
+    // Run 13 follow-up (2026-12-22): the kind-less "reviews" section
+    // is still INFERRED as testimonials, but its only item ("Great!"
+    // — Jane) traces to no brief, so repair drops the section
+    // rather than shipping it. Kind inference is unchanged; the
+    // honesty filter is what removes it.
+    expect(kinds).not.toContain("testimonials");
     expect(kinds).toContain("gallery");
     expect(kinds).toContain("booking");
     expect(kinds.every((k) => typeof k === "string" && k.length > 0)).toBe(true);
@@ -258,6 +267,14 @@ describe("demo services repair", () => {
 
 // 2026-12-12: quote text itself carried "— Pet Services" attribution
 // past the sample-labeled cite; fabrication guard flagged it.
+// Run 13 follow-up (2026-12-22): the rule is now trace-or-drop — a
+// quote whose words are in the user's brief survives (dash
+// attribution still stripped); a quote from nowhere is dropped
+// entirely. PR #1362 round 2: an attribution the brief does not
+// carry now drops the item with its quote (see run13-greptile-
+// round2.test.ts) — the brief below therefore names the family
+// quote's reviewer, and the item carries her name, while the
+// in-quote "— Pet Services" dash attribution is still stripped.
 describe("testimonial quote attribution strip", () => {
   it("strips dash-attribution from model testimonial quotes", () => {
     const plan = {
@@ -265,19 +282,48 @@ describe("testimonial quote attribution strip", () => {
       hero: { heading: "Dog grooming in Spring Lake" },
       sections: [
         { kind: "testimonials", heading: "Reviews", items: [
-          { quote: "They treated my dog like family. — Pet Services", author: "Pet Services" },
+          { quote: "They treated my dog like family. — Pet Services", author: "Pat Lee" },
           { quote: "Best groom in town -- Sarah Chen", author: "Sarah Chen" },
+          { quote: "The staff were gentle with our nervous puppy.", author: "Sam R." },
         ] },
       ],
     };
-    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
+    const brief =
+      "Build a website for my dog grooming business in Spring Lake. " +
+      "Pat Lee told us: they treated my dog like family, every single visit. " +
+      "Sam R. said the staff were gentle with our nervous puppy. " +
+      "Please put reviews on the site.";
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK, { userBrief: brief });
     const v = validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK });
     expect(v.errors).toEqual([]);
     const html = composeSiteHtml(v.plan!);
     expect(html).not.toContain("family. — Pet Services");
+    // Scoped to the testimonials block: "Pet Services" also appears
+    // innocently in the pack SEO title/description.
+    const tBlock = html.slice(html.indexOf('id="testimonials"'), html.indexOf('id="booking"'));
+    expect(tBlock).not.toContain("Pet Services");
     expect(html).not.toContain("Sarah Chen");
-    expect(html).toContain("Sample review");
+    expect(html).not.toContain("Best groom in town");
+    expect(html).not.toContain("Sample review");
     expect(html).toContain("treated my dog like family");
+  });
+
+  it("drops testimonials that trace to no brief at all", () => {
+    const plan = {
+      title: "Lakeside Paws",
+      hero: { heading: "Dog grooming in Spring Lake" },
+      sections: [
+        { kind: "testimonials", heading: "Reviews", items: [
+          { quote: "They treated my dog like family.", author: "Pet Services" },
+        ] },
+      ],
+    };
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
+    const kinds = (repaired.sections as Array<Record<string, unknown>>).map((s) => s.kind);
+    expect(kinds).not.toContain("testimonials");
+    const v = validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK });
+    expect(v.errors).toEqual([]);
+    expect(v.ok).toBe(true);
   });
 });
 
@@ -412,7 +458,12 @@ describe("build-content fixes (2026-12-18 rerun #4)", () => {
     expect(v.errors).toEqual([]);
   });
 
-  it("renders the pack's standard hours as day/time rows, By appointment only as the note", () => {
+  it("collapses unbriefed hours to the by-appointment line (run 13 follow-up)", () => {
+    // Run 13 follow-up (2026-12-22): neither the model's invented
+    // rows nor the pack's demoHours ship anymore — the guard flagged
+    // the demo rows as invented and the settlement rewrote them to
+    // "[Your opening hours]" on the stored page. With no hours in
+    // the brief, the hours block is the by-appointment line only.
     const plan = {
       title: "Lakeside Paws",
       hero: { heading: "Dog grooming in Spring Lake" },
@@ -422,18 +473,32 @@ describe("build-content fixes (2026-12-18 rerun #4)", () => {
     };
     const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
     const hours = (repaired.sections as Array<Record<string, unknown>>).find((s) => s.kind === "hours")!;
-    expect(hours.items).toEqual(PETS_ANIMALS_PACK.demoHours);
+    expect(hours.items).toEqual([
+      { day: "Visit", hours: "By appointment — book online for current hours" },
+    ]);
     const v = validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK });
     expect(v.errors).toEqual([]);
     const html = composeSiteHtml(v.plan!);
-    expect(html).toContain("Monday – Friday");
-    expect(html).toContain("9 AM – 5 PM");
-    expect(html).toContain("Saturday");
+    expect(html).not.toContain("9 AM – 5 PM");
     expect(html).not.toContain("8 AM - 6 PM");
-    // "By appointment" survives only as the section note text, never
-    // as a day's hours value.
-    const hoursBlock = html.slice(html.indexOf('id="hours"'));
-    expect(hoursBlock.slice(0, hoursBlock.indexOf("</section>"))).not.toContain("<span>By appointment");
+    expect(html).not.toContain("[Your");
+    expect(html).toContain("By appointment");
+  });
+
+  it("keeps plan hours the brief itself states", () => {
+    const plan = {
+      title: "Lakeside Paws",
+      hero: { heading: "Dog grooming in Spring Lake" },
+      sections: [
+        { kind: "hours", heading: "Hours", items: [{ day: "Monday – Friday", hours: "9 AM – 5 PM" }] },
+      ],
+    };
+    const brief =
+      "Build a website for my dog grooming business in Spring Lake. " +
+      "We are open Monday through Friday, 9 AM to 5 PM.";
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK, { userBrief: brief });
+    const hours = (repaired.sections as Array<Record<string, unknown>>).find((s) => s.kind === "hours")!;
+    expect(hours.items).toEqual([{ day: "Monday – Friday", hours: "9 AM – 5 PM" }]);
   });
 
   it("marks price provenance: pack prices plain, a model-invented price keeps the sample label", () => {
@@ -468,11 +533,20 @@ describe("build-content fixes (2026-12-18 rerun #4)", () => {
       hero: { heading: "Dog grooming in Spring Lake" },
       sections: [
         { kind: "testimonials", heading: "Reviews", items: [
-          { quote: "Great groom!", author: "Jane D.", avatar: "https://example.com/jane.png", image: "https://example.com/jane2.png" },
+          { quote: "Our dog came home looking great after his groom.", author: "Jane D.", avatar: "https://example.com/jane.png", image: "https://example.com/jane2.png" },
+          { quote: "The staff were gentle with our nervous puppy.", author: "Jane D." },
         ] },
       ],
     };
-    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
+    // Run 13 follow-up (2026-12-22): the reviews survive because the
+    // brief carries their words and their author verbatim (two of
+    // them — a present section still meets the pack floor); the
+    // avatar fields are still stripped before render.
+    const brief =
+      "Build a website for my dog grooming business in Spring Lake. " +
+      "Jane D. said: our dog came home looking great after his groom, and " +
+      "the staff were gentle with our nervous puppy. Use her reviews on the site.";
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK, { userBrief: brief });
     const testimonials = (repaired.sections as Array<Record<string, unknown>>).find((s) => s.kind === "testimonials")!;
     for (const it of testimonials.items as Array<Record<string, unknown>>) {
       expect(it.avatar).toBeUndefined();
@@ -480,6 +554,7 @@ describe("build-content fixes (2026-12-18 rerun #4)", () => {
     }
     const html = composeSiteHtml(validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK }).plan!);
     expect(html).toContain('class="quote-avatar"');
+    expect(html).toContain("Jane D.");
     expect(html).not.toContain("example.com/jane");
     const firstCard = html.indexOf('class="quote"');
     expect(firstCard).toBeGreaterThanOrEqual(0);

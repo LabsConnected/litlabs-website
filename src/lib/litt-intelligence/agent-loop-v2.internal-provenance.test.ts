@@ -36,7 +36,7 @@ vi.mock("@/lib/action-runtime/tool-runtime", async (original) => ({
   markActionToolRunPersistenceDegraded: vi.fn(async () => undefined),
 }));
 
-import { runAgentLoopV2, resumeAgentLoopV2, type ResumeInput } from "./agent-loop-v2";
+import { runAgentLoopV2, resumeAgentLoopV2, lastUserRequestText, type ResumeInput } from "./agent-loop-v2";
 import { callLLMWithTools, type LLMMessage } from "./llm-tool-calling";
 
 const PAGE =
@@ -170,4 +170,72 @@ describe("internal-message provenance — pause/resume round trip (coordination 
     expect(finalMessages.find((m) => m.content === REQUEST)?.origin).toBeUndefined();
     expect(finalMessages.filter((m) => m.origin === "internal")).toHaveLength(1);
   }, 30_000);
+});
+
+/**
+ * PR #1362 round 16 (Larry order, 2026-12-23): the provenance
+ * source is the owner's words only. lastUserRequestText feeds
+ * tool execution's userRequestText — the testimonial-provenance
+ * trace source — and used to take the latest role:"user"
+ * message with no origin check, so a loop-injected
+ * continuation/repair prompt (origin:"internal") replaced the
+ * customer request: owner-stated testimonials lost their
+ * provenance and internal text became a trace source.
+ * Rule: the latest OWNER message (role "user", no origin)
+ * with text; internal messages are skipped, never returned.
+ */
+
+describe("round 16 — lastUserRequestText returns the owner's words, never internal prompts", () => {
+  const owner =
+    "Build a site for my grooming shop. A customer said: \"Best groomer in Spring Lake, hands down.\"";
+  const repairNudge: LLMMessage = {
+    role: "user",
+    origin: "internal",
+    content: "The write was rejected. Emit a corrected files.write now.",
+  };
+
+  it("an internal repair nudge after the owner request does not replace it", () => {
+    const messages: LLMMessage[] = [
+      { role: "user", content: owner },
+      { role: "assistant", content: "Building it now." },
+      repairNudge,
+    ];
+    expect(lastUserRequestText(messages)).toBe(owner);
+  });
+
+  it("internal text is never the trace source, even stacked", () => {
+    const messages: LLMMessage[] = [
+      { role: "user", content: owner },
+      repairNudge,
+      { role: "user", origin: "internal", content: "Continue: finish writing the files." },
+    ];
+    expect(lastUserRequestText(messages)).toBe(owner);
+    expect(lastUserRequestText(messages)).not.toContain("Continue");
+  });
+
+  it("a later owner message still wins over an earlier one (latest owner request)", () => {
+    const messages: LLMMessage[] = [
+      { role: "user", content: owner },
+      repairNudge,
+      { role: "user", content: "Change the headline to Spring Lake's happiest dogs." },
+      repairNudge,
+    ];
+    expect(lastUserRequestText(messages)).toBe(
+      "Change the headline to Spring Lake's happiest dogs.",
+    );
+  });
+
+  it("internal-only history yields no provenance source", () => {
+    expect(lastUserRequestText([repairNudge])).toBeUndefined();
+    expect(lastUserRequestText([])).toBeUndefined();
+  });
+
+  it("an owner message with no text does not shadow the owner's request", () => {
+    const messages: LLMMessage[] = [
+      { role: "user", content: owner },
+      { role: "user", content: "   " },
+      repairNudge,
+    ];
+    expect(lastUserRequestText(messages)).toBe(owner);
+  });
 });

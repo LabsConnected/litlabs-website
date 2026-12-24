@@ -36,7 +36,7 @@ export interface ToolHandlerResult {
 export type ToolHandler = (
   inputs: Record<string, unknown>,
   transport: WorkspaceTransport,
-  executionContext?: { signal?: AbortSignal },
+  executionContext?: { signal?: AbortSignal; userRequestText?: string },
 ) => Promise<ToolHandlerResult>;
 
 // ─── File Tools ───────────────────────────────────────────────────
@@ -1572,7 +1572,7 @@ export const handleProjectInsertAsset: ToolHandler = async (inputs, transport) =
 // materialized into real project assets by the post-mutation enrichment
 // pass — no image calls the model has to remember.
 
-export const handleSiteCompose: ToolHandler = async (inputs, transport) => {
+export const handleSiteCompose: ToolHandler = async (inputs, transport, executionContext) => {
   const { validateSitePlan, composeSiteHtml } = await import("./site-compose");
   const path = typeof inputs.path === "string" && inputs.path.trim() ? inputs.path.trim() : "index.html";
   const planInput =
@@ -1618,11 +1618,45 @@ export const handleSiteCompose: ToolHandler = async (inputs, transport) => {
     };
   }
 
+  // Testimonial provenance (PR #1362 Greptile round 2): repair only
+  // runs on the pack path, so without this the handler would bypass
+  // the renderer's provenance filter entirely. The facts the owner
+  // actually provided (their business profile) ride into the
+  // compose as the trace source: a review they supplied renders,
+  // one they never supplied does not. Best-effort, exactly like the
+  // pack lookup above — missing facts never block a compose; they
+  // just leave the renderer its strictest posture.
+  //
+  // Round 3: the profile is only half of what the owner provided.
+  // A review pasted into chat traces on the pack path — repair
+  // receives the run's request text as its brief — but never
+  // reached this handler, so the same review was dropped here.
+  // The request text now rides alongside the profile facts as a
+  // trace source, and the renderer re-verifies plan-carried
+  // provenance stamps against the combined source.
+  let composeFacts: string | undefined;
+  try {
+    const { getBusinessProfile } = await import("@/lib/business-profile-server");
+    const { providedFactsText } = await import("@/lib/publish/fabrication-guard");
+    const profile = await getBusinessProfile({
+      userId: transport.userId,
+      projectId: transport.projectId,
+    }).catch(() => null);
+    composeFacts = providedFactsText(profile);
+  } catch {
+    composeFacts = undefined;
+  }
+  const composeTraceText =
+    [composeFacts, executionContext?.userRequestText]
+      .filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+      .join("\n") || undefined;
+
   let html: string;
   try {
     html = composeSiteHtml(validation.plan, {
       projectId: transport.projectId,
       page: path,
+      ...(composeTraceText ? { briefText: composeTraceText } : {}),
     });
   } catch (err) {
     return {
@@ -1695,7 +1729,7 @@ export const handleSiteCompose: ToolHandler = async (inputs, transport) => {
 // path; site.patch exists for composed pages where a whole region is the
 // natural unit of change.
 
-export const handleSitePatch: ToolHandler = async (inputs, transport) => {
+export const handleSitePatch: ToolHandler = async (inputs, transport, executionContext) => {
   const { applySectionEdit } = await import("./site-compose");
   const path = typeof inputs.path === "string" && inputs.path.trim() ? inputs.path.trim() : "index.html";
   const section = typeof inputs.section === "string" ? inputs.section.trim() : "";
@@ -1712,9 +1746,32 @@ export const handleSitePatch: ToolHandler = async (inputs, transport) => {
   }
   const fields: Record<string, unknown> = { ...inputs };
   for (const k of ["path", "projectId", "section", "allowOverwrite"]) delete fields[k];
+  // Same provenance plumbing as site.compose (PR #1362 round 2): a
+  // list re-render of the testimonials section must not become the
+  // unfiltered road around the renderer choke point. Round 3: the
+  // run's request text rides alongside the profile facts, exactly
+  // as in site.compose — a review the owner supplied in chat
+  // traces here the way it traces on the pack path.
+  let patchFacts: string | undefined;
+  try {
+    const { getBusinessProfile } = await import("@/lib/business-profile-server");
+    const { providedFactsText } = await import("@/lib/publish/fabrication-guard");
+    const profile = await getBusinessProfile({
+      userId: transport.userId,
+      projectId: transport.projectId,
+    }).catch(() => null);
+    patchFacts = providedFactsText(profile);
+  } catch {
+    patchFacts = undefined;
+  }
+  const patchTraceText =
+    [patchFacts, executionContext?.userRequestText]
+      .filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+      .join("\n") || undefined;
   const edit = applySectionEdit(prev, section, fields, {
     projectId: transport.projectId,
     page: path,
+    ...(patchTraceText ? { briefText: patchTraceText } : {}),
   });
   if (!edit.ok || !edit.html) return { success: false, error: edit.error ?? "section edit failed" };
   // The splice is server-side surgery on the file — declared a full
@@ -1722,5 +1779,24 @@ export const handleSitePatch: ToolHandler = async (inputs, transport) => {
   // back to verbatim apply_patch for what is already a targeted edit.
   const write = await handleFilesWrite({ path, content: edit.html, allowOverwrite: true }, transport);
   if (!write.success) return write;
-  return { ...write, region: edit.region, patched: true, contentHash: createHash("sha256").update(edit.html).digest("hex") };
+  return {
+    ...write,
+    region: edit.region,
+    patched: true,
+    contentHash: createHash("sha256").update(edit.html).digest("hex"),
+    // Patch honesty (PR #1362 Greptile round 3): if the re-render
+    // emptied a testimonials section that previously showed
+    // reviews, the result names the drop — a bare success here is
+    // how an owner loses their testimonials without being told.
+    ...(edit.droppedTestimonials
+      ? {
+          droppedTestimonials: edit.droppedTestimonials,
+          warning:
+            `The testimonials section previously showed ${edit.droppedTestimonials.before} review(s), ` +
+            `but none of the items in this patch trace to the owner's provided facts or request, ` +
+            `so the section now renders empty — the reviews were dropped, not kept. ` +
+            `Tell the owner plainly; do not describe the reviews as updated.`,
+        }
+      : {}),
+  };
 };

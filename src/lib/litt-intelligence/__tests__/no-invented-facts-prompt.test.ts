@@ -25,10 +25,15 @@ import {
 } from "../deterministic-codegen";
 
 describe("FR-074 no-invention prompt coverage", () => {
-  it("the shared instruction bans invention and names the placeholder convention", () => {
+  it("the shared instruction bans invention and names the omission convention", () => {
+    // Run 13 follow-up (2026-12-22): missing facts are omitted,
+    // not bracketed — the build-settlement fabrication check fails
+    // a stored page carrying "[Your phone number]" / "[Your opening
+    // hours]" markers, so the prompt teaches omission (the one
+    // surviving bracket is "[Your price]" for an unpriced item).
     expect(NO_INVENTED_FACTS_PROMPT).toContain("Never invent");
-    expect(NO_INVENTED_FACTS_PROMPT).toContain("[Your phone number]");
-    expect(NO_INVENTED_FACTS_PROMPT).toContain("[Your email]");
+    expect(NO_INVENTED_FACTS_PROMPT).toContain("leave it out entirely");
+    expect(NO_INVENTED_FACTS_PROMPT).toContain("[Your price]");
     expect(NO_INVENTED_FACTS_PROMPT).toContain("testimonials");
     expect(NO_INVENTED_FACTS_PROMPT).toContain("star ratings");
   });
@@ -37,7 +42,7 @@ describe("FR-074 no-invention prompt coverage", () => {
     const cfg = { systemPrompt: "You are LiTT." };
     applyOrchestratorPrompts(cfg, "build me a roofing website");
     expect(cfg.systemPrompt).toContain(NO_INVENTED_FACTS_PROMPT);
-    expect(cfg.systemPrompt).toContain("[Your phone number]");
+    expect(cfg.systemPrompt).toContain("leave it out entirely");
   });
 
   it("rides the local small lane prompt", () => {

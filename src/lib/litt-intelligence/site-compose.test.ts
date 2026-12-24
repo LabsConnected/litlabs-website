@@ -349,8 +349,8 @@ describe("compose output passes the design contract gate", () => {
   });
 });
 
-describe("compose testimonials are sample-labeled by the renderer", () => {
-  it("an invented attribution never reaches the page (2026-12-12 dog-build regression)", async () => {
+describe("compose testimonials need provenance; the guard judges unrendered paths", () => {
+  it("an invented attribution is dropped at render, not laundered into a sample — and the guard catches the same content when it bypasses the renderer (2026-12-12 regression, PR #1362 round-2 rule)", async () => {
     const { validateNoFabricatedContent } = await import("../publish/fabrication-guard");
     const plan = validateSitePlan({
       ...VALID_PLAN,
@@ -360,9 +360,35 @@ describe("compose testimonials are sample-labeled by the renderer", () => {
       ],
     }).plan as SitePlan;
     const html = composeSiteHtml(plan);
-    expect(html).not.toContain("Pet Services");
-    expect(html).toContain("Sample review");
-    const result = validateNoFabricatedContent({ files: [{ path: "index.html", content: html }] });
-    expect(result.violations.filter((v) => v.section === "Testimonials")).toEqual([]);
+    // Run 13 follow-up (2026-12-22): the renderer no longer stamps
+    // every quote "Sample review" — that stamp was itself the
+    // placeholder content Run 13 shipped. PR #1362 round 2 moved
+    // the choke point INTO the renderer: repair drops untraced
+    // testimonials on the pack path, and a pack-less plan like this
+    // one gets the same rule at render — no provenance, no quote
+    // on the page at all.
+    expect(html).not.toContain("Sample review");
+    expect(html).not.toContain("Great grooming, my dog loved it!");
+    // The guard keeps its judging role for content that reaches a
+    // page WITHOUT the renderer (files.write, older pages): the
+    // same attributed quote there is a Testimonials violation.
+    const unrendered =
+      `<figure class="quote"><p>&ldquo;Great grooming, my dog loved it!&rdquo;</p>` +
+      `<figcaption><cite>Pet Services</cite></figcaption></figure>`;
+    const result = validateNoFabricatedContent({ files: [{ path: "index.html", content: unrendered }] });
+    expect(result.violations.filter((v) => v.section === "Testimonials").length).toBeGreaterThan(0);
+  });
+
+  it("a sample-marked item never renders its marker text", () => {
+    const plan = validateSitePlan({
+      ...VALID_PLAN,
+      sections: [
+        { kind: "testimonials", items: [{ quote: "Sample review — replace this with a real customer review.", author: "Sample review" }] },
+        { kind: "footer", text: "Spring Lake" },
+      ],
+    }).plan as SitePlan;
+    const html = composeSiteHtml(plan);
+    expect(html).not.toContain("Sample review");
+    expect(html).not.toContain("replace this with");
   });
 });

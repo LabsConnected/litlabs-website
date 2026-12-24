@@ -34,6 +34,9 @@
  */
 
 import {
+  hoursClaimIsTraceable,
+  hoursClaimsInText,
+  projectionBoundaryForTag,
   validateNoFabricatedContent,
   type FabricationCheckFile,
   type FabricationViolation,
@@ -128,11 +131,12 @@ interface LocatedReplacement {
 
 /**
  * The visible-text projection WITH an index map: `text` is exactly
- * the guard's visibleTextProjection of the input (same tag regex —
- * a test pins the equality so the two can never drift), and for each
- * projected character, `starts[i]`/`ends[i]` give the raw span it
- * came from (a collapsed tag maps to the tag's whole span). A match
- * at projected [s, e) therefore splices raw [starts[s], ends[e-1]).
+ * the guard's visibleTextProjection of the input (same tag regex
+ * and the same boundary-strength classifier — a test pins the
+ * equality so the two can never drift), and for each projected
+ * character, `starts[i]`/`ends[i]` give the raw span it came from
+ * (a collapsed tag maps to the tag's whole span). A match at
+ * projected [s, e) therefore splices raw [starts[s], ends[e-1]).
  */
 export function projectionWithIndexMap(content: string): {
   text: string;
@@ -151,7 +155,7 @@ export function projectionWithIndexMap(content: string): {
       starts.push(i);
       ends.push(i + 1);
     }
-    text += " ";
+    text += m[0].startsWith("<!--") ? " " : projectionBoundaryForTag(m[0]);
     starts.push(idx);
     ends.push(idx + m[0].length);
     cursor = idx + m[0].length;
@@ -190,14 +194,26 @@ function locateFactReplacements(
         Math.max(0, (m.index ?? 0) - 120),
         (m.index ?? 0) + 320,
       );
-      if (/\b(sample|example|demo)\s+price\b/i.test(priceWindow)) continue;
+      // Round 23 R8: the sample label reads across markup
+      // boundaries, exactly as the guard's class 10 does.
+      if (/\b(sample|example|demo)(?:\s|<[^>]*>)+price\b/i.test(priceWindow)) continue;
       push(m.index ?? 0, (m.index ?? 0) + m[0].length, "price", m[0]);
     }
 
     // Opening hours (guard class 11): closed-day / open-daily /
     // weekday time-range claims not traceable to provided facts.
+    // The TRACE is the guard's own (hoursClaimIsTraceable over
+    // the shared business-hours parser, guard profile — PR
+    // #1362 follow-up, Fix 2, 2026-12-22): settlement judges
+    // hours exactly as the guard does, exact-range rule and
+    // all. The trace this block carried before — the weekday
+    // appears in the facts + the facts contain any digit — was
+    // the retired round-1 rule round 2 removed from the guard
+    // for laundering invented hours (facts stating "Open
+    // Monday 9 AM to 5 PM" passed a page's "Monday: 8 AM –
+    // 8 PM" as provided, and settlement left it standing).
     // Run-6 correction (2026-12-20): matched on the visible-text
-    // PROJECTION (tags collapsed to single spaces — the guard's
+    // PROJECTION (tags collapsed to single whitespace, boundary strength kept — the guard's
     // class-11 surface), because generated hours rows split the day
     // and the time across sibling elements and the raw-byte patterns
     // never saw them adjacent. The projection carries an index map
@@ -206,46 +222,51 @@ function locateFactReplacements(
     // where the claim was rendered. The day-first closed form
     // ("Sunday Closed") is covered too — it matched nothing before.
     const projection = projectionWithIndexMap(visible);
-    const hoursPatterns = [
-      /\bclosed\s+(?:on\s+)?(?:mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b/gi,
-      /\bopen\s+(?:daily|7\s*days|seven\s+days)\b/gi,
-      /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s*[-–]\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))?\s*:?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\s*[-–]\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/gi,
-      /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\s*:?\s*closed\b/gi,
-    ];
-    for (const re of hoursPatterns) {
-      for (const m of projection.text.matchAll(re)) {
-        const claim = m[0].trim().toLowerCase().replace(/\s+/g, " ");
-        const weekday =
-          claim.match(/monday|tuesday|wednesday|thursday|friday|saturday|sunday/)?.[0] ?? "";
-        const traced =
-          traceable(claim) ||
-          (weekday !== "" && facts.includes(weekday) && /\d/.test(facts));
-        if (traced) continue;
-        let start = projection.starts[m.index ?? 0];
-        const end = projection.ends[(m.index ?? 0) + m[0].length - 1];
-        if (start === undefined || end === undefined) continue;
-        // Run 8 repeat (secondary, 2026-12-20): keep the day
-        // label. The weekday-range and weekday-closed patterns
-        // OPEN with the weekday the claim is about; replacing the
-        // whole span consumed the label too, leaving the repeat's
-        // Hours section as three identical "[Your opening hours]"
-        // cells with no day structure at all. Advance the
-        // replacement start past the weekday prefix (and its
-        // colon) so the settled row keeps its label: "Monday -
-        // Friday: [Your opening hours]", "Sunday [Your opening
-        // hours]". The closed-on/open-daily patterns do not start
-        // with a weekday and keep the whole-span replacement.
-        const dayPrefix = m[0].match(
-          /^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s*[-–]\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))?(?:\s*:)?\s+/i,
-        );
-        if (dayPrefix && dayPrefix[0].length < m[0].length) {
-          const advanced = projection.starts[(m.index ?? 0) + dayPrefix[0].length];
-          if (advanced !== undefined && advanced > start && advanced < end) {
-            start = advanced;
-          }
+    // Round 14 (coverage): the claims substituted are exactly
+    // the guard's own enumeration (hoursClaimsInText) — every
+    // whole claim on the page, day lists and stitched
+    // continuation ranges included, in the guard's full claim
+    // grammar (24-hour and bare-meridiem rows too, which this
+    // block's narrower am/pm-only patterns used to miss). A
+    // tracing row never shields a false closure beside it, and
+    // a stitched row with one unsupported range is substituted
+    // whole: the claim as stated does not trace.
+    for (const m of hoursClaimsInText(projection.text)) {
+      const claim = m.text.trim().toLowerCase().replace(/\s+/g, " ");
+      if (hoursClaimIsTraceable(claim, facts)) continue;
+      let start = projection.starts[m.index];
+      const end = projection.ends[m.index + m.text.length - 1];
+      if (start === undefined || end === undefined) continue;
+      // Run 8 repeat (secondary, 2026-12-20): keep the day
+      // label. The weekday-range and weekday-closed patterns
+      // OPEN with the weekday the claim is about; replacing the
+      // whole span consumed the label too, leaving the repeat's
+      // Hours section as three identical "[Your opening hours]"
+      // cells with no day structure at all. Advance the
+      // replacement start past the weekday prefix (and its
+      // colon) so the settled row keeps its label: "Monday -
+      // Friday: [Your opening hours]", "Sunday [Your opening
+      // hours]". The closed-on/open-daily patterns do not start
+      // with a weekday and keep the whole-span replacement.
+      const weekday = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?`;
+      const dayPrefix = m.text.match(
+        new RegExp(
+          "^" + weekday +
+            String.raw`(?:\s*[-\u2013\u2014]\s*` + weekday +
+            String.raw`|\s+(?:to|through|thru)\s+` + weekday +
+            String.raw`|\s*(?:,|&|\/)\s*(?:and\s+)?` + weekday +
+            String.raw`|\s+and\s+` + weekday +
+            String.raw`)*(?:\s*\|\s*|\s*,?\s*:?\s+)`,
+          "i",
+        ),
+      );
+      if (dayPrefix && dayPrefix[0].length < m.text.length) {
+        const advanced = projection.starts[m.index + dayPrefix[0].length];
+        if (advanced !== undefined && advanced > start && advanced < end) {
+          start = advanced;
         }
-        push(start, end, "hours", m[0]);
       }
+      push(start, end, "hours", m.text);
     }
   }
 
@@ -254,22 +275,22 @@ function locateFactReplacements(
   // the business's real contact details. These are definitionally
   // fake (not "unprovided"), so facts do not excuse them — the same
   // rule the guard applies.
-  const phoneMatch = visible.match(/\b\d{3}\D{0,2}555[-.\s](\d{4})\b/);
-  if (phoneMatch) {
-    const line = parseInt(phoneMatch[1], 10);
+  // Round 14: EVERY occurrence is substituted — a fictional-safe
+  // first phone must not shield a placeholder second one, and a
+  // second example email / made-up address is substituted too.
+  for (const m of visible.matchAll(/\b\d{3}\D{0,2}555[-.\s](\d{4})\b/g)) {
+    const line = parseInt(m[1], 10);
     if (!(line >= 100 && line <= 199)) {
-      push(phoneMatch.index ?? 0, (phoneMatch.index ?? 0) + phoneMatch[0].length, "phone", phoneMatch[0]);
+      push(m.index ?? 0, (m.index ?? 0) + m[0].length, "phone", m[0]);
     }
   }
-  const emailMatch = visible.match(/[\w.+-]+@(?:example\.(?:com|org|net)|yourdomain\.com)\b/i);
-  if (emailMatch) {
-    push(emailMatch.index ?? 0, (emailMatch.index ?? 0) + emailMatch[0].length, "email", emailMatch[0]);
+  for (const m of visible.matchAll(/[\w.+-]+@(?:example\.(?:com|org|net)|yourdomain\.com)\b/gi)) {
+    push(m.index ?? 0, (m.index ?? 0) + m[0].length, "email", m[0]);
   }
-  const addressMatch = visible.match(
-    /\b1234?\s+(?:main|oak|elm|maple|anywhere|example)\s*(?:street|st\.|road|rd\.|avenue|ave\.|lane|ln\.|drive|dr\.)?/i,
-  );
-  if (addressMatch) {
-    push(addressMatch.index ?? 0, (addressMatch.index ?? 0) + addressMatch[0].length, "address", addressMatch[0]);
+  for (const m of visible.matchAll(
+    /\b1234?\s+(?:main|oak|elm|maple|anywhere|example)\s*(?:street|st\.|road|rd\.|avenue|ave\.|lane|ln\.|drive|dr\.)?/gi,
+  )) {
+    push(m.index ?? 0, (m.index ?? 0) + m[0].length, "address", m[0]);
   }
 
   // Deterministic order, overlaps resolved in favour of the earliest

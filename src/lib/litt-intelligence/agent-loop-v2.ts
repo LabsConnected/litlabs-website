@@ -2875,6 +2875,18 @@ async function runCompletionChecks(opts: {
   try {
     const outcome = await runAllProjectChecks({ projectId, userId });
     for (const check of outcome.checks) {
+      // Run 13 follow-up (2026-12-22): a "not_configured" check never
+      // ran — streaming it as a build_result with passed:false
+      // persists a "Check failed: <label>" Activity entry for a check
+      // that was never executed, which is its own untruth (the same
+      // rule the unavailable set below already follows). Run 13's
+      // edit run showed exactly that contradiction: the Activity log
+      // listed 8 "failed" checks under a "Quality gate passed" entry
+      // while the closing said the checks were "Not configured". The
+      // persisted check set (saveProjectCheckRun, just below) still
+      // carries the not-configured state, and the closing note names
+      // it — the stream only reports checks that actually ran.
+      if (check.status === "not_configured") continue;
       opts.localProgress.emit({
         type: "build_result",
         check: check.label,
@@ -4736,6 +4748,32 @@ type WriteValidationOutcome =
  * also gets the current-file recovery message and the pending-
  * rejection state apply_patch always had.
  */
+/**
+ * The run's user request text — the last OWNER message, the same
+ * source repairSitePlan receives as its brief inside
+ * runPreApprovalWriteValidation. Threaded into tool execution so
+ * handlers can use it as a provenance trace source (PR #1362
+ * Greptile round 3). Round 16: loop-injected continuation and
+ * repair prompts ride as role:"user" with origin:"internal" —
+ * they are never the customer's words, so they never replace
+ * the request as the trace source (owner-stated testimonials
+ * kept losing their provenance to the latest nudge). The
+ * provenance source is the owner's words only: latest
+ * role:"user" message with no origin and actual text.
+ */
+export function lastUserRequestText(messages: LLMMessage[]): string | undefined {
+  const content = [...messages]
+    .reverse()
+    .find(
+      (m) =>
+        m.role === "user" &&
+        m.origin === undefined &&
+        typeof m.content === "string" &&
+        m.content.trim(),
+    )?.content;
+  return typeof content === "string" && content.trim() ? content : undefined;
+}
+
 async function runPreApprovalWriteValidation(
   env: WriteValidationEnv,
   toolCall: ToolCallRequest,
@@ -4909,9 +4947,10 @@ async function runPreApprovalWriteValidation(
       // The user's own brief rides along so a design it explicitly
       // stated (dark, accent color) survives repair instead of being
       // replaced by the pack's archetype default (2026-12-18).
-      const lastUserContent = [...llmMessages].reverse().find((m) => m.role === "user")?.content;
+      // Round 16: the brief is the owner's words only — an
+      // internal repair nudge is never the customer's brief.
       planInput = repairSitePlan(planInput as Record<string, unknown>, composePack, {
-        userBrief: typeof lastUserContent === "string" ? lastUserContent : undefined,
+        userBrief: lastUserRequestText(llmMessages),
       });
       if (toolCall.inputs.plan !== undefined) {
         toolCall.inputs = { ...toolCall.inputs, plan: planInput };
@@ -6971,6 +7010,7 @@ async function runAgentLoopV2Inner(
           transport,
           signal: cfg.signal,
           actionContext: actionContextFrom(cfg),
+          userRequestText: lastUserRequestText(llmMessages),
         });
 
         if (execResult.ok) {
@@ -9561,6 +9601,7 @@ export async function executeDeferredToolCalls(
         transport: ctx.transport,
         signal: ctx.signal,
         actionContext: ctx.actionContext ?? actionContextFrom(ctx),
+        userRequestText: lastUserRequestText(ctx.llmMessages),
       });
 
       if (execResult.ok) {
@@ -9740,7 +9781,8 @@ async function resumeAgentLoopV2Inner(
   // reference-match workflow — tool-chain continuity across the approval
   // pause.
   const resumeUserMessage =
-    resume.pausedMessages.find((m) => m.role === "user")?.content ?? "";
+    resume.pausedMessages.find((m) => m.role === "user" && m.origin === undefined)
+      ?.content ?? "";
   const resumeCapabilityPlan = isLocalSmallLane()
     ? planCapabilities(resumeUserMessage)
     : applyOrchestratorPrompts(cfg, resumeUserMessage);
@@ -10071,6 +10113,7 @@ async function resumeAgentLoopV2Inner(
         transport,
         signal: cfg.signal,
         actionContext: actionContextFrom(cfg),
+        userRequestText: lastUserRequestText(llmMessages),
       });
 
       if (execResult.ok) {
@@ -10561,6 +10604,10 @@ async function resumeAgentLoopV2Inner(
   ) {
     llmMessages.push({
       role: "user",
+      // Round 16: loop-injected like every other nudge — this
+      // site was missing the internal marker, so the text read
+      // as the customer's own words downstream.
+      origin: "internal",
       content:
         "The build is not finished — it has not deployed yet. Continue now: finish writing the project files, then run the deploy step. Do not end your turn having only fetched assets or searched.",
     });
@@ -11517,6 +11564,7 @@ async function resumeAgentLoopV2Inner(
           transport,
           signal: cfg.signal,
           actionContext: actionContextFrom(cfg),
+          userRequestText: lastUserRequestText(llmMessages),
         });
 
         if (execResult.ok) {

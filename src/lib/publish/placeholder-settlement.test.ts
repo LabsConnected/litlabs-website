@@ -214,7 +214,15 @@ describe("placeholder settlement — run 6 split-element hours", () => {
   });
 
   it("leaves hours the customer actually provided untouched, split elements or not", () => {
-    const facts = `${FACTS} We are open Monday to Friday, 9 AM to 5 PM.`;
+    // Round 14 (coverage): the facts now state ALL of the page's
+    // hours. As written before, they stated only Monday–Friday
+    // while the page also claimed Saturday 9–3 and Sunday
+    // Closed, and the expectation passed only because the
+    // guard checked the first claim and never reached the
+    // invented rows — the exact shielding defect round 14
+    // fixes. The test's intent (provided hours untouched) is
+    // unchanged; its facts now actually provide them.
+    const facts = `${FACTS} We are open Monday to Friday, 9 AM to 5 PM. Saturday 9 AM to 3 PM. Closed on Sundays.`;
     const { guard } = settle(RUN6_PAGE, facts);
     expect(guard.violations.map((v) => v.section)).not.toContain("Opening hours");
   });
@@ -274,5 +282,48 @@ describe("closing-text composers", () => {
     const note = verifiedFilesNote(["index.html", "assets/images/dog.jpg", "styles.css"]);
     expect(note).toContain("3 files verified");
     expect(note).toContain("index.html");
+  });
+});
+
+describe("placeholder settlement — printed placeholder markers block (run 13 follow-up)", () => {
+  it("a page that ARRIVES with placeholder markers is blocked, never settled over", () => {
+    // The settlement substitutes placeholders for INVENTED facts.
+    // A marker already printed on the page is a different fact:
+    // the composer shipped placeholder text as content (Run 13).
+    // "Placeholder content" is not a settlement-eligible section,
+    // so the settlement must refuse and leave the violation
+    // standing for the run to fail on honestly.
+    const html = `<html><body><section id="hours"><p>Hours: [Your opening hours]</p></section></body></html>`;
+    const files: FabricationCheckFile[] = [{ path: "index.html", content: html }];
+    const guard = validateNoFabricatedContent({ files, flagPlaceholderContent: true });
+    expect(guard.violations.map((v) => v.section)).toContain("Placeholder content");
+    const result = settleFabricationWithPlaceholders({
+      files,
+      violations: guard.violations,
+      providedFacts: undefined,
+    });
+    expect(result.status).toBe("blocked");
+    expect(result.changedFiles).toEqual([]);
+    expect(result.remainingViolations.map((v) => v.section)).toContain("Placeholder content");
+  });
+
+  it("a fact gap mixed with a printed marker still blocks — the marker is not substituted away", () => {
+    const html = `<html><body>
+      <div class="card"><h3>Bath</h3><p>from $45</p></div>
+      <figure><p>Sample review — replace this with a real customer review.</p></figure>
+    </body></html>`;
+    const files: FabricationCheckFile[] = [{ path: "index.html", content: html }];
+    const guard = validateNoFabricatedContent({
+      files,
+      providedFacts: "Dog grooming in Spring Lake",
+      flagPlaceholderContent: true,
+    });
+    const result = settleFabricationWithPlaceholders({
+      files,
+      violations: guard.violations,
+      providedFacts: "Dog grooming in Spring Lake",
+    });
+    expect(result.status).toBe("blocked");
+    expect(result.changedFiles).toEqual([]);
   });
 });
