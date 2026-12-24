@@ -229,6 +229,27 @@
 .studio-anim-pulse {
   animation: studio-pulse 1.5s infinite;
 }
+
+/* Expanded voice orb (Larry, 2026-12-24): rises upward out of the
+   composer into the chat area; halo breathes with session state. */
+@keyframes voice-orb-rise {
+  from { opacity: 0; transform: translateY(28px) scale(0.92); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes voice-orb-halo {
+  0%, 100% { transform: scale(0.92); opacity: 0.65; }
+  50% { transform: scale(1.08); opacity: 1; }
+}
+.voice-orb-rise {
+  animation: voice-orb-rise 320ms cubic-bezier(0.22, 1.2, 0.36, 1);
+  transform-origin: bottom center;
+}
+.voice-orb-halo {
+  animation: voice-orb-halo 2.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-orb-rise, .voice-orb-halo { animation: none; }
+}
 .studio-anim-blink {
   animation: studio-blink 1s step-end infinite;
 }
