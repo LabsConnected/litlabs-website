@@ -4167,6 +4167,28 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    time, and bare doors with no sentence-word
  *    residue ("London on the" never asserts).
  *
+ * Convergence round 10 (batched class fix 9, 2026-12-24):
+ * two review claims, both outside L1–L8, fixed by class:
+ * R85 CAPITALIZED PURPOSE PHRASES NEVER READ AS TOWNS:
+ *    a purpose noun followed by activity/forecast
+ *    furniture is purpose in any casing ("for Work
+ *    Tomorrow", "for Church Service", "for Golf
+ *    Tournament", "for the Commute") — it never
+ *    outranks a stated place ("London weather for
+ *    Work Tomorrow" states London) and never reads
+ *    standalone. A purpose noun heading a genuine
+ *    multiword name still reads ("Church Point",
+ *    R83), and carrying its region it is a name
+ *    ("for Work Texas").
+ * R86 TRAILING DISCOURSE FILLER ENDS THE TAIL: anyway,
+ *    though, as well, also, too, and actually after a
+ *    place-first weather tail belong to the sentence
+ *    ("Grand Haven weather anyway", "Spring Lake
+ *    Michigan weather though", "Grand Haven weather
+ *    as well" state their place, R19) and never
+ *    assert as a city at the keyword-adjacent, bare,
+ *    or time doors.
+ *
  * CLOSED LIMITS LIST — input classes deliberately not
  * read, each honest (no place / ask / fall through)
  * rather than wrong. A reviewer claim inside a limit is
@@ -4880,6 +4902,38 @@ describe("convergence audit matrix — whole place parser", () => {
     ["Grand Haven on the weekend weather", ["Grand Haven", null]],
     ["Grand Haven weather on the weekend", ["Grand Haven", null]],
     ["Grand Haven weather on Christmas Day", ["Grand Haven", null]],
+    // Convergence round 10, R85 capitalized purpose
+    // phrases / R86 trailing discourse filler
+    ["London weather for Work Tomorrow", ["London", null]],
+    ["Weather for Church Service", null],
+    ["Grand Haven weather for Church Service", ["Grand Haven", null]],
+    ["weather for School Tomorrow", null],
+    ["weather for Golf Tournament", null],
+    ["weather for Dinner Tonight", null],
+    ["weather for Wedding Reception", null],
+    ["weather for Work Meeting", null],
+    ["London weather for the Commute", ["London", null]],
+    ["weather for the Commute", null],
+    ["weather for Work Texas", ["Work", "Texas"]],
+    ["Grand Haven weather anyway", ["Grand Haven", null]],
+    ["Spring Lake Michigan weather though", ["Spring Lake", "Michigan"]],
+    ["Grand Haven Michigan weather today though?", ["Grand Haven", "Michigan"]],
+    ["Grand Haven weather as well", ["Grand Haven", null]],
+    ["Grand Haven weather also", ["Grand Haven", null]],
+    ["Grand Haven weather too", ["Grand Haven", null]],
+    ["Grand Haven weather actually", ["Grand Haven", null]],
+    ["Grand Haven forecast anyway", ["Grand Haven", null]],
+    ["Grand Haven weather tomorrow anyway", ["Grand Haven", null]],
+    ["weather anyway", null],
+    ["weather though", null],
+    ["weather as well", null],
+    ["weather in Grand Haven anyway", ["Grand Haven", null]],
+    ["weather in Grand Haven as well", ["Grand Haven", null]],
+    ["Grand Haven, Michigan weather anyway", ["Grand Haven", "Michigan"]],
+    ["Spring Lake Michigan weather as well though", ["Spring Lake", "Michigan"]],
+    ["London weather for Work Tomorrow anyway", ["London", null]],
+    ["weather for Church Service tomorrow", null],
+    ["Grand Haven weather for Golf Tournament", ["Grand Haven", null]],
   ];
   it("extract door matrix", () => {
     for (const [input, expected] of extractCases) {
@@ -5276,6 +5330,16 @@ describe("convergence audit matrix — whole place parser", () => {
     ["London on the weekend", ["London", null]],
     ["London on Christmas Day", ["London", null]],
     ["Grand Haven on the weekend", ["Grand Haven", null]],
+    // Convergence round 10, R85/R86 bare door
+    ["Grand Haven anyway", ["Grand Haven", null]],
+    ["Grand Haven though", ["Grand Haven", null]],
+    ["Grand Haven as well", ["Grand Haven", null]],
+    ["Spring Lake Michigan as well", ["Spring Lake", "Michigan"]],
+    ["anyway", null],
+    ["though", null],
+    ["as well", null],
+    ["Church Service", null],
+    ["Work Tomorrow", null],
   ];
   it("bare-answer door matrix", () => {
     for (const [input, expected] of bareCases) {
@@ -5390,6 +5454,11 @@ describe("convergence audit matrix — whole place parser", () => {
       ["what time is it in London on the 4th", "London"],
       ["what time is it in London on Christmas Day", "London"],
       ["what time is it in London on Thanksgiving Day", "London"],
+      // Convergence round 10, R86 time door
+      ["what time is it in Grand Haven anyway", "Grand Haven"],
+      ["what time is it in Grand Haven though", "Grand Haven"],
+      ["what time is it in Grand Haven as well", "Grand Haven"],
+      ["what time is it anyway", null],
     ];
     for (const [input, place] of timeCases) {
       expect(detectTimeIntent(input)).toEqual({ place });

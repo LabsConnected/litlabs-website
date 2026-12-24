@@ -299,6 +299,18 @@
  *    the 4th of July", "on the weekend/holiday",
  *    and holiday-Day forms end the capture at
  *    every door, no sentence-word residue.
+ * Convergence round 10 rules (full text in
+ * tool-executor-place.test.ts):
+ * R85 CAPITALIZED PURPOSE PHRASES NEVER READ AS
+ *    TOWNS: purpose noun plus activity/forecast
+ *    furniture ("for Work Tomorrow", "for Church
+ *    Service", "for the Commute") is purpose in
+ *    any casing; genuine purpose-noun names and
+ *    region-carried names still read (R83).
+ * R86 TRAILING DISCOURSE FILLER ENDS THE TAIL:
+ *    anyway/though/as well/also/too/actually after
+ *    a stated place belong to the sentence at
+ *    every door, never assert as a city.
  */
 
 import "server-only";
@@ -846,6 +858,11 @@ const PLACE_TRAILING_FILLER = new Set([
   // words the same way ("thank you very much", "thanks
   // a lot", "thanks so much" pop whole).
   "thanks", "thank", "you", "very", "much", "lot", "so",
+  // R86 trailing discourse filler pops the same way
+  // ("Grand Haven anyway" / "though" / "as well"
+  // state Grand Haven at every door).
+  "anyway", "though", "also", "too", "actually",
+  "as", "well",
 ]);
 
 /**
@@ -940,6 +957,25 @@ const PURPOSE_NOUNS = new Set([
  * Hague") and a purpose word carrying its region is a
  * name; both read.
  */
+/**
+ * Activity/forecast furniture that may follow a purpose
+ * noun (R85): "Work Tomorrow", "Church Service", "Golf
+ * Tournament", "Wedding Reception" are purpose phrases
+ * in any casing — capitalization is transcription
+ * furniture here, never a name signal. A second word
+ * outside this class and the generic place suffixes
+ * keeps the R83 name reading ("Church Point").
+ */
+const PURPOSE_FURNITURE_SECONDS = new Set([
+  "service", "services", "tournament", "game", "games",
+  "trip", "event", "events", "reception", "ceremony",
+  "parade", "picnic", "outing", "tomorrow", "today",
+  "tonight", "yesterday", "morning", "afternoon",
+  "evening", "night", "weekend", "week",
+  "monday", "tuesday", "wednesday", "thursday",
+  "friday", "saturday", "sunday",
+]);
+
 export function isPurposeCapture(
   captureWords: string[],
   place: ExplicitPlace,
@@ -947,7 +983,15 @@ export function isPurposeCapture(
   if (place.region || place.country) return false;
   const [first = "", second = ""] = captureWords;
   if (/^(?:a|an|the)$/i.test(first)) {
-    return /^[a-z]/.test(second);
+    // R85: a determiner before a purpose noun is
+    // purpose in any casing ("for the Commute");
+    // a determiner name keeps its capital and its
+    // non-purpose word ("for the Dalles").
+    return (
+      /^[a-z]/.test(second) ||
+      PURPOSE_NOUNS.has(second.toLowerCase()) ||
+      PURPOSE_FURNITURE_SECONDS.has(second.toLowerCase())
+    );
   }
   if (!PURPOSE_NOUNS.has(first.toLowerCase())) return false;
   // R83: a purpose noun rejects standalone purpose
@@ -957,9 +1001,19 @@ export function isPurposeCapture(
   // word is a generic place suffix); purpose
   // furniture after it ("church service", "school
   // tomorrow", "dinner tonight") states no place.
+  // R85: that furniture reads the same capitalized
+  // ("Work Tomorrow", "Church Service", "Work
+  // Meeting") — it never outranks a stated place
+  // and never reads as a town standalone.
   if (captureWords.length === 1) return true;
-  if (/^\p{Lu}/u.test(second)) return false;
   const secondLower = second.toLowerCase();
+  if (
+    PURPOSE_FURNITURE_SECONDS.has(secondLower) ||
+    PURPOSE_NOUNS.has(secondLower)
+  ) {
+    return true;
+  }
+  if (/^\p{Lu}/u.test(second)) return false;
   if (
     /^(?:point|creek|manor|city|town|village|falls|springs|harbor|harbour|river|grove|rapids|heights|valley|cove|landing|crossing|junction|plains|beach|bend|county|ridge|hollow|gap|hill|hills|lake|bay|port|fort|mount|peak|shore|island|park)$/.test(
       secondLower,
@@ -1510,7 +1564,12 @@ const TRAILING_FURNITURE_PATTERNS: RegExp[] = [
   // city. A capitalized reference place after "near"
   // is locality furniture the same way ("Bay City near
   // Saginaw" states Bay City).
-  /\s+for\s+(?:work|school|driving|exercise|fishing|golf|dinner|lunch|breakfast|brunch|church|vacation|holiday|shopping|errands|running|jogging|walking|hiking|biking|swimming|camping|practice|rehearsal|class|classes|appointment|meeting|party|wedding|funeral|graduation|concert|festival|commute)\s*$/i,
+  /\s+for\s+(?:work|school|driving|exercise|fishing|golf|dinner|lunch|breakfast|brunch|church|vacation|holiday|shopping|errands|running|jogging|walking|hiking|biking|swimming|camping|practice|rehearsal|class|classes|appointment|meeting|party|wedding|funeral|graduation|concert|festival|commute)(?:\s+(?:service|services|tournament|game|games|trip|event|events|reception|ceremony|parade|picnic|outing|tomorrow|today|tonight|yesterday|morning|afternoon|evening|night|weekend|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday))?\s*$/i,
+  // R86 trailing discourse filler ends the stated
+  // place, comma or not ("Grand Haven anyway",
+  // "Grand Haven, though", "Spring Lake Michigan
+  // as well"); it never rides in the city.
+  /(?:\s*,\s*|\s+)(?:anyway|though|as\s+well|also|too|actually)\s*$/i,
 ];
 export function stripTrailingPlaceFurniture(phrase: string): string {
   let rest = phrase.trim();
@@ -1806,6 +1865,10 @@ const FILLER_SENTENCES = new Set([
   "good day", "sorry", "thanks a lot", "thanks so much",
   "thank you very much",
   "thank you so much",
+  // R86 discourse filler alone states no place and
+  // never captures as the city ("weather anyway").
+  "anyway", "though", "as well", "also", "too",
+  "actually",
 ]);
 
 export function isFillerSentence(segment: string): boolean {
@@ -2314,7 +2377,7 @@ function regionCountrySegment(
  * then read as a region slot.
  */
 const FURNITURE_SEGMENT =
-  /^(?:please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)(?:\s+of(?:\s+(?:rain|snow|storms?|thunderstorms?))?)?|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|supposed to be like)$/i;
+  /^(?:please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?|anyway|though|as well|also|too|actually|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)(?:\s+of(?:\s+(?:rain|snow|storms?|thunderstorms?))?)?|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|supposed to be like)$/i;
 
 /**
  * The region/country label words a raw comma segment
