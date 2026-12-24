@@ -285,6 +285,107 @@ describe("resolveSlotImage", () => {
     // openverse(1) + loremflickr transient(1) + loremflickr retry(1)
     expect(fetches).toBe(3);
   });
+
+  // Provider degradation (Larry directive 2026-12-24): either free
+  // metadata lane unavailable/rate-limited asks the other lane;
+  // both down resolves null — never an unrelated substitution and
+  // never a paid fallback. Mocked controlled responses only.
+  function openverseDog() {
+    return {
+      ok: true,
+      status: 200,
+      headers: new Map([["content-type", "application/json"]]),
+      json: async () => ({
+        results: [
+          {
+            url: "https://live.staticflickr.com/groomed-dog.jpg",
+            title: "Dog grooming bath",
+            creator: "Jane",
+            license: "by",
+            license_version: "2.0",
+            tags: [{ name: "dog" }, { name: "grooming" }],
+          },
+        ],
+      }),
+    };
+  }
+  function httpError(status: number) {
+    return { ok: false, status, headers: new Map(), json: async () => ({}) };
+  }
+
+  it.each([401, 429])(
+    "Pexels %s degrades to a relevant Openverse photo",
+    async (status) => {
+      process.env.PEXELS_API_KEY = "test-key";
+      const seen: string[] = [];
+      vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+        const u = String(url);
+        seen.push(u);
+        if (isPexels(u)) return httpError(status);
+        if (isOpenverse(u)) return openverseDog();
+        return fakeImageResponse(u);
+      }));
+      const attempts: Array<{ provider: string; status: string }> = [];
+      const resolved = await resolveSlotImage("dog grooming bath", 0, undefined, attempts);
+      expect(seen.some(isPexels)).toBe(true);
+      expect(seen.some(isOpenverse)).toBe(true);
+      expect(resolved?.provider).toBe("openverse");
+      expect(resolved?.url).toBe("https://live.staticflickr.com/groomed-dog.jpg");
+      expect(attempts).toContainEqual({ provider: "pexels", status: "failed" });
+      expect(attempts).toContainEqual({ provider: "openverse", status: "resolved" });
+    },
+  );
+
+  it("Openverse throttled (429) degrades to a relevant Pexels photo", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      seen.push(u);
+      if (isOpenverse(u)) return httpError(429);
+      if (isPexels(u)) return pexelsEchoResponse(u);
+      return fakeImageResponse(u);
+    }));
+    const candidates = await resolveSlotCandidates("dog grooming bath", 0);
+    expect(seen.some(isPexels)).toBe(true);
+    expect(seen.some(isOpenverse)).toBe(true);
+    expect(candidates.length).toBeGreaterThan(0);
+    expect(candidates.every((c) => c.provider === "pexels")).toBe(true);
+    expect(candidates[0].signals?.altText).toContain("dog grooming");
+  });
+
+  it("both metadata lanes down plus LoremFlickr 401 resolves null, no substitution", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (isPexels(u)) return httpError(429);
+      if (isOpenverse(u)) return httpError(429);
+      return httpError(401);
+    }));
+    const attempts: Array<{ provider: string; status: string }> = [];
+    const resolved = await resolveSlotImage("dog grooming bath", 0, undefined, attempts);
+    expect(resolved).toBeNull();
+    expect(attempts).toContainEqual({ provider: "pexels", status: "failed" });
+    expect(attempts).toContainEqual({ provider: "openverse", status: "failed" });
+    expect(attempts.map((a) => a.provider)).not.toContain("pollinations");
+    expect(attempts.map((a) => a.provider)).not.toContain("picsum-resolved");
+  });
+
+  it("Pexels unconfigured asks Openverse and records unconfigured, not failed", async () => {
+    delete process.env.PEXELS_API_KEY;
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      seen.push(u);
+      if (isOpenverse(u)) return openverseDog();
+      return fakeImageResponse(u);
+    }));
+    const attempts: Array<{ provider: string; status: string }> = [];
+    const resolved = await resolveSlotImage("dog grooming bath", 0, undefined, attempts);
+    expect(seen.some(isPexels)).toBe(false);
+    expect(resolved?.provider).toBe("openverse");
+    expect(attempts).toContainEqual({ provider: "pexels", status: "unconfigured" });
+  });
 });
 
 describe("enrichStaticSiteVisuals", () => {
