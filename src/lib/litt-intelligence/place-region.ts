@@ -65,6 +65,21 @@
  * R19 A PLACE STATED FIRST IS THE STATED PLACE: "Spring Lake
  *    Michigan what's the weather like" extracts its leading
  *    place instead of falling back to history.
+ * PR #1365 review rules (full text in tool-executor-place.test.ts):
+ * R20 SENTENCE WORDS ARE NEVER PLACES, FULL CLASS: adjectives
+ *    (local/hourly/current/daily), time words (noon/morning/
+ *    tonight), deictics (here/home/me), and filler (well/all
+ *    right) join prepositions in R18's class. A capture made
+ *    of or beginning with such words is rejected, retried
+ *    past (R21), or falls through to saved/device/ask. A
+ *    time/deictic word strips only before a preposition, so
+ *    "Morning Sun Iowa" and "Home Pennsylvania" keep names.
+ * R21 RETRY PAST A REJECTED CAPTURE: the weather scan tries
+ *    every preposition after the keyword; first clean capture
+ *    wins, a stripped capture is fallback only.
+ * R22 PLACE-FIRST PUNCTUATION BOUNDS THE PLACE: period,
+ *    exclamation, question mark, and em-dash bound the
+ *    leading place like comma does.
  */
 
 import "server-only";
@@ -509,12 +524,34 @@ const NON_CITY_WORDS = new Set([
   "today", "tomorrow", "yesterday",
   "celsius", "fahrenheit",
   "here", "there", "everywhere",
+  // R20 full sentence-word class: a lone such word, or a phrase
+  // made only of them, is never a place ("local", "noon",
+  // "home", "well"). Multi-word names keep their words when a
+  // real name word rides along ("Morning Sun", "Home
+  // Pennsylvania" — morning/home are in this set, Sun and
+  // Pennsylvania are not).
+  "local", "hourly", "current", "daily",
+  "noon", "midnight", "tonight",
+  "me",
+  "well", "hey", "so", "okay", "ok", "alright", "all", "right",
+  // "home" is deliberately absent: "Home, Pennsylvania" is a
+  // genuine place and its city word must survive the split;
+  // a lone "home" is rejected at the doors as sentence-only.
 ]);
 
 /** Words that can never START a place name (determiners / deictics). */
 const NON_PLACE_STARTERS = new Set([
   "the", "this", "that", "my", "your", "our", "a", "an",
   "here", "there", "everywhere",
+  // R20: adjective/filler/time-of-day words never start a city
+  // name in the corpus ("local weather" is not a city named
+  // Local). Morning/afternoon/evening/home are deliberately
+  // absent: genuine names start with them ("Morning Sun",
+  // "Home Pennsylvania") and R20 strips them only before a
+  // preposition.
+  "local", "hourly", "current", "daily",
+  "noon", "midnight", "tonight",
+  "well", "hey", "okay", "ok", "alright",
 ]);
 
 /** Trailing filler stripped from a captured place phrase. */
@@ -540,13 +577,16 @@ const PLACE_TERMINATORS = new Set([
 
 /**
  * Sentence words that may precede a stated place but are never
- * part of it (R18): prepositions stack in speech ("weather like
- * for in Spring Lake Michigan" — Larry's live retest,
- * 2026-12-23, captured city "in Spring Lake"), and filler
- * prefixes ride along ("hey", "all right"). Whole-word only, so
- * single-token names ("Overland Park", "Atwater") are untouched.
- * Tradeoff: a genuine multi-word city whose first word is one of
- * these would lose that word; none is known in the test corpus.
+ * part of it (R18, extended to the full class by R20):
+ * prepositions stack in speech ("weather like for in Spring
+ * Lake Michigan" — Larry's live retest, 2026-12-23, captured
+ * city "in Spring Lake"), filler prefixes ride along ("hey",
+ * "all right", "well,"), adjectives and forecast words lead
+ * captures ("local weather", "weather for tomorrow in Grand
+ * Haven"). Whole-word only, so single-token names ("Overland
+ * Park", "Atwater") are untouched. Tradeoff: a genuine
+ * multi-word city whose first word is one of these would lose
+ * that word; none is known in the test corpus.
  */
 const SENTENCE_WORDS = new Set([
   "in", "for", "at", "near", "nearby", "around", "over", "like",
@@ -555,24 +595,78 @@ const SENTENCE_WORDS = new Set([
   // sentence too: "weather for tomorrow in Grand Haven"
   // captures "tomorrow in Grand Haven" without this.
   "today", "tomorrow", "tonight",
+  // R20 adjectives: "local/hourly/current/daily weather"
+  // states no place; the adjective is never a city.
+  "local", "hourly", "current", "daily",
 ]);
 
 /**
+ * Time/deictic words (R20): sentence words, but genuine names
+ * start with some of them ("Morning Sun Iowa", "Home
+ * Pennsylvania"), so they strip only when a preposition
+ * follows — the shape where they are unambiguously furniture
+ * ("tomorrow morning in Kansas City", "around noon in Grand
+ * Haven", "here in Grand Haven"). A lone such word is still
+ * never a place; the doors reject it via isSentenceOnlyPhrase.
+ */
+const CONDITIONAL_SENTENCE_WORDS = new Set([
+  "noon", "midnight", "morning", "afternoon", "evening",
+  "here", "there", "home", "me",
+]);
+
+const PREPOSITIONS = new Set([
+  "in", "for", "at", "near", "nearby", "around", "over",
+]);
+
+/** True when a word belongs to the sentence, never to a place (R20). */
+export function isSentenceWord(word: string): boolean {
+  const lower = word.toLowerCase();
+  return (
+    SENTENCE_WORDS.has(lower) ||
+    CONDITIONAL_SENTENCE_WORDS.has(lower) ||
+    lower === "all" ||
+    lower === "right"
+  );
+}
+
+/**
+ * True when a phrase is nothing but sentence words ("local",
+ * "noon", "all right", "around here" after its stack is read)
+ * — it states no place, and the caller falls through to saved
+ * location, device timezone, or the city ask (R20).
+ */
+export function isSentenceOnlyPhrase(phrase: string): boolean {
+  const tokens = phrase
+    .toLowerCase()
+    .split(/[\s,;:]+/)
+    .map((t) => t.replace(/[?.!]+$/, ""))
+    .filter(Boolean);
+  return tokens.length > 0 && tokens.every((t) => isSentenceWord(t));
+}
+
+/**
  * Strip a leading preposition/filler stack from a captured place
- * phrase (R18). Strips only while a remainder survives: a phrase
- * that is nothing but sentence words is returned unchanged for
- * the caller's own rejection path.
+ * phrase (R18/R20). Strips only while a remainder survives: a
+ * phrase that is nothing but sentence words is returned
+ * unchanged for the caller's own rejection path. Filler may
+ * carry its comma ("well, Spring Lake Michigan" — the comma
+ * belongs to the filler, not to comma structure, R12).
  */
 export function stripLeadingSentenceWords(phrase: string): string {
   let rest = phrase.trim();
   for (;;) {
-    const pair = rest.match(/^all\s+right\s+(?=\S)/i);
+    const pair = rest.match(/^all\s+right(?:\s*[,;:])?\s+(?=\S)/i);
     if (pair) {
       rest = rest.slice(pair[0].length).trim();
       continue;
     }
-    const word = rest.match(/^([\p{L}][\p{L}\p{M}'’-]*)\s+(?=\S)/iu);
-    if (!word || !SENTENCE_WORDS.has(word[1].toLowerCase())) return rest;
+    const word = rest.match(
+      /^([\p{L}][\p{L}\p{M}'’-]*)(?:\s*[,;:])?\s+(?=\S)/iu,
+    );
+    if (!word) return rest;
+    const lower = word[1].toLowerCase();
+    const conditional = CONDITIONAL_SENTENCE_WORDS.has(lower);
+    if (!SENTENCE_WORDS.has(lower) && !conditional) return rest;
     // Code form wins (R13): an all-uppercase 2-3 letter token is
     // a code, not a sentence word — "AT Vienna" is Austria,
     // never the preposition "at" with a city after it.
@@ -583,8 +677,40 @@ export function stripLeadingSentenceWords(phrase: string): string {
     ) {
       return rest;
     }
+    if (conditional) {
+      // Strip only before a preposition (R20): "morning in
+      // Kansas City" is furniture; "Morning Sun Iowa" is a
+      // name and keeps its first word.
+      const next = rest
+        .slice(word[0].length)
+        .trim()
+        .match(/^([\p{L}][\p{L}\p{M}'’-]*)\b/iu);
+      if (!next || !PREPOSITIONS.has(next[1].toLowerCase())) return rest;
+    }
     rest = rest.slice(word[0].length).trim();
   }
+}
+
+/**
+ * A preposition immediately before a trailing stated region is
+ * a sentence word, not part of the city (R18): "Spring Lake in
+ * Michigan" is Spring Lake, Michigan — never city "Spring Lake
+ * in". Only fires when the trailing words are a known region,
+ * so a genuine city word before a non-region stays. Shared by
+ * the weather, time, and bare-answer doors.
+ */
+export function dropPrepositionBeforeRegion(phrase: string): string {
+  const tokens = phrase.split(/\s+/).filter(Boolean);
+  for (const len of [2, 1]) {
+    if (tokens.length <= len + 1) continue;
+    const prep = tokens[tokens.length - len - 1];
+    if (!/^(?:in|for|at)$/i.test(prep)) continue;
+    if (knownRegionPhrase(tokens.slice(-len).join(" ")) !== null) {
+      tokens.splice(tokens.length - len - 1, 1);
+      return tokens.join(" ");
+    }
+  }
+  return phrase;
 }
 
 export interface ExplicitPlace {

@@ -29,6 +29,8 @@ import "server-only";
 import { geocodeCity } from "./weather-provider";
 import {
   countryMatches,
+  dropPrepositionBeforeRegion,
+  isSentenceOnlyPhrase,
   regionMatchesAdmin1,
   splitPlacePhrase,
   stripLeadingSentenceWords,
@@ -200,11 +202,13 @@ const NO_PLACE_PATTERNS: RegExp[] = [
 
 /** Clean a captured place phrase: drop trailing punctuation and time filler. */
 function cleanPlace(raw: string): string {
-  return stripLeadingSentenceWords(raw)
-    .replace(/[?.!,;:]+\s*$/, "")
-    .replace(/\s+(?:right now|now|today|please)\s*$/i, "")
-    .replace(/[?.!,;:]+\s*$/, "")
-    .trim();
+  return dropPrepositionBeforeRegion(
+    stripLeadingSentenceWords(raw)
+      .replace(/[?.!,;:]+\s*$/, "")
+      .replace(/\s+(?:right now|now|today|please)\s*$/i, "")
+      .replace(/[?.!,;:]+\s*$/, "")
+      .trim(),
+  );
 }
 
 /**
@@ -221,8 +225,29 @@ export function detectTimeIntent(
   for (const pattern of PLACE_PATTERNS) {
     const match = message.match(pattern);
     if (match?.[1]) {
-      const place = cleanPlace(match[1]);
-      if (place.length >= 2) return { place };
+      let place = cleanPlace(match[1]);
+      // Sentence furniture before the stated place ("what time
+      // is it for a run in Grand Haven"): when the whole
+      // capture does not read as a place, retry after the last
+      // preposition (R21, same rule as the weather door). A
+      // capture that already reads as a place is never
+      // re-read, so "Spring Lake in Michigan" keeps its city.
+      if (place && !splitPlacePhrase(place)) {
+        const retry = place.match(
+          /\b(?:in|at|near|around)\s+(.+)$/i,
+        );
+        if (retry?.[1]) {
+          const retried = cleanPlace(retry[1]);
+          if (retried && splitPlacePhrase(retried)) place = retried;
+        }
+      }
+      // A deictic/sentence-word capture ("around here", "at
+      // home", "near me") states no place (R20): fall through
+      // to the placeless reading — saved/device timezone —
+      // instead of geocoding a city named here/home.
+      if (place.length >= 2 && !isSentenceOnlyPhrase(place)) {
+        return { place };
+      }
     }
   }
 

@@ -45,6 +45,9 @@ import {
 } from "./search-intent";
 import {
   countryNameFor,
+  dropPrepositionBeforeRegion,
+  isSentenceOnlyPhrase,
+  isSentenceWord,
   knownRegionPhrase,
   leadingStripEarnsPlace,
   splitPlacePhrase,
@@ -69,76 +72,86 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
   const lower = message.toLowerCase();
   if (!WEATHER_KEYWORDS.some((kw) => lower.includes(kw))) return null;
 
-  // Unicode place names and stated ZIPs are place tokens too
-  // (round-2 claim 2): "Tromsø", "São Paulo", "32501, Florida",
-  // "Florida 32501" all capture whole; splitPlacePhrase owns the
-  // city/region/country reading and the forecast terminators.
-  const token = String.raw`(?:[\p{L}][\p{L}\p{M}'’-]*|\d{5}(?:-\d{4})?)`;
-  const capture = `(${token}(?:[\\s,]+${token}){0,4})`;
-  // The preposition before a place stacks in speech ("weather
-  // like for in Spring Lake Michigan", Larry's live retest
-  // 2026-12-23): the lazy scan matches the FIRST preposition, so
-  // the capture can begin with the second one. Capture starts
-  // after the whole stack (R18) — stripLeadingSentenceWords on
-  // the capture is the belt, "around" in the alternatives opens
-  // that door.
-  const patterns = [
-    new RegExp(
-      String.raw`\b(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\b[^.!?]*?\b(?:in|for|at|near|around)\s+` +
-        capture,
-      "iu",
-    ),
-    new RegExp(
-      String.raw`\b(?:how hot|how cold|is it hot|is it cold|is it raining|is it snowing)\b[^.!?]*?\b(?:in|at|for|near|around)\s+` +
-        capture,
-      "iu",
-    ),
-    new RegExp(
-      String.raw`\b(?:what's|whats|what is)\s+(?:the\s+)?weather\b[^.!?]*?\b(?:in|like in|for|at|near|around)\s+` +
-        capture,
-      "iu",
-    ),
-  ];
-
-  for (const pattern of patterns) {
-    const match = message.match(pattern);
-    if (match?.[1]) {
-      const place = splitPlacePhrase(
-        dropPrepositionBeforeRegion(stripLeadingSentenceWords(match[1])),
+  // The scan tries EVERY preposition after the weather keyword,
+  // in order (R21): the lazy first-preposition match swallowed
+  // sentence furniture into the capture and never retried —
+  // "weather for a run in Grand Haven" found nothing, "weather
+  // around noon in Grand Haven" captured "noon in Grand
+  // Haven", "weather for tomorrow morning in Kansas City KS"
+  // truncated the stated region. The first CLEAN capture wins;
+  // a capture that needed sentence-word stripping (R18/R20) is
+  // a fallback only, so a later clean capture carrying the
+  // stated region beats an earlier truncated stack. A capture
+  // that is nothing but sentence words ("around noon") is
+  // rejected outright and the reader falls through to the
+  // place-first reading, then saved location or the city ask.
+  const anchor = message.match(
+    /\b(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella|how hot|how cold|is it hot|is it cold|is it raining|is it snowing)\b/iu,
+  );
+  if (anchor?.index !== undefined) {
+    // Unicode place names and stated ZIPs are place tokens too
+    // (round-2 claim 2): "Tromsø", "São Paulo", "32501,
+    // Florida" all capture whole; splitPlacePhrase owns the
+    // city/region/country reading and forecast terminators.
+    // A short abbreviation keeps its period inside the capture
+    // ("St. Louis"); a sentence period after a full word still
+    // ends the capture ("weather in Boston. It is cold").
+    const token = String.raw`(?:[\p{L}]{1,2}\.|[\p{L}][\p{L}\p{M}'’-]*|\d{5}(?:-\d{4})?)`;
+    const rest = message.slice(anchor.index + anchor[0].length);
+    const sentence = rest.split(/(?<!\b[\p{L}]{1,2})[.!?]/u, 1)[0];
+    const prepScan = new RegExp(
+      String.raw`\b(?:in|for|at|near|around)\s+(${token}(?:[\s,]+${token}){0,4})`,
+      "giu",
+    );
+    let fallback: ExplicitPlace | null = null;
+    let match: RegExpExecArray | null;
+    while ((match = prepScan.exec(sentence)) !== null) {
+      // Advance past only the preposition word, never the whole
+      // capture: the next preposition to retry sits INSIDE this
+      // capture ("for a run in Grand Haven") and matchAll's
+      // end-of-match advance would consume it (R21).
+      prepScan.lastIndex = match.index + 1;
+      const capture = match[1];
+      const stripped = dropPrepositionBeforeRegion(
+        stripLeadingSentenceWords(capture),
       );
-      if (place) return place;
+      if (isSentenceOnlyPhrase(stripped)) continue;
+      const place = splitPlacePhrase(stripped);
+      // A sentence-word city with no stated region/country is
+      // furniture ("noon"); with one, it is a genuine name
+      // ("Home Pennsylvania") and stands as fallback.
+      if (
+        !place ||
+        (isSentenceOnlyPhrase(place.city) && !place.region && !place.country)
+      ) {
+        continue;
+      }
+      const firstWord = capture.split(/[\s,]+/).filter(Boolean)[0] ?? "";
+      const clean =
+        !isSentenceWord(firstWord) &&
+        !/^(?:the|a|an)$/i.test(firstWord);
+      if (clean) return place;
+      fallback ??= place;
     }
+    if (fallback) return fallback;
   }
 
   return extractLeadingPlace(message);
 }
 
-/**
- * A preposition immediately before a trailing stated region is
- * a sentence word, not part of the city (R18): "Spring Lake in
- * Michigan" is Spring Lake, Michigan — never city "Spring Lake
- * in". Only fires when the trailing words are a known region,
- * so a genuine city word before a non-region stays.
- */
-function dropPrepositionBeforeRegion(phrase: string): string {
-  const tokens = phrase.split(/\s+/).filter(Boolean);
-  for (const len of [2, 1]) {
-    if (tokens.length <= len + 1) continue;
-    const prep = tokens[tokens.length - len - 1];
-    if (!/^(?:in|for|at)$/i.test(prep)) continue;
-    if (knownRegionPhrase(tokens.slice(-len).join(" ")) !== null) {
-      tokens.splice(tokens.length - len - 1, 1);
-      return tokens.join(" ");
-    }
-  }
-  return phrase;
-}
-
-/** Words that make a leading phrase a sentence, not a place (R19). */
+/** Words that make a leading phrase a sentence, not a place (R19/R20). */
 const LEADING_SENTENCE_WORDS = new Set([
   "what", "why", "how", "when", "where", "who", "can", "could",
   "please", "tell", "show", "build", "make", "change", "read",
   "is", "are", "it", "this", "that", "today", "tomorrow", "tonight",
+  // R20 full class: "local weather", "noon weather", "well
+  // what's the weather" state no place. Morning/afternoon/
+  // evening/home stay out — genuine names start with them
+  // ("Morning Sun Iowa weather"); a lone such word is still
+  // rejected as sentence-only below.
+  "local", "hourly", "current", "daily",
+  "noon", "midnight", "here", "there", "home", "me",
+  "well", "hey", "so", "okay", "ok", "alright", "all", "right",
 ]);
 
 /**
@@ -159,33 +172,40 @@ function extractLeadingPlace(message: string): ExplicitPlace | null {
       /\b(?:weather|temperature|forecast)(?:\s+(?:like|today|tomorrow|tonight|this week|right now))?\s*[?.!]*\s*$/i,
     );
   if (!tail || tail.index === undefined || tail.index === 0) return null;
+  // Sentence terminators bound the leading place like comma
+  // does (R22): "Spring Lake Michigan. What's the weather
+  // like", the "!" and em-dash forms likewise.
   const leading = stripLeadingSentenceWords(
-    message.slice(0, tail.index).replace(/[,;:\s]+$/, ""),
+    message.slice(0, tail.index).replace(/[,;:.\!?—–\-\s]+$/, ""),
   );
-  const tokens = leading.split(/[\s,]+/).filter(Boolean);
+  const tokens = leading
+    .split(/[\s,]+/)
+    .map((t) => t.replace(/[.\!?—–]+$/, ""))
+    .filter(Boolean);
   if (tokens.length === 0 || tokens.length > 5) return null;
+  // A leading phrase made only of sentence words ("local",
+  // "all right", "morning") states no place (R20): the strip
+  // leaves such a phrase unchanged by design, so reject it
+  // here and fall through to saved location or the city ask.
+  if (isSentenceOnlyPhrase(tokens.join(" "))) return null;
   if (
     tokens.some((t) => LEADING_SENTENCE_WORDS.has(t.toLowerCase()))
-  ) {
-    return null;
-  }
-  // A leading phrase that is nothing but a sentence word
-  // ("hey what's the weather like") states no place: the strip
-  // leaves a lone sentence word unchanged by design (R18), so
-  // reject it here.
-  if (
-    stripLeadingSentenceWords(tokens[0]) === tokens[0] &&
-    tokens.length === 1 &&
-    /^(?:in|for|at|near|nearby|around|over|like|hey|so|okay|ok|well|alright)$/i.test(
-      tokens[0],
-    )
   ) {
     return null;
   }
   if (!tokens.every((t) => /^[\p{L}][\p{L}\p{M}'’-]*$/u.test(t) || /^\d{5}(?:-\d{4})?$/.test(t))) {
     return null;
   }
-  return splitPlacePhrase(dropPrepositionBeforeRegion(leading));
+  const place = splitPlacePhrase(
+    dropPrepositionBeforeRegion(tokens.join(" ")),
+  );
+  if (
+    !place ||
+    (isSentenceOnlyPhrase(place.city) && !place.region && !place.country)
+  ) {
+    return null;
+  }
+  return place;
 }
 
 /**
@@ -303,6 +323,11 @@ export function parsePlaceAnswer(message: string): ExplicitPlace | null {
   const answer = dropPrepositionBeforeRegion(
     stripLeadingSentenceWords(trimmed),
   );
+  // An answer that is nothing but sentence words once its
+  // stack is read ("at home", "around here", "local") states
+  // no place (R20) — it must not complete the pending ask
+  // with a city named home/here/local.
+  if (isSentenceOnlyPhrase(answer)) return null;
 
   if (answer.split(/[\s,]+/).filter(Boolean).length > 6) return null;
   // Comma structure wins (R12): explicit comma slots are

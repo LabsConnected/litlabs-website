@@ -1836,3 +1836,298 @@ describe("fast-lane retest — preposition captured into the city", () => {
     });
   });
 });
+
+/**
+ * PR #1365 review (seven claims, triaged by execution; claim 3
+ * refuted as stated, its longer-stack sibling real). The
+ * R18/R19 doors accepted sentence words as places and never
+ * retried past a rejected first capture.
+ *
+ * R20 SENTENCE WORDS ARE NEVER PLACES, FULL CLASS. R18's class
+ *    extends beyond prepositions: adjectives (local, hourly,
+ *    current, daily), time words (noon, midnight, morning,
+ *    afternoon, evening, tonight, today, tomorrow), deictics
+ *    (here, there, home, me), and filler (well, all right,
+ *    hey, so, okay) belong to the sentence at every door. A
+ *    capture consisting of or beginning with such words is
+ *    never accepted as-is: the reader strips the stack where
+ *    that reading is unambiguous, retries past it (R21), or
+ *    falls through to saved location, device timezone, or the
+ *    city ask, in that order. Limits stated plainly: whole-
+ *    word only; a time/deictic word strips only when a
+ *    preposition follows it, so genuine names keep their
+ *    first word ("Morning Sun Iowa", "Home Pennsylvania");
+ *    an adjective/filler first-word city would lose that
+ *    word (none known in the corpus); a lone sentence word
+ *    is never a place, however it is capitalized.
+ * R21 RETRY PAST A REJECTED CAPTURE. The weather scan tries
+ *    every preposition after the keyword, in order; the
+ *    first clean capture wins. A capture that needed
+ *    sentence-word stripping is a fallback only, so a later
+ *    clean capture carrying the stated region beats an
+ *    earlier truncated stack ("weather for tomorrow morning
+ *    in Kansas City KS" keeps Kansas). Every word accounted:
+ *    the stated place wins over sentence furniture ("weather
+ *    for a run in Grand Haven" finds Grand Haven).
+ * R22 PLACE-FIRST PUNCTUATION BOUNDS THE PLACE. Sentence
+ *    terminators (period, exclamation, question mark,
+ *    em-dash) bound the leading place like comma does:
+ *    "Spring Lake Michigan. What's the weather like" states
+ *    its place first.
+ */
+describe("PR #1365 review — sentence words are never places", () => {
+  it("claim 1: local/hourly/current weather states no place", () => {
+    expect(extractExplicitPlace("local weather")).toBeNull();
+    expect(extractExplicitPlace("hourly weather")).toBeNull();
+    expect(extractExplicitPlace("current weather")).toBeNull();
+    expect(extractExplicitPlace("daily forecast")).toBeNull();
+    expect(extractExplicitPlace("what's the local weather")).toBeNull();
+    // A stated place after the adjective still wins.
+    expect(extractExplicitPlace("local weather in Grand Haven")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(extractExplicitPlace("hourly weather for Grand Haven")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+  });
+
+  it("claim 2: noon is a time, never the city", () => {
+    expect(
+      extractExplicitPlace("What's the weather around noon?"),
+    ).toBeNull();
+    expect(
+      extractExplicitPlace("Boston, what's the weather around noon?"),
+    ).toEqual({ city: "Boston", region: null });
+    expect(extractExplicitPlace("weather at noon")).toBeNull();
+    expect(extractExplicitPlace("weather around midnight")).toBeNull();
+    expect(
+      extractExplicitPlace("Grand Haven, what's the weather around noon?"),
+    ).toEqual({ city: "Grand Haven", region: null });
+  });
+
+  it("claim 3 sibling: a longer sentence stack keeps the stated region", () => {
+    expect(
+      extractExplicitPlace("weather for tomorrow morning in Kansas City KS"),
+    ).toEqual({ city: "Kansas City", region: "Kansas" });
+    expect(
+      extractExplicitPlace("weather for tomorrow morning in Kansas City MO"),
+    ).toEqual({ city: "Kansas City", region: "Missouri" });
+    expect(
+      extractExplicitPlace(
+        "weather for tomorrow morning in Grand Haven Michigan",
+      ),
+    ).toEqual({ city: "Grand Haven", region: "Michigan" });
+    // Refuted-as-stated control stays correct.
+    expect(
+      extractExplicitPlace("weather for tomorrow in Kansas City KS"),
+    ).toEqual({ city: "Kansas City", region: "Kansas" });
+  });
+
+  it("claim 4: here/home time asks fall through to the device timezone", () => {
+    expect(detectTimeIntent("what time is it around here")).toEqual({
+      place: null,
+    });
+    expect(detectTimeIntent("what's the time over here")).toEqual({
+      place: null,
+    });
+    expect(detectTimeIntent("what time is it near here")).toEqual({
+      place: null,
+    });
+    expect(detectTimeIntent("what time is it at home")).toEqual({
+      place: null,
+    });
+    expect(detectTimeIntent("what time is it near me")).toEqual({
+      place: null,
+    });
+    // Stated places still read as places at the time door.
+    expect(detectTimeIntent("what time is it in Grand Haven")).toEqual({
+      place: "Grand Haven",
+    });
+    expect(detectTimeIntent("what time is it around Grand Haven")).toEqual({
+      place: "Grand Haven",
+    });
+  });
+
+  it("claim 5: the scan retries past furniture to the stated city", () => {
+    expect(extractExplicitPlace("weather for a run in Grand Haven")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(
+      extractExplicitPlace("weather near the lake in Grand Haven"),
+    ).toEqual({ city: "Grand Haven", region: null });
+    expect(
+      extractExplicitPlace("weather around here in Grand Haven"),
+    ).toEqual({ city: "Grand Haven", region: null });
+    expect(
+      extractExplicitPlace("weather around noon in Grand Haven"),
+    ).toEqual({ city: "Grand Haven", region: null });
+    expect(
+      extractExplicitPlace("weather for the morning in Grand Haven Michigan"),
+    ).toEqual({ city: "Grand Haven", region: "Michigan" });
+  });
+
+  it("claim 6: filler never becomes a city at any door", () => {
+    expect(parsePlaceAnswer("well, Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("hey, Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("all right, Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("well Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(extractExplicitPlace("all right what's the weather like")).toBeNull();
+    expect(extractExplicitPlace("well what's the weather like")).toBeNull();
+    expect(parsePlaceAnswer("at home")).toBeNull();
+    expect(parsePlaceAnswer("around here")).toBeNull();
+  });
+
+  it("claim 7: place-first punctuation bounds the leading place", () => {
+    expect(
+      extractExplicitPlace("Spring Lake Michigan. What's the weather like"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(
+      extractExplicitPlace("Spring Lake Michigan! What's the weather like"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(
+      extractExplicitPlace("Spring Lake Michigan — what's the weather like"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(
+      extractExplicitPlace("Grand Haven. Weather?"),
+    ).toEqual({ city: "Grand Haven", region: null });
+    // Sibling: an abbreviation period is not a sentence bound.
+    expect(extractExplicitPlace("weather in St. Louis Missouri")).toEqual({
+      city: "St Louis",
+      region: "Missouri",
+    });
+    expect(
+      extractExplicitPlace("St. Louis Missouri. What's the weather like"),
+    ).toEqual({ city: "St Louis", region: "Missouri" });
+    expect(extractExplicitPlace("weather in Boston. It is cold")).toEqual({
+      city: "Boston",
+      region: null,
+    });
+    // Sibling: the time door retries past furniture too (R21).
+    expect(
+      detectTimeIntent("what time is it for a run in Grand Haven"),
+    ).toEqual({ place: "Grand Haven" });
+    expect(
+      detectTimeIntent("what time is it in Spring Lake in Michigan"),
+    ).toEqual({ place: "Spring Lake Michigan" });
+  });
+
+  it("preserved: genuine cities, Larry's sentences, honest fallthrough", () => {
+    expect(
+      extractExplicitPlace(
+        "all right what is the weather like for in Spring Lake Michigan",
+      ),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(
+      extractExplicitPlace("Spring Lake Michigan what's the weather like"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(extractExplicitPlace("weather in New York City")).toEqual({
+      city: "New York City",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in Kansas City Missouri")).toEqual({
+      city: "Kansas City",
+      region: "Missouri",
+    });
+    expect(extractExplicitPlace("weather in De Pere, Wisconsin")).toEqual({
+      city: "De Pere",
+      region: "Wisconsin",
+    });
+    expect(extractExplicitPlace("weather in Malta Bend Missouri")).toEqual({
+      city: "Malta Bend",
+      region: "Missouri",
+    });
+    expect(extractExplicitPlace("weather in Grand Haven")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    // Time/deictic first words keep genuine names (R20 limit).
+    expect(extractExplicitPlace("weather in Morning Sun Iowa")).toEqual({
+      city: "Morning Sun",
+      region: "Iowa",
+    });
+    expect(extractExplicitPlace("weather in Home Pennsylvania")).toEqual({
+      city: "Home",
+      region: "Pennsylvania",
+    });
+    expect(parsePlaceAnswer("Home, Pennsylvania")).toEqual({
+      city: "Home",
+      region: "Pennsylvania",
+    });
+    expect(extractExplicitPlace("weather around here")).toBeNull();
+    expect(extractExplicitPlace("weather near me")).toBeNull();
+    expect(parsePlaceAnswer("local")).toBeNull();
+    expect(parsePlaceAnswer("noon")).toBeNull();
+    expect(parsePlaceAnswer("Michigan Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("49456 Spring Lake Michigan")).toEqual({
+      city: "49456",
+      region: "Michigan",
+    });
+  });
+});
+
+describe("PR #1365 review — execute-level fallthrough", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(makeCtx());
+    stubProviderFetch();
+  });
+
+  it("claim 1: local weather uses the saved place, never a city named local", async () => {
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeCtx({
+        location: {
+          city: "Spring Lake",
+          region: "Michigan",
+          country: "US",
+          latitude: null,
+          longitude: null,
+          source: "manual_city",
+        },
+      }),
+    );
+    const result = await detectAndExecuteTool("user_test1", "local weather");
+    expect(result.executed).toBe(true);
+    expect(result.toolId).toBe("weather");
+    expect(result.text).toContain("Spring Lake");
+    expect(result.text).not.toContain("what city");
+  });
+
+  it("claim 1 control: local weather with nothing saved still asks once", async () => {
+    const result = await detectAndExecuteTool("user_test1", "local weather");
+    expect(result.executed).toBe(true);
+    expect(result.text).toContain("what city should I check?");
+  });
+
+  it("claim 4: around here answers in the device timezone", async () => {
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "what time is it around here",
+      {
+        now: new Date("2026-12-23T21:12:00.000Z"),
+        clientTimeZone: "America/Detroit",
+      },
+    );
+    expect(result.executed).toBe(true);
+    expect(result.toolId).toBe("time");
+    expect(result.text).toContain("4:12 PM EST");
+    expect(result.text).not.toContain("which city");
+  });
+});
