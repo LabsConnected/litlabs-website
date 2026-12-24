@@ -174,7 +174,17 @@
  * ("Monday 9 AM to 5 PM, online booking available each
  * day") never inherits a range another statement claimed,
  * and "no Sunday hours" / "not open Sunday" govern the
- * same closure runs "closed" does.
+ * same closure runs "closed" does. Round 20: the label
+ * binding is the same for named tokens as for collectives
+ * and label furniture before the token ("Our weekday hours
+ * are …") never breaks it — without that the range fell
+ * into the composer's day-less fallback and a weekday label
+ * spread across the weekend; a collective list-joined to a
+ * named day shares the range ("Open weekdays and Saturday
+ * 9 AM to 5 PM"), or/+ joins included, while the round-19
+ * clause and comma protections stand; a closure glued to
+ * the word before it ("…5 PMClosed Sunday") governs the
+ * same run as the spaced form.
  *
  * PROFILES. Two deliberate, documented divergences between the
  * consumers are preserved as parser options, not as separate
@@ -370,10 +380,13 @@ const WEEKDAY_INDEX: Record<string, number> = {
   sunday: 6, sun: 6,
 };
 
+// Round 20: a day word glued to a following closure by a
+// collapsed paragraph break ("weekdaysClosed Sunday",
+// "MondayClosed") is still that day's token.
 const WEEKDAY_FULL_RE =
-  /\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b/gi;
+  /\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?(?:\b|(?=closed\b))/gi;
 const WEEKDAY_ABBREV_RE =
-  /\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)s?\b/gi;
+  /\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)s?(?:\b|(?=closed\b))/gi;
 
 /**
  * A day-spec token in the text: a named weekday mention, or a
@@ -412,7 +425,7 @@ function dayTokensIn(text: string, abbreviated: boolean): DayToken[] {
     if (day === undefined) continue;
     tokens.push({ days: [day], named: true, index: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
   }
-  for (const m of text.matchAll(/\b(weekdays?|weekends?)\b/gi)) {
+  for (const m of text.matchAll(/\b(weekdays?|weekends?)(?:\b|(?=closed\b))/gi)) {
     tokens.push({
       days: /weekdays?/i.test(m[1]) ? [0, 1, 2, 3, 4] : [5, 6],
       named: false,
@@ -421,7 +434,7 @@ function dayTokensIn(text: string, abbreviated: boolean): DayToken[] {
     });
   }
   for (const m of text.matchAll(
-    /\b(?:daily|every\s+single\s+day|each\s+and\s+every\s+day|every\s+day|each\s+day|all\s+days|all\s+(?:seven|7)\s+days|(?:seven|7)\s+days(?:\s+a\s+week)?)\b/gi,
+    /\b(?:daily|every\s+single\s+day|each\s+and\s+every\s+day|every\s+day|each\s+day|all\s+days|all\s+(?:seven|7)\s+days|(?:seven|7)\s+days(?:\s+a\s+week)?)(?:\b|(?=closed\b))/gi,
   )) {
     tokens.push({
       days: [0, 1, 2, 3, 4, 5, 6],
@@ -437,7 +450,16 @@ function dayTokensIn(text: string, abbreviated: boolean): DayToken[] {
  *  connectors (commas, "&", "and") or range connectors — any
  *  other text between them (a time range, a period, a verb)
  *  ends the run. */
-const LIST_OR_RANGE_GAP = /^[\s,&]*(?:(?:and|to|through|thru|–|—|-)[\s,&]*)*$/i;
+const LIST_OR_RANGE_GAP =
+  /^[\s,&+]*(?:(?:and|or|to|through|thru|–|—|-)[\s,&+]*)*$/i;
+/** Label furniture (round 20): the only words that may stand
+ *  before a day token inside its label phrase — possessives
+ *  and articles ("Our weekday hours are …"), the label words
+ *  themselves ("Opening hours on weekdays …"), and list glue.
+ *  A non-hours clause ("online booking available each day")
+ *  is never furniture, so it never binds a range (round 19). */
+const LABEL_PREFIX =
+  /^[\s,&/:;-]*(?:(?:and|or|to|through|thru|opening|hours?|open|on|our|the|my|your|their|his|her|its|business|regular|normal|standard)[\s,:;-]+)*[\s,&/:;-]*$/i;
 /** A range connector alone between two named mentions
  *  ("Monday – Friday", "Monday through Friday") expands the
  *  days in between. */
@@ -788,6 +810,17 @@ function closedRunsFromText(
   for (const m of text.matchAll(/\bclosed\b/gi)) {
     closedAt.push({ start: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
   }
+  // Round 20: a closure glued to the word before it by a
+  // collapsed paragraph break ("…5 PMClosed Sunday",
+  // "weekdaysClosed Sunday") is the same closure statement.
+  // The lookbehind names only day/collective/meridiem words,
+  // so "enclosed" and "disclosed" never match.
+  for (const m of text.matchAll(
+    /(?<=(?:weekdays?|weekends?|daily|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?|am|pm|\d))closed\b/gi,
+  )) {
+    closedAt.push({ start: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
+  }
+  closedAt.sort((a, b) => a.start - b.start);
   if (closedAt.length === 0) return { runs: governed, unconsumed: [] };
   // Occurrences that governed a run — the round-13 accounting
   // audit (rule B3) reads the rest: a "closed" the parse
@@ -1095,7 +1128,8 @@ export interface UnaccountedElement {
  *  token to a range it labels inside one statement —
  *  whitespace, label punctuation, and an hours/open label
  *  word ("Monday hours 9 AM to 5 PM"). */
-const LABEL_GLUE = /^[\s,:;-]*(?:(?:hours?|opening|open)\s*)?[\s,:;-]*$/i;
+const LABEL_GLUE =
+  /^[\s,:;-]*(?:(?:opening\s+)?hours?\s*(?:are|is)?|opening|open)?[\s,:;-]*$/i;
 
 function accountForParse(args: {
   text: string;
@@ -1185,7 +1219,9 @@ function accountForParse(args: {
   // — the period breaks the run, so the prong above cannot
   // see the placed sibling).
   const consumedPredicateStarts = new Set<number>();
-  for (const m of text.matchAll(/\b(?:closed|except)\b/gi)) {
+  for (const m of text.matchAll(
+    /\b(?:closed|except)\b|(?<=(?:weekdays?|weekends?|daily|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?|am|pm|\d))closed\b/gi,
+  )) {
     const start = m.index ?? 0;
     const unconsumed =
       unconsumedClosed.some((c) => c.start === start) ||
@@ -1509,8 +1545,15 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
             // that clause, not to this range's day list.
             // A bare collective heading its segment
             // ("Weekdays, Saturday 9 AM to 5 PM") is a
-            // list member and joins as before.
-            if (!tokens[j - 1].named && /[,]|&|\band\b/i.test(joinGap)) {
+            // list member and joins as before. Round 20:
+            // label furniture before the collective is not
+            // a clause — "Open weekdays and Saturday
+            // 9 AM to 5 PM" is one list sharing the range,
+            // joined by and/&/or/+ exactly as a named list
+            // is. A comma alone still separates a timeless
+            // statement from the next row ("Open daily,
+            // Monday …" credits Monday only).
+            if (!tokens[j - 1].named && /[,]|&|\+|\b(?:and|or)\b/i.test(joinGap)) {
               const segStart =
                 Math.max(
                   ...[...text.slice(0, tokens[j - 1].index).matchAll(/[.!?;,\r\n]/g)].map(
@@ -1518,7 +1561,11 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
                   ),
                   0,
                 );
-              if (/[a-z]/i.test(text.slice(segStart, tokens[j - 1].index))) break;
+              const beforeCollective = text.slice(segStart, tokens[j - 1].index);
+              if (/[a-z]/i.test(beforeCollective)) {
+                const listJoined = /&|\+|\b(?:and|or)\b/i.test(joinGap);
+                if (!listJoined || !LABEL_PREFIX.test(beforeCollective)) break;
+              }
             }
             run.unshift(j - 1);
           }
@@ -1684,23 +1731,30 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
         sentenceEndMatch ? item.end + sentenceEndMatch.index + 1 : text.length,
       );
       // Round 19 binding: the range claimed no token, and
-      // only label glue joins the collective to it. Other
-      // collective tokens in a label list ("Weekdays and
-      // weekends hours are …") are part of the label; a
-      // named token between collective and range is another
-      // statement and breaks the binding.
+      // only label glue joins the token to it. Other tokens
+      // in a label list ("Weekdays and weekends hours are
+      // …", round 20 "Weekdays and Saturday hours are …")
+      // are part of the label; any non-label words between
+      // token and range are another statement and break the
+      // binding. Round 20: the binding is the same for
+      // named tokens as for collectives ("Monday hours are
+      // …"), and label furniture before the token — a
+      // possessive or article ("Our weekday hours are …"),
+      // the label words themselves ("Our hours on weekdays
+      // are …") — never breaks it. Without this the range
+      // fell into the composer's day-less fallback and a
+      // weekday label spread across the weekend.
       const rangeClaimed = tokens.some((t, ti) => owner.get(ti) === ii);
       if (rangeClaimed) return;
-      const labelRest = (from: number, to: number): string | null => {
+      const labelRest = (from: number, to: number): string => {
         let rest = text.slice(from, to);
         const between = tokens.filter((t) => t.index >= from && t.end <= to);
-        if (between.some((t) => t.named)) return null;
         for (const t of [...between].reverse()) {
           rest = rest.slice(0, t.index - from) + " " + rest.slice(t.end - from);
         }
         return rest;
       };
-      const collectiveBound = (tok: DayToken): boolean => {
+      const labelBound = (tok: DayToken): boolean => {
         if (tok.end <= item.start) {
           const segStart =
             Math.max(
@@ -1710,30 +1764,48 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
               ),
               0,
             );
-          const before = labelRest(segStart, tok.index);
-          if (
-            before === null ||
-            !/^[\s,&/]*(?:(?:and|opening|hours?|open)\s+)*[\s,&/]*$/i.test(before)
-          ) {
-            return false;
-          }
-          const gap = labelRest(tok.end, item.start);
-          return (
-            gap !== null &&
-            /^\s*(?:[,:\-–—]\s*)?(?:(?:and|&|\/)\s*)?(?:(?:opening\s+)?hours?\s*(?:are|is|:|[-–—])?\s*|we\s+(?:are\s+)?open\s*(?:from\s*)?|open\s*(?:from\s*)?|(?:are|is)\s*)?$/i.test(
-              gap,
-            )
+          if (!LABEL_PREFIX.test(labelRest(segStart, tok.index))) return false;
+          return /^\s*(?:[,:\-–—]\s*)?(?:(?:and|or|to|through|thru|&|\+|\/|[-–—])\s*)*(?:(?:opening\s+)?hours?\s*(?:are|is|:|[-–—])?\s*|we\s+(?:are\s+)?open\s*(?:from\s*)?|open\s*(?:from\s*)?|(?:are|is)\s*)?$/i.test(
+            labelRest(tok.end, item.start),
           );
         }
+        // Forward binding stays collective-only: a named
+        // token after the range is claim ownership's to
+        // claim (rule 2), and one it refused (an exception
+        // or closure run) must not re-enter through the span.
+        if (tok.named) return false;
         const gap = text.slice(item.end, tok.index);
         return /^\s*,?\s*(?:on\s+|open\s+(?:on\s+)?|hours?\s+)?$/i.test(gap);
       };
+      const boundTokens: number[] = [];
       tokens.forEach((tok, ti) => {
-        if (tok.named || owner.has(ti)) return;
+        if (owner.has(ti)) return;
         if (closedRunAt(tok) || exceptionRunAt(tok)) return;
-        if (tok.index >= spanStart && tok.index < spanEnd && collectiveBound(tok)) {
+        if (tok.index >= spanStart && tok.index < spanEnd && labelBound(tok)) {
           spanCredited.add(ti);
-          for (const d of tok.days) credit(ii, d, tok.days.length);
+          boundTokens.push(ti);
+          const rank = tok.named ? 0 : tok.days.length;
+          for (const d of tok.days) credit(ii, d, rank);
+        }
+      });
+      // A range join inside the label ("Monday to Friday
+      // hours: …") implies the days between at range rank,
+      // exactly as claim ownership expands it.
+      boundTokens.forEach((ti, k) => {
+        const tok = tokens[ti];
+        const nextTi = boundTokens[k + 1];
+        if (nextTi === undefined) return;
+        const next = tokens[nextTi];
+        if (
+          tok.named && next.named &&
+          tok.days.length === 1 && next.days.length === 1 &&
+          RANGE_JOIN.test(text.slice(tok.end, next.index))
+        ) {
+          let d = tok.days[0];
+          while (d !== next.days[0]) {
+            d = (d + 1) % 7;
+            credit(ii, d, RANGE_RANK);
+          }
         }
       });
     });

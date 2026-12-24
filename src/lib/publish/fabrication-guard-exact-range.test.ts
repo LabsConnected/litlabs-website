@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { validateNoFabricatedContent } from "./fabrication-guard";
+import { parseBusinessHours } from "../business-hours";
+import { hoursClaimsInText, validateNoFabricatedContent } from "./fabrication-guard";
 
 /**
  * PR #1362 follow-up, Fix 1 (Larry order, 2026-12-22): exact
@@ -1086,5 +1087,253 @@ describe("round 19 claim 3 — an excepted day is never dropped from the facts r
   it("timeless facts with no exception still vouch", () => {
     expect(flagged("We are open each day", "Open daily")).toBe(false);
     expect(flagged("We are open on weekdays", "Open weekdays")).toBe(false);
+  });
+});
+
+/**
+ * PR #1362 round 20 (Larry order, 2026-12-24): label
+ * prefixes, collective-plus-named joins, closure adjacency.
+ * Rules, stated before the fix:
+ *  R1 A label phrase binds its day token the same with or
+ *     without a leading possessive/article ("Our weekday
+ *     hours are …", "The weekday hours are …", "Our hours
+ *     on weekdays are …"): label furniture before the token
+ *     never breaks the binding, for named tokens exactly as
+ *     for collectives ("Monday hours are …"). The composer
+ *     fallback never spreads a stated label's hours to days
+ *     outside it; a label prefix outside the furniture set
+ *     ("Shop weekday hours are …") trips the bound's
+ *     severed-label audit instead — unstated, never spread.
+ *  R2 A collective joined to a named day by a list
+ *     connector shares the range ("Open weekdays and
+ *     Saturday 9 AM to 5 PM" credits both, as do the &,
+ *     or, and + joins, in either order, and the label form
+ *     "Weekdays and Saturday hours are …"). The round-19
+ *     clause protection stands where the words before the
+ *     collective are a non-hours clause ("Online booking
+ *     available each day and Saturday …" credits Saturday
+ *     only) and where a comma alone joins a timeless
+ *     statement to the next row ("Open daily, Monday …"
+ *     credits Monday only).
+ *  R3 A closure following a day group — spaced, glued,
+ *     or across a sentence boundary — never swallows the
+ *     hours claim before it: the range-plus-group statement
+ *     is enumerated and checked, and the closure is
+ *     enumerated as its own claim ("9 AM – 8 PM on
+ *     weekdaysClosed Sunday" is two claims). The same holds
+ *     for a named group after the range ("9 AM – 8 PM on
+ *     Monday Closed Sunday") and for a range glued to its
+ *     closure ("Weekdays: 9 AM – 8 PMClosed Sunday" checks
+ *     the whole range, never a truncated one). A following
+ *     row's range still bounds the claim ("9 AM – 5 PM
+ *     Weekdays 10 AM – 2 PM" is the weekdays row), and a
+ *     table closure row never re-claims the previous row's
+ *     range ("Monday 9 AM – 5 PM Weekends Closed").
+ *  Standing limit unchanged: pure collective closures
+ *  remain outside the claim grammar.
+ */
+describe("round 20 claim 1 — a label prefix never loses the label's days", () => {
+  it("the claim itself: 'Our weekday hours are …' traces Wednesday, not Saturday", () => {
+    const facts = "Our weekday hours are 9 AM to 5 PM";
+    expect(flagged("Wednesday: 9 AM – 5 PM", facts)).toBe(false);
+    expect(flagged("Saturday: 9 AM – 5 PM", facts)).toBe(true);
+    expect(flagged("Wednesday: 8 AM – 8 PM", facts)).toBe(true);
+  });
+
+  it("possessive/article/label prefixes bind in both profiles, never spreading", () => {
+    for (const facts of [
+      "Our weekday hours are 9 AM to 5 PM",
+      "The weekday hours are 9 AM to 5 PM",
+      "My weekday hours are 9 AM to 5 PM",
+      "Our opening hours on weekdays are 9 AM to 5 PM",
+      "Our hours on weekdays are 9 AM to 5 PM",
+      "Business hours on weekdays are 9 AM to 5 PM",
+      "Regular weekday hours are 9 AM to 5 PM",
+      "Weekday hours are 9 AM to 5 PM",
+    ]) {
+      expect(flagged("Wednesday: 9 AM – 5 PM", facts), facts).toBe(false);
+      expect(flagged("Saturday: 9 AM – 5 PM", facts), facts).toBe(true);
+      const composer = parseBusinessHours(facts, {
+        abbreviatedWeekdays: true,
+        daylessRangeAppliesToAllDays: true,
+      });
+      expect(composer.days[2].ranges, facts).toEqual([
+        { open: 540, close: 1020, origin: "collective" },
+      ]);
+      expect(composer.days[5].ranges, facts).toEqual([]);
+      expect(composer.days[6].ranges, facts).toEqual([]);
+    }
+  });
+
+  it("named label forms bind the named day only", () => {
+    for (const [facts, day] of [
+      ["Monday hours are 9 AM to 5 PM", 0],
+      ["Our Monday hours are 9 AM to 5 PM", 0],
+      ["Saturday hours are 10 AM to 2 PM", 5],
+    ] as const) {
+      const composer = parseBusinessHours(facts, {
+        abbreviatedWeekdays: true,
+        daylessRangeAppliesToAllDays: true,
+      });
+      expect(composer.days[day].ranges.length, facts).toBe(1);
+      expect(
+        composer.days.filter((d) => d.ranges.length > 0).length,
+        facts,
+      ).toBe(1);
+    }
+    expect(flagged("Monday: 9 AM – 5 PM", "Our Monday hours are 9 AM to 5 PM")).toBe(false);
+    expect(flagged("Tuesday: 9 AM – 5 PM", "Our Monday hours are 9 AM to 5 PM")).toBe(true);
+    expect(
+      flagged("Tuesday: 9 AM – 5 PM", "Monday and Tuesday hours are 9 AM to 5 PM"),
+    ).toBe(false);
+    expect(
+      flagged("Wednesday: 9 AM – 5 PM", "Monday and Tuesday hours are 9 AM to 5 PM"),
+    ).toBe(true);
+  });
+
+  it("an unrecognized label prefix unstated the schedule instead of spreading", () => {
+    const composer = parseBusinessHours("Shop weekday hours are 9 AM to 5 PM", {
+      abbreviatedWeekdays: true,
+      daylessRangeAppliesToAllDays: true,
+    });
+    expect(composer.unaccounted.length).toBeGreaterThan(0);
+    expect(composer.days.every((d) => d.ranges.length === 0)).toBe(true);
+  });
+
+  it("the booking clause still never spreads (round 19 stands)", () => {
+    const facts = "Monday 9 AM to 5 PM, online booking available each day";
+    expect(flagged("Saturday: 9 AM – 5 PM", facts)).toBe(true);
+    expect(flagged("Monday: 9 AM – 5 PM", facts)).toBe(false);
+  });
+});
+
+describe("round 20 claim 2 — a collective joined to a named day shares the range", () => {
+  it("the claim itself: 'Open weekdays and Saturday …' credits both", () => {
+    const facts = "Open weekdays and Saturday 9 AM to 5 PM";
+    expect(flagged("Wednesday: 9 AM – 5 PM", facts)).toBe(false);
+    expect(flagged("Saturday: 9 AM – 5 PM", facts)).toBe(false);
+    expect(flagged("Sunday: 9 AM – 5 PM", facts)).toBe(true);
+    expect(flagged("Wednesday: 8 AM – 8 PM", facts)).toBe(true);
+  });
+
+  it("every list join, either order, label and colon forms", () => {
+    for (const facts of [
+      "Open weekdays and Saturday 9 AM to 5 PM",
+      "Open Saturday and weekdays 9 AM to 5 PM",
+      "Open weekdays & Saturday 9 AM to 5 PM",
+      "Open weekdays, and Saturday 9 AM to 5 PM",
+      "Open weekdays or Saturday 9 AM to 5 PM",
+      "Open weekdays + Saturday 9 AM to 5 PM",
+      "Open on weekdays and Saturday 9 AM to 5 PM",
+      "Hours: weekdays and Saturday 9 AM to 5 PM",
+      "Weekdays and Saturday hours are 9 AM to 5 PM",
+      "Our weekdays and Saturday hours are 9 AM to 5 PM",
+      "Open weekends and Monday 9 AM to 5 PM",
+    ]) {
+      const weekdayPage = facts.includes("weekends and Monday")
+        ? "Monday: 9 AM – 5 PM"
+        : "Wednesday: 9 AM – 5 PM";
+      expect(flagged(weekdayPage, facts), facts).toBe(false);
+      expect(flagged("Sunday: 9 AM – 5 PM", facts), facts).toBe(
+        !facts.includes("weekends and Monday"),
+      );
+    }
+    expect(flagged("Saturday: 9 AM – 5 PM", "Open weekends and Monday 9 AM to 5 PM")).toBe(false);
+  });
+
+  it("or/plus closure lists close every listed day", () => {
+    for (const facts of [
+      "Open daily 9 AM to 5 PM. Closed Saturday or Sunday.",
+      "Open daily 9 AM to 5 PM. Closed Saturday + Sunday.",
+    ]) {
+      expect(flagged("Sunday: 9 AM – 5 PM", facts), facts).toBe(true);
+      expect(flagged("Monday: 9 AM – 5 PM", facts), facts).toBe(false);
+    }
+  });
+
+  it("the clause and comma protections stand (round 19)", () => {
+    expect(
+      flagged(
+        "Wednesday: 9 AM – 5 PM",
+        "Online booking available each day and Saturday 9 AM to 5 PM",
+      ),
+    ).toBe(true);
+    expect(
+      flagged("Saturday: 9 AM – 5 PM", "Online booking available each day and Saturday 9 AM to 5 PM"),
+    ).toBe(false);
+    expect(flagged("Saturday: 9 AM – 5 PM", "Open daily, Monday 9 AM to 5 PM")).toBe(true);
+    expect(flagged("Monday: 9 AM – 5 PM", "Open daily, Monday 9 AM to 5 PM")).toBe(false);
+  });
+});
+
+describe("round 20 claim 3 — a following closure never swallows the hours claim", () => {
+  const facts = "Open 9 AM to 5 PM daily. Closed Sunday.";
+
+  it("the claim itself: glued closure adjacency enumerates both claims and flags", () => {
+    const page = "9 AM – 8 PM on weekdaysClosed Sunday";
+    expect(hoursClaimsInText(page).map((c) => c.text)).toEqual([
+      "9 AM – 8 PM on weekdays",
+      "Closed Sunday",
+    ]);
+    expect(flagged(page, facts)).toBe(true);
+  });
+
+  it("spaced, glued, and boundary variants all check the range", () => {
+    for (const page of [
+      "9 AM – 8 PM on weekdaysClosed Sunday",
+      "9 AM – 8 PM on weekdays Closed Sunday",
+      "9 AM – 8 PM daily Closed Sunday",
+      "9 AM – 8 PM dailyClosed Sunday",
+      "9 AM – 8 PM on weekdays. Closed Sunday.",
+      "9 AM – 8 PM on weekdays; Closed Sunday",
+      "9 AM – 8 PM on weekdays, Closed Sunday",
+      "9 AM – 8 PM on weekdays\nClosed Sunday",
+      "9 AM – 8 PM weekdays Closed Sunday",
+      "9 AM – 8 PM weekendsClosed Sunday",
+      "9 AM – 8 PM on weekdaysClosed on Sunday",
+      "9 AM – 8 PM on Monday Closed Sunday",
+      "9 AM – 8 PM on MondayClosed Sunday",
+      "Weekdays: 9 AM – 8 PMClosed Sunday",
+      "Monday: 9 AM – 8 PMClosed Sunday",
+    ]) {
+      expect(flagged(page, facts), page).toBe(true);
+    }
+  });
+
+  it("correct hours beside the closure stand", () => {
+    for (const page of [
+      "9 AM – 5 PM on weekdaysClosed Sunday",
+      "9 AM – 5 PM on weekdays Closed Sunday",
+      "Weekdays: 9 AM – 5 PMClosed Sunday",
+    ]) {
+      expect(flagged(page, facts), page).toBe(false);
+    }
+    // A daily claim beside its own Sunday closure is the
+    // contradiction the timeless rule already flags: the
+    // daily range does not trace on the closed day.
+    expect(flagged("9 AM – 5 PM daily Closed Sunday", facts)).toBe(true);
+    expect(
+      flagged("Weekdays: 9 AM – 8 PMClosed Sunday", "Open weekdays 9 AM to 8 PM. Closed Sunday."),
+    ).toBe(false);
+  });
+
+  it("a ranges-first named group is checked on its own", () => {
+    expect(flagged("9 AM – 8 PM on Monday", "Monday 9 AM to 5 PM")).toBe(true);
+    expect(flagged("9 AM – 5 PM on Monday", "Monday 9 AM to 5 PM")).toBe(false);
+    expect(
+      flagged("9 AM – 8 PM on Monday Closed Sunday", "Closed Monday. Closed Sunday."),
+    ).toBe(true);
+  });
+
+  it("row boundaries stand: next row's range and table closure rows", () => {
+    expect(hoursClaimsInText("9 AM – 5 PM Weekdays 10 AM – 2 PM").map((c) => c.text)).toEqual([
+      "Weekdays 10 AM – 2 PM",
+    ]);
+    expect(
+      flagged("Monday 9 AM – 5 PM Weekends Closed", "Open weekdays 9 AM to 5 PM. Closed weekends."),
+    ).toBe(false);
+    expect(
+      flagged("9 AM – 8 PM Weekends: Closed", "Open weekdays 9 AM to 5 PM. Closed weekends."),
+    ).toBe(true);
   });
 });

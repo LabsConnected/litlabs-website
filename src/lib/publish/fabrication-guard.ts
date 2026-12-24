@@ -795,6 +795,20 @@ export interface HoursClaimMatch {
  * truncation). And the timeless facts fallback honors
  * excepted/closed/no-hours days: "Open daily except
  * Sunday" never vouches for "open each day".
+ *
+ * Round 20 (label prefixes, joins, closure adjacency):
+ * a label phrase binds its day token with or without a
+ * leading possessive/article ("Our weekday hours are
+ * …"), named tokens exactly as collectives, and a
+ * collective list-joined to a named day shares the
+ * range ("Open weekdays and Saturday …", or/+ joins
+ * included) — both in the shared parser, so facts and
+ * claims agree. A closure following a day group —
+ * spaced, glued ("weekdaysClosed Sunday"), or across a
+ * sentence boundary — never swallows the hours claim
+ * before it: each statement is enumerated and checked
+ * on its own, a named group after the range ("9 AM –
+ * 8 PM on Monday") included.
  */
 export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   const weekday = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?`;
@@ -802,10 +816,16 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     weekday +
     String.raw`(?:\s*[-\u2013\u2014]\s*` + weekday +
     String.raw`|\s+(?:to|through|thru)\s+` + weekday +
-    String.raw`|\s*(?:,|&|\/)\s*(?:and\s+)?` + weekday +
-    String.raw`|\s+and\s+` + weekday + String.raw`)*`;
+    String.raw`|\s*(?:,|&|\/|\+)\s*(?:and\s+)?` + weekday +
+    String.raw`|\s+(?:and|or)\s+` + weekday + String.raw`)*`;
   const time = String.raw`\d{1,2}(?::\d{2})?\s*(?:am|pm)?`;
-  const range = time + String.raw`\s*(?:[-\u2013\u2014]|\bto\b)\s*` + time + String.raw`\b`;
+  // Round 20: a range glued to the closure or collective
+  // after it ("9 AM – 8 PMClosed Sunday", "9 AM – 5
+  // PMweekdays") is the whole range, never a truncated
+  // "9 AM – 8 " the trace then misreads.
+  const range =
+    time + String.raw`\s*(?:[-\u2013\u2014]|\bto\b)\s*` + time +
+    String.raw`(?:\b|(?=(?:closed|weekdays?|weekends?|daily)\b))`;
   // Round 17/18: the collective day groups a claim may name —
   // the same phrasings the shared parser tokenizes on the
   // facts side (business-hours.ts dayTokensIn), so facts and
@@ -818,8 +838,8 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   const collective = String.raw`(?:` + allDays + String.raw`|` + weekdayGroup + String.raw`|` + weekendGroup + String.raw`)`;
   const collectiveSpec =
     collective +
-    String.raw`(?:\s*(?:,|&|\/)\s*(?:and\s+)?` + collective +
-    String.raw`|\s+and\s+` + collective + String.raw`)*`;
+    String.raw`(?:\s*(?:,|&|\/|\+)\s*(?:and\s+)?` + collective +
+    String.raw`|\s+(?:and|or)\s+` + collective + String.raw`)*`;
   // Round 18: a continuation range carrying its own trailing
   // day group ("…; 10 AM – 2 PM on weekends") is a separate
   // schedule, not a split-shift half of the claim before it.
@@ -863,8 +883,8 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     weekday +
     String.raw`(?:\s*[-\u2013\u2014]\s*` + weekday +
     String.raw`|\s+(?:to|through|thru)\s+` + weekday +
-    String.raw`|\s*(?:,|&|\/)\s*(?:and\s+)?` + weekday + rowStart +
-    String.raw`|\s+and\s+` + weekday + rowStart + String.raw`)*`;
+    String.raw`|\s*(?:,|&|\/|\+)\s*(?:and\s+)?` + weekday + rowStart +
+    String.raw`|\s+(?:and|or)\s+` + weekday + rowStart + String.raw`)*`;
   // Round 16: quantifier/adverb forms of a closure ("closed
   // on every Sunday", "closed always on Sundays", "Every
   // Sunday: Closed") are the same claim as the bare form.
@@ -872,8 +892,13 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   const closureAdverb = String.raw`(?:always\s+|usually\s+|typically\s+)?`;
   const patterns = [
     new RegExp(
-      String.raw`\bclosed(?:\s*,\s*|\s+)` + closureAdverb + String.raw`(?:on\s+)?` +
-        quantifier + closedDaySpec + String.raw`\b`,
+      // Round 20: a closure glued to the day group before
+      // it ("weekdaysClosed Sunday") is its own claim; the
+      // lookbehind names only day/collective/meridiem
+      // words, so "enclosed" never matches.
+      String.raw`(?:\bclosed|(?<=(?:weekdays?|weekends?|daily|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?|am|pm|\d))closed)(?:\s*,\s*|\s+)` +
+        closureAdverb + String.raw`(?:on\s+)?` +
+        quantifier + closedDaySpec + String.raw`(?:\b|(?=closed\b))`,
       "gi",
     ),
     new RegExp(
@@ -921,8 +946,26 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     // 2 PM", paragraph break collapsed to a space) is that
     // row's label, never the previous row's trailing group.
     new RegExp(
+      // Round 20: a closure following the group — spaced
+      // ("on weekdays Closed Sunday"), glued
+      // ("weekdaysClosed Sunday"), or across a boundary —
+      // is its own claim and never swallows this one; only
+      // a following row's range bounds the claim. A table
+      // closure row re-claiming the previous row's range
+      // ("Monday 9 AM – 5 PM Weekends Closed") is dropped
+      // by the overlap trim below.
       String.raw`\b` + ranges + String.raw`\s*,?\s*(?:on\s+)?` + collectiveSpec +
-        String.raw`\b(?!\s*:\s*(?:closed\b|` + range + String.raw`)|\s+(?:closed\b|` + range + String.raw`))`,
+        String.raw`(?:\b|(?=closed\b))(?!\s*:\s*` + range + String.raw`|\s+` + range + String.raw`)`,
+      "gi",
+    ),
+    // Round 20: a named group after the range ("9 AM –
+    // 8 PM on Monday", "…on MondayClosed Sunday") names
+    // the claim's days exactly as a collective does; "on"
+    // is required, so a following row's label is never
+    // absorbed. The closure after it is its own claim.
+    new RegExp(
+      String.raw`\b` + ranges + String.raw`\s*,?\s*on\s+` + closedDaySpec +
+        String.raw`(?:\b|(?=closed\b))(?!\s*:\s*` + range + String.raw`|\s+` + range + String.raw`)`,
       "gi",
     ),
   ];
@@ -1040,7 +1083,7 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   // statement) is kept whole and checked as before.
   const kept: typeof found = [];
   for (const c of found) {
-    if (c.patternIndex !== 5) {
+    if (c.patternIndex !== 5 && c.patternIndex !== 6) {
       kept.push(c);
       continue;
     }
@@ -1052,6 +1095,7 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
             k !== c &&
             k.patternIndex !== 0 &&
             k.patternIndex !== 5 &&
+            k.patternIndex !== 6 &&
             k.index <= c.index &&
             k.index + k.text.length > c.index &&
             k.index + k.text.length < c.index + c.text.length,

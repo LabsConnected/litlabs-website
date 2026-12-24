@@ -264,9 +264,21 @@ describe("round-13 claim 4 — severed collective label (PRRT_kwDOSpoYD87IRCZJ)"
   });
   it("label variants trip: no colon, label after, named-day label", () => {
     expectBound("Weekday hours\n9 AM to 5 PM");
-    expectBound("Monday hours 9 AM to 5 PM.");
-    expectBound("Monday to Friday hours: 9 AM to 5 PM");
-    expectBound("Tuesday hours: 10 AM to 2 PM. Open Monday 9 AM to 5 PM.");
+    // Round 20 expectation correction, stated openly: the
+    // named-day label variants below used to trip the bound
+    // because the span binding read collectives only, so
+    // "Monday hours 9 AM to 5 PM" was unplaced. The label
+    // binding now places named tokens exactly as
+    // collectives (round-20 claim 1's family), so these
+    // schedules stand as stated instead of unstating; the
+    // severed-by-newline form above still trips.
+    expectStands("Monday hours 9 AM to 5 PM.", { ranges: { 0: R } });
+    expectStands("Monday to Friday hours: 9 AM to 5 PM", {
+      ranges: { 0: R, 1: R, 2: R, 3: R, 4: R },
+    });
+    expectStands("Tuesday hours: 10 AM to 2 PM. Open Monday 9 AM to 5 PM.", {
+      ranges: { 0: R, 1: R2 },
+    });
   });
   it("the space control stands: the label credits its weekdays", () => {
     expectStands("Weekday opening hours: 9 AM to 5 PM", { ranges: weekdaysR });
