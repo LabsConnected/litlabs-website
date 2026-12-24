@@ -4758,6 +4758,23 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    wrong-location weather or time. A gazetteer-backed
  *    rewrite is the scoped remedy if revisited; no
  *    further vocabulary patch rounds.
+ *  L10 Accepted residual clarification class (Larry
+ *    bound decision Dec 24, 2026): a weather follow-up
+ *    ("What about tomorrow?") may reuse the city
+ *    supplied for an intervening time question instead
+ *    of the weather prompt's city; a country-named city
+ *    answer ("Singapore") to a fresh city ask may be
+ *    dropped as a country-only qualifier; standalone
+ *    lowercase code-shaped replies ("mi", "de") may
+ *    read as Michigan/Delaware and pair the pending
+ *    city with a wrong region; a region+country reply
+ *    ("Michigan, US", "Ontario, Canada") may look up
+ *    the region as a city instead of refining the
+ *    pending city. Pending-clarification state is
+ *    derived from transcript shape, not persisted. A
+ *    gazetteer-backed or persisted-state rewrite is
+ *    the scoped remedy if revisited; no further
+ *    clarification patch rounds.
  */
 describe("convergence audit matrix — whole place parser", () => {
   type Expected = [string, string | null, (string | null)?] | null;

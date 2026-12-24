@@ -181,6 +181,18 @@
  * instead of confident wrong-location answers; a
  * gazetteer-backed rewrite is the scoped remedy if
  * revisited. Full text in tool-executor-place.test.ts.
+ * Closed limit L10 (Larry accepted Dec 24, 2026): the
+ * residual clarification class — a weather follow-up
+ * may reuse a city supplied for an intervening time
+ * question, a country-named city answer ("Singapore")
+ * may be dropped as a country-only qualifier, lowercase
+ * code-shaped replies ("mi", "de") may read as regions,
+ * and a region+country reply ("Michigan, US") may
+ * replace the pending city instead of refining it.
+ * Pending-clarification state is derived from transcript
+ * shape, not persisted; a gazetteer-backed or
+ * persisted-state rewrite is the scoped remedy if
+ * revisited. Full text in tool-executor-place.test.ts.
  * Convergence audit rules (full text + closed limits list
  * in tool-executor-place.test.ts):
  * R41 A CAPITALIZED DAY-PART-LED NAME IS NEVER AMPUTATED
