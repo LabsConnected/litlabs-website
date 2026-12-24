@@ -4249,6 +4249,22 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    "…into next week", and "…after today" state
  *    Spring Lake, Michigan (R19), never null to
  *    history and never the forecast words as city.
+ * R94 ONE VALIDATION GATE (consolidation, Larry
+ *    Dec 24): every door proposes candidates; only
+ *    validateAssertedPlace asserts — name-shaped city,
+ *    never sentence words, predicate ("be nice"),
+ *    request phrase, purpose capture, or a preposition
+ *    stack inside the city ("Christmas over in
+ *    London"); genuine single-preposition names read
+ *    ("Lake in the Hills", "Carmel by the Sea").
+ *    Predicate vocabulary single-sourced
+ *    (PREDICATE_WORDS). A date-led capture carrying a
+ *    later stated place ("for Christmas Day over in
+ *    London, England") states that place, never the
+ *    holiday wearing its region; will-the-weather-be
+ *    and chances-of-rain tails read place-first.
+ *    Unlisted forms (L2) fall through honestly at the
+ *    gate instead of asserting a wrong place.
  *
  * CLOSED LIMITS LIST — input classes deliberately not
  * read, each honest (no place / ask / fall through)
@@ -5737,5 +5753,70 @@ describe("convergence audit matrix — whole place parser", () => {
       check(extractExplicitPlace(`Weather in ${name}`), expected, name);
       check(parsePlaceAnswer(name), expected, name);
     }
+  });
+});
+
+describe("R94 consolidation — validation gate and door parity", () => {
+  const places: Array<[string, string, string | null]> = [
+    ["Spring Lake Michigan", "Spring Lake", "Michigan"],
+    ["Grand Haven Michigan", "Grand Haven", "Michigan"],
+    ["London England", "London", "England"],
+    ["Christmas Florida", "Christmas", "Florida"],
+    ["Lake in the Hills Illinois", "Lake in the Hills", "Illinois"],
+    ["Carmel by the Sea California", "Carmel by the Sea", "California"],
+    ["Jacobs Well Queensland", "Jacobs Well", "Queensland"],
+    ["Church Point Louisiana", "Church Point", "Louisiana"],
+  ];
+  it("same stated place reads the same at every door", () => {
+    for (const [name, city, region] of places) {
+      const expected = expect.objectContaining({ city, region });
+      expect(extractExplicitPlace(`weather in ${name}`), name).toEqual(expected);
+      expect(extractExplicitPlace(`${name} what's the weather like`), name).toEqual(expected);
+      expect(extractExplicitPlace(`${name} will the weather be nice?`), name).toEqual(expected);
+      expect(extractExplicitPlace(`${name} what are the chances of rain?`), name).toEqual(expected);
+      expect(parsePlaceAnswer(name), name).toEqual(expected);
+      expect(detectTimeIntent(`what time is it in ${name}`)?.place, name).toContain(city);
+    }
+  });
+  it("round-11 claims: holiday never replaces the stated place", () => {
+    for (const q of [
+      "Weather for Christmas Day over in London, England",
+      "Weather for Christmas over in London, England",
+      "Weather for Thanksgiving Day over in London, England",
+      "weather for Christmas Day in London, England",
+    ]) {
+      expect(extractExplicitPlace(q), q).toEqual(
+        expect.objectContaining({ city: "London", region: "England" }),
+      );
+    }
+    expect(extractExplicitPlace("Weather for Christmas FL")).toEqual(
+      expect.objectContaining({ city: "Christmas", region: "Florida" }),
+    );
+    expect(extractExplicitPlace("Weather for Christmas Day")).toBeNull();
+  });
+  it("round-11 claims: predicate and chances tails state the place", () => {
+    expect(
+      extractExplicitPlace("Spring Lake Michigan will the weather be nice?"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(
+      extractExplicitPlace("Spring Lake Michigan what are the chances of rain?"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(
+      extractExplicitPlace("Grand Haven will the weather be nice tomorrow?"),
+    ).toEqual(expect.objectContaining({ city: "Grand Haven" }));
+  });
+  it("gate: furniture never asserts at any door", () => {
+    for (const q of [
+      "will the weather be nice?",
+      "what are the chances of rain?",
+      "is the weather nice?",
+    ]) {
+      const place = extractExplicitPlace(q);
+      expect(place?.city ?? "", q).not.toMatch(/^(be nice|nice|chances)$/i);
+    }
+    expect(extractExplicitPlace("weather in OK")).toEqual({
+      city: "OK",
+      region: null,
+    });
   });
 });

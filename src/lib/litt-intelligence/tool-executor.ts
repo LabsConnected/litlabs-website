@@ -62,6 +62,8 @@ import {
   lastSentenceSegment,
   leadingStripEarnsPlace,
   NAME_LEADING_WORDS,
+  PREDICATE_WORDS,
+  validateAssertedPlace,
   normalizeCountry,
   sentenceSegments,
   splitPlacePhrase,
@@ -223,18 +225,19 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
       ) {
         continue;
       }
-      const place = splitPlacePhrase(stripped);
+      const place = validateAssertedPlace(splitPlacePhrase(stripped));
       // A sentence-word city with no stated region/country is
       // furniture ("noon"); with one, it is a genuine name
       // ("Home Pennsylvania") and stands as fallback. A
       // request phrase wearing a region ("Build a website"
       // + Michigan) states no place at this door either
       // (R36).
-      if (
-        !place ||
-        isRequestPhrasePlace(place) ||
-        (isSentenceOnlyPhrase(place.city) && !place.region && !place.country)
-      ) {
+      // R94: the single validation gate asserts; the
+      // scan only proposes. A predicate city ("be
+      // nice"), a preposition stack inside the city, a
+      // request phrase, or sentence words with no
+      // region/country never assert here or anywhere.
+      if (!place) {
         continue;
       }
       // R78: a purpose/locality capture is never the
@@ -280,6 +283,38 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
         // region preposition ("in Florida") cannot
         // demote it to the bare region either.
         if (fallback) continue;
+        // R94: a date-led capture that carries a later
+        // stated place behind its own preposition
+        // ("for Christmas Day over in London, England")
+        // is the date plus that place, never a holiday
+        // town wearing the place's region. Skip it; the
+        // scan retry at "in London" reads the stated
+        // place clean. A remainder that is only a
+        // region/country label ("for Christmas in
+        // Florida") is the genuine holiday town (R90).
+        const captureTokens = capture
+          .split(/[\s,]+/)
+          .filter(Boolean);
+        const innerPrep = captureTokens.findIndex(
+          (t, i) =>
+            i >= 1 &&
+            /^(?:in|over|at|near|around)$/i.test(t) &&
+            !isCodeFormPlaceCode(t),
+        );
+        if (innerPrep >= 0) {
+          const remainder = captureTokens
+            .slice(innerPrep + 1)
+            .join(" ");
+          const remainderPlace = splitPlacePhrase(remainder);
+          if (
+            remainderPlace &&
+            (remainderPlace.region || remainderPlace.country) &&
+            knownRegionPhrase(remainderPlace.city) === null &&
+            countryNameFor(remainderPlace.city) === null
+          ) {
+            continue;
+          }
+        }
         const leading = extractLeadingPlace(message);
         if (leading) return leading;
       }
@@ -514,18 +549,13 @@ function extractKeywordAdjacentPlace(
   // "wind chill", "is rain expected" state no place).
   // Carrying a stated region/country the word is a
   // genuine name and reads ("Weather Nice France").
-  const PREDICATE_FURNITURE = new Set([
-    "nice", "good", "bad", "pleasant", "unpleasant",
-    "terrible", "awful", "great", "fine", "okay", "ok",
-    "chill", "expected", "likely", "outside", "out",
-    "sunny", "cloudy", "foggy",
-  ]);
+  // R94: predicate vocabulary is single-sourced in
+  // place-region (PREDICATE_WORDS) and enforced by the
+  // validation gate on return below.
   if (
     !place.region &&
     !place.country &&
-    tokens.every((t) =>
-      PREDICATE_FURNITURE.has(t.toLowerCase()),
-    )
+    tokens.every((t) => PREDICATE_WORDS.has(t.toLowerCase()))
   ) {
     return null;
   }
@@ -569,7 +599,7 @@ function extractKeywordAdjacentPlace(
   ) {
     return null;
   }
-  return place;
+  return validateAssertedPlace(place);
 }
 
 /** Words that make a leading phrase a sentence, not a place (R19/R20). */
@@ -686,7 +716,7 @@ function findWeatherTails(message: string): number[] {
   // intent detector fires on ("rainy", "snowy", "windy")
   // tail like their nouns.
   const candidate =
-    /\b(?:what(?:['’]s|s| is)|how(?:['’]s|s| is)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need|take|carry) an umbrella|is the weather|is (?:rain|snow) (?:expected|likely)|is it|will it|gonna|(?:going|about|expected|supposed) to (?:rain|snow)|how hot|how cold|how windy|how humid|any (?:chance|likelihood|probability|risk) of (?:rain|snow|storm|thunderstorm)|any (?:rain|snow)|(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index)|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|weather|temperature|forecast|rain|snow|wind|humidity|umbrella|rainy|snowy|windy)\b/giu;
+    /\b(?:what(?:['’]s|s| is)|how(?:['’]s|s| is)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need|take|carry) an umbrella|is the weather|will the weather be|what are the chances of (?:rain|snow)|chances of (?:rain|snow)|is (?:rain|snow) (?:expected|likely)|is it|will it|gonna|(?:going|about|expected|supposed) to (?:rain|snow)|how hot|how cold|how windy|how humid|any (?:chance|likelihood|probability|risk) of (?:rain|snow|storm|thunderstorm)|any (?:rain|snow)|(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index)|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|weather|temperature|forecast|rain|snow|wind|humidity|umbrella|rainy|snowy|windy)\b/giu;
   // R61: interrogative adjective tails are tail forms
   // exactly like the rain forms ("is it windy/humid",
   // "will it be windy", "is it going to be windy" after
@@ -706,7 +736,7 @@ function findWeatherTails(message: string): number[] {
   // "…is it about to rain", comma form included) —
   // never null, never a region corrupted by the tail.
   const interrogative =
-    /^(?:(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast|humidity|wind|rain|snow|umbrella|(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow)|(?:rain|snow)\s+chance|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))|is the weather(?:\s+(?:nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|outside|out|sunny|cloudy|foggy))?|is\s+(?:rain|snow)\s+(?:expected|likely)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need|take|carry) an umbrella|any\s+(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|any\s+(?:rain|snow)|(?:rain|snow)\s+coming|(?:is it|will it)(?:\s+(?:going|about|expected|supposed)\s+to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|(?:is it\s+)?gonna\s+(?:rain|snow)|(?:going|about|expected|supposed)\s+to\s+(?:rain|snow)|how(?:['’]s|s| is)(?:\s+it)?\s+going to\s+(?:rain|snow)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?)\b/iu;
+    /^(?:(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast|humidity|wind|rain|snow|umbrella|(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow)|(?:rain|snow)\s+chance|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))|is the weather(?:\s+(?:nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|outside|out|sunny|cloudy|foggy))?|will the weather be(?:\s+(?:nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|outside|out|sunny|cloudy|foggy))?|what are the chances of\s+(?:rain|snow)|chances of\s+(?:rain|snow)|is\s+(?:rain|snow)\s+(?:expected|likely)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need|take|carry) an umbrella|any\s+(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|any\s+(?:rain|snow)|(?:rain|snow)\s+coming|(?:is it|will it)(?:\s+(?:going|about|expected|supposed)\s+to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|(?:is it\s+)?gonna\s+(?:rain|snow)|(?:going|about|expected|supposed)\s+to\s+(?:rain|snow)|how(?:['’]s|s| is)(?:\s+it)?\s+going to\s+(?:rain|snow)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?)\b/iu;
   // Polite suffixes end a bare tail with or without their
   // comma (R27): "weather, please" and "weather, thanks"
   // read like "weather please". Time phrases are tail forms
@@ -874,7 +904,7 @@ function leadingPlaceBeforeTail(
   ) {
     return null;
   }
-  return place;
+  return validateAssertedPlace(place);
 }
 
 /**

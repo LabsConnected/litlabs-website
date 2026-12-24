@@ -32,6 +32,7 @@ import {
   dropPrepositionBeforeRegion,
   firstSentenceSegment,
   isRequestPhrasePlace,
+  validateAssertedPlace,
   isSentenceOnlyPhrase,
   regionMatchesAdmin1,
   splitPlacePhrase,
@@ -324,7 +325,8 @@ export function detectTimeIntent(
         !localityPhrase &&
         !determinerGeneric &&
         !isSentenceOnlyPhrase(place) &&
-        !isRequestPhrasePlace(split)
+        !isRequestPhrasePlace(split) &&
+        validateAssertedPlace(split) !== null
       ) {
         return { place };
       }

@@ -2138,6 +2138,77 @@ export function isRequestPhrasePlace(place: ExplicitPlace): boolean {
 }
 
 /**
+ * Predicate/question furniture (R65, single-sourced R94):
+ * words a weather predicate carries and a city name alone
+ * never does. One set, consumed by the validation gate and
+ * every door — the adjacent door's private copy is gone, so
+ * the class cannot drift between doors again.
+ */
+export const PREDICATE_WORDS = new Set([
+  "nice", "good", "bad", "pleasant", "unpleasant",
+  "terrible", "awful", "great", "fine", "okay", "ok",
+  "chill", "expected", "likely", "outside", "out",
+  "sunny", "cloudy", "foggy",
+  // Copula forms heading a predicate ("be nice", "is
+  // nice") belong to the sentence, never to a city.
+  "be", "is", "are", "was", "were", "looking", "feel",
+  "feels",
+]);
+
+const CITY_PREPOSITIONS = new Set([
+  "in", "for", "at", "near", "around", "over", "on",
+  "by", "to", "from", "into", "after", "during", "with",
+]);
+
+/**
+ * THE validation gate (R94, consolidation): every door
+ * proposes candidates; only this gate asserts. A candidate
+ * asserts only when its city is name-shaped — never
+ * sentence words, never a predicate, never a request
+ * phrase, never a preposition stack riding inside the
+ * city ("Christmas over in London" states no such city;
+ * genuine single-preposition names — "Lake in the
+ * Hills", "Stoke by Nayland", "Carmel by the Sea" —
+ * carry exactly one and read). Carrying a stated
+ * region/country, a sentence-word or predicate city is a
+ * genuine name ("Home Pennsylvania", "Nice France") and
+ * reads. Gate failure is honest fall-through at the
+ * calling door, never a wrong-place assertion — an
+ * unlisted form (L2) now falls through instead of
+ * asserting, which is what ends the patch cycle.
+ */
+export function validateAssertedPlace(
+  place: ExplicitPlace | null,
+): ExplicitPlace | null {
+  if (!place || !place.city.trim()) return null;
+  if (isRequestPhrasePlace(place)) return null;
+  const tokens = place.city.split(/[\s,]+/).filter(Boolean);
+  const prepositions = tokens.filter(
+    (t, i) =>
+      i > 0 &&
+      CITY_PREPOSITIONS.has(t.toLowerCase()) &&
+      !isCodeFormPlaceCode(t),
+  );
+  if (prepositions.length >= 2) return null;
+  if (!place.region && !place.country) {
+    if (isSentenceOnlyPhrase(place.city)) return null;
+    // Code form wins (R29): "OK" is Oklahoma, never
+    // the predicate it lowercases to.
+    if (
+      tokens.every(
+        (t) =>
+          PREDICATE_WORDS.has(t.toLowerCase()) &&
+          !isCodeFormPlaceCode(t),
+      )
+    ) {
+      return null;
+    }
+    if (isPurposeCapture(tokens, place)) return null;
+  }
+  return place;
+}
+
+/**
  * Clean one token: punctuation and spacing go, letters (unicode
  * included), digits, internal apostrophes and hyphens stay (R10).
  * "Tromsø" stays "Tromsø"; "32501" stays "32501".
