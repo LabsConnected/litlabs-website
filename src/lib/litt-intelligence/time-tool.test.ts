@@ -128,6 +128,40 @@ describe("resolveTimeZoneForPlace", () => {
     await expect(resolveTimeZoneForPlace("Kyoto", geocode)).resolves.toBe("Asia/Tokyo");
   });
 
+  it("claim 6: splits city + trailing region, comma or not, abbreviation or full name", async () => {
+    // Geocoder mirroring Open-Meteo: the full phrase "Spring Lake
+    // Michigan" returns nothing; "Spring Lake" returns NC first,
+    // Michigan third. Only region-aware selection lands Detroit.
+    const springLakes = async (city: string) =>
+      city.toLowerCase() === "spring lake"
+        ? [
+            { timezone: "America/New_York", admin1: "North Carolina" },
+            { timezone: "America/New_York", admin1: "New Jersey" },
+            { timezone: "America/Detroit", admin1: "Michigan" },
+          ]
+        : [];
+    await expect(
+      resolveTimeZoneForPlace("Spring Lake Michigan", springLakes),
+    ).resolves.toBe("America/Detroit");
+    await expect(
+      resolveTimeZoneForPlace("Spring Lake, MI", springLakes),
+    ).resolves.toBe("America/Detroit");
+    await expect(
+      resolveTimeZoneForPlace("Spring Lake, mi", springLakes),
+    ).resolves.toBe("America/Detroit");
+    // Control: full-name comma form already worked.
+    await expect(
+      resolveTimeZoneForPlace("Spring Lake, Michigan", springLakes),
+    ).resolves.toBe("America/Detroit");
+    // Honesty: a stated region with no match never guesses another.
+    await expect(
+      resolveTimeZoneForPlace("Spring Lake, Texas", springLakes),
+    ).resolves.toBeNull();
+    await expect(
+      resolveTimeZoneForPlace("Spring Lake Texas", springLakes),
+    ).resolves.toBeNull();
+  });
+
   it("returns null when nothing can resolve the place", async () => {
     await expect(resolveTimeZoneForPlace("Atlantis", noGeocode)).resolves.toBeNull();
     await expect(
@@ -161,5 +195,129 @@ describe("isValidTimeZone", () => {
     expect(isValidTimeZone("UTC")).toBe(true);
     expect(isValidTimeZone("Not/AZone")).toBe(false);
     expect(isValidTimeZone("london")).toBe(false);
+  });
+});
+
+describe("resolveTimeZoneForPlace — PR #1364 round 2 (country-aware)", () => {
+  it("claim 1: 'Windsor, Ontario' geocodes the city, matches the province", async () => {
+    const seen: string[] = [];
+    const geocode = async (city: string) => {
+      seen.push(city);
+      return city === "Windsor"
+        ? [
+            { timezone: "Europe/London", admin1: "England", country: "United Kingdom" },
+            { timezone: "America/Toronto", admin1: "Ontario", country: "Canada" },
+          ]
+        : [];
+    };
+    await expect(
+      resolveTimeZoneForPlace("Windsor, Ontario", geocode),
+    ).resolves.toBe("America/Toronto");
+    expect(seen).toEqual(["Windsor"]);
+  });
+
+  it("claim 3: 'Perth, WA, AU' is Western Australia, never Washington or Scotland", async () => {
+    const geocode = async (city: string) =>
+      city === "Perth"
+        ? [
+            { timezone: "Europe/London", admin1: "Scotland", country: "United Kingdom" },
+            { timezone: "Australia/Perth", admin1: "Western Australia", country: "Australia" },
+          ]
+        : [];
+    await expect(
+      resolveTimeZoneForPlace("Perth, WA, AU", geocode),
+    ).resolves.toBe("Australia/Perth");
+    // Control: bare Perth still resolves from the curated table.
+    await expect(resolveTimeZoneForPlace("Perth", async () => [])).resolves.toBe(
+      "Australia/Perth",
+    );
+  });
+
+  it("a stated region overrides the curated city table ('London, Ontario')", async () => {
+    const geocode = async (city: string) =>
+      city === "London"
+        ? [
+            { timezone: "Europe/London", admin1: "England", country: "United Kingdom" },
+            { timezone: "America/Toronto", admin1: "Ontario", country: "Canada" },
+          ]
+        : [];
+    await expect(
+      resolveTimeZoneForPlace("London, Ontario", geocode),
+    ).resolves.toBe("America/Toronto");
+    // Control: bare London still resolves from the table.
+    await expect(resolveTimeZoneForPlace("London", async () => [])).resolves.toBe(
+      "Europe/London",
+    );
+  });
+
+  it("claim 2: unicode cities and ZIPs reach the geocoder intact", async () => {
+    const seen: string[] = [];
+    const geocode = async (city: string) => {
+      seen.push(city);
+      if (city === "Tromsø")
+        return [{ timezone: "Europe/Oslo", admin1: "Troms", country: "Norway" }];
+      if (city === "São Paulo")
+        return [
+          { timezone: "America/Sao_Paulo", admin1: "São Paulo", country: "Brazil" },
+        ];
+      if (city === "32501")
+        return [
+          { timezone: "America/Chicago", admin1: "Florida", country: "United States" },
+        ];
+      return [];
+    };
+    await expect(resolveTimeZoneForPlace("Tromsø", geocode)).resolves.toBe(
+      "Europe/Oslo",
+    );
+    await expect(resolveTimeZoneForPlace("São Paulo", geocode)).resolves.toBe(
+      "America/Sao_Paulo",
+    );
+    await expect(
+      resolveTimeZoneForPlace("32501, Florida", geocode),
+    ).resolves.toBe("America/Chicago");
+    await expect(
+      resolveTimeZoneForPlace("Florida 32501", geocode),
+    ).resolves.toBe("America/Chicago");
+    expect(seen).toEqual(["Tromsø", "São Paulo", "32501", "32501"]);
+  });
+});
+
+describe("resolveTimeZoneForPlace — PR #1364 round 3 (code-to-code country)", () => {
+  it("claim 2: 'Prague, CZ' matches the geocoder country_code, not only its name", async () => {
+    const geocode = async (city: string) =>
+      city === "Prague"
+        ? [
+            { timezone: "America/Chicago", admin1: "Oklahoma", country: "United States", countryCode: "US" },
+            { timezone: "Europe/Prague", admin1: "Prague", country: "Czechia", countryCode: "CZ" },
+          ]
+        : [];
+    await expect(
+      resolveTimeZoneForPlace("Prague, CZ", geocode),
+    ).resolves.toBe("Europe/Prague");
+    await expect(
+      resolveTimeZoneForPlace("Prague, Czechia", geocode),
+    ).resolves.toBe("Europe/Prague");
+  });
+
+  it("claim 1/3: 'De Pere, Wisconsin' and 'Victoria, BC' geocode the whole city", async () => {
+    const seen: string[] = [];
+    const geocode = async (city: string) => {
+      seen.push(city);
+      if (city === "De Pere")
+        return [{ timezone: "America/Chicago", admin1: "Wisconsin", country: "United States", countryCode: "US" }];
+      if (city === "Victoria")
+        return [
+          { timezone: "Australia/Melbourne", admin1: "Victoria", country: "Australia", countryCode: "AU" },
+          { timezone: "America/Vancouver", admin1: "British Columbia", country: "Canada", countryCode: "CA" },
+        ];
+      return [];
+    };
+    await expect(
+      resolveTimeZoneForPlace("De Pere, Wisconsin", geocode),
+    ).resolves.toBe("America/Chicago");
+    await expect(
+      resolveTimeZoneForPlace("Victoria, BC", geocode),
+    ).resolves.toBe("America/Vancouver");
+    expect(seen).toEqual(["De Pere", "Victoria"]);
   });
 });

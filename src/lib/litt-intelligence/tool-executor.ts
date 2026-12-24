@@ -43,6 +43,15 @@ import {
   detectIncompleteSearchAsk,
   incompleteSearchClarification,
 } from "./search-intent";
+import {
+  countryNameFor,
+  knownRegionPhrase,
+  leadingStripEarnsPlace,
+  splitPlacePhrase,
+  type ExplicitPlace,
+} from "./place-region";
+
+export type { ExplicitPlace };
 
 /* ── Types ──────────────────────────────────────────────────────── */
 
@@ -50,39 +59,44 @@ export type ToolId = "weather" | "time" | "web_search" | "web_fetch" | "browser_
 
 /* ── Explicit location extraction ──────────────────────────────── */
 
-const NON_CITY_WORDS = new Set([
-  "the", "this", "that", "my", "your", "our", "a", "an",
-  "morning", "afternoon", "evening", "night", "day", "week", "month", "year",
-  "forecast", "weather", "general", "particular", "future", "past",
-  "summer", "winter", "spring", "fall", "autumn",
-  "today", "tomorrow", "yesterday",
-  "celsius", "fahrenheit",
-  "here", "there", "everywhere",
-]);
-
 /**
- * Extracts an explicit city name from a weather-related message.
- * Matches patterns like "weather in Grand Haven", "temperature in Detroit", etc.
+ * Extracts an explicit place from a weather-related message.
+ * Matches patterns like "weather in Grand Haven", "weather like in
+ * Spring Lake Michigan", "temperature in 49456".
  */
-export function extractExplicitLocation(message: string): string | null {
+export function extractExplicitPlace(message: string): ExplicitPlace | null {
   const lower = message.toLowerCase();
   if (!WEATHER_KEYWORDS.some((kw) => lower.includes(kw))) return null;
 
+  // Unicode place names and stated ZIPs are place tokens too
+  // (round-2 claim 2): "Tromsø", "São Paulo", "32501, Florida",
+  // "Florida 32501" all capture whole; splitPlacePhrase owns the
+  // city/region/country reading and the forecast terminators.
+  const token = String.raw`(?:[\p{L}][\p{L}\p{M}'’-]*|\d{5}(?:-\d{4})?)`;
+  const capture = `(${token}(?:[\\s,]+${token}){0,4})`;
   const patterns = [
-    /\b(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\b[^.!?]*?\b(?:in|for|at|near)\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?)/i,
-    /\b(?:how hot|how cold|is it hot|is it cold|is it raining|is it snowing)\b[^.!?]*?\b(?:in|at)\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?)/i,
-    /\b(?:what's|whats|what is)\s+(?:the\s+)?weather\b[^.!?]*?\b(?:in|like in|for|at)\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?)/i,
+    new RegExp(
+      String.raw`\b(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\b[^.!?]*?\b(?:in|for|at|near)\s+` +
+        capture,
+      "iu",
+    ),
+    new RegExp(
+      String.raw`\b(?:how hot|how cold|is it hot|is it cold|is it raining|is it snowing)\b[^.!?]*?\b(?:in|at)\s+` +
+        capture,
+      "iu",
+    ),
+    new RegExp(
+      String.raw`\b(?:what's|whats|what is)\s+(?:the\s+)?weather\b[^.!?]*?\b(?:in|like in|for|at)\s+` +
+        capture,
+      "iu",
+    ),
   ];
 
   for (const pattern of patterns) {
     const match = message.match(pattern);
     if (match?.[1]) {
-      const city = match[1].trim();
-      const firstWord = city.split(/\s+/)[0].toLowerCase();
-      // Filter out non-city words — check both the full capture and the first word
-      if (!NON_CITY_WORDS.has(city.toLowerCase()) && !NON_CITY_WORDS.has(firstWord)) {
-        return city;
-      }
+      const place = splitPlacePhrase(match[1]);
+      if (place) return place;
     }
   }
 
@@ -90,17 +104,288 @@ export function extractExplicitLocation(message: string): string | null {
 }
 
 /**
- * Extracts a location from conversation history by scanning prior
- * user messages for explicit city mentions in weather context.
- * Used for follow-ups like "What about tomorrow?" after "weather in Grand Haven".
+ * Extracts an explicit city name from a weather-related message.
+ * Kept for existing callers; new code should use
+ * extractExplicitPlace so a stated region is never dropped.
  */
-function extractLocationFromHistory(history: ConversationTurn[]): string | null {
+export function extractExplicitLocation(message: string): string | null {
+  return extractExplicitPlace(message)?.city ?? null;
+}
+
+/** Replies that are never a place answer, however short. */
+const NON_PLACE_ANSWERS = new Set([
+  "yes", "no", "ok", "okay", "sure", "thanks", "thank you", "never mind",
+  "nevermind", "stop", "cancel", "what", "why", "how", "idk", "dunno",
+  "here", "there", "home", "my house", "current location",
+]);
+
+/**
+ * Generic place words that are never the whole remainder city
+ * on their own (R17). "<state> City" is a city name, not city
+ * + region (claim 5): a leading label strips only when the
+ * remainder is a real place, never when its city reduces to
+ * one of these alone ("New York City" must not become city
+ * "City"; "Virginia Beach Virginia" must not become city
+ * "Beach"; "Malta Bend" must not become a Malta search for
+ * "Bend"). Heuristic, not a gazetteer: a real lone-generic
+ * city spoken region-first ("Oregon Bend") also reads
+ * city-first, and the fuller name goes to the geocoder.
+ */
+const GENERIC_PLACE_SUFFIXES = new Set([
+  "city", "town", "village", "county", "township", "borough",
+  "beach", "bend", "falls", "springs", "harbor", "harbour",
+  "point", "grove", "rapids", "heights", "valley", "creek",
+  "cove", "landing", "crossing", "junction", "worth",
+]);
+
+function remainderIsRealPlace(words: string[]): boolean {
+  if (words.length === 0) return false;
+  if (
+    words.length === 1 &&
+    GENERIC_PLACE_SUFFIXES.has(words[0].toLowerCase())
+  ) {
+    return false;
+  }
+  const place = splitPlacePhrase(words.join(" "));
+  if (!place) return false;
+  // A generic word is never the whole remainder city (R17):
+  // "Beach Virginia" after "Virginia", "City Texas" after
+  // "Texas" — the generic word belongs to the city name in
+  // front of it, so the phrase reads city-first.
+  if (
+    !place.city.includes(" ") &&
+    GENERIC_PLACE_SUFFIXES.has(place.city.toLowerCase())
+  ) {
+    return false;
+  }
+  // A label never eats a label (R14): when the remainder is
+  // itself only a region/country label — "BC" after
+  // "Victoria", "Indiana" after "Peru", "Missouri" after
+  // "Mexico" — the leading word is the city and the label is
+  // its trailing region/country, the standard order. A
+  // remainder carrying its own region/country context
+  // ("Spring Lake Michigan", "Perth WA") is a city reading
+  // and strips normally.
+  if (
+    !place.region &&
+    !place.country &&
+    (knownRegionPhrase(place.city) !== null ||
+      countryNameFor(place.city) !== null)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Parse a bare place answer to a pending "what city?" ask — the
+ * shapes a person actually answers with, including voice
+ * transcription order ("Michigan Spring Lake Michigan",
+ * "49456 Spring Lake Michigan"). Returns null for anything that is
+ * not plainly a place: the caller must not steal a new topic.
+ * Acceptance is conservative (claim 3): URLs, links, emails, and
+ * domain-shaped text never parse as places — "https://example.com"
+ * once became the city "httpsexamplecom" and fired weather instead
+ * of web fetch.
+ */
+export function parsePlaceAnswer(message: string): ExplicitPlace | null {
+  const trimmed = message.trim().replace(/[?.!]+$/, "").trim();
+  if (!trimmed || trimmed.length > 60) return null;
+  if (NON_PLACE_ANSWERS.has(trimmed.toLowerCase())) return null;
+  // A question is a new topic, not an answer.
+  if (/\?/.test(message)) return null;
+  if (/\b(what|why|how|when|where|who|can|could|please|tell|show|build|make|change|read)\b/i.test(trimmed)) {
+    return null;
+  }
+  // Links and addresses are never places: a scheme, a path slash,
+  // an email @, or a domain-shaped token (word.word) rejects the
+  // whole answer — a fresh fetch/search intent owns it instead.
+  if (
+    /https?:\/\//i.test(trimmed) ||
+    trimmed.includes("/") ||
+    trimmed.includes("@") ||
+    /\bwww\./i.test(trimmed) ||
+    /[A-Za-z0-9]\.[A-Za-z]{2,}\b/.test(trimmed)
+  ) {
+    return null;
+  }
+
+  if (trimmed.split(/[\s,]+/).filter(Boolean).length > 6) return null;
+  // Comma structure wins (R12): explicit comma slots are
+  // city/region/country (R9) and the first slot is the city —
+  // "Victoria, BC", "Peru, Indiana", "Mexico, Missouri" must
+  // never flatten into words for the leading-label strip to
+  // eat. Leading stripping below is comma-free spoken order
+  // only ("Michigan Spring Lake Michigan").
+  if (trimmed.includes(",")) return splitPlacePhrase(trimmed);
+
+  const zip = trimmed.match(/\b(\d{5})(?:-\d{4})?\b/);
+  const words = trimmed
+    .replace(/\b\d{5}(?:-\d{4})?\b/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length > 6) return null;
+
+  // Strip a leading region name ("Michigan Spring Lake …",
+  // "Ontario Windsor", "Western Australia Perth") — spoken
+  // answers often name the region first, then repeat it. Only
+  // when the remainder is a real place (round-1 claim 5): "New
+  // York City" keeps its name whole, with no region asserted —
+  // the phrase states none, and asserting one would misdirect
+  // "Michigan City" (Indiana) to Michigan. And only when the
+  // strip earns its place against the city-first reading
+  // (R16): when a recognized trailing region/country already
+  // accounts for every word, an inconsistent leading word
+  // belongs to the city name ("Malta Bend Missouri", "FT
+  // Worth Texas"). A bare region answer ("Michigan") is
+  // handled by splitPlacePhrase below as city=Michigan, which
+  // the geocoder resolves.
+  let region: string | null = null;
+  let country: string | null = null;
+  // A leading country name strips the same way ("Canada
+  // Toronto", "Australia Perth WA") and then governs how the
+  // remaining region reads.
+  for (const len of [2, 1]) {
+    if (words.length <= len) continue;
+    const phrase = words.slice(0, len).join(" ");
+    const stated = countryNameFor(phrase);
+    if (
+      stated &&
+      remainderIsRealPlace(words.slice(len)) &&
+      leadingStripEarnsPlace(words, {
+        kind: "country",
+        phrase,
+        value: stated,
+        country: stated,
+      })
+    ) {
+      country = stated;
+      words.splice(0, len);
+      break;
+    }
+  }
+  for (const len of [3, 2, 1]) {
+    if (words.length <= len) continue;
+    const phrase = words.slice(0, len).join(" ");
+    // A short leading code reads as a code only when written as
+    // one (uppercase) — same rule as the trailing split.
+    if (
+      len === 1 &&
+      phrase.length <= 3 &&
+      phrase !== phrase.toUpperCase()
+    ) {
+      continue;
+    }
+    // A stripped country governs how the leading region reads
+    // (R8): "Canada Victoria …" never strips an Australian
+    // region out from under a stated Canada.
+    const known = knownRegionPhrase(phrase, country);
+    if (
+      known &&
+      remainderIsRealPlace(words.slice(len)) &&
+      leadingStripEarnsPlace(
+        words,
+        {
+          kind: "region",
+          phrase,
+          value: known.region,
+          country: known.country,
+        },
+        country,
+      )
+    ) {
+      region = known.region;
+      country = known.country;
+      words.splice(0, len);
+      break;
+    }
+  }
+
+  if (zip) {
+    const rest =
+      words.length > 0 ? splitPlacePhrase(words.join(" "), country) : null;
+    // "32501, Florida" / "Florida 32501": the words beside the ZIP
+    // are the region cross-check, never the city (round-2 claim 2).
+    const regionOnly = rest ? knownRegionPhrase(rest.city, rest.country) : null;
+    const finalCountry =
+      country ?? rest?.country ?? regionOnly?.country ?? null;
+    const finalRegion = region ?? rest?.region ?? regionOnly?.region ?? null;
+    return finalCountry
+      ? { city: zip[1], region: finalRegion, country: finalCountry }
+      : { city: zip[1], region: finalRegion };
+  }
+  if (words.length === 0) return null;
+  const place = splitPlacePhrase(words.join(" "), country);
+  if (!place) return null;
+  const finalCountry = country ?? place.country ?? null;
+  const finalRegion = region ?? place.region;
+  return finalCountry
+    ? { city: place.city, region: finalRegion, country: finalCountry }
+    : { city: place.city, region: finalRegion };
+}
+
+/** The deterministic asks whose answer is a bare place. */
+const WEATHER_CITY_ASK = "what city should I check?";
+const TIME_CITY_ASK = "which city should I use?";
+
+/**
+ * When the immediately preceding assistant turn asked which city
+ * (weather or time) and the current message is a bare place, the
+ * pending ask completes with that place — it does not start over
+ * in the agent loop. Returns the tool to complete + the place.
+ */
+export function detectPlaceAnswerFollowUp(
+  message: string,
+  history?: ConversationTurn[],
+): {
+  tool: "weather" | "time";
+  place: ExplicitPlace;
+  weatherType: "current" | "hourly" | "daily";
+  weatherDayOffset: number;
+} | null {
+  if (!history || history.length === 0) return null;
+  const last = history[history.length - 1];
+  if (last.role !== "assistant") return null;
+  const tool = last.content.includes(WEATHER_CITY_ASK)
+    ? "weather"
+    : last.content.includes(TIME_CITY_ASK)
+      ? "time"
+      : null;
+  if (!tool) return null;
+  const place = parsePlaceAnswer(message);
+  if (!place) return null;
+  // Completing the ask answers the question that was asked
+  // (claim 2): the pending user question's weather type and day
+  // offset ride along — "weather tomorrow?" + a city is tomorrow's
+  // forecast, never current weather.
+  const pending = history[history.length - 2];
+  const pendingText =
+    pending?.role === "user" ? pending.content : "";
+  return {
+    tool,
+    place,
+    weatherType: detectWeatherIntent(pendingText) ?? "current",
+    weatherDayOffset: extractWeatherDayOffset(pendingText),
+  };
+}
+
+/**
+ * Extracts a place from conversation history by scanning prior
+ * user messages for explicit city mentions in weather context, and
+ * for bare place answers to a city ask. Used for follow-ups like
+ * "What about tomorrow?" after "weather in Grand Haven".
+ */
+function extractPlaceFromHistory(history: ConversationTurn[]): ExplicitPlace | null {
   const recent = history.slice(-6);
   for (let i = recent.length - 1; i >= 0; i--) {
     const turn = recent[i];
-    if (turn.role === "user") {
-      const loc = extractExplicitLocation(turn.content);
-      if (loc) return loc;
+    if (turn.role !== "user") continue;
+    const explicit = extractExplicitPlace(turn.content);
+    if (explicit) return explicit;
+    const prev = recent[i - 1];
+    if (prev?.role === "assistant" && prev.content.includes(WEATHER_CITY_ASK)) {
+      const answered = parsePlaceAnswer(turn.content);
+      if (answered) return answered;
     }
   }
   return null;
@@ -329,7 +614,7 @@ export function hasDanglingReference(message: string): boolean {
  * the single piece of context a referential follow-up needs. Returns a
  * noun-phrase-sized string ("Grand Haven State Park"), never the prior
  * turn's full text: history is mined for the referent, not spliced
- * into the query. Mirrors the weather lane's extractLocationFromHistory.
+ * into the query. Mirrors the weather lane's extractPlaceFromHistory.
  */
 export function extractSearchReferent(
   history: ConversationTurn[],
@@ -467,6 +752,8 @@ export function detectToolIntent(
   weatherType?: "current" | "hourly" | "daily";
   weatherDayOffset?: number;
   timePlace?: string | null;
+  /** Bare place answering a pending city ask (weather/time). */
+  placeAnswer?: ExplicitPlace;
 } | null {
   // An explicit "search the web" directive outranks every keyword
   // shortcut — the user named the tool they want used.
@@ -494,11 +781,42 @@ export function detectToolIntent(
   const timeIntent = detectTimeIntent(message);
   if (timeIntent) return { tool: "time", timePlace: timeIntent.place };
 
-  // Check for explicit URL fetch intent ("read https://…", a bare URL, …).
-  // Runs before web search: a concrete URL is a more specific instruction
-  // than a keyword-matched search.
+  // Check for explicit URL fetch intent ("read https://…", a bare URL, …)
+  // BEFORE the pending-ask completion: a fresh fetch intent always
+  // wins over the pending ask (claim 3 — a pasted link after "what
+  // city?" is a link, never a city). Runs before web search too: a
+  // concrete URL is a more specific instruction than a keyword match.
   if (detectWebFetchIntent(message)) {
     return { tool: "web_fetch" };
+  }
+
+  // Bare place answering the pending "what city?" ask (Larry,
+  // 2026-12-23): completes that ask deterministically, carrying
+  // the pending question's weather type and day offset (claim 2).
+  // Without this the answer fell into the agent loop and sat in
+  // Thinking until he stopped it. Runs after self-contained
+  // weather/time/fetch intents so a fresh question always wins
+  // over the pending ask.
+  const placeAnswer = detectPlaceAnswerFollowUp(message, history);
+  if (placeAnswer) {
+    return placeAnswer.tool === "weather"
+      ? {
+          tool: "weather",
+          weatherType: placeAnswer.weatherType,
+          weatherDayOffset: placeAnswer.weatherDayOffset,
+          placeAnswer: placeAnswer.place,
+        }
+      : {
+          tool: "time",
+          timePlace: [
+            placeAnswer.place.city,
+            placeAnswer.place.region,
+            placeAnswer.place.country,
+          ]
+            .filter(Boolean)
+            .join(", "),
+          placeAnswer: placeAnswer.place,
+        };
   }
 
   // Check for web search intent
@@ -610,6 +928,14 @@ export async function detectAndExecuteTool(
      * and are unaffected. Undefined = browsing allowed.
      */
     webBrowsingEnabled?: boolean;
+    /**
+     * The sending device's IANA timezone (browser Intl), when the
+     * client provides it. A bare "what time is it?" answers in the
+     * user's own zone instead of interrogating for a city — the
+     * device clock's zone is known location context, not a guess.
+     * Validated before use; an invalid value is ignored.
+     */
+    clientTimeZone?: string;
   },
 ): Promise<ToolExecutionResult> {
   // Incomplete search ask (Larry 2026-12-13): clarify, never deny,
@@ -633,11 +959,11 @@ export async function detectAndExecuteTool(
   }
 
   if (intent.tool === "weather") {
-    return executeWeatherTool(userId, message, intent.weatherType ?? "current", intent.weatherDayOffset ?? 0, options?.headers, options?.history);
+    return executeWeatherTool(userId, message, intent.weatherType ?? "current", intent.weatherDayOffset ?? 0, options?.headers, options?.history, intent.placeAnswer);
   }
 
   if (intent.tool === "time") {
-    return executeTimeTool(userId, intent.timePlace ?? null, options?.headers, options?.now);
+    return executeTimeTool(userId, intent.timePlace ?? null, options?.headers, options?.now, options?.clientTimeZone);
   }
 
   if (
@@ -688,12 +1014,14 @@ async function executeWeatherTool(
   dayOffset: number,
   headers?: Headers,
   history?: ConversationTurn[],
+  placeAnswer?: ExplicitPlace,
 ): Promise<ToolExecutionResult> {
-  // 1. Try to extract explicit location from the message
-  const explicitCity = extractExplicitLocation(message);
+  // 1. A bare place answering the pending city ask wins, then an
+  //    explicit place stated in the message itself.
+  const explicitPlace = placeAnswer ?? extractExplicitPlace(message);
 
   // 2. Try to extract location from conversation history (for follow-ups)
-  const historyCity = explicitCity ? null : extractLocationFromHistory(history ?? []);
+  const historyPlace = explicitPlace ? null : extractPlaceFromHistory(history ?? []);
 
   // 3. Load user context (saved location, Vercel geo, capabilities)
   const ctx = await getUserContext(userId, {
@@ -702,12 +1030,12 @@ async function executeWeatherTool(
   });
 
   // 4. Override location if explicit or history city found (this request only)
-  const overrideCity = explicitCity ?? historyCity;
-  if (overrideCity) {
+  const overridePlace = explicitPlace ?? historyPlace;
+  if (overridePlace) {
     ctx.location = {
-      city: overrideCity,
-      region: null,
-      country: null,
+      city: overridePlace.city,
+      region: overridePlace.region,
+      country: overridePlace.country ?? null,
       latitude: null,
       longitude: null,
       source: "confirmed",
@@ -779,6 +1107,7 @@ async function executeTimeTool(
   place: string | null,
   headers?: Headers,
   now?: Date,
+  clientTimeZone?: string,
 ): Promise<ToolExecutionResult> {
   const metadata: ToolMetadata = {
     tool: "time",
@@ -807,9 +1136,24 @@ async function executeTimeTool(
     // Placeless ask ("what time is it?") — the user's own saved zone.
     timeZone = ctx.timezone;
     placeLabel = `your timezone (${ctx.timezone})`;
+  } else if (clientTimeZone && isValidTimeZone(clientTimeZone)) {
+    // No saved zone — the sending device's own zone. Known context
+    // from the user's phone, never a guessed city.
+    timeZone = clientTimeZone;
+    placeLabel = `your timezone (${clientTimeZone})`;
   } else if (ctx.location.city) {
-    timeZone = await resolveTimeZoneForPlace(ctx.location.city);
-    placeLabel = ctx.location.city;
+    // Saved city + region + country together: the region and
+    // country disambiguate same-name cities exactly as stated
+    // ones do (Perth, WA, AU is never Washington).
+    const savedPlace = [
+      ctx.location.city,
+      ctx.location.region,
+      ctx.location.country,
+    ]
+      .filter(Boolean)
+      .join(", ");
+    timeZone = await resolveTimeZoneForPlace(savedPlace);
+    placeLabel = savedPlace;
   }
 
   if (!timeZone || !placeLabel) {

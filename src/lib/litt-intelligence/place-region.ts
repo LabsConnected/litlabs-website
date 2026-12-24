@@ -1,0 +1,921 @@
+/**
+ * Shared place/region parsing for the deterministic tools
+ * (weather, time). ONE normalization path (PR #1364 review rounds,
+ * 2026-12-23): every region source — parsed from the message,
+ * saved in preferences, platform geo header, abbreviation, any
+ * case — normalizes through normalizeRegion before any geocoder
+ * admin1 comparison. Round 1: saved "MI" and time "Spring Lake,
+ * MI" missed because only explicitly parsed regions normalized.
+ * Round 2 rules:
+ *
+ * R8 COUNTRY AWARENESS. Normalization knows the country context.
+ *    A US state alias expands only in US context, or when no
+ *    country is stated (stated precedence: with no country, a
+ *    colliding alias reads as the US state — "Perth, WA" alone
+ *    is Washington and fails honestly rather than guessing
+ *    Australia). With a non-US country present the region passes
+ *    through exactly as stated, never rewritten to a US state:
+ *    Perth, WA, AU stays Perth, WA, AU. Admin1 matching expands
+ *    the stated code inside its own country (WA/AU matches
+ *    "Western Australia", ON/CA matches "Ontario") without
+ *    rewriting the stated value.
+ * R9 THE COMMA SLOT IS A REGION SLOT regardless of country:
+ *    "Windsor, Ontario" splits city/region; the region is
+ *    carried as admin1 match context, never swallowed into the
+ *    city name. A trailing known country ("Perth, WA, AU",
+ *    "Paris, France") is country context, matched against the
+ *    geocoder's country, not a region.
+ * R10 NOTHING IS STRIPPED SILENTLY. A stated ZIP survives as a
+ *    ZIP and resolves as one, with a stated region kept as the
+ *    cross-check, in either order. Unicode place names survive
+ *    intact. Cleanup removes punctuation and spacing, never
+ *    letters or digits that carry place meaning.
+ * R11 HONESTY. No wrong-country or wrong-state guessing: an
+ *    unmatched stated region/country is reported plainly by the
+ *    callers instead of serving a same-named place elsewhere.
+ * Round 3 rules (full text in tool-executor-place.test.ts):
+ * R12 COMMA STRUCTURE WINS: comma slots are city/region/
+ *    country; leading label stripping is comma-free only.
+ * R13 CODE FORM: a 2–3 letter code matches only uppercase or
+ *    in an explicit code slot; "De" is a name, not Germany.
+ * R14 A LABEL NEVER EATS A LABEL: a leading strip fires only
+ *    when the remainder is a plausible city, not another
+ *    region/country label ("Victoria BC" is city-first).
+ * R15 CODE-TO-CODE: the geocoder's country_code is carried
+ *    through and matched code-to-code; the country name
+ *    table is only the name-form fallback, never load-bearing.
+ * Round 4 rules (full text in tool-executor-place.test.ts):
+ * R16 A LEADING STRIP MUST EARN ITS PLACE: when the
+ *    city-first reading already places a recognized trailing
+ *    region/country, a leading label strips only when it is
+ *    consistent with that trailing label (duplicates it,
+ *    governs it, or is governed by it); otherwise the
+ *    leading word belongs to the city name ("Malta Bend
+ *    Missouri", "FT Worth Texas"). The unknown-code fallback
+ *    fires only with no recognized trailing structure.
+ * R17 A GENERIC WORD IS NEVER THE WHOLE REMAINDER CITY:
+ *    "Beach" in "Virginia Beach Virginia" belongs to the
+ *    city name in front of it, so the phrase reads
+ *    city-first.
+ */
+
+import "server-only";
+
+/**
+ * US state names + abbreviations → the full name Open-Meteo returns
+ * as admin1. A stated region is what disambiguates same-name cities:
+ * "Spring Lake" alone geocodes to North Carolina first; the Michigan
+ * Spring Lake is third. Dropping the region answers the wrong state.
+ */
+const US_STATES: Record<string, string> = {
+  alabama: "Alabama", alaska: "Alaska", arizona: "Arizona", arkansas: "Arkansas",
+  california: "California", colorado: "Colorado", connecticut: "Connecticut",
+  delaware: "Delaware", florida: "Florida", georgia: "Georgia", hawaii: "Hawaii",
+  idaho: "Idaho", illinois: "Illinois", indiana: "Indiana", iowa: "Iowa",
+  kansas: "Kansas", kentucky: "Kentucky", louisiana: "Louisiana", maine: "Maine",
+  maryland: "Maryland", massachusetts: "Massachusetts", michigan: "Michigan",
+  minnesota: "Minnesota", mississippi: "Mississippi", missouri: "Missouri",
+  montana: "Montana", nebraska: "Nebraska", nevada: "Nevada",
+  "new hampshire": "New Hampshire", "new jersey": "New Jersey",
+  "new mexico": "New Mexico", "new york": "New York",
+  "north carolina": "North Carolina", "north dakota": "North Dakota",
+  ohio: "Ohio", oklahoma: "Oklahoma", oregon: "Oregon", pennsylvania: "Pennsylvania",
+  "rhode island": "Rhode Island", "south carolina": "South Carolina",
+  "south dakota": "South Dakota", tennessee: "Tennessee", texas: "Texas",
+  utah: "Utah", vermont: "Vermont", virginia: "Virginia", washington: "Washington",
+  "west virginia": "West Virginia", wisconsin: "Wisconsin", wyoming: "Wyoming",
+  "district of columbia": "District of Columbia",
+  al: "Alabama", ak: "Alaska", az: "Arizona", ar: "Arkansas", ca: "California",
+  co: "Colorado", ct: "Connecticut", de: "Delaware", fl: "Florida", ga: "Georgia",
+  hi: "Hawaii", id: "Idaho", il: "Illinois", in: "Indiana", ia: "Iowa",
+  ks: "Kansas", ky: "Kentucky", la: "Louisiana", me: "Maine", md: "Maryland",
+  ma: "Massachusetts", mi: "Michigan", mn: "Minnesota", ms: "Mississippi",
+  mo: "Missouri", mt: "Montana", ne: "Nebraska", nv: "Nevada", nh: "New Hampshire",
+  nj: "New Jersey", nm: "New Mexico", ny: "New York", nc: "North Carolina",
+  nd: "North Dakota", oh: "Ohio", ok: "Oklahoma", or: "Oregon", pa: "Pennsylvania",
+  ri: "Rhode Island", sc: "South Carolina", sd: "South Dakota", tn: "Tennessee",
+  tx: "Texas", ut: "Utah", vt: "Vermont", va: "Virginia", wa: "Washington",
+  wv: "West Virginia", wi: "Wisconsin", wy: "Wyoming", dc: "District of Columbia",
+};
+
+/** Canadian provinces/territories → the admin1 name Open-Meteo returns. */
+const CA_REGIONS: Record<string, string> = {
+  ontario: "Ontario", quebec: "Quebec", "québec": "Quebec",
+  "british columbia": "British Columbia", alberta: "Alberta",
+  manitoba: "Manitoba", saskatchewan: "Saskatchewan",
+  "nova scotia": "Nova Scotia", "new brunswick": "New Brunswick",
+  "newfoundland and labrador": "Newfoundland and Labrador",
+  "prince edward island": "Prince Edward Island",
+  "northwest territories": "Northwest Territories",
+  yukon: "Yukon", nunavut: "Nunavut",
+  on: "Ontario", qc: "Quebec", bc: "British Columbia", ab: "Alberta",
+  mb: "Manitoba", sk: "Saskatchewan", ns: "Nova Scotia",
+  nb: "New Brunswick", nl: "Newfoundland and Labrador",
+  pe: "Prince Edward Island", nt: "Northwest Territories",
+  yt: "Yukon", nu: "Nunavut",
+};
+
+/** Australian states/territories → the admin1 name Open-Meteo returns. */
+const AU_REGIONS: Record<string, string> = {
+  "new south wales": "New South Wales", victoria: "Victoria",
+  queensland: "Queensland", "south australia": "South Australia",
+  "western australia": "Western Australia", tasmania: "Tasmania",
+  "australian capital territory": "Australian Capital Territory",
+  "northern territory": "Northern Territory",
+  nsw: "New South Wales", vic: "Victoria", qld: "Queensland",
+  sa: "South Australia", wa: "Western Australia", tas: "Tasmania",
+  act: "Australian Capital Territory", nt: "Northern Territory",
+};
+
+/**
+ * Known countries: stated code/name → canonical code + the country
+ * name Open-Meteo returns. A 2-letter segment that is also a US
+ * state code (CA, DE, IN…) reads as the state unless a region
+ * segment precedes it ("Toronto, ON, CA") — R8 precedence.
+ */
+const COUNTRIES: Record<string, { code: string; name: string }> = {
+  us: { code: "US", name: "United States" },
+  usa: { code: "US", name: "United States" },
+  "united states": { code: "US", name: "United States" },
+  "united states of america": { code: "US", name: "United States" },
+  ca: { code: "CA", name: "Canada" },
+  canada: { code: "CA", name: "Canada" },
+  au: { code: "AU", name: "Australia" },
+  australia: { code: "AU", name: "Australia" },
+  gb: { code: "GB", name: "United Kingdom" },
+  uk: { code: "GB", name: "United Kingdom" },
+  "united kingdom": { code: "GB", name: "United Kingdom" },
+  "great britain": { code: "GB", name: "United Kingdom" },
+  fr: { code: "FR", name: "France" },
+  france: { code: "FR", name: "France" },
+  de: { code: "DE", name: "Germany" },
+  germany: { code: "DE", name: "Germany" },
+  br: { code: "BR", name: "Brazil" },
+  brazil: { code: "BR", name: "Brazil" },
+  no: { code: "NO", name: "Norway" },
+  norway: { code: "NO", name: "Norway" },
+  mx: { code: "MX", name: "Mexico" },
+  mexico: { code: "MX", name: "Mexico" },
+  jp: { code: "JP", name: "Japan" },
+  japan: { code: "JP", name: "Japan" },
+  in: { code: "IN", name: "India" },
+  india: { code: "IN", name: "India" },
+  cn: { code: "CN", name: "China" },
+  china: { code: "CN", name: "China" },
+  es: { code: "ES", name: "Spain" },
+  spain: { code: "ES", name: "Spain" },
+  it: { code: "IT", name: "Italy" },
+  italy: { code: "IT", name: "Italy" },
+  nl: { code: "NL", name: "Netherlands" },
+  netherlands: { code: "NL", name: "Netherlands" },
+  ie: { code: "IE", name: "Ireland" },
+  ireland: { code: "IE", name: "Ireland" },
+  nz: { code: "NZ", name: "New Zealand" },
+  "new zealand": { code: "NZ", name: "New Zealand" },
+  za: { code: "ZA", name: "South Africa" },
+  "south africa": { code: "ZA", name: "South Africa" },
+  kr: { code: "KR", name: "South Korea" },
+  "south korea": { code: "KR", name: "South Korea" },
+  korea: { code: "KR", name: "South Korea" },
+  ch: { code: "CH", name: "Switzerland" },
+  switzerland: { code: "CH", name: "Switzerland" },
+  se: { code: "SE", name: "Sweden" },
+  sweden: { code: "SE", name: "Sweden" },
+  dk: { code: "DK", name: "Denmark" },
+  denmark: { code: "DK", name: "Denmark" },
+  fi: { code: "FI", name: "Finland" },
+  finland: { code: "FI", name: "Finland" },
+  pl: { code: "PL", name: "Poland" },
+  poland: { code: "PL", name: "Poland" },
+  pt: { code: "PT", name: "Portugal" },
+  portugal: { code: "PT", name: "Portugal" },
+  gr: { code: "GR", name: "Greece" },
+  greece: { code: "GR", name: "Greece" },
+  tr: { code: "TR", name: "Turkey" },
+  turkey: { code: "TR", name: "Turkey" },
+  ae: { code: "AE", name: "United Arab Emirates" },
+  "united arab emirates": { code: "AE", name: "United Arab Emirates" },
+  sg: { code: "SG", name: "Singapore" },
+  singapore: { code: "SG", name: "Singapore" },
+  ph: { code: "PH", name: "Philippines" },
+  philippines: { code: "PH", name: "Philippines" },
+  th: { code: "TH", name: "Thailand" },
+  thailand: { code: "TH", name: "Thailand" },
+  id: { code: "ID", name: "Indonesia" },
+  indonesia: { code: "ID", name: "Indonesia" },
+  my: { code: "MY", name: "Malaysia" },
+  malaysia: { code: "MY", name: "Malaysia" },
+  vn: { code: "VN", name: "Vietnam" },
+  vietnam: { code: "VN", name: "Vietnam" },
+  tw: { code: "TW", name: "Taiwan" },
+  taiwan: { code: "TW", name: "Taiwan" },
+  hk: { code: "HK", name: "Hong Kong" },
+  "hong kong": { code: "HK", name: "Hong Kong" },
+  eg: { code: "EG", name: "Egypt" },
+  egypt: { code: "EG", name: "Egypt" },
+  ng: { code: "NG", name: "Nigeria" },
+  nigeria: { code: "NG", name: "Nigeria" },
+  ke: { code: "KE", name: "Kenya" },
+  kenya: { code: "KE", name: "Kenya" },
+  pk: { code: "PK", name: "Pakistan" },
+  pakistan: { code: "PK", name: "Pakistan" },
+  bd: { code: "BD", name: "Bangladesh" },
+  bangladesh: { code: "BD", name: "Bangladesh" },
+  il: { code: "IL", name: "Israel" },
+  israel: { code: "IL", name: "Israel" },
+  ar: { code: "AR", name: "Argentina" },
+  argentina: { code: "AR", name: "Argentina" },
+  cl: { code: "CL", name: "Chile" },
+  chile: { code: "CL", name: "Chile" },
+  co: { code: "CO", name: "Colombia" },
+  colombia: { code: "CO", name: "Colombia" },
+  pe: { code: "PE", name: "Peru" },
+  peru: { code: "PE", name: "Peru" },
+  // Round-3 table audit: the European entries were incomplete
+  // (CZ missing entirely — the Prague claim). The table is a
+  // name-form fallback only (R15); code-to-code matching does
+  // not depend on it. Codes that collide with a US/CA/AU region
+  // code or an English word (AT, BE, SK, IS, MT, AL, ME, MD,
+  // BY, AM) are name-only entries: the code still matches
+  // code-to-code and in an explicit code slot via the unknown-
+  // code paths, but it can never eat a word or a region slot.
+  cz: { code: "CZ", name: "Czechia" },
+  czechia: { code: "CZ", name: "Czechia" },
+  "czech republic": { code: "CZ", name: "Czechia" },
+  hu: { code: "HU", name: "Hungary" },
+  hungary: { code: "HU", name: "Hungary" },
+  lu: { code: "LU", name: "Luxembourg" },
+  luxembourg: { code: "LU", name: "Luxembourg" },
+  si: { code: "SI", name: "Slovenia" },
+  slovenia: { code: "SI", name: "Slovenia" },
+  hr: { code: "HR", name: "Croatia" },
+  croatia: { code: "HR", name: "Croatia" },
+  bg: { code: "BG", name: "Bulgaria" },
+  bulgaria: { code: "BG", name: "Bulgaria" },
+  ro: { code: "RO", name: "Romania" },
+  romania: { code: "RO", name: "Romania" },
+  ua: { code: "UA", name: "Ukraine" },
+  ukraine: { code: "UA", name: "Ukraine" },
+  lt: { code: "LT", name: "Lithuania" },
+  lithuania: { code: "LT", name: "Lithuania" },
+  lv: { code: "LV", name: "Latvia" },
+  latvia: { code: "LV", name: "Latvia" },
+  ee: { code: "EE", name: "Estonia" },
+  estonia: { code: "EE", name: "Estonia" },
+  cy: { code: "CY", name: "Cyprus" },
+  cyprus: { code: "CY", name: "Cyprus" },
+  rs: { code: "RS", name: "Serbia" },
+  serbia: { code: "RS", name: "Serbia" },
+  ba: { code: "BA", name: "Bosnia and Herzegovina" },
+  bosnia: { code: "BA", name: "Bosnia and Herzegovina" },
+  "bosnia and herzegovina": { code: "BA", name: "Bosnia and Herzegovina" },
+  mk: { code: "MK", name: "North Macedonia" },
+  "north macedonia": { code: "MK", name: "North Macedonia" },
+  ad: { code: "AD", name: "Andorra" },
+  andorra: { code: "AD", name: "Andorra" },
+  mc: { code: "MC", name: "Monaco" },
+  monaco: { code: "MC", name: "Monaco" },
+  li: { code: "LI", name: "Liechtenstein" },
+  liechtenstein: { code: "LI", name: "Liechtenstein" },
+  sm: { code: "SM", name: "San Marino" },
+  "san marino": { code: "SM", name: "San Marino" },
+  austria: { code: "AT", name: "Austria" },
+  belgium: { code: "BE", name: "Belgium" },
+  slovakia: { code: "SK", name: "Slovakia" },
+  iceland: { code: "IS", name: "Iceland" },
+  malta: { code: "MT", name: "Malta" },
+  albania: { code: "AL", name: "Albania" },
+  montenegro: { code: "ME", name: "Montenegro" },
+  moldova: { code: "MD", name: "Moldova" },
+  belarus: { code: "BY", name: "Belarus" },
+  armenia: { code: "AM", name: "Armenia" },
+};
+
+/**
+ * Known country name/code phrase → canonical code, or null.
+ * Code form only for code aliases (R13): a 2–3 letter table
+ * key is a code, and a code matches only written uppercase —
+ * "De" is the first word of De Pere, never Germany; "DE" is
+ * Germany. Country names match in any case.
+ */
+export function countryNameFor(phrase: string): string | null {
+  const trimmed = phrase.trim();
+  const lower = trimmed.toLowerCase();
+  const known = COUNTRIES[lower];
+  if (known) {
+    if (lower.length <= 3 && trimmed !== trimmed.toUpperCase()) return null;
+    return known.code;
+  }
+  // An unknown uppercase code that is no region code anywhere
+  // reads as a country code ("AT Vienna", "XK Pristina") —
+  // the same unknown-code path segmentCountry and
+  // normalizeCountry already take (R15). Name-form input
+  // ("De", "At") never reaches here as a code (R13).
+  if (
+    /^[A-Z]{2}$/.test(trimmed) &&
+    !US_STATES[lower] &&
+    !CA_REGIONS[lower] &&
+    !AU_REGIONS[lower]
+  ) {
+    return trimmed;
+  }
+  return null;
+}
+
+/** Canonical country code for a stated code/name, or null. */
+export function normalizeCountry(
+  raw: string | null | undefined,
+): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const known = COUNTRIES[trimmed.toLowerCase()];
+  if (known) return known.code;
+  // An unknown 2–3 letter code passes through uppercased; an
+  // unknown full name passes through as stated. Matching stays
+  // case-insensitive, never silently dropped.
+  if (/^[A-Za-z]{2,3}$/.test(trimmed)) return trimmed.toUpperCase();
+  return trimmed;
+}
+
+function isUsCountry(country: string | null | undefined): boolean {
+  return normalizeCountry(country) === "US";
+}
+
+/**
+ * True when a geocoder result's country sits in the stated
+ * country. No stated country always matches; a result carrying
+ * no country cannot disprove the stated one (the provider
+ * supplies country on every real result).
+ *
+ * Code-to-code first (R15): when the stated country is a code
+ * and the result carries the geocoder's country_code, the
+ * codes decide — table completeness is irrelevant (a saved
+ * Prague/CZ matches Czechia/CZ; Pristina/XK matches Kosovo/XK
+ * with XK absent from the table). The name table is only the
+ * fallback for name-form input on either side; a missing
+ * entry degrades to honest no-match only when neither side
+ * carries a code.
+ */
+export function countryMatches(
+  stated: string | null | undefined,
+  resultCountry: string | null | undefined,
+  resultCountryCode?: string | null,
+): boolean {
+  const code = normalizeCountry(stated);
+  if (!code) return true;
+  const resultCode = normalizeCountry(resultCountryCode);
+  if (resultCode && /^[A-Z]{2,3}$/.test(code)) {
+    return code === resultCode;
+  }
+  if (!resultCountry?.trim()) return true;
+  const result = resultCountry.trim().toLowerCase();
+  if (result === code.toLowerCase()) return true;
+  if (stated && result === stated.trim().toLowerCase()) return true;
+  // Name-form result resolves through the same table: stated
+  // "CZ" matches result "Czechia", stated "Austria" matches
+  // result "Austria" (name-only entry, code AT).
+  if (normalizeCountry(resultCountry) === code) return true;
+  const known = COUNTRIES[code.toLowerCase()];
+  return known ? result === known.name.toLowerCase() : false;
+}
+
+/**
+ * Normalize a region value for display and comparison, country-
+ * aware (R8):
+ *  - non-US country present → exactly as stated ("WA" + AU stays
+ *    "WA", never "Washington");
+ *  - US country, or no country → US table first ("MI" →
+ *    "Michigan", colliding "WA" → "Washington"), then a unique
+ *    Canadian/Australian region ("ON" → "Ontario", "NSW" →
+ *    "New South Wales"); "NT" collides across CA/AU and stays
+ *    as stated;
+ *  - unknown values pass through trimmed, never dropped.
+ * Null/empty → null.
+ */
+export function normalizeRegion(
+  raw: string | null | undefined,
+  country?: string | null,
+): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  if (country && !isUsCountry(country)) return trimmed;
+  const lower = trimmed.toLowerCase();
+  if (US_STATES[lower]) return US_STATES[lower];
+  const ca = CA_REGIONS[lower];
+  const au = AU_REGIONS[lower];
+  if (ca && au && ca !== au) return trimmed;
+  return ca ?? au ?? trimmed;
+}
+
+/**
+ * True when a geocoder admin1 sits in the stated region (R1+R8).
+ * The stated code expands inside its own country for the
+ * comparison only; the stated value itself is never rewritten.
+ */
+export function regionMatchesAdmin1(
+  region: string | null | undefined,
+  admin1: string | null | undefined,
+  country?: string | null,
+): boolean {
+  const trimmed = region?.trim();
+  if (!trimmed || !admin1?.trim()) return false;
+  const lower = trimmed.toLowerCase();
+  const candidates = new Set<string>([
+    lower,
+    (normalizeRegion(trimmed, country) ?? trimmed).toLowerCase(),
+  ]);
+  const code = normalizeCountry(country);
+  const tables =
+    code === "AU"
+      ? [AU_REGIONS]
+      : code === "CA"
+        ? [CA_REGIONS]
+        : code === "US"
+          ? [US_STATES]
+          : code
+            ? []
+            : US_STATES[lower]
+              ? [US_STATES]
+              : [CA_REGIONS, AU_REGIONS];
+  for (const table of tables) {
+    if (table[lower]) candidates.add(table[lower].toLowerCase());
+  }
+  const admin = admin1.trim().toLowerCase();
+  if (candidates.has(admin)) return true;
+  // The geocoder side may itself carry a code.
+  for (const table of tables) {
+    if (table[admin] && candidates.has(table[admin].toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Country a region phrase uniquely belongs to, or null. */
+function regionPhraseCountry(lower: string): string | null {
+  // A phrase that also reads as a US state ("WA") infers no
+  // country — R8 precedence reads it as the state.
+  if (US_STATES[lower]) return null;
+  const ca = CA_REGIONS[lower];
+  const au = AU_REGIONS[lower];
+  if (ca && au) return null;
+  if (ca) return "CA";
+  if (au) return "AU";
+  return null;
+}
+
+/**
+ * A phrase that IS a known region on its own ("Florida", "ON",
+ * "Western Australia") → its normalized value + inferred
+ * country. Null when the phrase is not a known region.
+ */
+export function knownRegionPhrase(
+  phrase: string,
+  country?: string | null,
+): { region: string; country: string | null } | null {
+  const lower = phrase.trim().toLowerCase();
+  if (!lower) return null;
+  const code = normalizeCountry(country);
+  const known =
+    code === "AU"
+      ? AU_REGIONS[lower]
+      : code === "CA"
+        ? CA_REGIONS[lower]
+        : code === "US"
+          ? US_STATES[lower]
+          : code
+            ? undefined
+            : (US_STATES[lower] ?? CA_REGIONS[lower] ?? AU_REGIONS[lower]);
+  if (!known) return null;
+  return {
+    region: normalizeRegion(phrase, country) ?? phrase.trim(),
+    country: code ?? regionPhraseCountry(lower),
+  };
+}
+
+const NON_CITY_WORDS = new Set([
+  "the", "this", "that", "my", "your", "our", "a", "an",
+  "morning", "afternoon", "evening", "night", "day", "week", "month", "year",
+  "forecast", "weather", "general", "particular", "future", "past",
+  "summer", "winter", "spring", "fall", "autumn",
+  "today", "tomorrow", "yesterday",
+  "celsius", "fahrenheit",
+  "here", "there", "everywhere",
+]);
+
+/** Words that can never START a place name (determiners / deictics). */
+const NON_PLACE_STARTERS = new Set([
+  "the", "this", "that", "my", "your", "our", "a", "an",
+  "here", "there", "everywhere",
+]);
+
+/** Trailing filler stripped from a captured place phrase. */
+const PLACE_TRAILING_FILLER = new Set([
+  "today", "tomorrow", "yesterday", "now", "please", "right",
+]);
+
+/**
+ * Forecast-time words TERMINATE a captured place (round-1 claim
+ * 4): the capture grammar stops at the first one, so "weather in
+ * New York this week" captures "New York", never "New York this
+ * week". "on" terminates only before a day name ("for Grand
+ * Haven on Friday") — handled in tokenizeSegment, since "on" can
+ * sit inside real names ("Stratford on Avon" keeps its words; the
+ * geocoder still resolves the full phrase or says so plainly).
+ */
+const PLACE_TERMINATORS = new Set([
+  "today", "tomorrow", "tonight", "yesterday",
+  "this", "next", "week", "weekend",
+  "monday", "tuesday", "wednesday", "thursday", "friday",
+  "saturday", "sunday",
+]);
+
+export interface ExplicitPlace {
+  /** City name, or a 5-digit ZIP (the geocoder resolves ZIPs). */
+  city: string;
+  /** Stated region (full US state name, or as stated), else null. */
+  region: string | null;
+  /** Stated/inferred country code; absent when none is known. */
+  country?: string | null;
+}
+
+function makePlace(
+  city: string,
+  region: string | null,
+  country: string | null,
+): ExplicitPlace {
+  return country ? { city, region, country } : { city, region };
+}
+
+/**
+ * Clean one token: punctuation and spacing go, letters (unicode
+ * included), digits, internal apostrophes and hyphens stay (R10).
+ * "Tromsø" stays "Tromsø"; "32501" stays "32501".
+ */
+function cleanToken(word: string): string {
+  return word
+    .replace(/[^\p{L}\p{M}\p{N}'’-]/gu, "")
+    .replace(/^['’-]+|['’-]+$/g, "");
+}
+
+/**
+ * Tokenize one comma segment, applying the forecast-terminator
+ * cut (only after at least one place word, so a segment STARTING
+ * with one — "this week" — is dropped by the caller, not
+ * truncated to a false place) and trailing-filler strip.
+ */
+function tokenizeSegment(segment: string): string[] {
+  let words = segment.split(/\s+/).map(cleanToken).filter(Boolean);
+  const cut = words.findIndex(
+    (w, i) => i > 0 && PLACE_TERMINATORS.has(w.toLowerCase()),
+  );
+  if (cut > 0) words = words.slice(0, cut);
+  if (
+    words.length >= 2 &&
+    words[words.length - 1].toLowerCase() === "on"
+  ) {
+    words.pop();
+  }
+  while (
+    words.length > 0 &&
+    PLACE_TRAILING_FILLER.has(words[words.length - 1].toLowerCase())
+  ) {
+    words.pop();
+  }
+  return words;
+}
+
+function isPlaceWords(words: string[]): boolean {
+  if (words.length === 0 || words.length > 5) return false;
+  // A bare number is not a city (a 5-digit ZIP is handled before
+  // this; "123" alone must not parse as a place).
+  if (!words.some((w) => /\p{L}/u.test(w))) return false;
+  if (NON_PLACE_STARTERS.has(words[0].toLowerCase())) return false;
+  // A lone non-city word is not a place; a multi-word name whose
+  // words are all non-city words is not either. A season word may
+  // START a multi-word city name ("Spring Lake").
+  if (words.every((w) => NON_CITY_WORDS.has(w.toLowerCase()))) return false;
+  return true;
+}
+
+const ZIP_TOKEN = /^\d{5}(?:-\d{4})?$/;
+
+/**
+ * Is this segment phrase a stated country? A known country name
+ * always is; a known code is, unless it also reads as a US state
+ * and no region segment precedes it (R8 precedence: "Toronto,
+ * CA" is California and fails honestly; "Toronto, ON, CA" is
+ * Canada). An unknown 2-letter code that is no region code
+ * anywhere reads as a country code — uppercase anywhere, or
+ * any case in an explicit comma code slot (R13: "Vienna, at"
+ * is Austria; a trailing comma-free word is not a code slot).
+ */
+function segmentCountry(
+  phrase: string,
+  regionPrecedes: boolean,
+  codeSlot = false,
+): string | null {
+  const lower = phrase.trim().toLowerCase();
+  const known = COUNTRIES[lower];
+  if (known) {
+    if (!regionPrecedes && US_STATES[lower]) return null;
+    // A known province/state code in the region slot reads as
+    // the region, not a colliding country code ("Charlottetown,
+    // PE" is Prince Edward Island, not Peru).
+    if (
+      !regionPrecedes &&
+      lower.length <= 3 &&
+      (CA_REGIONS[lower] || AU_REGIONS[lower])
+    ) {
+      return null;
+    }
+    return known.code;
+  }
+  const trimmed = phrase.trim();
+  if (
+    (codeSlot ? /^[A-Za-z]{2}$/ : /^[A-Z]{2}$/).test(trimmed) &&
+    !US_STATES[lower] &&
+    !CA_REGIONS[lower] &&
+    !AU_REGIONS[lower]
+  ) {
+    return trimmed.toUpperCase();
+  }
+  return null;
+}
+
+/**
+ * Split a captured place phrase into city + optional stated
+ * region + optional country: "Spring Lake Michigan", "Spring
+ * Lake, MI", "Windsor, Ontario", "Perth, WA, AU", "32501,
+ * Florida", "Florida 32501", "Tromsø". Returns null when the
+ * phrase is not a place ("the morning", "spring" alone).
+ * `countryContext` carries a country stated elsewhere in the
+ * answer so region reading stays country-aware (R8).
+ */
+export function splitPlacePhrase(
+  raw: string,
+  countryContext?: string | null,
+): ExplicitPlace | null {
+  const segments = raw
+    .split(",")
+    .map(tokenizeSegment)
+    .filter((words) => words.length > 0)
+    // A segment that is only forecast-time words ("New York,
+    // this week") is time context, not a region slot.
+    .filter(
+      (words, i) =>
+        i === 0 ||
+        !words.every((w) => PLACE_TERMINATORS.has(w.toLowerCase())),
+    );
+  if (segments.length === 0) return null;
+
+  // A stated ZIP is the place identity; everything else stated
+  // beside it is the region/country cross-check (R10, either
+  // order: "32501, Florida", "Florida 32501", "49456 Spring Lake
+  // Michigan").
+  const zipAt = segments.findIndex((words) =>
+    words.some((w) => ZIP_TOKEN.test(w)),
+  );
+  if (zipAt >= 0) {
+    const zip = segments[zipAt].find((w) => ZIP_TOKEN.test(w))!.slice(0, 5);
+    const restSegments = segments
+      .map((words) => words.filter((w) => !ZIP_TOKEN.test(w)))
+      .filter((words) => words.length > 0);
+    if (restSegments.length === 0) {
+      return makePlace(zip, null, normalizeCountry(countryContext));
+    }
+    const rest = splitPlacePhrase(
+      restSegments.map((words) => words.join(" ")).join(", "),
+      countryContext,
+    );
+    if (!rest) return makePlace(zip, null, normalizeCountry(countryContext));
+    const regionOnly = knownRegionPhrase(rest.city, rest.country);
+    return makePlace(
+      zip,
+      rest.region ?? regionOnly?.region ?? null,
+      rest.country ?? regionOnly?.country ?? normalizeCountry(countryContext),
+    );
+  }
+
+  let country = normalizeCountry(countryContext);
+
+  // Comma form: [city] [, region] [, country] (R9). The last
+  // segment is country context when it reads as one; the next
+  // segment in is the region slot, whatever country it belongs
+  // to — carried as stated, never swallowed into the city.
+  if (segments.length >= 2) {
+    const lastPhrase = segments[segments.length - 1].join(" ");
+    const statedCountry = segmentCountry(
+      lastPhrase,
+      segments.length >= 3,
+      true,
+    );
+    if (statedCountry) {
+      country = statedCountry;
+      segments.pop();
+    }
+  }
+  if (segments.length >= 2) {
+    const regionWords = segments[segments.length - 1];
+    // Three or more segments after the country slot: first is
+    // the city, last is the region, anything between is a finer
+    // locality ("Spring Lake, Ottawa County, Michigan") — not
+    // part of the city name the geocoder is asked for.
+    const cityWords =
+      segments.length >= 3 ? segments[0] : segments.slice(0, -1).flat();
+    if (regionWords.length > 4 || !isPlaceWords(cityWords)) return null;
+    if (
+      NON_PLACE_STARTERS.has(regionWords[0].toLowerCase()) ||
+      regionWords.every((w) => NON_CITY_WORDS.has(w.toLowerCase()))
+    ) {
+      return null;
+    }
+    const regionPhrase = regionWords.join(" ");
+    const region = normalizeRegion(regionPhrase, country);
+    if (!country) country = regionPhraseCountry(regionPhrase.toLowerCase());
+    return makePlace(cityWords.join(" "), region, country);
+  }
+
+  const words = segments[0];
+  if (words.length > 7) return null;
+  const split = splitSingleSegment(words, country);
+  if (!split) return null;
+  return makePlace(split.cityWords.join(" "), split.region, split.country);
+}
+
+/** The recognized trailing label a city-first reading placed. */
+interface TrailingLabel {
+  kind: "country" | "region";
+  /** The words as stated ("WA", "Ontario", "Canada"). */
+  phrase: string;
+  /** Country code, or normalized region value. */
+  value: string;
+  /** Country the region belongs to, when known. */
+  country: string | null;
+}
+
+/**
+ * Single segment, city-first: trailing country, then trailing
+ * region, longest phrase first. A short code reads as a region
+ * code only when written as one (uppercase) — "in" / "or" /
+ * "on" as ordinary words must not become Indiana / Oregon /
+ * Ontario. The comma slot is the other place a lowercase code
+ * reads as a code ("Spring Lake, mi"). Reports the outermost
+ * trailing label placed, for the R16 accounting check.
+ */
+function splitSingleSegment(
+  wordsIn: string[],
+  countryIn: string | null,
+): {
+  cityWords: string[];
+  region: string | null;
+  country: string | null;
+  trailing: TrailingLabel | null;
+} | null {
+  const words = [...wordsIn];
+  let country = countryIn;
+  let trailing: TrailingLabel | null = null;
+
+  if (words.length >= 2) {
+    for (const len of [2, 1]) {
+      if (words.length <= len) continue;
+      const phrase = words.slice(-len).join(" ");
+      const before = words[words.length - len - 1];
+      const regionPrecedes =
+        before !== undefined &&
+        knownRegionPhrase(before) !== null &&
+        before === before.toUpperCase();
+      const stated = segmentCountry(phrase, regionPrecedes);
+      // A trailing country NAME ("Paris France") or code ("Perth
+      // WA AU") splits; a lone lowercase word that merely matches
+      // a country name in a longer city name does not get to
+      // amputate it unless a place remains — isPlaceWords below
+      // is the guard, and the geocoder match is the proof. With
+      // a country already stated as context, only that same
+      // country splits off the end ("Windsor Canada" under CA):
+      // the word is country context repeated, never city name,
+      // and a different trailing country never overrides the
+      // stated context.
+      if (
+        stated &&
+        (!country || stated === country) &&
+        isPlaceWords(words.slice(0, -len))
+      ) {
+        country = stated;
+        trailing = { kind: "country", phrase, value: stated, country: stated };
+        words.splice(-len);
+        break;
+      }
+    }
+  }
+
+  let region: string | null = null;
+  let cityWords = words;
+  for (const len of [3, 2, 1]) {
+    if (words.length <= len) continue;
+    const phraseWords = words.slice(-len);
+    const phrase = phraseWords.join(" ");
+    const lower = phrase.toLowerCase();
+    const isCode = len === 1 && phrase.length <= 3;
+    if (
+      isCode &&
+      phrase !== phrase.toUpperCase() &&
+      // Full short names ("Yukon" is 5; no region name is ≤3
+      // letters) — every ≤3-letter table hit is a code.
+      (US_STATES[lower] || CA_REGIONS[lower] || AU_REGIONS[lower])
+    ) {
+      continue;
+    }
+    const known = knownRegionPhrase(phrase, country);
+    if (!known) continue;
+    // With a stated non-US country, only that country's regions
+    // split off; knownRegionPhrase already enforces the table.
+    region = known.region;
+    if (!country) country = known.country;
+    if (!trailing) {
+      trailing = {
+        kind: "region",
+        phrase,
+        value: known.region,
+        country: known.country,
+      };
+    }
+    cityWords = words.slice(0, -len);
+    break;
+  }
+
+  if (!isPlaceWords(cityWords)) return null;
+  return { cityWords, region, country, trailing };
+}
+
+/** A leading region/country label candidate for stripping. */
+export interface LeadingLabel {
+  kind: "country" | "region";
+  /** The words as stated ("Malta", "FT", "Western Australia"). */
+  phrase: string;
+  /** Country code, or normalized region value. */
+  value: string;
+  /** Country the region belongs to / governs, when known. */
+  country: string | null;
+}
+
+/**
+ * R16 accounting: does stripping this leading label earn its
+ * place against the city-first reading of the whole phrase?
+ * When the city-first reading places no recognized trailing
+ * region/country (or fails outright), the strip is the only
+ * accounting and earns its place. When it does place one,
+ * every word is already accounted, and the leading label
+ * strips only when consistent with the trailing label:
+ * duplicates it, governs it (country over its own region),
+ * or is governed by it (region under its country). An
+ * inconsistent leading word belongs to the city name.
+ */
+export function leadingStripEarnsPlace(
+  words: string[],
+  label: LeadingLabel,
+  countryContext?: string | null,
+): boolean {
+  const reading = splitSingleSegment(
+    tokenizeSegment(words.join(" ")),
+    normalizeCountry(countryContext),
+  );
+  if (!reading || !reading.trailing) return true;
+  const trailing = reading.trailing;
+  if (label.kind === "country" && trailing.kind === "country") {
+    return label.value === trailing.value;
+  }
+  if (label.kind === "country") {
+    // Governs only its own regions: Australia over WA,
+    // Canada over Ontario — never Malta over Missouri, and
+    // never an unknown code ("FT") over Texas.
+    return knownRegionPhrase(trailing.phrase, label.value) !== null;
+  }
+  if (trailing.kind === "country") {
+    // Governed only by its own country: Ontario under
+    // Canada, Michigan under US — never Texas under Canada.
+    return knownRegionPhrase(label.phrase, trailing.value) !== null;
+  }
+  if (label.value === trailing.value) return true;
+  // The same region repeated in another form: "Western
+  // Australia Perth WA" — the trailing code expands inside
+  // the leading region's country to the leading region.
+  if (
+    label.country &&
+    regionMatchesAdmin1(trailing.phrase, label.value, label.country)
+  ) {
+    return true;
+  }
+  if (
+    trailing.country &&
+    regionMatchesAdmin1(label.phrase, trailing.value, trailing.country)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** State-name lookup for leading-strip parsing in tool-executor. */
+export function stateNameFor(raw: string): string | null {
+  return US_STATES[raw.trim().toLowerCase()] ?? null;
+}
