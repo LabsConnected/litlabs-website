@@ -1500,6 +1500,12 @@ function parsePlaceAnswerInner(message: string): ExplicitPlace | null {
 /** The deterministic asks whose answer is a bare place. */
 const WEATHER_CITY_ASK = "what city should I check?";
 const TIME_CITY_ASK = "which city should I use?";
+/** Answer-time clarification asks (Larry, Dec 24, 2026): a bare
+ * place reply completes the original forecast, type/day carried. */
+const WEATHER_CLARIFY_ASKS = [
+  "Which city and state or country should I use?",
+  "Tell me the state or country and I will check that one.",
+];
 
 /**
  * When the immediately preceding assistant turn asked which city
@@ -1519,21 +1525,31 @@ export function detectPlaceAnswerFollowUp(
   if (!history || history.length === 0) return null;
   const last = history[history.length - 1];
   if (last.role !== "assistant") return null;
-  const tool = last.content.includes(WEATHER_CITY_ASK)
-    ? "weather"
-    : last.content.includes(TIME_CITY_ASK)
-      ? "time"
-      : null;
+  const tool =
+    last.content.includes(WEATHER_CITY_ASK) ||
+    WEATHER_CLARIFY_ASKS.some((ask) => last.content.includes(ask))
+      ? "weather"
+      : last.content.includes(TIME_CITY_ASK)
+        ? "time"
+        : null;
   if (!tool) return null;
   const place = parsePlaceAnswer(message);
   if (!place) return null;
   // Completing the ask answers the question that was asked
   // (claim 2): the pending user question's weather type and day
   // offset ride along — "weather tomorrow?" + a city is tomorrow's
-  // forecast, never current weather.
-  const pending = history[history.length - 2];
-  const pendingText =
-    pending?.role === "user" ? pending.content : "";
+  // forecast, never current weather. A clarification chain walks
+  // back to the original weather question, not the last reply.
+  let pendingText = "";
+  for (let i = history.length - 2; i >= 0; i--) {
+    const turn = history[i];
+    if (turn.role !== "user") continue;
+    if (!pendingText) pendingText = turn.content;
+    if (detectWeatherIntent(turn.content)) {
+      pendingText = turn.content;
+      break;
+    }
+  }
   return {
     tool,
     place,
@@ -1556,7 +1572,11 @@ function extractPlaceFromHistory(history: ConversationTurn[]): ExplicitPlace | n
     const explicit = extractExplicitPlace(turn.content);
     if (explicit) return explicit;
     const prev = recent[i - 1];
-    if (prev?.role === "assistant" && prev.content.includes(WEATHER_CITY_ASK)) {
+    if (
+      prev?.role === "assistant" &&
+      (prev.content.includes(WEATHER_CITY_ASK) ||
+        WEATHER_CLARIFY_ASKS.some((ask) => prev.content.includes(ask)))
+    ) {
       const answered = parsePlaceAnswer(turn.content);
       if (answered) return answered;
     }
@@ -2342,7 +2362,34 @@ async function executeWeatherTool(
     headers,
   });
 
-  // 4. Answer-time validation: an uncertain asserted place
+  // 4. Permission before any location leaves the building
+  //    (Larry, Dec 24, 2026): a disabled weather capability
+  //    returns its disabled message — no geocode preflight, no
+  //    clarification, no city sent to an external provider.
+  //    location_not_set is not a denial here: an asserted place
+  //    or the city ask below supplies the location.
+  const capability =
+    type === "current"
+      ? "weather.current"
+      : type === "hourly"
+        ? "weather.hourly"
+        : "weather.daily";
+  const perm = checkPermission(ctx, capability);
+  if (!perm.allowed && perm.reason !== "location_not_set") {
+    return {
+      executed: true,
+      toolId: "weather",
+      text: perm.message,
+      metadata: {
+        tool: "weather",
+        provider: "open_meteo",
+        realtime: true,
+        location: null,
+      },
+    };
+  }
+
+  // 5. Answer-time validation: an uncertain asserted place
   //    asks for clarification, never confident wrong weather.
   const overridePlace = explicitPlace ?? historyPlace;
   if (overridePlace) {

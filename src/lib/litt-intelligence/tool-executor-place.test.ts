@@ -337,6 +337,73 @@ describe("detectAndExecuteTool — uncertain place asks, never confident wrong w
     expect(result.text).toContain("North Carolina");
   });
 
+  it("weather disabled: permission checked before any location leaves the building", async () => {
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeCtx({
+        capabilities: { "weather.daily": "disabled" } as UserContext["capabilities"],
+      }),
+    );
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "weather forecast tomorrow in Spring Lake",
+    );
+    expect(result.text).toContain("disabled");
+    expect(result.text).not.toMatch(/which city|more than one/i);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("clarification reply completes the original forecast, type and day carried", async () => {
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "Spring Lake, Michigan",
+      {
+        history: [
+          {
+            role: "user" as const,
+            content: "weather forecast tomorrow in Spring Lake",
+          },
+          {
+            role: "assistant" as const,
+            content:
+              "There is more than one Spring Lake — did you mean Spring Lake, North Carolina, or Spring Lake, Michigan? Tell me the state or country and I will check that one.",
+          },
+        ],
+      },
+    );
+    expect(result.executed).toBe(true);
+    expect(result.toolId).toBe("weather");
+    expect(result.text).toContain("Spring Lake");
+    expect(result.text).toContain("Michigan");
+    expect(result.text).toMatch(/°F/);
+    // Tomorrow's daily forecast (dayOffset 1: high 4C = 39F), never
+    // today's current reading (1C = 34F).
+    expect(result.text).toContain("39");
+    expect(result.text).not.toContain("34");
+  });
+
+  it("uncertain-place clarification reply also completes the forecast", async () => {
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "Spring Lake, Michigan",
+      {
+        history: [
+          {
+            role: "user" as const,
+            content: "weather forecast tomorrow in Zzzville Michigan",
+          },
+          {
+            role: "assistant" as const,
+            content:
+              'I want to get the right place — I could not find "Zzzville" in Michigan. Which city and state or country should I use?',
+          },
+        ],
+      },
+    );
+    expect(result.toolId).toBe("weather");
+    expect(result.text).toContain("Michigan");
+    expect(result.text).toContain("39");
+  });
+
   it("Larry's exact sentences still answer Spring Lake, Michigan", async () => {
     for (const q of [
       "all right what is the weather like for in Spring Lake Michigan",
