@@ -194,7 +194,9 @@ function locateFactReplacements(
         Math.max(0, (m.index ?? 0) - 120),
         (m.index ?? 0) + 320,
       );
-      if (/\b(sample|example|demo)\s+price\b/i.test(priceWindow)) continue;
+      // Round 23 R8: the sample label reads across markup
+      // boundaries, exactly as the guard's class 10 does.
+      if (/\b(sample|example|demo)(?:\s|<[^>]*>)+price\b/i.test(priceWindow)) continue;
       push(m.index ?? 0, (m.index ?? 0) + m[0].length, "price", m[0]);
     }
 
@@ -254,7 +256,7 @@ function locateFactReplacements(
             String.raw`|\s+(?:to|through|thru)\s+` + weekday +
             String.raw`|\s*(?:,|&|\/)\s*(?:and\s+)?` + weekday +
             String.raw`|\s+and\s+` + weekday +
-            String.raw`)*(?:\s*,)?(?:\s*:)?\s+`,
+            String.raw`)*(?:\s*\|\s*|\s*,?\s*:?\s+)`,
           "i",
         ),
       );

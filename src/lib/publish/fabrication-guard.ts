@@ -146,6 +146,22 @@ function countMatches(haystack: string, needles: string[]): number {
   return needles.filter((n) => haystack.includes(n.toLowerCase())).length;
 }
 
+/**
+ * Round 23 R8: a placeholder or fingerprint phrase a visitor
+ * reads as one phrase is one phrase to the guard — the
+ * separator between its words may be whitespace or a tag
+ * ("Sample<br>review", "Sarah<br>Chen"). Detection surfaces
+ * are unchanged; only the word separator widens.
+ */
+const PHRASE_SEP = String.raw`(?:\s|<[^>]*>)+`;
+function phrasePattern(phrase: string): RegExp {
+  const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(escaped.replace(/ /g, PHRASE_SEP), "i");
+}
+function phraseMatch(content: string, phrase: string): RegExpMatchArray | null {
+  return content.match(phrasePattern(phrase));
+}
+
 /** Short excerpt around the first occurrence of `needle` in `content`. */
 /**
  * The visible-text projection of a markup file: every tag collapses
@@ -270,26 +286,28 @@ export function validateNoFabricatedContent(input: {
 
     // 1. Invented testimonial names.
     for (const name of FABRICATED_TESTIMONIAL_NAMES) {
-      if (haystack.includes(name.toLowerCase())) {
+      const nameMatch = phraseMatch(content, name);
+      if (nameMatch) {
         add(
           "Testimonials",
           `Your Testimonials section still shows the template's example review ("${name}"). ` +
             `Replace it with a real review from one of your own customers before publishing.`,
           file.path,
-          excerpt(content, name),
+          excerpt(content, nameMatch[0]),
         );
       }
     }
 
     // 2. LiTT-marketing / placeholder hero & CTA copy.
     for (const { section, phrase } of FABRICATED_COPY) {
-      if (haystack.includes(phrase.toLowerCase())) {
+      const phraseHit = phraseMatch(content, phrase);
+      if (phraseHit) {
         add(
           section,
           `Your ${section} still says "${phrase}". ` +
             `Write your own words about your business before publishing.`,
           file.path,
-          excerpt(content, phrase),
+          excerpt(content, phraseHit[0]),
         );
       }
     }
@@ -297,14 +315,15 @@ export function validateNoFabricatedContent(input: {
     // 3. Fake logo cloud: the "trusted by" heading plus at least two of the
     //    fake company names, or at least four of the names together.
     const logoHits = countMatches(haystack, FAKE_LOGO_NAMES);
-    const hasLogoHeading = haystack.includes(FAKE_LOGO_HEADING.toLowerCase());
+    const logoHeadingMatch = phraseMatch(content, FAKE_LOGO_HEADING);
+    const hasLogoHeading = logoHeadingMatch !== null;
     if ((hasLogoHeading && logoHits >= 2) || logoHits >= 4) {
       add(
         "Logo cloud",
         `Your logo cloud still lists the template's example companies (${FAKE_LOGO_NAMES.slice(0, 3).join(", ")}, …). ` +
           `Replace them with businesses you actually work with before publishing.`,
         file.path,
-        excerpt(content, hasLogoHeading ? FAKE_LOGO_HEADING : FAKE_LOGO_NAMES.find((n) => haystack.includes(n.toLowerCase())) ?? ""),
+        excerpt(content, logoHeadingMatch?.[0] ?? FAKE_LOGO_NAMES.find((n) => haystack.includes(n.toLowerCase())) ?? ""),
       );
     }
 
@@ -312,14 +331,16 @@ export function validateNoFabricatedContent(input: {
     //    the fake prices, or at least two of the fake plan descriptions.
     const planNameHits = countMatches(haystack, FAKE_PRICING_PLAN_NAMES);
     const priceHits = countMatches(haystack, FAKE_PRICING_PRICES);
-    const descHits = countMatches(haystack, FAKE_PRICING_DESCRIPTIONS);
+    const descHits = FAKE_PRICING_DESCRIPTIONS.filter(
+      (d) => phraseMatch(content, d) !== null,
+    ).length;
     if ((planNameHits === FAKE_PRICING_PLAN_NAMES.length && priceHits >= 2) || descHits >= 2) {
       add(
         "Pricing",
         `Your pricing section still shows the template's example plans and prices ($0/$29/$99). ` +
           `Set your own plan names and prices before publishing.`,
         file.path,
-        excerpt(content, FAKE_PRICING_DESCRIPTIONS.find((d) => haystack.includes(d.toLowerCase())) ?? "$29"),
+        excerpt(content, FAKE_PRICING_DESCRIPTIONS.map((d) => phraseMatch(content, d)?.[0]).find((m) => m !== undefined) ?? "$29"),
       );
     }
   
@@ -388,9 +409,9 @@ export function validateNoFabricatedContent(input: {
 
     // 6. Filler / placeholder copy left in visible text.
     const fillerMatch =
-      visibleContent.match(/lorem ipsum/i) ??
-      visibleContent.match(/\b(?:placeholder|sample|dummy) text\b/i) ??
-      visibleContent.match(/\btext goes here\b/i);
+      visibleContent.match(new RegExp(String.raw`lorem` + PHRASE_SEP + String.raw`ipsum`, "i")) ??
+      visibleContent.match(new RegExp(String.raw`\b(?:placeholder|sample|dummy)` + PHRASE_SEP + String.raw`text\b`, "i")) ??
+      visibleContent.match(new RegExp(String.raw`\btext` + PHRASE_SEP + String.raw`goes` + PHRASE_SEP + String.raw`here\b`, "i"));
     if (fillerMatch) {
       add(
         "Placeholder text",
@@ -492,7 +513,7 @@ export function validateNoFabricatedContent(input: {
       // A clearly labeled sample review is not fabrication — it
       // tells the owner exactly what to replace (2026-12-12).
       const labeledSample =
-        /\b(sample|example) review\b/i.test(t.matched) ||
+        new RegExp(String.raw`\b(sample|example)` + PHRASE_SEP + String.raw`review\b`, "i").test(t.matched) ||
         /\b(sample|example)\b/i.test(t.name);
       return !labeledSample && !traceable(t.name);
     });
@@ -553,7 +574,7 @@ export function validateNoFabricatedContent(input: {
           Math.max(0, (m.index ?? 0) - 120),
           (m.index ?? 0) + 320,
         );
-        if (/\b(sample|example|demo)\s+price\b/i.test(priceWindow)) continue;
+        if (new RegExp(String.raw`\b(sample|example|demo)` + PHRASE_SEP + String.raw`price\b`, "i").test(priceWindow)) continue;
         add(
           "Prices",
           `Your site shows a price (${amount}) that was not provided for your business. ` +
@@ -610,7 +631,9 @@ export function validateNoFabricatedContent(input: {
 
     // 12. Unresolved [Your ...] placeholders at publish (FR-093).
     if (input.flagUnresolvedPlaceholders) {
-      const placeholderMatch = visibleContent.match(/\[Your [^\]]{1,60}\]/);
+      const placeholderMatch = visibleContent.match(
+        new RegExp(String.raw`\[Your` + PHRASE_SEP + String.raw`[^\]]{1,60}\]`),
+      );
       if (placeholderMatch) {
         add(
           "Unfinished details",
@@ -649,12 +672,16 @@ export function validateNoFabricatedContent(input: {
           .replace(/<style\b[\s\S]*?<\/style>/gi, " "),
       );
       const bracketMatch = plainText
-        .match(/\[Your [^\]]{1,60}\]/g)
-        ?.find((m) => m.toLowerCase() !== "[your price]");
+        .match(/\[Your\s+[^\]]{1,60}\]/g)
+        ?.find(
+          (m) =>
+            m.toLowerCase().replace(/\s+/g, " ").replace(/\[\s+/, "[").replace(/\s+\]/, "]") !==
+            "[your price]",
+        );
       const markerMatch =
-        plainText.match(/\bsample review\b/i) ??
-        plainText.match(/\breplace (?:this|it) with (?:a real|your|the real)\b/i) ??
-        plainText.match(/\breplace with a real\b/i) ??
+        plainText.match(/\bsample\s+review\b/i) ??
+        plainText.match(/\breplace\s+(?:this|it)\s+with\s+(?:a\s+real|your|the\s+real)\b/i) ??
+        plainText.match(/\breplace\s+with\s+a\s+real\b/i) ??
         (bracketMatch ? { 0: bracketMatch } : null);
       if (markerMatch) {
         add(
@@ -890,6 +917,19 @@ export interface HoursClaimMatch {
  * booking verb must govern the claim directly: only
  * scheduling furniture may stand between the verb or
  * booked activity and the claim.
+ *
+ * Round 23 (convergence audit): the whole surface was
+ * audited against a comprehensive regression matrix
+ * (hours-convergence-matrix.test.ts, rules R8–R12 and
+ * closed limits L1–L10 there). An event name heading
+ * its row is label form and its list rows inherit; a
+ * sentence never governs the row under it; heading and
+ * label classification reads hours framing before an
+ * activity noun, named events excepted; venue wording
+ * is furniture in invitation, booking, and subject
+ * forms; placeholder phrases read across markup
+ * boundaries. A pipe separates a table row's label from
+ * its ranges ("Monday | 9 AM – 8 PM").
  */
 export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   const weekday = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?`;
@@ -984,11 +1024,11 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     ),
     new RegExp(
       String.raw`\bopen\s+(?:on\s+)?` + collectiveSpec +
-        String.raw`\b(?:\s*,?\s*:?\s*` + rangesAfterGroup + String.raw`)?`,
+        String.raw`\b(?:(?:\s*\|\s*|\s*,?\s*:?\s*)` + rangesAfterGroup + String.raw`)?`,
       "gi",
     ),
     new RegExp(
-      String.raw`\b` + quantifier + daySpec + String.raw`\s*,?\s*:?\s*` + rangesAfterGroup +
+      String.raw`\b` + quantifier + daySpec + String.raw`(?:\s*\|\s*|\s*,?\s*:?\s*)` + rangesAfterGroup +
         // Round 15: the trailing "closed" of a mixed claim binds
         // only when nothing makes it the next statement's
         // closure — a following day, collective, or closure
@@ -1007,7 +1047,7 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
       "gi",
     ),
     new RegExp(
-      String.raw`\b` + quantifier + daySpec + String.raw`\s*,?\s*:?\s*closed\b(?:\s*,?\s*` +
+      String.raw`\b` + quantifier + daySpec + String.raw`(?:\s*\|\s*|\s*,?\s*:?\s*)closed\b(?:\s*,?\s*` +
         rangesAfterGroup + String.raw`)?`,
       "gi",
     ),
@@ -1016,7 +1056,7 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     // whole group. Ranges are required: a collective closure
     // ("Weekends: Closed") stays outside the grammar.
     new RegExp(
-      String.raw`\b` + collectiveSpec + String.raw`\s*,?\s*:?\s*` + rangesAfterGroup,
+      String.raw`\b` + collectiveSpec + String.raw`(?:\s*\|\s*|\s*,?\s*:?\s*)` + rangesAfterGroup,
       "gi",
     ),
     // Round 17: a collective after the range ("9 AM – 5 PM
@@ -1035,7 +1075,7 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
       // closure row re-claiming the previous row's range
       // ("Monday 9 AM – 5 PM Weekends Closed") is dropped
       // by the overlap trim below.
-      String.raw`\b` + ranges + String.raw`\s*,?\s*(?:on\s+)?` + collectiveSpec +
+      String.raw`\b` + ranges + String.raw`(?:\s*\|\s*|\s*,?\s*(?:on\s+)?)` + collectiveSpec +
         String.raw`(?:\b|(?=closed\b))(?!\s*:\s*` + range + String.raw`|\s+` + range + String.raw`)`,
       "gi",
     ),
@@ -1045,7 +1085,7 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     // is required, so a following row's label is never
     // absorbed. The closure after it is its own claim.
     new RegExp(
-      String.raw`\b` + ranges + String.raw`\s*,?\s*on\s+` + closedDaySpec +
+      String.raw`\b` + ranges + String.raw`(?:\s*\|\s*|\s*,?\s*on\s+)` + closedDaySpec +
         String.raw`(?:\b|(?=closed\b))(?!\s*:\s*` + range + String.raw`|\s+` + range + String.raw`)`,
       "gi",
     ),
@@ -1249,15 +1289,44 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   const labelFormOf = (words: string, colon: boolean): EventForm | null => {
     const trimmed = words.trim();
     if (trimmed === "" || trimmed.split(/\s+/).length > 6) return null;
-    if (activityNounRe.test(trimmed)) {
-      return bareBusinessNoun(trimmed) ? null : "label";
-    }
-    if (/\b(?:hours|opening|open|schedule)\b/i.test(trimmed)) return null;
-    if (availabilityLabel.test(trimmed)) return null;
     if (discourseLabel.test(trimmed)) return null;
-    if (/\bhappy\s+hour$/i.test(trimmed)) return "label";
+    // R11: named events assign their rows even though
+    // their names carry framing words ("Open House",
+    // "Grand Opening", "Happy Hours").
+    if (/\b(?:open\s+house|grand\s+opening|happy\s+hours?)\b/i.test(trimmed)) {
+      return "label";
+    }
+    // R11: hours framing keeps the row checked even when
+    // an activity or business noun stands in the segment
+    // ("Clinic Opening Hours", "Class Hours").
+    if (/\b(?:hours|opening|open)\b/i.test(trimmed)) return null;
+    const hasActivity = activityNounRe.test(trimmed);
+    // Availability asserts when customers are served,
+    // unless the label names an activity ("Class
+    // appointments:" is that activity's row).
+    if (availabilityLabel.test(trimmed) && !hasActivity) return null;
+    if (hasActivity) {
+      if (bareBusinessNoun(trimmed)) return null;
+      // A business noun named with its schedule is the
+      // business's schedule, checked (R6 extended).
+      if (
+        /^(?:(?:the|our|your|this|a|an)\s+)?(?:clinic|practice)s?\s+(?:schedule|times?)$/i.test(
+          trimmed,
+        )
+      ) {
+        return null;
+      }
+      return "label";
+    }
+    // A schedule/times segment naming no activity noun
+    // is checked (closed limit L4).
+    if (/\b(?:schedule|times?)\b/i.test(trimmed)) return null;
     return colon ? "label" : null;
   };
+  // R12: a venue phrase — "at our studio", "in the park",
+  // "with our trainers". It carries no day, time, hours
+  // framing, or comma clause; those end the statement.
+  const venuePhrase = String.raw`(?:\s+(?:at|in|with)\s+(?:the\s+|our\s+|your\s+|a\s+|an\s+)?[A-Za-z][\w'’-]*\b(?:\s+[A-Za-z][\w'’-]*\b){0,3})?`;
   const isEventTime = (
     claim: HoursClaimMatch,
     prevEnd: number,
@@ -1276,18 +1345,30 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
       before.lastIndexOf("\f"),
     );
     const prefix = text.slice(Math.max(boundary + 1, prevEnd), claim.index);
-    // R1: "open house" and "grand opening" are events, not
-    // opening-hours framing, label or bare ("Open house
-    // Saturday …", "Grand Opening: Saturday …").
-    if (/\b(?:open\s+house|grand\s+opening)\s*:?\s*$/i.test(prefix)) {
-      return "sentence";
+    // R1/R9: "open house" and "grand opening" are events,
+    // not opening-hours framing. Heading its row — colon
+    // label, bare row-initial, table cell — the event name
+    // is label form and following list rows inherit;
+    // embedded in a sentence it is sentence form.
+    const eventName = prefix.match(
+      /\b(?:open\s+house|grand\s+opening)(\s*:)?\s*$/i,
+    );
+    if (eventName) {
+      const beforeEvent = prefix.slice(0, eventName.index).trim();
+      return eventName[1] !== undefined ||
+        /^(?:the|our|a|an)?$/i.test(beforeEvent)
+        ? "label"
+        : "sentence";
     }
-    // R2: opening-hours framing governing the range wins.
-    if (framingAdjacent.test(prefix)) return null;
-    // R1, label form: a named label owns its row, subject
-    // to the round-22 narrowings in labelFormOf.
+    // R1/R11, label form: a named label owns its row,
+    // classified by labelFormOf — which itself keeps
+    // hours-framed and availability labels checked, so
+    // the label verdict precedes the framing test below
+    // ("Happy Hours:" is a named event, not framing).
     const label = prefix.match(/([A-Za-z][A-Za-z'’&\- ]{0,48}):\s*$/);
     if (label) return labelFormOf(label[1], true);
+    // R2: opening-hours framing governing the range wins.
+    if (framingAdjacent.test(prefix)) return null;
     // R1, bare label heading the row ("Class weekdays …",
     // "Class on Monday: …", "Happy hour weekdays …",
     // "Lunch special Monday …"). Round 22 R6: a bare
@@ -1325,8 +1406,8 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     // ("The clinic is closed on Monday") is the business.
     const subject = prefix.match(
       new RegExp(
-        String.raw`\b(` + activityNoun +
-          String.raw`)(?:\s+\w+){0,3}?\s+(?:runs?|meets?|starts?|begins?|held|takes\s+place|offered|scheduled|happens?|is|are|was|were)(?:\s+(?:held|scheduled|offered|available|on|every|each|from|at|for|now|weekly))*\s*$`,
+        String.raw`\b(` + activityNoun + String.raw`)` + venuePhrase +
+          String.raw`(?:\s+\w+){0,3}?\s+(?:runs?|meets?|starts?|begins?|held|takes\s+place|offered|scheduled|happens?|is|are|was|were)(?:\s+(?:held|scheduled|offered|available|on|every|each|from|at|for|now|weekly))*\s*$`,
         "i",
       ),
     );
@@ -1352,7 +1433,8 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
       new RegExp(
         String.raw`\b(?:book|reserve|join|try|take|sign\s+up\s+for|register\s+for)\b[^.!?;\n\f]{0,40}?\b` +
           activityNoun +
-          String.raw`\b(?:\s+(?:on|every|each|this|next|today|now|online|here|from|at|for))*\s*$`,
+          String.raw`\b` + venuePhrase +
+          String.raw`(?:\s+(?:on|every|each|this|next|today|now|online|here|from|at|for))*\s*$`,
         "i",
       ).test(prefix)
     ) {
@@ -1371,7 +1453,8 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
       /\b(?:join|come|visit|stop\s+by)\b/i.test(prefix) &&
       new RegExp(
         String.raw`^\s*(?:for|to)\b[^.!?;\n\f]{0,48}?\b` + activityNoun +
-          String.raw`\b(?:\s+(?:today|tonight|this|next|weekly))*\s*$`,
+          String.raw`\b` + venuePhrase +
+          String.raw`(?:\s+(?:today|tonight|this|next|weekly|downtown|here|there|online|outside|indoors|outdoors))*(?:\s*,[^.!?;\n\f]*)?\s*$`,
         "i",
       ).test(suffix)
     ) {
@@ -1386,12 +1469,35 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     // hours, "Opening Hours" over checked rows).
     if (!/[A-Za-z]/.test(prefix)) {
       const gap = text.slice(prevEnd, claim.index);
-      const segments = gap
-        .split(/[.!?;\n\f]/)
-        .map((s) => s.trim())
-        .filter((s) => s !== "");
-      const segment = segments[segments.length - 1];
-      if (segment !== undefined && !/\d/.test(segment)) {
+      const parts = gap.split(/([.!?;\n\f])/);
+      let segment: string | undefined;
+      let terminator = "";
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const part = parts[i].trim();
+        if (part !== "" && !/^[.!?;\n\f]$/.test(part)) {
+          segment = part;
+          terminator = parts[i + 1] ?? "";
+          break;
+        }
+      }
+      // R10: a sentence never governs. The governing
+      // segment must be a label-like noun phrase — no
+      // sentence-ending punctuation, no finite clause
+      // ("We offer classes for all ages.", "Our classes
+      // are fun."). A prior section's sentence therefore
+      // never labels the next section's hours.
+      const clauseSegment =
+        segment !== undefined &&
+        (/^(?:we|you|they|he|she|it|i)\b/i.test(segment) ||
+          /\b(?:is|are|was|were|has|have|offers?|runs?|meets?|starts?|begins?|holds?|takes?|happens?|includes?|features?|provides?|welcomes?)\b/i.test(
+            segment,
+          ));
+      if (
+        segment !== undefined &&
+        !/\d/.test(segment) &&
+        !/[.!?]/.test(terminator) &&
+        !clauseSegment
+      ) {
         const colon = /:\s*$/.test(segment);
         return labelFormOf(segment.replace(/:\s*$/, ""), colon);
       }
@@ -1700,7 +1806,7 @@ function matchUnattributedTestimonials(
     // fragments (class="…" spans) and reads tag soup as a review.
     const text = plain(block);
     if (new RegExp(`(?:—|–|―|--)\\s*${PERSON_NAME_RE.source}`).test(text)) continue;
-    if (/\b(sample|example) review\b/i.test(block)) continue;
+    if (new RegExp(String.raw`\b(sample|example)` + PHRASE_SEP + String.raw`review\b`, "i").test(block)) continue;
     const quoted = [
       ...text.matchAll(/"([^"]{20,600})"/g),
       ...text.matchAll(/“([^“”]{20,600})”/g),
