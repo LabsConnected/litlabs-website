@@ -262,6 +262,20 @@
  *    PLACE: "I'm in …", "we're in …", "I live in …",
  *    "my city is …" strip whole with the preposition;
  *    the contraction never enters the city.
+ * Convergence round 6 rules (full text in
+ * tool-executor-place.test.ts):
+ * R68 REGION-PLUS-COUNTRY IN ONE COMMA SEGMENT KEEPS
+ *    BOTH ("Columbus, IN US" is Indiana, US; "Toronto,
+ *    ON CA" is Ontario, Canada, never California).
+ * R69 NON-PLACE BARE REPLIES REJECT WHOLE (uncertainty,
+ *    negation, activity/state, generic locality nouns
+ *    without a region; region-carried names read).
+ * R70 LEADING SENTENCE-WORD STACKS STRIP AT BARE AND
+ *    TIME DOORS ("right in", "all in", "down in",
+ *    "close to" never enter the city).
+ * R71 PLACE-FIRST TAILS COVER EVERY INTENT TOPIC
+ *    ("what's the humidity/wind/chance of rain" and
+ *    going-to-rain tails read the stated place).
  */
 
 import "server-only";
@@ -1038,7 +1052,7 @@ export function isSentenceOnlyPhrase(phrase: string): boolean {
  * remainder rejects at the door as sentence-only.
  */
 const LEADING_FILLER_PHRASES =
-  /^(?:the\s+(?:city|town|village|borough)\s+of|all\s+right|thank\s+you(?:\s+(?:very\s+much|so\s+much))?|thanks\s+(?:a\s+lot|so\s+much)|good\s+(?:morning|afternoon|evening|day)|i\s+(?:was\s+)?wonder(?:ing)?|just\s+wondering|(?:hey|hello|hi)\s+(?:there|everyone|everybody|all)|excuse\s+me|pardon\s+me|by\s+the\s+way|(?:i(?:['’]m|\s+am)|we(?:['’]re|\s+are)|it(?:['’]s|\s+is)|this\s+is|that\s+is|i\s+live|we\s+live|my\s+city\s+is|the\s+city\s+is|im|were)(?:\s+currently)?(?:\s+(?:over\s+)?(?:in|at|near|around|from))?)(?:\s*[,;:])?\s+(?=\S)/i;
+  /^(?:the\s+(?:city|town|village|borough)\s+of|all\s+right|thank\s+you(?:\s+(?:very\s+much|so\s+much))?|thanks\s+(?:a\s+lot|so\s+much)|good\s+(?:morning|afternoon|evening|day)|i\s+(?:was\s+)?wonder(?:ing)?|just\s+wondering|(?:hey|hello|hi)\s+(?:there|everyone|everybody|all)|excuse\s+me|pardon\s+me|by\s+the\s+way|(?:right|all|just|way|close|far)(?:\s+the\s+way)?(?:\s+(?:here|there))?(?:\s+(?:down|up|out|back|over))?\s+(?:in|at|near|around|by|outside|inside|to)|(?:down|up|out|back)\s+(?:in|at|near|around|by|outside|inside)|(?:i(?:['’]m|\s+am)|we(?:['’]re|\s+are)|it(?:['’]s|\s+is)|this\s+is|that\s+is|i\s+live|we\s+live|my\s+city\s+is|the\s+city\s+is|im|were)(?:\s+currently)?(?:\s+(?:over\s+)?(?:in|at|near|around|from))?)(?:\s*[,;:])?\s+(?=\S)/i;
 
 /**
  * Multi-word forecast phrases that may precede a stated
@@ -1241,6 +1255,18 @@ export function dropPrepositionBeforeRegion(phrase: string): string {
         trailingCountry !== null &&
         trailingRegion === null &&
         countryNameFor(prep) !== trailingCountry
+      ) {
+        continue;
+      }
+      // R68/R25: a lowercase code in its comma slot
+      // before its stated country is the region
+      // assertion, never the preposition it spells
+      // ("Columbus, in US" is Columbus, Indiana, US).
+      if (
+        trailingCountry !== null &&
+        trailingRegion === null &&
+        tokens[tokens.length - len - 2]?.endsWith(",") &&
+        knownRegionPhrase(prep, trailingCountry) !== null
       ) {
         continue;
       }
@@ -1688,7 +1714,11 @@ function cleanToken(word: string): string {
  * the label a terminator name word precedes (R49).
  */
 function remainderIsRegionLabel(words: string[]): boolean {
-  if (words.length === 0 || words.length > 3) return false;
+  if (words.length === 0) return false;
+  // R68: region-plus-country in one segment is a stated
+  // label ("IN US", "British Columbia Canada").
+  if (regionCountrySegment(words) !== null) return true;
+  if (words.length > 3) return false;
   const phrase = words.join(" ");
   if (knownRegionPhrase(phrase) !== null) return true;
   if (countryNameFor(phrase) !== null) return true;
@@ -1938,6 +1968,34 @@ function segmentCountry(
 }
 
 /**
+ * R68: a region slot stating region and country in one
+ * comma segment ("IN US", "ON CA", "British Columbia
+ * Canada", "England UK", "Indiana United States") splits
+ * into its region words and country words, reading
+ * exactly as the two-comma form. The head must be a known
+ * region inside the tail's country — a colliding code
+ * reads inside its stated country ("ON CA" is Ontario,
+ * Canada, never California), and a head that is no region
+ * there ("Paris France" as a segment) never splits.
+ */
+function regionCountrySegment(
+  words: string[],
+): { regionWords: string[]; countryWords: string[] } | null {
+  if (words.length < 2 || words.length > 7) return null;
+  for (let tailLen = Math.min(4, words.length - 1); tailLen >= 1; tailLen--) {
+    const head = words.slice(0, words.length - tailLen);
+    const tail = words.slice(words.length - tailLen);
+    if (head.length > 3) continue;
+    const country = segmentCountry(tail.join(" "), true, true);
+    if (!country) continue;
+    if (knownRegionPhrase(head.join(" "), country) !== null) {
+      return { regionWords: head, countryWords: tail };
+    }
+  }
+  return null;
+}
+
+/**
  * Split a captured place phrase into city + optional stated
  * region + optional country: "Spring Lake Michigan", "Spring
  * Lake, MI", "Windsor, Ontario", "Perth, WA, AU", "32501,
@@ -1974,6 +2032,26 @@ const FURNITURE_SEGMENT =
  */
 function regionSlotWords(segment: string): string[] | null {
   if (FURNITURE_SEGMENT.test(segment.trim())) return null;
+  // R68: region-plus-country in one segment states its
+  // slot whole, before any sentence-word strip can eat
+  // the code ("IN US" is Indiana, US — never the
+  // preposition plus country; "ON CA" is Ontario,
+  // Canada). Forecast/polite furniture after the pair
+  // belongs to the sentence (R63).
+  const rawWords = segment
+    .trim()
+    .split(/\s+/)
+    .map(cleanToken)
+    .filter(Boolean);
+  while (rawWords.length > 2) {
+    const last = furnitureBase(rawWords[rawWords.length - 1]);
+    if (PLACE_TERMINATORS.has(last) || PLACE_TRAILING_FILLER.has(last)) {
+      rawWords.pop();
+      continue;
+    }
+    break;
+  }
+  if (regionCountrySegment(rawWords) !== null) return rawWords;
   const cleaned = stripTrailingPlaceFurniture(
     stripLeadingSentenceWords(
       stripTrailingPlaceFurniture(segment.trim()),
@@ -2098,6 +2176,26 @@ export function splitPlacePhrase(
     break;
   }
   if (segments.length === 0) return null;
+
+  // R68: a trailing segment stating region and country
+  // together ("Columbus, IN US", "Toronto, ON CA",
+  // "London, England UK") expands into the two slots
+  // the two-comma form states, so the code is the
+  // region constraint — never dropped, never glued to
+  // the country into a corrupt region value.
+  if (segments.length >= 2) {
+    const expanded = regionCountrySegment(
+      segments[segments.length - 1],
+    );
+    if (expanded) {
+      segments.splice(
+        segments.length - 1,
+        1,
+        expanded.regionWords,
+        expanded.countryWords,
+      );
+    }
+  }
 
   // A stated ZIP is the place identity; everything else stated
   // beside it is the region/country cross-check (R10, either

@@ -554,7 +554,7 @@ function findWeatherTails(message: string): number[] {
   // intent detector fires on ("rainy", "snowy", "windy")
   // tail like their nouns.
   const candidate =
-    /\b(?:what(?:['’]s|s| is)|how(?:['’]s|s| is)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|is the weather|is (?:rain|snow) (?:expected|likely)|is it|will it|gonna|how hot|how cold|how windy|how humid|any (?:rain|snow)|(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index)|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|weather|temperature|forecast|rain|snow|wind|humidity|umbrella|rainy|snowy|windy)\b/giu;
+    /\b(?:what(?:['’]s|s| is)|how(?:['’]s|s| is)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|is the weather|is (?:rain|snow) (?:expected|likely)|is it|will it|gonna|(?:going|about|expected|supposed) to (?:rain|snow)|how hot|how cold|how windy|how humid|any (?:rain|snow)|(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index)|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|weather|temperature|forecast|rain|snow|wind|humidity|umbrella|rainy|snowy|windy)\b/giu;
   // R61: interrogative adjective tails are tail forms
   // exactly like the rain forms ("is it windy/humid",
   // "will it be windy", "is it going to be windy" after
@@ -563,8 +563,13 @@ function findWeatherTails(message: string): number[] {
   // ("is the weather nice?", "wind chill", "is rain
   // expected", "weather outside" after a stated place
   // read the place, never the predicate as a city).
+  // R71: a what's/how's-the tail covers every topic the
+  // intent detector fires on (humidity, wind, rain, snow,
+  // chance of rain, wind speed), exactly like "what's
+  // the weather"; a going/about/expected/supposed-to
+  // rain/snow tail is the same statement.
   const interrogative =
-    /^(?:(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast)|is the weather(?:\s+(?:nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|outside|out|sunny|cloudy|foggy))?|is\s+(?:rain|snow)\s+(?:expected|likely)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|any\s+(?:rain|snow)|(?:rain|snow)\s+coming|(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|(?:is it\s+)?gonna\s+(?:rain|snow)|how(?:['’]s|s| is)(?:\s+it)?\s+going to\s+(?:rain|snow)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?)\b/iu;
+    /^(?:(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast|humidity|wind|rain|snow|umbrella|(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow)|(?:rain|snow)\s+chance|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))|is the weather(?:\s+(?:nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|outside|out|sunny|cloudy|foggy))?|is\s+(?:rain|snow)\s+(?:expected|likely)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|any\s+(?:rain|snow)|(?:rain|snow)\s+coming|(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|(?:is it\s+)?gonna\s+(?:rain|snow)|(?:going|about|expected|supposed)\s+to\s+(?:rain|snow)|how(?:['’]s|s| is)(?:\s+it)?\s+going to\s+(?:rain|snow)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?)\b/iu;
   // Polite suffixes end a bare tail with or without their
   // comma (R27): "weather, please" and "weather, thanks"
   // read like "weather please". Time phrases are tail forms
@@ -580,7 +585,7 @@ function findWeatherTails(message: string): number[] {
   // tail like the plain day forms.
   const timePhrase = String.raw`(?:(?:today|tomorrow|tonight)(?: ${dayPart})?|later (?:today|tonight)|this (?:week|weekend|${dayPart}|${dayName}(?: ${dayPart})?)|next (?:week|weekend|month|${dayName}(?: ${dayPart})?)|the weekend|${dayName}(?: ${dayPart})?)`;
   const bareTail = new RegExp(
-    String.raw`^(?:(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))?|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|rainy|snowy|windy)(?:[\s,;]+(?:forecast|weather|temperature|report|conditions|outlook|update|advisory|warning|watch|speed|level|index|like|looking like|supposed to be like|nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|chill|expected|likely|outside|out|sunny|cloudy|foggy|(?:for|on|over)\s+${timePhrase}|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|(?:at|around) \d{1,2}(?::\d{2})?\s*(?:am|pm)?|right now|now|please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast))\b.*)?\s*[?.!]*\s*$`,
+    String.raw`^(?:(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))?|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|rainy|snowy|windy)(?:[\s,;]+(?:forecast|weather|temperature|report|conditions|outlook|update|advisory|warning|watch|speed|level|index|like|looking like|supposed to be like|nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|chill|expected|likely|outside|out|sunny|cloudy|foggy|(?:for|on|over)\s+${timePhrase}|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|(?:at|around) \d{1,2}(?::\d{2})?\s*(?:am|pm)?|right now|now|please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast|humidity|wind|rain|snow|umbrella|(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow)|(?:rain|snow)\s+chance|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))|(?:going|about|expected|supposed)\s+to\s+(?:rain|snow))\b.*)?\s*[?.!]*\s*$`,
     "iu",
   );
   const tails: number[] = [];
@@ -859,6 +864,32 @@ function parsePlaceAnswerInner(message: string): ExplicitPlace | null {
   // city, and "I'm home" leaves only the sentence-only
   // remainder to reject below).
   trimmed = stripLeadingSentenceWords(trimmed);
+  // R69: uncertainty furniture before a stated place
+  // belongs to the sentence ("maybe Grand Haven",
+  // "not sure, Grand Haven Michigan" state their
+  // place); uncertainty alone rejects below.
+  trimmed = trimmed
+    .replace(
+      /^(?:not sure|no idea|no clue|maybe|perhaps|probably)[,;]?\s+(?=\S)/i,
+      "",
+    )
+    .trim();
+  // R69: activity furniture before a stated place
+  // belongs to the sentence ("at work in Grand Haven",
+  // "on vacation in Grand Haven Michigan" state Grand
+  // Haven); activity alone rejects below. A remainder
+  // that is exactly a region label keeps the name
+  // reading ("Work in Michigan" is Work, Michigan).
+  const activityPlace = trimmed.match(
+    /^(?:work|school|vacation|holiday|the store|the office|the gym|the hospital|visiting (?:family|friends)|with (?:family|friends))\s+(?:in|near|around)\s+(.+)$/i,
+  );
+  if (
+    activityPlace &&
+    knownRegionPhrase(activityPlace[1]) === null &&
+    countryNameFor(activityPlace[1]) === null
+  ) {
+    trimmed = activityPlace[1].trim();
+  }
   // R59: a request-shaped answer is a new request, never
   // the pending weather/time answer. A request verb leads
   // it ("Find the airport in Michigan", "Search for jobs
@@ -955,6 +986,30 @@ function parsePlaceAnswerInner(message: string): ExplicitPlace | null {
     finalToken !== undefined &&
     /,\s*[A-Za-z]{2,3}\s*$/.test(trimmed) &&
     isKnownPlaceCode(finalToken.toLowerCase());
+  // R69: a non-place reply rejects whole — uncertainty
+  // ("not sure", "no idea"), negation ("not home",
+  // "not in Grand Haven"), activity or state ("at
+  // work", "I'm busy", "on vacation"), and a generic
+  // locality noun with no stated region ("work",
+  // "town", "in town") complete no ask and invent no
+  // city, with or without a lead-in. A region-carried
+  // genuine name keeps its word ("Work Michigan",
+  // "Home Pennsylvania"), so the city check fires only
+  // without a stated region/country; a non-place
+  // region slot ("Grand Haven, not sure") rejects at
+  // any door shape.
+  const NON_PLACE_REPLY =
+    /^(?:not sure|no idea|no clue|unsure|uncertain|maybe|perhaps|possibly|probably not|not(?:\s+\S.*)?|never(?:\s+\S.*)?|at (?:work|school|the store|the office|the gym|the hospital)|the (?:store|office|gym|hospital|school|dumps)|on (?:vacation|holiday|my way)|in town|downtown|uptown|busy|tired|driving|traveling|travelling|visiting(?: family| friends)?|with (?:family|friends)|away|out|lost|fine|good|happy|inside|anywhere|wherever|somewhere(?: else)?|forget it|skip it|doesn't matter|doesnt matter|work|town|school|vacation|holiday|family|friends)$/i;
+  if (
+    NON_PLACE_REPLY.test(trimmed) ||
+    (structured &&
+      !carriesRegion &&
+      NON_PLACE_REPLY.test(structured.city.trim())) ||
+    (structured?.region &&
+      NON_PLACE_REPLY.test(structured.region.trim()))
+  ) {
+    return null;
+  }
   // A bare answer ending in a preposition is residue, not
   // a place ("Michigan in", "Florida near" — R37).
   if (

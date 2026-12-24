@@ -192,7 +192,12 @@ const TIME_QUESTION_EXCLUSIONS =
 // it when it rides inside the capture instead ("for next
 // week Grand Haven").
 const FORECAST_PHRASE = String.raw`(?:\s+(?:(?:next|this)\s+(?:week|weekend|month|year|morning|afternoon|evening|night|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?)|(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:morning|afternoon|evening|night)))?`;
-const PREP_STACK = String.raw`(?:\s+(?:in|for|at|near|around|over))+\s+`;
+// R70: an intensifier/directional stack before its
+// preposition ("right in", "all in", "down in", "right
+// now in") belongs to the sentence at the time door
+// exactly as at the extract door; the stated place after
+// the stack is the place.
+const PREP_STACK = String.raw`(?:\s+(?:right|all|just|down|up|out|back|way|here|there|close|far|now))*\s+(?:in|for|at|near|around|over|by|outside|to)(?:\s+(?:in|for|at|near|around|over))*\s+`;
 const PLACE_PATTERNS: RegExp[] = [
   new RegExp(
     String.raw`\bwhat(?:'s| is) the (?:current |local )?(?:time|date|day)(?: and date)?${FORECAST_PHRASE}${PREP_STACK}(.+)`,

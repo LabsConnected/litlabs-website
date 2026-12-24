@@ -4009,6 +4009,56 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    morning", "I'm in the Detroit area") rejects
  *    honestly and completes no ask.
  *
+ * Convergence round 6 (batched class fix 5, 2026-12-24):
+ * four review claims, all outside L1–L8, fixed by class:
+ * R68 REGION-PLUS-COUNTRY IN ONE COMMA SEGMENT KEEPS
+ *    BOTH: a region slot stating its region and country
+ *    in one segment ("Columbus, IN US", "Toronto, ON
+ *    CA", "Vancouver, British Columbia Canada",
+ *    "London, England UK", "Columbus, Indiana United
+ *    States") reads exactly as the two-comma form
+ *    ("Columbus, IN, US") at every door — the code or
+ *    name is the region constraint, never dropped as a
+ *    preposition, never glued to the country into a
+ *    corrupt region value, and a colliding code reads
+ *    inside its stated country ("Toronto, ON CA" is
+ *    Ontario, Canada, never California). Name, code,
+ *    and multiword forms all read; forecast/polite
+ *    furniture after the pair still strips (R63).
+ * R69 NON-PLACE BARE REPLIES REJECT WHOLE: an answer
+ *    stating uncertainty ("not sure", "no idea"),
+ *    negation ("not home", "not in Grand Haven"),
+ *    activity or state ("at work", "I'm busy",
+ *    "on vacation", "I'm tired"), or a generic
+ *    locality noun with no stated region ("work",
+ *    "town", "school", "in town") completes no ask
+ *    and invents no city, with or without a lead-in
+ *    (R67). A region-carried genuine name keeps its
+ *    word ("Work Michigan", "Home Pennsylvania",
+ *    "Town Michigan" read), and a stated place after
+ *    the furniture still reads.
+ * R70 LEADING SENTENCE-WORD STACKS STRIP AT BARE AND
+ *    TIME DOORS: an intensifier/directional stack
+ *    before its preposition ("right in", "all in",
+ *    "just in", "down in", "up in", "out in", "back
+ *    in", "way over in", "right here in", "all the
+ *    way in", "close to", "just outside") belongs to
+ *    the sentence at every door (R18 parity); listed
+ *    sentence words never enter the city, and the
+ *    time door reads the stated place after the stack
+ *    exactly as the extract door does.
+ * R71 PLACE-FIRST TAILS COVER EVERY INTENT TOPIC: a
+ *    what's/how's-the question tail over every topic
+ *    the intent detector fires on ("Spring Lake
+ *    Michigan, what's the humidity/wind/rain/snow/
+ *    chance of rain/wind speed?") reads the place
+ *    stated first exactly like "what's the weather"
+ *    (R24/R44 parity with intent), and a going/about/
+ *    expected/supposed-to rain/snow tail reads it the
+ *    same way — never null, never a corrupted city or
+ *    region. Topics intent does not fire on stay
+ *    model-lane (L3).
+ *
  * CLOSED LIMITS LIST — input classes deliberately not
  * read, each honest (no place / ask / fall through)
  * rather than wrong. A reviewer claim inside a limit is
@@ -4560,6 +4610,64 @@ describe("convergence audit matrix — whole place parser", () => {
     // R67 lead-ins at the extract door
     ["I'm in Spring Lake Michigan, what's the weather?", ["Spring Lake", "Michigan"]],
     ["we're in Grand Haven Michigan weather", ["Grand Haven", "Michigan"]],
+    // Convergence round 6, R68 region-plus-country segment
+    ["Weather in Columbus, IN US", ["Columbus", "Indiana", "US"]],
+    ["Weather in Columbus, in US", ["Columbus", "Indiana", "US"]],
+    ["Weather in Columbus, IN USA", ["Columbus", "Indiana", "US"]],
+    ["Weather in Columbus, IN United States", ["Columbus", "Indiana", "US"]],
+    ["Weather in Columbus, Indiana US", ["Columbus", "Indiana", "US"]],
+    ["Weather in Columbus, Indiana United States", ["Columbus", "Indiana", "US"]],
+    ["Weather in Grand Haven, MI US", ["Grand Haven", "Michigan", "US"]],
+    ["Weather in Austin, TX US", ["Austin", "Texas", "US"]],
+    ["Weather in Springfield, IL US", ["Springfield", "Illinois", "US"]],
+    ["Weather in Albany, New York US", ["Albany", "New York", "US"]],
+    ["Weather in Toronto, ON CA", ["Toronto", "ON", "CA"]],
+    ["Weather in Toronto, ON Canada", ["Toronto", "ON", "CA"]],
+    ["Weather in Toronto, Ontario Canada", ["Toronto", "Ontario", "CA"]],
+    ["Weather in Vancouver, British Columbia Canada", ["Vancouver", "British Columbia", "CA"]],
+    ["Weather in Perth, WA AU", ["Perth", "WA", "AU"]],
+    ["Weather in Sydney, NSW AU", ["Sydney", "NSW", "AU"]],
+    ["Weather in Sydney, New South Wales Australia", ["Sydney", "New South Wales", "AU"]],
+    ["Weather in London, England UK", ["London", "England", "GB"]],
+    ["Weather in Newport, Wales UK", ["Newport", "Wales", "GB"]],
+    ["Weather in Edinburgh, Scotland UK", ["Edinburgh", "Scotland", "GB"]],
+    ["Weather in Belfast, Northern Ireland UK", ["Belfast", "Northern Ireland", "GB"]],
+    ["Weather in Columbus, IN US tomorrow", ["Columbus", "Indiana", "US"]],
+    ["Weather in Columbus, IN US please", ["Columbus", "Indiana", "US"]],
+    ["Columbus, IN US weather", ["Columbus", "Indiana", "US"]],
+    ["Toronto, ON CA weather", ["Toronto", "ON", "CA"]],
+    ["Spring Lake, MI US weather", ["Spring Lake", "Michigan", "US"]],
+    // R70 leading stacks at the extract door
+    ["weather right in Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["weather all in Grand Haven", ["Grand Haven", null]],
+    ["weather down in Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["weather just outside Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    // R71 place-first tails cover every intent topic
+    ["Spring Lake Michigan, what's the humidity?", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan what's the humidity", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, what is the humidity", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, whats the humidity", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, how's the humidity", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, what's the wind?", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, what is the wind", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, how's the wind", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, what's the rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, what's the snow", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, what's the chance of rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, what is the chance of rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, what's the chance of snow", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, what's the wind speed", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, what's the humidity level", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, what's the rain chance", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, what's the forecast", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, what's the temperature", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan going to rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, going to rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan going to snow", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan about to rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan expected to rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan supposed to rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, is it going to rain", ["Spring Lake", "Michigan"]],
   ];
   it("extract door matrix", () => {
     for (const [input, expected] of extractCases) {
@@ -4827,6 +4935,101 @@ describe("convergence audit matrix — whole place parser", () => {
     ["it's home", null],
     ["I'm in the Detroit area", null],
     ["we're in the morning", null],
+    // Convergence round 6, R68 region-plus-country segment
+    ["Columbus, IN US", ["Columbus", "Indiana", "US"]],
+    ["Columbus, in US", ["Columbus", "Indiana", "US"]],
+    ["Columbus, Indiana US", ["Columbus", "Indiana", "US"]],
+    ["Grand Haven, MI US", ["Grand Haven", "Michigan", "US"]],
+    ["Austin, TX US", ["Austin", "Texas", "US"]],
+    ["Toronto, ON CA", ["Toronto", "ON", "CA"]],
+    ["Toronto, ON Canada", ["Toronto", "ON", "CA"]],
+    ["Vancouver, British Columbia Canada", ["Vancouver", "British Columbia", "CA"]],
+    ["Perth, WA AU", ["Perth", "WA", "AU"]],
+    ["London, England UK", ["London", "England", "GB"]],
+    ["Newport, Wales UK", ["Newport", "Wales", "GB"]],
+    // R69 non-place bare replies reject whole
+    ["I am not sure", null],
+    ["I'm not sure", null],
+    ["we are not sure", null],
+    ["not sure", null],
+    ["no idea", null],
+    ["I am at work", null],
+    ["we're at work", null],
+    ["at work", null],
+    ["at school", null],
+    ["at the store", null],
+    ["I'm busy", null],
+    ["I am busy", null],
+    ["I'm tired", null],
+    ["I'm driving", null],
+    ["I'm inside", null],
+    ["forget it", null],
+    ["skip it", null],
+    ["doesn't matter", null],
+    ["anywhere", null],
+    ["wherever", null],
+    ["somewhere else", null],
+    ["I am somewhere else", null],
+    ["I am fine", null],
+    ["I'm good", null],
+    ["not now", null],
+    ["I am lost", null],
+    ["I'm lost", null],
+    ["I am happy", null],
+    ["I am not home", null],
+    ["not home", null],
+    ["not in Grand Haven", null],
+    ["I am not in Grand Haven", null],
+    ["I am away", null],
+    ["I'm out", null],
+    ["I am in town", null],
+    ["in town", null],
+    ["I am on vacation", null],
+    ["on vacation", null],
+    ["I am traveling", null],
+    ["I'm traveling", null],
+    ["I am visiting", null],
+    ["I'm visiting family", null],
+    ["I am with family", null],
+    ["work", null],
+    ["town", null],
+    ["school", null],
+    ["not", null],
+    ["Grand Haven, not sure", null],
+    // R69 region-carried genuine names keep their word
+    ["Work Michigan", ["Work", "Michigan"]],
+    ["Home Pennsylvania", ["Home", "Pennsylvania"]],
+    ["Town Michigan", ["Town", "Michigan"]],
+    ["School Michigan", ["School", "Michigan"]],
+    ["I am in Grand Haven", ["Grand Haven", null]],
+    // R70 leading sentence-word stacks, bare door
+    ["right in Grand Haven", ["Grand Haven", null]],
+    ["all in Grand Haven", ["Grand Haven", null]],
+    ["right here in Grand Haven", ["Grand Haven", null]],
+    ["just in Grand Haven", ["Grand Haven", null]],
+    ["over in Grand Haven", ["Grand Haven", null]],
+    ["down in Grand Haven", ["Grand Haven", null]],
+    ["up in Grand Haven", ["Grand Haven", null]],
+    ["out in Grand Haven", ["Grand Haven", null]],
+    ["back in Grand Haven", ["Grand Haven", null]],
+    ["way over in Grand Haven", ["Grand Haven", null]],
+    ["right over in Grand Haven", ["Grand Haven", null]],
+    ["all the way in Grand Haven", ["Grand Haven", null]],
+    ["right in Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["right by Grand Haven", ["Grand Haven", null]],
+    ["close to Grand Haven", ["Grand Haven", null]],
+    ["just outside Grand Haven", ["Grand Haven", null]],
+    ["right in Michigan", ["Michigan", null]],
+    ["right in the morning", null],
+    ["down in the dumps", null],
+    ["close to home", null],
+    // R69 furniture before a stated place still reads it
+    ["maybe Grand Haven", ["Grand Haven", null]],
+    ["not sure, Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["probably Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["at work in Grand Haven", ["Grand Haven", null]],
+    ["I'm at work in Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["Sea Level, NC US", ["Sea Level", "North Carolina", "US"]],
   ];
   it("bare-answer door matrix", () => {
     for (const [input, expected] of bareCases) {
@@ -4892,6 +5095,18 @@ describe("convergence audit matrix — whole place parser", () => {
       ["what time is it in Bay Area California?", "Bay Area California"],
       ["what time is it in eastern time?", "eastern time"],
       ["what time is it in Europe/London?", "Europe/London"],
+      // Convergence round 6, R68/R70 time door
+      ["what time is it in Columbus, IN US", "Columbus, IN US"],
+      ["what time is it in Toronto, ON CA", "Toronto, ON CA"],
+      ["what time is it right in Grand Haven", "Grand Haven"],
+      ["what time is it all in Grand Haven", "Grand Haven"],
+      ["what time is it down in Grand Haven", "Grand Haven"],
+      ["what time is it up in Grand Haven", "Grand Haven"],
+      ["what time is it just in Grand Haven", "Grand Haven"],
+      ["what time is it in right in Grand Haven", "Grand Haven"],
+      ["what time is it in all in Grand Haven", "Grand Haven"],
+      ["what time is it over in Grand Haven Michigan", "Grand Haven Michigan"],
+      ["what time is it right now in Grand Haven", "Grand Haven"],
     ];
     for (const [input, place] of timeCases) {
       expect(detectTimeIntent(input)).toEqual({ place });
