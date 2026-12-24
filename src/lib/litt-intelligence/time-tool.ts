@@ -30,6 +30,7 @@ import { geocodeCity } from "./weather-provider";
 import {
   countryMatches,
   dropPrepositionBeforeRegion,
+  firstSentenceSegment,
   isSentenceOnlyPhrase,
   regionMatchesAdmin1,
   splitPlacePhrase,
@@ -203,7 +204,10 @@ const NO_PLACE_PATTERNS: RegExp[] = [
 /** Clean a captured place phrase: drop trailing punctuation and time filler. */
 function cleanPlace(raw: string): string {
   return dropPrepositionBeforeRegion(
-    stripLeadingSentenceWords(raw)
+    // A following sentence never joins the place (R23):
+    // "what time is it in Portland OR. Thanks" is Portland,
+    // Oregon — the sentence-ending code ends the capture.
+    stripLeadingSentenceWords(firstSentenceSegment(raw))
       .replace(/[?.!,;:]+\s*$/, "")
       .replace(/\s+(?:right now|now|today|please)\s*$/i, "")
       .replace(/[?.!,;:]+\s*$/, "")

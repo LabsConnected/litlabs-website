@@ -80,6 +80,19 @@
  * R22 PLACE-FIRST PUNCTUATION BOUNDS THE PLACE: period,
  *    exclamation, question mark, and em-dash bound the
  *    leading place like comma does.
+ * PR #1365 review round 2 rules (full text in
+ * tool-executor-place.test.ts):
+ * R23 SENTENCE BOUNDARIES BOUND BOTH SIDES: a place-first
+ *    reading starts after the last boundary before the tail,
+ *    and a sentence-ending region/country code ends the
+ *    capture; the abbreviation exception is for "St. Louis"
+ *    shapes, never for swallowing the following sentence.
+ * R24 TAIL-VOCABULARY PARITY, FIRST KEYWORD WINS: the
+ *    place-first door accepts the main extractor's weather
+ *    vocabulary and cuts at the first tail keyword.
+ * R25 DOOR PARITY: genuine sentence-word names carrying a
+ *    region and lowercase comma-slot codes read the same at
+ *    every door; comma structure survives validation intact.
  */
 
 import "server-only";
@@ -713,6 +726,206 @@ export function dropPrepositionBeforeRegion(phrase: string): string {
   return phrase;
 }
 
+/** Abbreviations whose period belongs to a place name (R23). */
+const PLACE_ABBREVIATIONS = new Set([
+  "st", "mt", "ft", "dr", "mr", "mrs", "ms", "prof", "sr", "jr",
+]);
+
+/** Sentence starters that prove a preceding period ended a sentence. */
+const SENTENCE_STARTERS = new Set([
+  "thanks", "thank", "it", "please", "okay", "ok", "yes", "no",
+  "good", "hello", "hi", "hey", "well", "so",
+]);
+
+function isKnownPlaceCode(lower: string): boolean {
+  return Boolean(
+    US_STATES[lower] ||
+      CA_REGIONS[lower] ||
+      AU_REGIONS[lower] ||
+      COUNTRIES[lower],
+  );
+}
+
+function isKnownRegionCode(lower: string): boolean {
+  return Boolean(US_STATES[lower] || CA_REGIONS[lower] || AU_REGIONS[lower]);
+}
+
+/**
+ * Split text into sentence segments (R23). Periods inside
+ * place abbreviations and initials ("St. Louis", "Mt.
+ * Pleasant", "N. Charleston", "D.C." internal periods) are
+ * not boundaries; a period after a sentence-ending region or
+ * country code is ("Portland OR. Thanks!" — the code ends
+ * the capture, the following sentence never enters the
+ * city). Exclamation, question mark, semicolon, and spaced
+ * em/en dashes bound segments like periods do.
+ */
+export function sentenceSegments(text: string): string[] {
+  const boundaries: number[] = [];
+  let segmentStart = 0;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === "—" || char === "–") {
+      if (/\s/.test(text[i - 1] ?? "") && /\s/.test(text[i + 1] ?? "")) {
+        boundaries.push(i);
+        segmentStart = i + 1;
+      }
+      continue;
+    }
+    if (char === "!" || char === "?" || char === ";") {
+      boundaries.push(i);
+      segmentStart = i + 1;
+      continue;
+    }
+    if (char !== ".") continue;
+    // A decimal point is not a sentence boundary.
+    if (/\d/.test(text[i - 1] ?? "") && /\d/.test(text[i + 1] ?? "")) {
+      continue;
+    }
+
+    const before = text.slice(segmentStart, i);
+    const prev = before.match(/([\p{L}]+)$/u);
+    if (!prev) {
+      boundaries.push(i);
+      segmentStart = i + 1;
+      continue;
+    }
+    const token = prev[1];
+    const lower = token.toLowerCase();
+    const nextWord = text
+      .slice(i + 1)
+      .match(/^\s*([\p{L}][\p{L}\p{M}'’-]*)/u)?.[1];
+    if (!nextWord) {
+      boundaries.push(i);
+      segmentStart = i + 1;
+      continue;
+    }
+    // Initialism-internal period: "D.C." — the next letter
+    // follows immediately, with no space.
+    if (/^\p{L}/u.test(text[i + 1] ?? "")) continue;
+
+    const prefixWords = before
+      .slice(0, before.length - token.length)
+      .split(/[\s,;:]+/)
+      .map((w) => w.replace(/[^\p{L}\p{M}'’-]/gu, ""))
+      .filter(Boolean);
+    const immediatePrev = prefixWords[prefixWords.length - 1];
+    const atPlaceStart =
+      !immediatePrev ||
+      PREPOSITIONS.has(immediatePrev.toLowerCase()) ||
+      SENTENCE_WORDS.has(immediatePrev.toLowerCase()) ||
+      /^(?:the|a|an)$/i.test(immediatePrev);
+
+    if (token.length <= 2) {
+      // A known abbreviation or single initial at the start
+      // of a place keeps its period ("in St. Louis", "in N.
+      // Charleston"); the same token after a full place word
+      // ends the sentence ("Portland OR. Thanks", "Main St.
+      // Thanks").
+      if (
+        atPlaceStart &&
+        (PLACE_ABBREVIATIONS.has(lower) || token.length === 1)
+      ) {
+        continue;
+      }
+      // A single initial inside a name ("John F. Kennedy")
+      // is not a boundary unless a sentence starter follows
+      // ("Washington D.C. Thanks" — the final initialism
+      // period ends the sentence).
+      if (
+        token.length === 1 &&
+        !SENTENCE_STARTERS.has(nextWord.toLowerCase())
+      ) {
+        continue;
+      }
+      if (isKnownPlaceCode(lower) || !atPlaceStart) {
+        boundaries.push(i);
+        segmentStart = i + 1;
+        continue;
+      }
+    }
+    boundaries.push(i);
+    segmentStart = i + 1;
+  }
+
+  const segments: string[] = [];
+  let start = 0;
+  for (const boundary of boundaries) {
+    segments.push(text.slice(start, boundary));
+    start = boundary + 1;
+  }
+  segments.push(text.slice(start));
+  return segments
+    .map((segment, index) =>
+      // A known region code immediately before a sentence
+      // boundary sits in an explicit code slot, like the
+      // comma slot (R13/R25): "Springfield il. Thanks" reads
+      // Illinois at every door, so the segment carries the
+      // code in code form. A lone code with no place word
+      // before it is never rewritten, and a segment that
+      // ended without a boundary keeps its stated casing.
+      index >= boundaries.length
+        ? segment
+        : segment.replace(
+        /\b([A-Za-z]{2,3})(\s*)$/,
+        (whole, code: string, trail: string) => {
+          if (!isKnownRegionCode(code.toLowerCase())) return whole;
+          const prefix = segment
+            .slice(0, segment.length - whole.length)
+            .split(/[\s,;:]+/)
+            .map((w) => w.replace(/[^\p{L}\p{M}'’-]/gu, ""))
+            .filter(Boolean);
+          const meaningful = prefix.some(
+            (w) =>
+              w.length > 2 &&
+              !SENTENCE_WORDS.has(w.toLowerCase()) &&
+              !PREPOSITIONS.has(w.toLowerCase()),
+          );
+          return meaningful ? `${code.toUpperCase()}${trail}` : whole;
+        },
+      ),
+    )
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** The first sentence segment: a following sentence never joins it. */
+export function firstSentenceSegment(text: string): string {
+  return sentenceSegments(text)[0] ?? "";
+}
+
+/** Filler/greeting sentences that never carry the place themselves. */
+const FILLER_SENTENCES = new Set([
+  "thanks", "thank you", "please", "okay", "ok", "all right",
+  "alright", "good morning", "good afternoon", "good evening",
+  "hello", "hi", "hey", "yes", "no",
+]);
+
+export function isFillerSentence(segment: string): boolean {
+  return FILLER_SENTENCES.has(
+    segment.trim().toLowerCase().replace(/[?.!,;:]+$/, ""),
+  );
+}
+
+/**
+ * The last sentence segment (R23): a place-first reading
+ * starts after the last boundary before the weather tail,
+ * so an earlier sentence ("Good morning. Spring Lake
+ * Michigan. What's the weather like") never enters the
+ * city. Trailing filler sentences ("Spring Lake Michigan.
+ * Thanks.") do not break the place statement.
+ */
+export function lastSentenceSegment(text: string): string {
+  const segments = sentenceSegments(text);
+  while (
+    segments.length > 1 &&
+    isFillerSentence(segments[segments.length - 1])
+  ) {
+    segments.pop();
+  }
+  return segments[segments.length - 1] ?? "";
+}
+
 export interface ExplicitPlace {
   /** City name, or a 5-digit ZIP (the geocoder resolves ZIPs). */
   city: string;
@@ -764,6 +977,21 @@ function tokenizeSegment(segment: string): string[] {
     PLACE_TRAILING_FILLER.has(words[words.length - 1].toLowerCase())
   ) {
     words.pop();
+  }
+  // An initialism code reads like its code form (R25):
+  // "Washington D.C." splits as Washington, District of
+  // Columbia, exactly as "Washington DC" does. Only a
+  // trailing pair forming a known region code merges.
+  if (words.length >= 3) {
+    const pair = words.slice(-2);
+    const combined = pair.join("").toUpperCase();
+    if (
+      pair.every((w) => w.length === 1) &&
+      words[words.length - 3].length > 2 &&
+      isKnownRegionCode(combined.toLowerCase())
+    ) {
+      words.splice(-2, 2, combined);
+    }
   }
   return words;
 }

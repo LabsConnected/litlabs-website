@@ -46,10 +46,14 @@ import {
 import {
   countryNameFor,
   dropPrepositionBeforeRegion,
+  firstSentenceSegment,
+  isFillerSentence,
   isSentenceOnlyPhrase,
   isSentenceWord,
   knownRegionPhrase,
+  lastSentenceSegment,
   leadingStripEarnsPlace,
+  sentenceSegments,
   splitPlacePhrase,
   stripLeadingSentenceWords,
   type ExplicitPlace,
@@ -94,11 +98,13 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
     // Florida" all capture whole; splitPlacePhrase owns the
     // city/region/country reading and forecast terminators.
     // A short abbreviation keeps its period inside the capture
-    // ("St. Louis"); a sentence period after a full word still
-    // ends the capture ("weather in Boston. It is cold").
-    const token = String.raw`(?:[\p{L}]{1,2}\.|[\p{L}][\p{L}\p{M}'’-]*|\d{5}(?:-\d{4})?)`;
+    // ("St. Louis"); a sentence period ends the capture,
+    // including after a sentence-ending state code ("weather
+    // in Portland OR. Thanks!" — R23; the abbreviation
+    // exception never swallows the following sentence).
+    const token = String.raw`(?:(?:\p{L}\.)+\p{L}|[\p{L}]{1,2}\.|[\p{L}][\p{L}\p{M}'’-]*|\d{5}(?:-\d{4})?)`;
     const rest = message.slice(anchor.index + anchor[0].length);
-    const sentence = rest.split(/(?<!\b[\p{L}]{1,2})[.!?]/u, 1)[0];
+    const sentence = firstSentenceSegment(rest);
     const prepScan = new RegExp(
       String.raw`\b(?:in|for|at|near|around)\s+(${token}(?:[\s,]+${token}){0,4})`,
       "giu",
@@ -141,18 +147,58 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
 
 /** Words that make a leading phrase a sentence, not a place (R19/R20). */
 const LEADING_SENTENCE_WORDS = new Set([
-  "what", "why", "how", "when", "where", "who", "can", "could",
+  "what", "what's", "why", "how", "how's", "when", "where", "who",
+  "can", "could", "any",
   "please", "tell", "show", "build", "make", "change", "read",
   "is", "are", "it", "this", "that", "today", "tomorrow", "tonight",
-  // R20 full class: "local weather", "noon weather", "well
-  // what's the weather" state no place. Morning/afternoon/
-  // evening/home stay out — genuine names start with them
-  // ("Morning Sun Iowa weather"); a lone such word is still
-  // rejected as sentence-only below.
+  // Tail keywords themselves are furniture in a leading
+  // phrase ("noon weather forecast" states no place);
+  // rain/snow/wind stay out — genuine names start with
+  // them ("Snow Hill", "Wind Gap").
+  "weather", "forecast", "temperature", "humidity", "umbrella",
+  // R20 full class: "local weather", "well what's the
+  // weather" state no place. Conditional time/deictic words
+  // (morning, noon, here, home, me) stay out — genuine names
+  // start with them and door parity (R25) reads "Home
+  // Pennsylvania" place-first exactly as the extract door
+  // does; a lone such word is still rejected as
+  // sentence-only below.
   "local", "hourly", "current", "daily",
-  "noon", "midnight", "here", "there", "home", "me",
   "well", "hey", "so", "okay", "ok", "alright", "all", "right",
 ]);
+
+/**
+ * Find the place-first weather tail (R24): the same
+ * vocabulary the main extractor anchors on — weather,
+ * temperature, forecast, rain, snow, wind, humidity,
+ * umbrella, how hot/cold, is-it forms — cut at the FIRST
+ * tail keyword, never the last ("Spring Lake Michigan
+ * weather forecast" states Spring Lake, not city "Spring
+ * Lake Michigan weather"). Interrogative tails match by
+ * prefix ("what's the weather around noon" still tails at
+ * "what's"); bare keyword tails must run to the end of the
+ * message with only weather suffixes, so "Grand Haven
+ * weather is nice" states no weather place. A keyword that
+ * is part of a city name ("Snow Hill Maryland weather")
+ * fails the bare-tail grammar and the scan moves on.
+ */
+function findWeatherTails(message: string): number[] {
+  const candidate =
+    /\b(?:what(?:'s| is)|how(?:'s| is)|what should i wear|do i need an umbrella|is it|will it|how hot|how cold|how windy|how humid|any (?:rain|snow)|weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\b/giu;
+  const interrogative =
+    /^(?:(?:what(?:'s| is)|how(?:'s| is))\s+(?:the\s+)?(?:weather|temperature|forecast)|what should i wear|do i need an umbrella|any\s+(?:rain|snow)|(?:rain|snow)\s+coming|(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold)|how(?:'s| is)(?:\s+it)?\s+going to\s+(?:rain|snow)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?)\b/iu;
+  const bareTail =
+    /^(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:\s+(?:forecast|weather|temperature|like|today|tomorrow|tonight|this week|this morning|this afternoon|this evening|tomorrow morning|tomorrow afternoon|tomorrow evening|tomorrow night|around noon|around midnight|at noon|at midnight|right now|please))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:'s| is)|how(?:'s| is))\s+(?:the\s+)?(?:weather|temperature|forecast))\b.*)?\s*[?.!]*\s*$/iu;
+  const tails: number[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = candidate.exec(message)) !== null) {
+    const rest = message.slice(match.index);
+    if (interrogative.test(rest) || bareTail.test(rest)) {
+      tails.push(match.index);
+    }
+  }
+  return tails;
+}
 
 /**
  * A place stated before the weather question is the stated
@@ -161,26 +207,50 @@ const LEADING_SENTENCE_WORDS = new Set([
  * turn fell back to history and inherited the prior turn's bad
  * capture. Conservative: the leading phrase is at most five
  * place-shaped tokens with no sentence words in it, and the
- * tail is a weather question or a bare weather tail.
+ * tail is a weather question or a bare weather tail (R24).
+ * Sentence boundaries bound both sides (R23): the reading
+ * starts after the last boundary before the tail, so an
+ * earlier sentence ("Good morning. Spring Lake Michigan.
+ * What's the weather like") never enters the city. Comma
+ * structure survives validation intact (R25), so a lowercase
+ * code keeps its comma slot ("Springfield, il, what's the
+ * weather?").
  */
 function extractLeadingPlace(message: string): ExplicitPlace | null {
-  const tail =
-    message.match(
-      /\b(?:what'?s|what is|how'?s|how is)\s+(?:the\s+)?(?:weather|temperature|forecast)\b/i,
-    ) ??
-    message.match(
-      /\b(?:weather|temperature|forecast)(?:\s+(?:like|today|tomorrow|tonight|this week|right now))?\s*[?.!]*\s*$/i,
-    );
-  if (!tail || tail.index === undefined || tail.index === 0) return null;
-  // Sentence terminators bound the leading place like comma
-  // does (R22): "Spring Lake Michigan. What's the weather
-  // like", the "!" and em-dash forms likewise.
-  const leading = stripLeadingSentenceWords(
-    message.slice(0, tail.index).replace(/[,;:.\!?—–\-\s]+$/, ""),
+  // Tails are tried in order, first keyword first (R24). A
+  // tail whose leading segment states no place never blocks
+  // a later place-first statement ("What's the weather
+  // like. Spring Lake Michigan weather"); furniture leading
+  // phrases reject at every tail, so "what's the weather
+  // forecast" and "noon weather forecast" state no place.
+  for (const tailIndex of findWeatherTails(message)) {
+    if (tailIndex === 0) continue;
+    const place = leadingPlaceBeforeTail(message, tailIndex);
+    if (place) return place;
+  }
+  return null;
+}
+
+function leadingPlaceBeforeTail(
+  message: string,
+  tailIndex: number,
+): ExplicitPlace | null {
+  const segment = lastSentenceSegment(message.slice(0, tailIndex))
+    .replace(/[,;:.\!?—–\-\s]+$/, "")
+    .trim();
+  const leading = stripLeadingSentenceWords(segment).replace(
+    /[,;:.\!?—–\-\s]+$/,
+    "",
   );
   const tokens = leading
     .split(/[\s,]+/)
-    .map((t) => t.replace(/[.\!?—–]+$/, ""))
+    .map((t) =>
+      // Abbreviation/initialism periods are not name letters
+      // ("St." → "St", "D.C." → "DC" for validation).
+      /^(?:\p{L}\.)+\p{L}?$/u.test(t)
+        ? t.replace(/\./g, "")
+        : t.replace(/[.\!?—–]+$/, ""),
+    )
     .filter(Boolean);
   if (tokens.length === 0 || tokens.length > 5) return null;
   // A leading phrase made only of sentence words ("local",
@@ -196,9 +266,10 @@ function extractLeadingPlace(message: string): ExplicitPlace | null {
   if (!tokens.every((t) => /^[\p{L}][\p{L}\p{M}'’-]*$/u.test(t) || /^\d{5}(?:-\d{4})?$/.test(t))) {
     return null;
   }
-  const place = splitPlacePhrase(
-    dropPrepositionBeforeRegion(tokens.join(" ")),
-  );
+  // Pass the segment itself, commas intact (R25): joining
+  // validation tokens with spaces destroyed the comma slot
+  // a lowercase code needs ("Springfield, il").
+  const place = splitPlacePhrase(dropPrepositionBeforeRegion(leading));
   if (
     !place ||
     (isSentenceOnlyPhrase(place.city) && !place.region && !place.country)
@@ -294,11 +365,21 @@ function remainderIsRealPlace(words: string[]): boolean {
  * of web fetch.
  */
 export function parsePlaceAnswer(message: string): ExplicitPlace | null {
-  const trimmed = message.trim().replace(/[?.!]+$/, "").trim();
-  if (!trimmed || trimmed.length > 60) return null;
-  if (NON_PLACE_ANSWERS.has(trimmed.toLowerCase())) return null;
+  const raw = message.trim().replace(/[?.!]+$/, "").trim();
+  if (!raw || raw.length > 60) return null;
   // A question is a new topic, not an answer.
   if (/\?/.test(message)) return null;
+  // Sentence boundaries bound the answer both sides (R23):
+  // filler sentences around one place segment ("Thanks.
+  // Spring Lake Michigan", "Portland OR. Thanks") never
+  // enter the city; more than one non-filler sentence is a
+  // new topic, not a bare answer.
+  const segments = sentenceSegments(raw).filter(
+    (s) => !isFillerSentence(s),
+  );
+  if (segments.length !== 1) return null;
+  const trimmed = segments[0];
+  if (NON_PLACE_ANSWERS.has(trimmed.toLowerCase())) return null;
   if (/\b(what|why|how|when|where|who|can|could|please|tell|show|build|make|change|read)\b/i.test(trimmed)) {
     return null;
   }
