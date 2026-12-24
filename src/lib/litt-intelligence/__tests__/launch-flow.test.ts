@@ -809,6 +809,188 @@ describe("Launch Flow: deploy approval gate", () => {
     expect(result.finalText).not.toContain("Deployed and verified");
   });
 
+  it("R2-2 verified-but-undeployed build reaches publish approval, not QUALITY_VERDICT_FAILED", async () => {
+    const { startQualityLoopSession, snapshotQualityLoopSession } = await import("@/lib/litt-intelligence/quality-loop-flow");
+    const session = startQualityLoopSession({
+      runId: "run-r2", projectId: "proj-test", userId: "user-test",
+      userRequest: "Build a simple site",
+    });
+    session.mutationSeen = true;
+    session.inspectionRan = true;
+    session.inspectionResult = { ran: true, needsRedesign: false, fixes: [] } as never;
+    for (const stage of Object.values(session.state.stages)) {
+      stage.status = "passed";
+    }
+    session.state.stages.deploy.status = "pending";
+    session.state.stages.verify.status = "pending";
+    const runAgentLoop = vi.fn().mockResolvedValue(successAgentResult({
+      qualityLoopState: snapshotQualityLoopSession(session),
+    } as never));
+    const options = makeOptions({ enableDeploy: true, runAgentLoop });
+    const result = await runLaunchFlow(options);
+    expect(result.error).not.toBe("QUALITY_VERDICT_FAILED");
+    expect(result.pendingApproval?.toolId).toBe("project.deploy");
+  });
+
+  it("R2-2 failed gallery verdict still settles failed before publish approval", async () => {
+    const { startQualityLoopSession, snapshotQualityLoopSession } = await import("@/lib/litt-intelligence/quality-loop-flow");
+    const session = startQualityLoopSession({
+      runId: "run-r2b", projectId: "proj-test", userId: "user-test",
+      userRequest: "Build a simple site",
+    });
+    session.mutationSeen = true;
+    session.inspectionRan = true;
+    session.inspectionResult = { ran: true, needsRedesign: false, fixes: [] } as never;
+    for (const stage of Object.values(session.state.stages)) {
+      stage.status = "passed";
+    }
+    session.state.stages.deploy.status = "pending";
+    session.state.stages.verify.status = "pending";
+    session.state.stages.test.status = "failed";
+    const runAgentLoop = vi.fn().mockResolvedValue(successAgentResult({
+      qualityLoopState: snapshotQualityLoopSession(session),
+    } as never));
+    const options = makeOptions({ enableDeploy: true, runAgentLoop });
+    const result = await runLaunchFlow(options);
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("QUALITY_VERDICT_FAILED");
+    expect(result.pendingApproval).toBeUndefined();
+  });
+
+  it("R3-1 failed TEST evidence with stage pending settles failed before publish approval", async () => {
+    const { startQualityLoopSession, snapshotQualityLoopSession } = await import("@/lib/litt-intelligence/quality-loop-flow");
+    const session = startQualityLoopSession({
+      runId: "run-r3", projectId: "proj-test", userId: "user-test",
+      userRequest: "Build a simple site",
+    });
+    session.mutationSeen = true;
+    session.inspectionRan = true;
+    session.inspectionResult = { ran: true, needsRedesign: false, fixes: [] } as never;
+    for (const stage of Object.values(session.state.stages)) {
+      stage.status = "passed";
+    }
+    session.state.stages.deploy.status = "pending";
+    session.state.stages.verify.status = "pending";
+    session.state.stages.test.status = "pending";
+    session.state.stages.test.evidence.push({
+      summary: 'Check "terminal.exec" executed and failed.',
+      artifacts: ["terminal.exec:fail"],
+      at: new Date().toISOString(),
+      by: "system",
+      detail: { passed: false, executedChecks: true, reason: "terminal.exec failed" },
+    });
+    const runAgentLoop = vi.fn().mockResolvedValue(successAgentResult({
+      qualityLoopState: snapshotQualityLoopSession(session),
+    } as never));
+    const options = makeOptions({ enableDeploy: true, runAgentLoop });
+    const result = await runLaunchFlow(options);
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("QUALITY_VERDICT_FAILED");
+    expect(result.pendingApproval).toBeUndefined();
+  });
+
+  it("R3-1 later passing TEST evidence clears the block and reaches publish approval", async () => {
+    const { startQualityLoopSession, snapshotQualityLoopSession } = await import("@/lib/litt-intelligence/quality-loop-flow");
+    const session = startQualityLoopSession({
+      runId: "run-r3b", projectId: "proj-test", userId: "user-test",
+      userRequest: "Build a simple site",
+    });
+    session.mutationSeen = true;
+    session.inspectionRan = true;
+    session.inspectionResult = { ran: true, needsRedesign: false, fixes: [] } as never;
+    for (const stage of Object.values(session.state.stages)) {
+      stage.status = "passed";
+    }
+    session.state.stages.deploy.status = "pending";
+    session.state.stages.verify.status = "pending";
+    session.state.stages.test.status = "pending";
+    session.state.stages.test.evidence.push(
+      {
+        summary: 'Check "terminal.exec" executed and failed.',
+        at: new Date().toISOString(), by: "system",
+        detail: { passed: false, executedChecks: true, reason: "terminal.exec failed" },
+      },
+      {
+        summary: 'Check "terminal.exec" executed and passed.',
+        at: new Date().toISOString(), by: "system",
+        detail: { passed: true, executedChecks: true },
+      },
+    );
+    const runAgentLoop = vi.fn().mockResolvedValue(successAgentResult({
+      qualityLoopState: snapshotQualityLoopSession(session),
+    } as never));
+    const options = makeOptions({ enableDeploy: true, runAgentLoop });
+    const result = await runLaunchFlow(options);
+    expect(result.error).not.toBe("QUALITY_VERDICT_FAILED");
+    expect(result.pendingApproval?.toolId).toBe("project.deploy");
+  });
+
+  // PR #1366 round 4: skipped checks (execution unavailable) record
+  // TEST detail {passed:false, executedChecks:false}. noteBuildFix's
+  // contract: skipped checks are not failures and a run must not be
+  // failed solely because of them. The gate blocks only on executed
+  // failure evidence; skipped entries are transparent, so they neither
+  // block nor erase an earlier executed failure.
+  async function sessionWithTestEvidence(evidence: Array<Record<string, unknown>>) {
+    const { startQualityLoopSession, snapshotQualityLoopSession } = await import("@/lib/litt-intelligence/quality-loop-flow");
+    const session = startQualityLoopSession({
+      runId: "run-r4", projectId: "proj-test", userId: "user-test",
+      userRequest: "Build a simple site",
+    });
+    session.mutationSeen = true;
+    session.inspectionRan = true;
+    session.inspectionResult = { ran: true, needsRedesign: false, fixes: [] } as never;
+    for (const stage of Object.values(session.state.stages)) {
+      stage.status = "passed";
+    }
+    session.state.stages.deploy.status = "pending";
+    session.state.stages.verify.status = "pending";
+    session.state.stages.test.status = "pending";
+    for (const detail of evidence) {
+      session.state.stages.test.evidence.push({
+        summary: "TEST evidence",
+        at: new Date().toISOString(), by: "system",
+        detail,
+      } as never);
+    }
+    return snapshotQualityLoopSession(session);
+  }
+
+  it("R4 skipped TEST checks do not block a visually-verified build", async () => {
+    const runAgentLoop = vi.fn().mockResolvedValue(successAgentResult({
+      qualityLoopState: await sessionWithTestEvidence([
+        { passed: false, executedChecks: false, reason: "Checks skipped (execution unavailable): build" },
+      ]),
+    } as never));
+    const result = await runLaunchFlow(makeOptions({ enableDeploy: true, runAgentLoop }));
+    expect(result.error).not.toBe("QUALITY_VERDICT_FAILED");
+    expect(result.pendingApproval?.toolId).toBe("project.deploy");
+  });
+
+  it("R4 skipped TEST checks reach preview_ready when deploy is off", async () => {
+    const runAgentLoop = vi.fn().mockResolvedValue(successAgentResult({
+      qualityLoopState: await sessionWithTestEvidence([
+        { passed: false, executedChecks: false, reason: "Checks skipped (execution unavailable): build" },
+      ]),
+    } as never));
+    const result = await runLaunchFlow(makeOptions({ enableDeploy: false, runAgentLoop }));
+    expect(result.success).toBe(true);
+    expect(result.status).toBe("preview_ready");
+  });
+
+  it("R4 a later skipped entry does not erase an executed TEST failure", async () => {
+    const runAgentLoop = vi.fn().mockResolvedValue(successAgentResult({
+      qualityLoopState: await sessionWithTestEvidence([
+        { passed: false, executedChecks: true, reason: "terminal.exec failed" },
+        { passed: false, executedChecks: false, reason: "Checks skipped (execution unavailable): build" },
+      ]),
+    } as never));
+    const result = await runLaunchFlow(makeOptions({ enableDeploy: true, runAgentLoop }));
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("QUALITY_VERDICT_FAILED");
+    expect(result.pendingApproval).toBeUndefined();
+  });
+
   it("does not pause for deploy when enableDeploy is off", async () => {
     const options = makeOptions({ enableDeploy: false });
 

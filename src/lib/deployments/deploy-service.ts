@@ -55,6 +55,71 @@ import {
  * so this path cannot be pointed at anything but LiTT Hosting.
  */
 export const DEPLOY_TARGET = HOSTING_TARGET;
+/**
+ * Stamp og:image into the publish snapshot (PR #1366 round 2).
+ * Build-time code cannot know the site's public origin, so a placed
+ * local photo honestly carried no og:image and completeness kept
+ * flagging missing-og-image. Publish is where the origin IS known —
+ * the resolved public URL — so each HTML page lacking og:image gets
+ * one pointing at its first placed local photo, absolute under the
+ * public URL. Existing og:image is never overwritten; a page with no
+ * usable photo stays unstamped; a relative og:image is never emitted.
+ */
+/**
+ * A src copied out of HTML may already be entity-escaped
+ * ("photo.jpg?width=1200&amp;fit=crop"). Decode one entity pass
+ * before re-escaping for the meta attribute, or the stamp emits
+ * "&amp;amp;" and scrapers request the wrong query (PR #1366
+ * round 3). Single-pass alternation: "&amp;quot;" decodes to the
+ * literal text "&quot;", never to a quote.
+ */
+function decodeHtmlEntities(value: string): string {
+  return value.replace(/&(amp|quot|apos|lt|gt|#39|#x27);/gi, (whole, name: string) => {
+    switch (name.toLowerCase()) {
+      case "amp": return "&";
+      case "quot": return '"';
+      case "apos": case "#39": case "#x27": return "'";
+      case "lt": return "<";
+      case "gt": return ">";
+      default: return whole;
+    }
+  });
+}
+
+export function stampOgImageForPublish<T extends { path: string; content: string }>(
+  files: T[],
+  publicUrl: string,
+): T[] {
+  const base = publicUrl.replace(/\/+$/, "") + "/";
+  if (!/^https?:\/\//i.test(base)) return files;
+  return files.map((file) => {
+    if (!/\.html?$/i.test(file.path)) return file;
+    if (/property\s*=\s*["']og:image["']/i.test(file.content)) return file;
+    if (!/<\/head>/i.test(file.content)) return file;
+    const pageDir = file.path.includes("/")
+      ? file.path.slice(0, file.path.lastIndexOf("/") + 1)
+      : "";
+    let ogAbsolute: string | undefined;
+    for (const match of file.content.matchAll(/<img\b[^>]*?\ssrc\s*=\s*["']([^"']+)["']/gi)) {
+      const src = decodeHtmlEntities(match[1].trim());
+      if (!src || /^(data:|blob:)/i.test(src) || /\.svg($|[?#])/i.test(src)) continue;
+      if (/^https?:\/\//i.test(src)) { ogAbsolute = src; break; }
+      const clean = src.replace(/^\/+/, "").replace(/^\.\//, "");
+      ogAbsolute = `${base}${pageDir}${clean}`;
+      break;
+    }
+    if (!ogAbsolute) return file;
+    const escaped = ogAbsolute.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+    return {
+      ...file,
+      content: file.content.replace(
+        /<\/head>/i,
+        `<meta property="og:image" content="${escaped}">\n</head>`,
+      ),
+    };
+  });
+}
+
 
 /**
  * The workspace capabilities this service needs.
@@ -730,7 +795,7 @@ export async function deployUserProject(
   try {
     await store.putFiles(
       record.id,
-      validation.files.map((file) => ({
+      stampOgImageForPublish(validation.files, publicUrl).map((file) => ({
         path: file.path,
         content: file.content,
         contentType: contentTypeFor(file.path),

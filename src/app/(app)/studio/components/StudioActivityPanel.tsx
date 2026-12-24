@@ -83,6 +83,15 @@ function describeRunEvent(event: ActionEvent): DescribedEvent {
       return { title: payloadLabel(p, "Run finished"), icon: CircleCheck, tone: "ok" };
     case "agent.failed":
       return { title: payloadLabel(p, "Run failed"), icon: XCircle, tone: "warn" };
+    // Terminal run events carry no payload label; without these
+    // cases Activity rendered the raw type ("run.completed") as its
+    // top row (Runs 13/14).
+    case "run.completed":
+      return { title: payloadLabel(p, "Run completed"), icon: CircleCheck, tone: "ok" };
+    case "run.failed":
+      return { title: payloadLabel(p, "Run failed"), icon: XCircle, tone: "warn" };
+    case "run.cancelled":
+      return { title: payloadLabel(p, "Run cancelled"), icon: XCircle, tone: "muted" };
     case "activity.created":
       return { title: payloadLabel(p, "Activity"), icon: Info, tone: "muted" };
     case "agent.status": {
