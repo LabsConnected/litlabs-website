@@ -52,9 +52,33 @@ export async function POST(req: NextRequest) {
       voice?: string;
     };
 
+    // A caller-supplied room name is only ever honored if it's one of this
+    // user's own rooms (same prefix the server itself generates below).
+    // Without this check, any authenticated user could pass an arbitrary
+    // roomName and receive a token to join ANY existing room — including
+    // another user's live voice session — since the token grant below
+    // trusts `roomName` completely.
+    //
+    // Only a non-empty STRING that fails the ownership check is rejected
+    // (403). Anything else the client might send instead of a real room
+    // name — missing, empty string, or a non-string JSON value — is never
+    // trusted as-is; it's treated the same as "no roomName supplied" and
+    // falls through to the server-generated name below. That fallback is
+    // just as safe as rejecting, since it never lets an untrusted value
+    // reach LiveKit, so there's no need to 403 those cases too.
+    const ownRoomPrefix = `litt-${session.userId}-`;
+    if (typeof requestedRoom === "string" && requestedRoom.length > 0) {
+      if (!requestedRoom.startsWith(ownRoomPrefix)) {
+        return NextResponse.json(
+          { error: "Forbidden: roomName does not belong to the authenticated user." },
+          { status: 403 },
+        );
+      }
+    }
+
     // Deterministic room name per user + agent so reconnection resumes the same room
     const roomName =
-      requestedRoom ||
+      (typeof requestedRoom === "string" && requestedRoom.length > 0 && requestedRoom) ||
       `litt-${session.userId}-${agentId || "default"}-${Date.now().toString(36)}`;
 
     // Ensure the room exists (create is idempotent)

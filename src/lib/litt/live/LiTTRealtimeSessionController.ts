@@ -617,8 +617,14 @@ export class LiTTRealtimeSessionController {
       },
     });
 
-    // Connect to the LiveKit room
-    const roomName = `litt-${this.context?.userId || "anon"}-${this.context?.agentSlug || "default"}-${Date.now().toString(36)}`;
+    // Connect to the LiveKit room. Only propose a room name when we actually
+    // know the user's id — a guessed "anon" placeholder would be rejected by
+    // the server's ownership check anyway (it can't match the real session),
+    // so leaving roomName unset lets the server derive the authoritative one
+    // from the authenticated session instead.
+    const roomName = this.context?.userId
+      ? `litt-${this.context.userId}-${this.context?.agentSlug || "default"}-${Date.now().toString(36)}`
+      : undefined;
     await this.transport.connect({
       roomName,
       agentId: this.context?.agentSlug,

@@ -51,7 +51,13 @@ export type TransportState =
 export type AgentState = "idle" | "thinking" | "speaking";
 
 export interface LiveKitTransportConfig {
-  roomName: string;
+  /**
+   * Omit when the caller doesn't know the authenticated userId yet — the
+   * server derives the authoritative room name from the session instead.
+   * A guessed name (e.g. an "anon" placeholder) would be rejected by the
+   * server's ownership check since it wouldn't match the real session.
+   */
+  roomName?: string;
   agentId?: string;
   instructions?: string;
   voice?: string;
