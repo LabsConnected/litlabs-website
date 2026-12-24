@@ -809,6 +809,28 @@ export interface HoursClaimMatch {
  * before it: each statement is enumerated and checked
  * on its own, a named group after the range ("9 AM –
  * 8 PM on Monday") included.
+ *
+ * Round 21 (event times): a range or closure is an
+ * opening-hours claim only when its statement is about
+ * the business's opening hours. When the statement
+ * assigns it to a named activity — the activity as the
+ * row's label ("Puppy class: Saturday 10 AM – 11 AM",
+ * "Yoga: Mondays 6 PM – 7 PM"), as a bare label heading
+ * the row ("Class weekdays …", "Happy hour weekdays
+ * …"), as the subject of a scheduling verb ("Our free
+ * class runs 10 AM – 11 AM on Monday"), or as the
+ * object of a booking/invitation ("Book a class …",
+ * "Join us Saturday … for puppy class") — it is that
+ * activity's time: never enumerated, never flagged,
+ * never substituted (settlement reads this same
+ * matcher). Opening-hours framing governing the range
+ * wins ("Open 10 AM – 11 AM on Monday" flags, as do
+ * "Our hours are …" and "Hours: …"); discourse labels
+ * ("Note:") do not own their rows; appointment and
+ * consultation availability stays checked. Rows in an
+ * unbroken list under an activity label belong to that
+ * label until a statement boundary or hours framing
+ * intervenes.
  */
 export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   const weekday = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?`;
@@ -1124,7 +1146,119 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     );
     if (!contained) claims.push({ text: c.text, index: c.index });
   }
-  return claims;
+  // Round 21: drop event times (see the doc above). The
+  // statement prefix is the text since the last statement
+  // boundary or the previous claim, whichever is nearer —
+  // a previous claim (kept or dropped) bounds the next
+  // statement, so an activity label never reaches past
+  // its own row into a genuine hours row, and a dropped
+  // event row still bounds what follows it.
+  const activityNoun = String.raw`(?:class|session|lesson|workshop|seminar|clinic|camp|course|training|practice|rehearsal|meeting|tour|demonstration|demo|orientation|event|show|performance|recital|game|match|club|group|program|programme|activity|activities|special|storytime|playdate|lecture|workout)(?:es|s)?`;
+  const framingAdjacent =
+    /(?:\bopen|\bopening(?:\s+hours)?|\bhours)\s*(?::|are|is)?\s*$/i;
+  const discourseLabel =
+    /^(?:please\s+)?(?:note|update|announcement|reminder|attention|important|new|now)$/i;
+  const isEventTime = (claim: HoursClaimMatch, prevEnd: number): boolean => {
+    const before = text.slice(0, claim.index);
+    const boundary = Math.max(
+      before.lastIndexOf("."),
+      before.lastIndexOf("!"),
+      before.lastIndexOf("?"),
+      before.lastIndexOf(";"),
+      before.lastIndexOf("\n"),
+    );
+    const prefix = text.slice(Math.max(boundary + 1, prevEnd), claim.index);
+    // R1: "open house" and "grand opening" are events, not
+    // opening-hours framing, label or bare ("Open house
+    // Saturday …", "Grand Opening: Saturday …").
+    if (/\b(?:open\s+house|grand\s+opening)\s*:?\s*$/i.test(prefix)) return true;
+    // R2: opening-hours framing governing the range wins.
+    if (framingAdjacent.test(prefix)) return false;
+    // R1, label form: a named label owns its row. An
+    // activity label, and any named-thing label ("Yoga:"),
+    // assigns the row to that thing; an hours/schedule
+    // label and a discourse label ("Note:") do not.
+    const label = prefix.match(/([A-Za-z][A-Za-z'’&\- ]{0,48}):\s*$/);
+    if (label && label[1].trim().split(/\s+/).length <= 6) {
+      const words = label[1].trim();
+      if (new RegExp(String.raw`\b` + activityNoun + String.raw`\b`, "i").test(words)) {
+        return true;
+      }
+      if (/\b(?:hours|opening|open|schedule)\b/i.test(words)) return false;
+      if (discourseLabel.test(words)) return false;
+      return true;
+    }
+    // R1, bare label heading the row ("Class weekdays …",
+    // "Class on Monday: …", "Happy hour weekdays …",
+    // "Lunch special Monday …").
+    if (
+      new RegExp(
+        String.raw`\b` + activityNoun + String.raw`(?:\s+(?:on|every|each))?\s*$`,
+        "i",
+      ).test(prefix) ||
+      /\bhappy\s+hour\s*$/i.test(prefix)
+    ) {
+      return true;
+    }
+    // R1, activity subject of a scheduling verb ("Our free
+    // class runs …", "Yoga sessions meet …", "The workshop
+    // is held …", "Our free class is closed on Monday").
+    if (
+      new RegExp(
+        String.raw`\b` + activityNoun +
+          String.raw`(?:\s+\w+){0,3}?\s+(?:runs?|meets?|starts?|begins?|held|takes\s+place|offered|scheduled|happens?|is|are|was|were)\b[^.!?;]*$`,
+        "i",
+      ).test(prefix)
+    ) {
+      return true;
+    }
+    // R1, activity as the object of a booking ("Book a
+    // class …"). Appointment/consultation availability is
+    // not an activity noun and stays checked (R2).
+    if (
+      new RegExp(
+        String.raw`\b(?:book|reserve|join|try|take|sign\s+up\s+for|register\s+for)\b[^.!?;]{0,40}?\b` +
+          activityNoun + String.raw`\b[^.!?;]*$`,
+        "i",
+      ).test(prefix)
+    ) {
+      return true;
+    }
+    // R1, invitation with the activity named after the
+    // range ("Join us Saturday 10 AM – 11 AM for puppy
+    // class"). Without the activity suffix the same
+    // invitation is genuine hours ("Visit us 9 AM – 8 PM
+    // on Monday") and stays checked.
+    const after = text.slice(claim.index + claim.text.length);
+    const suffix = after.split(/[.!?;\n]/, 1)[0];
+    if (
+      /\b(?:join|come|visit|stop\s+by)\b/i.test(prefix) &&
+      new RegExp(
+        String.raw`^\s*(?:for|to)\b[^.!?;]{0,48}?\b` + activityNoun + String.raw`\b`,
+        "i",
+      ).test(suffix)
+    ) {
+      return true;
+    }
+    return false;
+  };
+  const openingHoursClaims: HoursClaimMatch[] = [];
+  let prevEnd = 0;
+  let prevWasEvent: boolean = false;
+  for (const claim of claims) {
+    const gap = text.slice(prevEnd, claim.index);
+    // R3: rows in an unbroken list under an activity label
+    // belong to that label until a boundary or framing.
+    const inherited: boolean =
+      prevWasEvent &&
+      !/[.!?;\n]/.test(gap) &&
+      !/\b(?:open|opening|hours)\b/i.test(gap);
+    const event: boolean = inherited || isEventTime(claim, prevEnd);
+    if (!event) openingHoursClaims.push(claim);
+    prevEnd = claim.index + claim.text.length;
+    prevWasEvent = event;
+  }
+  return openingHoursClaims;
 }
 
 /**

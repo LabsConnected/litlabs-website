@@ -341,3 +341,38 @@ describe("round 19 — settlement shares the collective-binding, split-shift, an
     }
   });
 });
+
+/**
+ * PR #1362 round 21 (Larry order, 2026-12-24): settlement
+ * inherits the event-time reading through the same matcher
+ * (hoursClaimsInText) — an activity's time is never
+ * substituted, byte-identical, while genuine invented
+ * opening hours beside it still settle.
+ */
+describe("round 21 — settlement never overwrites an event time", () => {
+  const facts = "Monday 9 AM to 5 PM. Closed Saturday. Closed Sunday.";
+
+  it("the claim itself: the class time stands byte-identical", () => {
+    const page = "<p>Our free class runs 10 AM – 11 AM on Monday.</p>";
+    const { files, substitutions } = sub(page, facts);
+    expect(files[0].content).toBe(page);
+    expect(substitutions.filter((s) => s.kind === "hours")).toHaveLength(0);
+  });
+
+  it("event rows of every shape stand; invented hours beside them settle", () => {
+    for (const page of [
+      "<p>Puppy class: Saturday 10 AM – 11 AM</p>",
+      "<p>Yoga sessions meet 6 PM – 7 PM on Tuesdays.</p>",
+      "<p>Our free class is closed on Monday.</p>",
+    ]) {
+      const { files, substitutions } = sub(page, facts);
+      expect(files[0].content, page).toBe(page);
+      expect(substitutions.filter((s) => s.kind === "hours"), page).toHaveLength(0);
+    }
+    const mixed =
+      "<p>Our free class runs 10 AM – 11 AM on Monday.</p><p>Monday: 9 AM – 8 PM</p>";
+    const { files } = sub(mixed, facts);
+    expect(files[0].content).toContain("Our free class runs 10 AM – 11 AM on Monday.");
+    expect(files[0].content).toContain("Monday: [Your opening hours]");
+  });
+});

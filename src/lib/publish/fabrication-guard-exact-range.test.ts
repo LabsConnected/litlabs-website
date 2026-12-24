@@ -1337,3 +1337,132 @@ describe("round 20 claim 3 — a following closure never swallows the hours clai
     ).toBe(true);
   });
 });
+
+/**
+ * PR #1362 round 21 (Larry order, 2026-12-24): event times
+ * are not opening hours. The round-20 ranges-first named
+ * pattern ("9 AM – 8 PM on Monday") read "Our free class
+ * runs 10 AM – 11 AM on Monday" as an opening-hours claim:
+ * the guard flagged it and settlement overwrote the class
+ * time with "[Your opening hours]". The sibling audit found
+ * every pattern absorbing event times the same way —
+ * day-first rows under an activity label ("Puppy class:
+ * Saturday 10 AM – 11 AM"), collective-first rows ("Class
+ * weekdays 10 AM – 11 AM"), ranges-first collectives
+ * ("class runs … on weekdays"), and closures ("Our free
+ * class is closed on Monday").
+ * Rules, stated before the fix:
+ *  R1 A range or closure is an opening-hours claim only
+ *     when its statement is about the business's opening
+ *     hours. When the statement assigns it to a named
+ *     activity — the activity as the row's label ("Puppy
+ *     class: Saturday …", "Yoga: Mondays …", "Sessions:
+ *     Weekdays …"), as a bare label heading the row
+ *     ("Class weekdays …", "Happy hour weekdays …"), as
+ *     the subject of a scheduling verb ("Our free class
+ *     runs …", "Yoga sessions meet …", "The workshop is
+ *     held …"), or as the object of a booking/invitation
+ *     ("Book a class …", "Join us Saturday … for puppy
+ *     class") — it is that activity's time: never
+ *     enumerated, never flagged, never substituted.
+ *     Settlement inherits through the same matcher — one
+ *     reading, both doors.
+ *  R2 Opening-hours framing governing the range wins over
+ *     an activity mention: "open"/"opening"/"hours"
+ *     adjacent before the claim keeps it checked ("Open
+ *     10 AM – 11 AM on Monday" over 9–5 facts flags, as
+ *     do "Our hours are …", "Hours: …", and the glued
+ *     closure shape). Discourse labels ("Note:", "Update:")
+ *     do not own their rows. Appointment and consultation
+ *     availability asserts when the business serves
+ *     customers and stays checked.
+ *  R3 Rows in an unbroken list under an activity label
+ *     belong to that label until a statement boundary or
+ *     hours framing intervenes ("Classes Monday: 10–11
+ *     Tuesday: 10–11" is two class rows; an "Opening
+ *     Hours" heading between rows returns the next row
+ *     to the hours grammar).
+ *  Standing limit unchanged: pure collective closures
+ *  remain outside the claim grammar.
+ */
+describe("round 21 — event times are not opening hours", () => {
+  const facts =
+    "Monday 9 AM to 5 PM. Tuesday 9 AM to 5 PM. Wednesday 9 AM to 5 PM. Thursday 9 AM to 5 PM. Friday 9 AM to 5 PM. Closed Saturday. Closed Sunday.";
+
+  it("the claim itself: a class time is not enumerated or flagged", () => {
+    const page = "Our free class runs 10 AM – 11 AM on Monday.";
+    expect(hoursClaimsInText(page)).toEqual([]);
+    expect(flagged(page, facts)).toBe(false);
+  });
+
+  it("controls stand: genuine wrong hours in the same shapes still flag", () => {
+    expect(flagged("Open 10 AM – 11 AM on Monday.", facts)).toBe(true);
+    expect(flagged("9 AM – 8 PM on weekdaysClosed Sunday", facts)).toBe(true);
+    expect(flagged("Our hours are 9 AM – 8 PM on Monday", facts)).toBe(true);
+    expect(flagged("Visit us 9 AM – 8 PM on Monday", facts)).toBe(true);
+    expect(flagged("Monday: 9 AM – 8 PM", facts)).toBe(true);
+    expect(flagged("We are closed on Monday.", facts)).toBe(true);
+    // A class time matching stated hours passed before and
+    // still passes — now because it is not a claim at all.
+    expect(flagged("Our free class runs 10 AM – 11 AM on Monday.", "Monday 9 AM to 5 PM")).toBe(false);
+  });
+
+  it("sibling doors: every pattern's event shape stands", () => {
+    for (const page of [
+      "Our free class runs 10 AM – 11 AM on weekdays.",
+      "Yoga sessions meet 6 PM – 7 PM on Tuesdays.",
+      "The workshop is held 10 AM – 11 AM daily.",
+      "Puppy class: Saturday 10 AM – 11 AM",
+      "Class on Monday: 10 AM – 11 AM",
+      "Yoga: Mondays 6 PM – 7 PM",
+      "Free class: 10 AM – 11 AM on Monday.",
+      "Class weekdays 10 AM – 11 AM",
+      "Sessions: Weekdays 10 AM – 11 AM",
+      "Book a class 10 AM – 11 AM on Monday.",
+      "Join us Saturday 10 AM – 11 AM for puppy class",
+      "Happy hour weekdays 4 PM – 6 PM",
+      "Lunch special Monday 11 AM – 2 PM",
+      "Our free class is closed on Monday.",
+      "Puppy Classes Saturday 10 AM – 11 AM",
+      "Training sessions start 6 PM – 7 PM on Wednesdays.",
+      "Open house Saturday 10 AM – 11 AM",
+      "Grand opening Saturday 10 AM – 11 AM",
+    ]) {
+      expect(flagged(page, facts), page).toBe(false);
+    }
+  });
+
+  it("availability stays checked; discourse labels do not own rows", () => {
+    expect(flagged("Appointments are available 9 AM – 8 PM on Monday.", facts)).toBe(true);
+    expect(flagged("Free consultations Monday 10 AM – 11 AM", facts)).toBe(true);
+    expect(flagged("Note: Monday 9 AM – 8 PM", facts)).toBe(true);
+    expect(flagged("Hours: Monday 9 AM – 8 PM", facts)).toBe(true);
+    expect(flagged("Opening Hours Monday 9 AM – 8 PM", facts)).toBe(true);
+  });
+
+  it("list inheritance: class rows belong to their label until framing intervenes", () => {
+    expect(
+      flagged("Classes Monday: 10 AM – 11 AM Tuesday: 10 AM – 11 AM", facts),
+    ).toBe(false);
+    expect(
+      flagged(
+        "Puppy class: Saturday 10 AM – 11 AM Opening Hours Monday: 9 AM – 8 PM",
+        facts,
+      ),
+    ).toBe(true);
+    expect(
+      flagged("Puppy class: Saturday 10 AM – 11 AM. Monday: 9 AM – 8 PM", facts),
+    ).toBe(true);
+  });
+
+  it("event rows never shield a genuine hours claim beside them", () => {
+    expect(
+      flagged("Our free class runs 10 AM – 11 AM on Monday. Open Monday 9 AM – 8 PM.", facts),
+    ).toBe(true);
+    expect(
+      hoursClaimsInText("Our free class runs 10 AM – 11 AM on Monday. Monday: 9 AM – 5 PM").map(
+        (c) => c.text,
+      ),
+    ).toEqual(["Monday: 9 AM – 5 PM"]);
+  });
+});
