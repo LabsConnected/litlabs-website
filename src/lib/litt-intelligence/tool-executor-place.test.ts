@@ -3878,6 +3878,83 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    "Grand Haven, MI, please" alone is the bare door's
  *    shape, not a weather ask (L3 intent scope).
  *
+ * Convergence round 4 (batched class fix 3, 2026-12-24):
+ * six review claims, all outside L1–L8, fixed by class.
+ * (The prior round's polite-endings thread also carried
+ * the L3-pinned "Grand Haven, MI, please" extract-null;
+ * that behavior stands exactly as pinned.)
+ * R57 FURNITURE SEGMENTS NEVER MAKE NAME WORDS: the
+ *    R53 region-follows reading fires only when a later
+ *    comma segment actually states a region/country
+ *    slot. A trailing weather word before a furniture
+ *    segment terminates the stated place exactly as
+ *    comma-free ("Grand Haven rain, tomorrow" states
+ *    Grand Haven, never city "Grand Haven rain"), and a
+ *    region-carried name word keeps its word only as
+ *    the second word of the city segment ("Last
+ *    Chance, Colorado", "Sea Level, North Carolina");
+ *    after a fuller city it is trailing weather
+ *    furniture ("Grand Haven rain, Michigan" states
+ *    Grand Haven, Michigan).
+ * R58 TOPIC PHRASES STRIP BEFORE A STATED PLACE: a
+ *    keyword-plus-suffix topic phrase strips whole
+ *    before a stated city-plus-region even when the
+ *    city is a short generic-shaped genuine name
+ *    ("wind speed Bend Oregon", "rain forecast Bend
+ *    Oregon" state Bend, Oregon), and before a bare
+ *    region label or lone city when the suffix is a
+ *    topic word, never a name word ("Weather report
+ *    Maine" states Maine, "weather report Bend" states
+ *    Bend). The load-bearing guard protects only a
+ *    capitalized region-carried name word heading a
+ *    genuine name ("Weather Speed Indiana", "Weather
+ *    Level Plains Alabama", R49/R54) — never a topic
+ *    word, and never a lowercase suffix before a
+ *    stated place ("wind speed Maine" states Maine).
+ * R59 REQUEST-SHAPED BARE ANSWERS NEVER COMPLETE THE
+ *    ASK: a bare answer led by a request verb ("Find
+ *    the airport in Michigan", "Search for jobs in
+ *    Michigan", "Get directions to Grand Haven",
+ *    "Order pizza in Grand Haven", "Look up
+ *    restaurants in Michigan") or by a request noun
+ *    before a preposition and place ("directions to
+ *    Michigan", "hotels in Michigan", "airport in
+ *    Michigan") is a new request, never the pending
+ *    weather/time answer. Established verb-led names
+ *    carrying their region still read (R34: "Tell City
+ *    Indiana"); region-first answers still read
+ *    ("Florida near Miami"); a stated city before its
+ *    region preposition still reads ("Grand Haven in
+ *    Michigan").
+ * R60 PERCENT CHANCE FORMS STRIP WHOLE AT EVERY DOOR:
+ *    "50% chance of rain" (also "50 %", "100% chance
+ *    of snow", "30% likelihood of rain", "50% rain
+ *    chance") is the R52 chance form with its percent
+ *    sign: it tails a stated place, strips as a comma
+ *    segment, and never becomes a region ("Spring
+ *    Lake, Michigan, 50% chance of rain" states
+ *    Michigan, never region "50"). A bare number is
+ *    never a region slot.
+ * R61 INTERROGATIVE WEATHER TAILS READ THE STATED
+ *    PLACE: "is it windy/humid", "will it be windy",
+ *    "is it going to be windy", and "how humid is it"
+ *    tail a place stated first exactly like "is it
+ *    raining" (R24/R44 parity with the anchor
+ *    vocabulary), comma form included ("Spring Lake,
+ *    Michigan is it windy?" states Spring Lake,
+ *    Michigan — never region "Michigan is it"). At
+ *    the bare door the question is a new topic and
+ *    completes no ask.
+ * R62 LONG POLITE ENDINGS STRIP AT EVERY DOOR: "thank
+ *    you very much", "thank you so much", "thanks a
+ *    lot", and "thanks so much" are the R27/R56 polite
+ *    suffix in long form — comma segment, bare tail,
+ *    weather tail, and time-door place all strip them
+ *    whole ("weather in Grand Haven, thank you very
+ *    much", "Grand Haven thanks a lot", "what time is
+ *    it in Grand Haven, thanks a lot" state Grand
+ *    Haven), exactly like "please" and "thanks".
+ *
  * CLOSED LIMITS LIST — input classes deliberately not
  * read, each honest (no place / ask / fall through)
  * rather than wrong. A reviewer claim inside a limit is
@@ -3914,6 +3991,15 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    or state no place (R34/R49): region-less, they are
  *    indistinguishable from commands and weather topics.
  *    Carrying a stated region they read at every door.
+ *    Round 4 addition, stated plainly: a bare answer
+ *    led by a request verb outside the established
+ *    name-leading class rejects even carrying a region
+ *    (bare "Call Texas" completes no ask, R59) — at
+ *    the pending-ask door a new request must never
+ *    steal the answer, and the extract/time doors
+ *    still read the stated place in a weather/time
+ *    ask. The request verb/noun vocabulary is finite
+ *    (L2).
  *  L6 First stated place wins; an earlier non-filler
  *    sentence between place and tail reads no place;
  *    region-first order outside the bare-answer door is
@@ -4311,6 +4397,62 @@ describe("convergence audit matrix — whole place parser", () => {
     ["Spring Lake, Michigan, please weather", ["Spring Lake", "Michigan"]],
     ["please, Grand Haven, MI weather", ["Grand Haven", "Michigan"]],
     ["Grand Haven, MI, please", null],
+    // Convergence round 4, R57 furniture segments
+    ["weather in Grand Haven rain, tomorrow", ["Grand Haven", null]],
+    ["weather in Grand Haven snow, tomorrow", ["Grand Haven", null]],
+    ["weather in Grand Haven storm, Friday", ["Grand Haven", null]],
+    ["weather in Grand Haven wind, tomorrow", ["Grand Haven", null]],
+    ["weather in Grand Haven chance, tomorrow", ["Grand Haven", null]],
+    ["weather in Grand Haven level, tomorrow", ["Grand Haven", null]],
+    ["weather in Grand Haven speed, tomorrow", ["Grand Haven", null]],
+    ["weather in Grand Haven rain, please", ["Grand Haven", null]],
+    ["weather in Grand Haven rain, this week", ["Grand Haven", null]],
+    ["weather in Grand Haven rain, chance of rain", ["Grand Haven", null]],
+    ["weather in Spring Lake Michigan rain, tomorrow", ["Spring Lake", "Michigan"]],
+    ["weather in Grand Haven rain, Michigan", ["Grand Haven", "Michigan"]],
+    // R58 topic phrases before a stated place
+    ["wind speed Bend Oregon", ["Bend", "Oregon"]],
+    ["Wind Speed Bend Oregon", ["Bend", "Oregon"]],
+    ["humidity level Bend Oregon", ["Bend", "Oregon"]],
+    ["rain forecast Bend Oregon", ["Bend", "Oregon"]],
+    ["snow forecast Bend Oregon", ["Bend", "Oregon"]],
+    ["weather report Maine", ["Maine", null]],
+    ["weather report Bend", ["Bend", null]],
+    ["wind speed Maine", ["Maine", null]],
+    ["weather report Portland Maine", ["Portland", "Maine"]],
+    ["weather report Beach Virginia", ["Beach", "Virginia"]],
+    ["forecast Bend Oregon", ["Bend", "Oregon"]],
+    ["humidity level Level Ohio", ["Level", "Ohio"]],
+    // R60 percent chance forms
+    ["Spring Lake Michigan 50% chance of rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan 50 % chance of rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan 100% chance of snow", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan 30% likelihood of rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan 50% rain chance", ["Spring Lake", "Michigan"]],
+    ["weather in Spring Lake Michigan 50% chance of rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake, Michigan, 50% chance of rain weather", ["Spring Lake", "Michigan"]],
+    // R61 interrogative weather tails
+    ["Spring Lake Michigan is it windy?", ["Spring Lake", "Michigan"]],
+    ["Spring Lake, Michigan is it windy?", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan is it humid?", ["Spring Lake", "Michigan"]],
+    ["Spring Lake, Michigan is it humid?", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan is it raining?", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan is it hot?", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan will it be windy?", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan is it going to be windy?", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan how humid is it?", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan how windy is it?", ["Spring Lake", "Michigan"]],
+    // R62 long polite endings, extract door
+    ["what's the weather in Grand Haven, thank you very much?", ["Grand Haven", null]],
+    ["what's the weather in Grand Haven, thanks a lot", ["Grand Haven", null]],
+    ["what's the weather in Grand Haven, thank you so much", ["Grand Haven", null]],
+    ["what's the weather in Grand Haven, thanks so much", ["Grand Haven", null]],
+    ["weather in Grand Haven thank you very much", ["Grand Haven", null]],
+    ["weather in Grand Haven, MI, thank you very much", ["Grand Haven", "Michigan"]],
+    ["Grand Haven Michigan thank you very much weather", ["Grand Haven", "Michigan"]],
+    ["Spring Lake Michigan weather thank you very much", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan weather, thanks a lot", ["Spring Lake", "Michigan"]],
+    ["thank you very much, Grand Haven Michigan weather", ["Grand Haven", "Michigan"]],
   ];
   it("extract door matrix", () => {
     for (const [input, expected] of extractCases) {
@@ -4515,6 +4657,32 @@ describe("convergence audit matrix — whole place parser", () => {
     ["Grand Haven, MI, thanks", ["Grand Haven", "Michigan"]],
     ["Grand Haven, please", ["Grand Haven", null]],
     ["Spring Lake, Michigan, chance of rain", ["Spring Lake", "Michigan"]],
+    // Convergence round 4, R57/R59/R60/R61/R62 bare door
+    ["Grand Haven rain, tomorrow", ["Grand Haven", null]],
+    ["Find the airport in Michigan", null],
+    ["Search for jobs in Michigan", null],
+    ["Get directions to Grand Haven Michigan", null],
+    ["Order pizza in Grand Haven", null],
+    ["Find the nearest store in Michigan", null],
+    ["Look up restaurants in Michigan", null],
+    ["directions to Michigan", null],
+    ["Find Michigan", null],
+    ["hotels in Michigan", null],
+    ["airport in Michigan", null],
+    ["restaurants near Grand Haven Michigan", null],
+    ["Book a flight to Michigan", null],
+    ["Call a plumber in Michigan", null],
+    ["Call Texas", null],
+    ["Grand Haven in Michigan", ["Grand Haven", "Michigan"]],
+    ["Spring Lake, Michigan, 50% chance of rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan 50% chance of rain", ["Spring Lake", "Michigan"]],
+    ["Grand Haven, 50% chance of rain", ["Grand Haven", null]],
+    ["Spring Lake Michigan is it windy", null],
+    ["Spring Lake, Michigan, thank you very much", ["Spring Lake", "Michigan"]],
+    ["Grand Haven thanks a lot", ["Grand Haven", null]],
+    ["Grand Haven, MI, thanks a lot", ["Grand Haven", "Michigan"]],
+    ["Grand Haven thank you so much", ["Grand Haven", null]],
+    ["Grand Haven, thanks so much", ["Grand Haven", null]],
   ];
   it("bare-answer door matrix", () => {
     for (const [input, expected] of bareCases) {
@@ -4552,6 +4720,12 @@ describe("convergence audit matrix — whole place parser", () => {
       ["what time is it in Last Chance, Colorado", "Last Chance, Colorado"],
       ["what time is it in Grand Haven, MI, please", "Grand Haven, MI"],
       ["hey, what time is it in St. Louis Missouri", "St. Louis Missouri"],
+      // Convergence round 4, R62 long polite endings, time door
+      ["what time is it in Grand Haven, thank you very much", "Grand Haven"],
+      ["what time is it in Grand Haven, thanks a lot", "Grand Haven"],
+      ["what time is it in Grand Haven thank you so much", "Grand Haven"],
+      ["what time is it in Grand Haven, MI, thank you very much", "Grand Haven, MI"],
+      ["what time is it in Grand Haven, thanks so much", "Grand Haven"],
     ];
     for (const [input, place] of timeCases) {
       expect(detectTimeIntent(input)).toEqual({ place });

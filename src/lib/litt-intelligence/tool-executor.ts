@@ -288,8 +288,20 @@ function extractKeywordAdjacentPlace(
   let rest = stripTrailingPlaceFurniture(sentenceAfterAnchor)
     .replace(/^[,;:\s]+/, "")
     .trim();
+  // R62: a polite-only remainder states no adjacent
+  // place ("Spring Lake Michigan weather thank you very
+  // much" reads place-first; adjacency must not invent
+  // a city from the polite words).
+  if (!rest || isFillerSentence(rest) || isSentenceOnlyPhrase(rest)) {
+    return null;
+  }
+  // R58: "bend" is not in this set — Bend is a genuine
+  // lone city carrying its region ("wind speed Bend
+  // Oregon" states Bend, Oregon), unlike the pure
+  // generic suffixes below that need their modifier
+  // ("Level Plains", "Friday Harbor").
   const genericLone = new Set([
-    "city", "town", "village", "county", "beach", "bend",
+    "city", "town", "village", "county", "beach",
     "falls", "springs", "harbor", "harbour", "river",
     "point", "grove", "rapids", "heights", "valley",
     "creek", "cove", "landing", "crossing", "junction",
@@ -297,31 +309,45 @@ function extractKeywordAdjacentPlace(
   ]);
   for (;;) {
     const leadStripped = stripLeadingSentenceWords(rest).trim();
-    // R49/R54: a leading weather-topic phrase never enters
-    // the city ("Wind Speed Spring Lake Michigan" states
-    // Spring Lake, any casing, exactly like its lowercase
-    // form). The suffix word is load-bearing only when
-    // stripping it leaves a bare region label or a generic
-    // lone city — then it heads a genuine name carrying
-    // its region ("Weather Speed Indiana", "Weather Level
-    // Plains Alabama") and never amputates. Sentence-word
-    // stripping above still runs ("weather outside Detroit
-    // Michigan" states Detroit).
+    // R49/R54/R58: a leading weather-topic phrase never
+    // enters the city ("Wind Speed Spring Lake Michigan"
+    // states Spring Lake, any casing, exactly like its
+    // lowercase form), and it strips whole before a
+    // stated city-plus-region even when the city is a
+    // short generic-shaped genuine name ("wind speed
+    // Bend Oregon" states Bend, Oregon), and before a
+    // bare region label or lone city when the suffix is
+    // a topic word ("Weather report Maine" states
+    // Maine). The suffix word is load-bearing only when
+    // it is a capitalized region-carried name word
+    // heading a genuine name whose remainder is a bare
+    // region label or a generic lone city ("Weather
+    // Speed Indiana", "Weather Level Plains Alabama")
+    // — never a topic word, never a lowercase suffix
+    // before a stated place ("wind speed Maine" states
+    // Maine). Sentence-word stripping above still runs
+    // ("weather outside Detroit Michigan" states
+    // Detroit).
     const suffix = leadStripped.match(
-      /^(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index|forecast|weather|temperature|humidity|umbrella|chance)\s+/i,
+      /^(report|conditions|outlook|update|advisory|warning|watch|speed|level|index|forecast|weather|temperature|humidity|umbrella|chance)\s+/i,
     );
     if (suffix) {
       const remainder = leadStripped.slice(suffix[0].length).trim();
       const remainderPlace = splitPlacePhrase(
         dropPrepositionBeforeRegion(remainder),
       );
+      const suffixWord = suffix[1];
+      const nameWordSuffix =
+        /^(?:speed|level|chance)$/i.test(suffixWord) &&
+        suffixWord !== suffixWord.toLowerCase();
       const loadBearing =
         !remainderPlace ||
-        (!remainderPlace.region &&
-          !remainderPlace.country &&
-          (knownRegionPhrase(remainderPlace.city) !== null ||
-            countryNameFor(remainderPlace.city) !== null)) ||
-        genericLone.has(remainderPlace.city.toLowerCase());
+        (nameWordSuffix &&
+          ((!remainderPlace.region &&
+            !remainderPlace.country &&
+            (knownRegionPhrase(remainderPlace.city) !== null ||
+              countryNameFor(remainderPlace.city) !== null)) ||
+            genericLone.has(remainderPlace.city.toLowerCase())));
       if (loadBearing) {
         rest = leadStripped;
         break;
@@ -502,9 +528,13 @@ function findWeatherTails(message: string): number[] {
   // intent detector fires on ("rainy", "snowy", "windy")
   // tail like their nouns.
   const candidate =
-    /\b(?:what(?:['’]s|s| is)|how(?:['’]s|s| is)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|is it|will it|gonna|how hot|how cold|how windy|how humid|any (?:rain|snow)|(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index)|(?:\d+\s+)?(?:percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:rain|snow)\s+chance|looking like|weather|temperature|forecast|rain|snow|wind|humidity|umbrella|rainy|snowy|windy)\b/giu;
+    /\b(?:what(?:['’]s|s| is)|how(?:['’]s|s| is)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|is it|will it|gonna|how hot|how cold|how windy|how humid|any (?:rain|snow)|(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index)|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|weather|temperature|forecast|rain|snow|wind|humidity|umbrella|rainy|snowy|windy)\b/giu;
+  // R61: interrogative adjective tails are tail forms
+  // exactly like the rain forms ("is it windy/humid",
+  // "will it be windy", "is it going to be windy" after
+  // a stated place read the place, comma form included).
   const interrogative =
-    /^(?:(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|any\s+(?:rain|snow)|(?:rain|snow)\s+coming|(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold)|(?:is it\s+)?gonna\s+(?:rain|snow)|how(?:['’]s|s| is)(?:\s+it)?\s+going to\s+(?:rain|snow)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?)\b/iu;
+    /^(?:(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|any\s+(?:rain|snow)|(?:rain|snow)\s+coming|(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|(?:is it\s+)?gonna\s+(?:rain|snow)|how(?:['’]s|s| is)(?:\s+it)?\s+going to\s+(?:rain|snow)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?)\b/iu;
   // Polite suffixes end a bare tail with or without their
   // comma (R27): "weather, please" and "weather, thanks"
   // read like "weather please". Time phrases are tail forms
@@ -520,7 +550,7 @@ function findWeatherTails(message: string): number[] {
   // tail like the plain day forms.
   const timePhrase = String.raw`(?:(?:today|tomorrow|tonight)(?: ${dayPart})?|later (?:today|tonight)|this (?:week|weekend|${dayPart}|${dayName}(?: ${dayPart})?)|next (?:week|weekend|month|${dayName}(?: ${dayPart})?)|the weekend|${dayName}(?: ${dayPart})?)`;
   const bareTail = new RegExp(
-    String.raw`^(?:(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))?|(?:\d+\s+)?(?:percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:rain|snow)\s+chance|looking like|rainy|snowy|windy)(?:[\s,;]+(?:forecast|weather|temperature|report|conditions|outlook|update|advisory|warning|watch|speed|level|index|like|looking like|supposed to be like|(?:for|on|over)\s+${timePhrase}|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|(?:at|around) \d{1,2}(?::\d{2})?\s*(?:am|pm)?|right now|now|please|thanks|thank you))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast))\b.*)?\s*[?.!]*\s*$`,
+    String.raw`^(?:(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))?|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|rainy|snowy|windy)(?:[\s,;]+(?:forecast|weather|temperature|report|conditions|outlook|update|advisory|warning|watch|speed|level|index|like|looking like|supposed to be like|(?:for|on|over)\s+${timePhrase}|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|(?:at|around) \d{1,2}(?::\d{2})?\s*(?:am|pm)?|right now|now|please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast))\b.*)?\s*[?.!]*\s*$`,
     "iu",
   );
   const tails: number[] = [];
@@ -776,16 +806,64 @@ function parsePlaceAnswerInner(message: string): ExplicitPlace | null {
   );
   if (segments.length !== 1) return null;
   // A polite suffix after the stated place ends the answer
-  // (R27), comma or not — "Spring Lake Michigan, please"
-  // completes the ask; it is not a new topic. A leading
+  // (R27/R62), comma or not, short or long form — "Spring
+  // Lake Michigan, please" and "Grand Haven thanks a lot"
+  // complete the ask; they are not a new topic. A leading
   // "please" still rejects below.
   let trimmed = segments[0];
   for (;;) {
     const stripped = trimmed
-      .replace(/(?:\s*,\s*|\s+)(?:please|thanks|thank you)\s*$/i, "")
+      .replace(
+        /(?:\s*,\s*|\s+)(?:please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?)\s*$/i,
+        "",
+      )
       .trim();
     if (stripped === trimmed) break;
     trimmed = stripped;
+  }
+  // R59: a request-shaped answer is a new request, never
+  // the pending weather/time answer. A request verb leads
+  // it ("Find the airport in Michigan", "Search for jobs
+  // in Michigan", "Get directions to Grand Haven",
+  // "Order pizza in Grand Haven", "Look up restaurants
+  // in Michigan"), or a request noun stands before a
+  // preposition and place ("directions to Michigan",
+  // "hotels in Michigan", "airport in Michigan").
+  // Established verb-led names carrying their region are
+  // not request verbs and still read (R34); region-first
+  // answers ("Florida near Miami") and a stated city
+  // before its region preposition ("Grand Haven in
+  // Michigan") carry no request vocabulary and read.
+  const requestTokens = trimmed
+    .toLowerCase()
+    .split(/[^\p{L}'’-]+/u)
+    .filter(Boolean);
+  const REQUEST_VERBS = new Set([
+    "find", "search", "get", "call", "order", "book",
+    "look", "give", "take", "check", "list", "reserve",
+    "buy", "rent", "hire", "schedule",
+  ]);
+  const REQUEST_NOUNS = new Set([
+    "directions", "hotel", "hotels", "restaurant",
+    "restaurants", "airport", "airports", "job", "jobs",
+    "store", "stores", "shop", "shops", "pizza",
+    "flight", "flights", "ticket", "tickets", "plumber",
+    "plumbers", "coffee", "food", "gas", "parking",
+    "room", "rooms", "rental", "rentals", "apartment",
+    "apartments", "houses", "homes", "businesses",
+    "places", "website", "site", "app",
+  ]);
+  if (
+    REQUEST_VERBS.has(requestTokens[0] ?? "") ||
+    requestTokens.some(
+      (t, i) =>
+        REQUEST_NOUNS.has(t) &&
+        /^(?:in|near|around|at|to|for)$/.test(
+          requestTokens[i + 1] ?? "",
+        ),
+    )
+  ) {
+    return null;
   }
   // A weather tail after a stated place ends the answer
   // (R43): "Grand Haven Michigan weather" and "Spring
@@ -1188,6 +1266,14 @@ const WEATHER_KEYWORDS = [
   "how cold",
   "is it hot",
   "is it cold",
+  // R61: interrogative adjective forms gate the extract
+  // door like their anchor forms ("Spring Lake Michigan
+  // is it humid?" states its place); "humid" alone stays
+  // out of scope (closed limit L3).
+  "how windy",
+  "how humid",
+  "is it windy",
+  "is it humid",
   "umbrella",
 ];
 

@@ -226,12 +226,15 @@ function cleanPlace(raw: string): string {
       .trim(),
   );
   // Polite suffixes end the place with or without their
-  // comma (R27), same as the weather door: "Grand Haven,
-  // thanks" and "Grand Haven, please" state Grand Haven.
+  // comma (R27/R62), same as the weather door, short or
+  // long form: "Grand Haven, thanks", "Grand Haven,
+  // please", and "Grand Haven, thank you very much"
+  // state Grand Haven; the filler never rides in the
+  // place the geocoder is asked for.
   for (;;) {
     const stripped = stripTrailingPlaceFurniture(place)
       .replace(
-        /(?:\s*,\s*|\s+)(?:right now|now|today|please|thanks|thank you)\s*$/i,
+        /(?:\s*,\s*|\s+)(?:right now|now|today|please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?)\s*$/i,
         "",
       )
       .replace(/[?.!,;:]+\s*$/, "")

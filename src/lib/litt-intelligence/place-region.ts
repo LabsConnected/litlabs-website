@@ -225,6 +225,33 @@
  * R56 POLITE-SUFFIX COMMA SEGMENTS STRIP AT EVERY DOOR
  *    in the shared splitter ("Grand Haven, MI, please"
  *    reads at the extract door as at bare/time).
+ * Convergence round 4 rules (full text in
+ * tool-executor-place.test.ts):
+ * R57 FURNITURE SEGMENTS NEVER MAKE NAME WORDS: the
+ *    R53 reading fires only before an actual stated
+ *    region/country segment, and a region-carried name
+ *    word keeps its word only as the city segment's
+ *    second word ("Grand Haven rain, tomorrow" and
+ *    "Grand Haven rain, Michigan" state Grand Haven).
+ * R58 TOPIC PHRASES STRIP BEFORE A STATED PLACE, short
+ *    genuine cities included ("wind speed Bend Oregon"
+ *    states Bend, Oregon; "Weather report Maine"
+ *    states Maine); the load-bearing guard protects
+ *    only capitalized region-carried name words.
+ * R59 REQUEST-SHAPED BARE ANSWERS NEVER COMPLETE THE
+ *    ASK ("Find the airport in Michigan", "hotels in
+ *    Michigan" are new requests, never the pending
+ *    answer; R34 names and region-first answers read).
+ * R60 PERCENT CHANCE FORMS STRIP WHOLE ("50% chance of
+ *    rain" tails a stated place at every door and
+ *    never becomes a region; a bare number is never a
+ *    region slot).
+ * R61 INTERROGATIVE WEATHER TAILS READ THE STATED
+ *    PLACE ("Spring Lake, Michigan is it windy?"
+ *    states Spring Lake, Michigan).
+ * R62 LONG POLITE ENDINGS STRIP AT EVERY DOOR ("thank
+ *    you very much", "thanks a lot" strip like
+ *    "please"/"thanks", time door included).
  */
 
 import "server-only";
@@ -768,8 +795,10 @@ const PLACE_TRAILING_FILLER = new Set([
   // R26/R27 polite suffixes: "Grand Haven, thanks" and
   // "Grand Haven thank you" state Grand Haven; a comma
   // segment made only of these empties instead of reading
-  // as a region slot.
-  "thanks", "thank", "you",
+  // as a region slot. R62 long forms strand their tail
+  // words the same way ("thank you very much", "thanks
+  // a lot", "thanks so much" pop whole).
+  "thanks", "thank", "you", "very", "much", "lot", "so",
 ]);
 
 /**
@@ -1235,9 +1264,12 @@ const TRAILING_FURNITURE_PATTERNS: RegExp[] = [
   /\s+(?:on|for)\s+(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?\s*$/i,
   /\s+(?:on|for)\s+(?:this|next)\s+(?:week|weekend|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?\s*$/i,
   /\s+for\s+(?:the\s+)?(?:weekend|week)\s*$/i,
-  // R52 chance tails end a stated place like weather tails.
-  /\s+(?:\d+\s+)?(?:percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storms?|thunderstorms?)\s*$/i,
-  /\s+(?:rain|snow)\s+chance\s*$/i,
+  // R52 chance tails end a stated place like weather tails;
+  // R60 the percent-sign form is the same tail ("50%
+  // chance of rain", "50 % chance of rain", "50% rain
+  // chance" state the place before them).
+  /\s+(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storms?|thunderstorms?)\s*$/i,
+  /\s+(?:\d+\s*%\s*)?(?:rain|snow)\s+chance\s*$/i,
   /\s+(?:at|around)\s+(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*$/i,
   /\s+all\s+(?:day|weekend|week|morning|afternoon|evening|night)\s*$/i,
   /\s+(?:during|over)\s+the\s+(?:weekend|week|day)\s*$/i,
@@ -1247,7 +1279,8 @@ const TRAILING_FURNITURE_PATTERNS: RegExp[] = [
   /\s+right\s+now\s*$/i,
   /\s+(?:this|next)\s+(?:week|weekend|month|year|morning|afternoon|evening|night|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?(?:['’]s)?\s*$/i,
   /\s+(?:today|tomorrow|tonight|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?(?:['’]s)?\s*$/i,
-  /\s+(?:now|noon|midnight|please|thanks|thank you|todays|tonights|tomorrows|yesterdays)\s*$/i,
+  // R62 long polite endings strip like the short forms.
+  /\s+(?:now|noon|midnight|please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?|todays|tonights|tomorrows|yesterdays)\s*$/i,
   /\s+(?:today|tonight|tomorrow|yesterday|weekend|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|evening)['’]s\s*$/i,
 ];
 export function stripTrailingPlaceFurniture(phrase: string): string {
@@ -1675,7 +1708,16 @@ function tokenizeSegment(segment: string, regionFollows = false): string[] {
       // word ("Last Chance, Colorado", "Sea Level, North
       // Carolina"). Time terminators still cut ("Grand
       // Haven today, Michigan" states Grand Haven).
+      // R57: the name word keeps its word only as the
+      // segment's second word; after a fuller city it is
+      // trailing weather furniture ("Grand Haven rain,
+      // Michigan" states Grand Haven, Michigan), and
+      // regionFollows is set only by an actual stated
+      // region/country segment, never a furniture one
+      // ("Grand Haven rain, tomorrow" states Grand
+      // Haven).
       !(
+        i <= 1 &&
         PLACE_TERMINATORS.has(furnitureBase(w)) &&
         (remainderIsRegionLabel(words.slice(i + 1)) ||
           (regionFollows &&
@@ -1887,17 +1929,68 @@ function segmentCountry(
  * `countryContext` carries a country stated elsewhere in the
  * answer so region reading stays country-aware (R8).
  */
+/**
+ * A trailing furniture comma segment in raw form (R53/R56/
+ * R60/R62): polite suffixes short and long, chance forms
+ * with or without their percent sign, looking-like. Read
+ * raw, before tokenizing, because the terminator cut
+ * inside tokenizeSegment would strand the percent number
+ * ("50% chance of rain" → "50") and the stranded number
+ * then read as a region slot.
+ */
+const FURNITURE_SEGMENT =
+  /^(?:please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)(?:\s+of(?:\s+(?:rain|snow|storms?|thunderstorms?))?)?|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|supposed to be like)$/i;
+
+/**
+ * Does this raw comma segment state a region/country slot
+ * (R57)? Only such a segment sets the R53 region-follows
+ * reading for the city segment before it; a furniture
+ * segment ("tomorrow", "please", "chance of rain") never
+ * makes a trailing weather word a name word.
+ */
+function segmentStatesRegionSlot(segment: string): boolean {
+  const words = segment.split(/\s+/).map(cleanToken).filter(Boolean);
+  if (words.length === 0 || words.length > 3) return false;
+  if (FURNITURE_SEGMENT.test(segment.trim())) return false;
+  if (words.every((w) => PLACE_TERMINATORS.has(w.toLowerCase()))) {
+    return false;
+  }
+  if (remainderIsRegionLabel(words)) return true;
+  return (
+    words.length === 1 && isKnownPlaceCode(words[0].toLowerCase())
+  );
+}
+
 export function splitPlacePhrase(
   raw: string,
   countryContext?: string | null,
 ): ExplicitPlace | null {
   const rawSegments = raw.split(",");
+  // R60/R62: trailing furniture segments strip raw, in
+  // the shared splitter, so every door reads the stated
+  // place ("Spring Lake, Michigan, 50% chance of rain"
+  // states Michigan; "Grand Haven, MI, thank you very
+  // much" states Grand Haven, Michigan).
+  while (
+    rawSegments.length >= 2 &&
+    FURNITURE_SEGMENT.test(
+      rawSegments[rawSegments.length - 1].trim(),
+    )
+  ) {
+    rawSegments.pop();
+  }
   const segments = rawSegments
     .map((segment, i) =>
-      // R53: a stated region segment after the city
-      // segment makes a trailing furniture name word a
-      // name word, exactly as the comma-free form reads.
-      tokenizeSegment(segment, i < rawSegments.length - 1),
+      // R53/R57: an actual stated region/country segment
+      // after the city segment makes a trailing furniture
+      // name word a name word, exactly as the comma-free
+      // form reads; a furniture segment never does.
+      tokenizeSegment(
+        segment,
+        rawSegments
+          .slice(i + 1)
+          .some((later) => segmentStatesRegionSlot(later)),
+      ),
     )
     .filter((words) => words.length > 0)
     // A segment that is only forecast-time words ("New York,
@@ -1918,11 +2011,11 @@ export function splitPlacePhrase(
       .join(" ")
       .toLowerCase();
     if (
-      /^(?:please|thanks|thank(?: you)?)$/.test(tail) ||
+      /^(?:please|thanks(?:\s+(?:a lot|so much|very much))?|thank(?: you(?:\s+(?:very much|so much))?)?)$/.test(tail) ||
       /^(?:\d+\s+)?(?:percent\s+)?(?:chance|likelihood|probability|risk)(?:\s+of(?:\s+(?:rain|snow|storms?|thunderstorms?))?)?$/.test(
         tail,
       ) ||
-      /^(?:rain|snow)\s+chance$/.test(tail) ||
+      /^(?:\d+\s+)?(?:rain|snow)\s+chance$/.test(tail) ||
       /^(?:looking like|supposed to be like)$/.test(tail)
     ) {
       segments.pop();
@@ -1987,6 +2080,10 @@ export function splitPlacePhrase(
     const cityWords =
       segments.length >= 3 ? segments[0] : segments.slice(0, -1).flat();
     if (regionWords.length > 4 || !isPlaceWords(cityWords, true)) return null;
+    // R60: a bare number is never a region slot ("Grand
+    // Haven, 50" states no region; a stated ZIP is read
+    // above as the place identity, never here).
+    if (regionWords.every((w) => /^\d+$/.test(w))) return null;
     // Code form wins in the region slot too (R29):
     // "Portland, ME" and "Tulsa, OK" state their region;
     // the slot is an explicit code slot, so a lowercase
