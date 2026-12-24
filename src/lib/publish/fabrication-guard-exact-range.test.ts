@@ -885,3 +885,206 @@ describe("round 18 — sibling doors: comma cross-group and timeless facts", () 
     expect(flagged("We are open daily", "Open each day")).toBe(false);
   });
 });
+
+/**
+ * PR #1362 round 19 (Larry order, 2026-12-24): collective
+ * binding, split-shift truncation, and dropped exceptions.
+ * Rules, stated before the fix:
+ *  R1 A collective token claims hours only when the
+ *     statement binds it to those hours. The span fallback
+ *     credits an unclaimed collective only to a range no
+ *     day token claimed, and only through hours-label glue
+ *     ("Daily hours are 9 AM to 5 PM", "Each day, hours
+ *     are …", "Weekday opening hours: …"). A collective in
+ *     a neighbouring clause — comma-, and-, or
+ *     with-joined, before or after the range ("Monday
+ *     9 AM to 5 PM, online booking available each day") —
+ *     never inherits a range another statement claimed,
+ *     and a range never forward-claims a collective across
+ *     a non-hours clause. Unbound collectives assert
+ *     nothing: missing hours, never invented ones (the
+ *     bound's safe fallback; B1–B6 accounting unchanged).
+ *  R2 A split-shift continuation stays inside its claim
+ *     even when a collective row follows it. A trailing
+ *     collective carrying its own row predicate ("Weekends:
+ *     Closed", "Weekends Closed", "Weekends: 10 AM –
+ *     2 PM") opens its own row (round 18 R1) and never
+ *     truncates the claim before it: every range in the
+ *     statement is enumerated and checked. A trailing
+ *     collective with no row predicate ("… 10 AM – 2 PM
+ *     on weekends") is still that range's own day group
+ *     and its own schedule.
+ *  R3 The timeless-claim facts fallback honors excepted
+ *     and closed days. Facts that except a day ("Open
+ *     daily except Sunday"), close it ("closed Sundays"),
+ *     or state it has no hours ("no Sunday hours") do not
+ *     vouch for an all-days claim — the exception is part
+ *     of the facts reading, not droppable furniture. The
+ *     same exception subtracts timed collective hours in
+ *     the shared parser, so timed and timeless claims
+ *     agree. An excepted day carrying its own stated
+ *     replacement hours still counts as an open day for a
+ *     timeless claim.
+ *  Standing limit unchanged: pure collective closures
+ *  remain outside the claim grammar.
+ */
+describe("round 19 claim 1 — a non-hours clause never spreads a named day's hours", () => {
+  it("the claim itself: Monday hours plus a booking clause do not cover Saturday", () => {
+    const facts = "Monday 9 AM to 5 PM, online booking available each day";
+    expect(flagged("Saturday: 9 AM – 5 PM", facts)).toBe(true);
+    expect(flagged("Monday: 9 AM – 5 PM", facts)).toBe(false);
+  });
+
+  it("comma, period, semicolon, and, and with variants all keep Saturday unstated", () => {
+    for (const facts of [
+      "Monday 9 AM to 5 PM, online booking available each day",
+      "Monday 9 AM to 5 PM. Online booking available each day.",
+      "Monday 9 AM to 5 PM; online booking available each day",
+      "Monday 9 AM to 5 PM and online booking available each day",
+      "Monday 9 AM to 5 PM with online booking available each day",
+      "Online booking available each day, Monday 9 AM to 5 PM",
+      "Daily specials, Monday 9 AM to 5 PM",
+      "Open daily, Monday 9 AM to 5 PM",
+      "Monday 9 AM to 5 PM, open daily",
+      "Weekdays are busy, Monday 9 AM to 5 PM",
+      "Monday 9 AM to 5 PM, weekdays are busy",
+      "Open weekdays 9 AM to 5 PM, online booking weekends",
+    ]) {
+      expect(flagged("Saturday: 9 AM – 5 PM", facts), facts).toBe(true);
+    }
+  });
+
+  it("a range never forward-claims a collective across a non-hours clause", () => {
+    expect(
+      flagged("Saturday: 9 AM – 5 PM", "9 AM to 5 PM, online booking available each day"),
+    ).toBe(true);
+  });
+
+  it("label-bound collectives still credit their range", () => {
+    for (const facts of [
+      "Daily hours are 9 AM to 5 PM",
+      "Daily opening hours are 9 AM to 5 PM",
+      "Opening hours daily are 9 AM to 5 PM",
+      "Each day, hours are 9 AM to 5 PM",
+      "Daily, we open 9 AM to 5 PM",
+      "Weekday opening hours: 9 AM to 5 PM",
+      "Weekdays and weekends hours are 9 AM to 5 PM",
+    ]) {
+      const page = facts.startsWith("Weekday") && !facts.includes("weekends hours")
+        ? "Wednesday: 9 AM – 5 PM"
+        : "Saturday: 9 AM – 5 PM";
+      expect(flagged(page, facts), facts).toBe(false);
+      expect(flagged(page.replace("9 AM – 5 PM", "8 AM – 8 PM"), facts), facts).toBe(true);
+    }
+  });
+});
+
+describe("round 19 claim 2 — a split shift before a collective row is checked whole", () => {
+  const morningOnly = "Open weekdays 9 AM to 1 PM. Closed weekends.";
+  const splitFacts = "Open weekdays 9 AM to 1 PM, 2 PM to 5 PM. Closed weekends.";
+
+  it("the claim itself: the invented afternoon flags", () => {
+    expect(
+      flaggedHtml(
+        "<p>Weekdays: 9 AM – 1 PM, 2 PM – 5 PM</p><p>Weekends: Closed</p>",
+        morningOnly,
+      ),
+    ).toBe(true);
+  });
+
+  it("the correct split shift before the closure row stands", () => {
+    expect(
+      flaggedHtml(
+        "<p>Weekdays: 9 AM – 1 PM, 2 PM – 5 PM</p><p>Weekends: Closed</p>",
+        splitFacts,
+      ),
+    ).toBe(false);
+  });
+
+  it("every following-row shape keeps the afternoon inside the claim", () => {
+    for (const page of [
+      "Weekdays: 9 AM – 1 PM, 2 PM – 5 PM Weekends Closed",
+      "Weekdays: 9 AM – 1 PM, 2 PM – 5 PM, Weekends: Closed",
+      "Weekdays: 9 AM – 1 PM and 2 PM – 5 PM Weekends: Closed",
+      "Weekdays: 9 AM – 1 PM; 2 PM – 5 PM Weekends: Closed",
+      "Open weekdays 9 AM – 1 PM, 2 PM – 5 PM Weekends: Closed",
+      "Monday: 9 AM – 1 PM, 2 PM – 5 PM Weekends: Closed",
+    ]) {
+      const facts = page.startsWith("Monday")
+        ? "Monday 9 AM to 1 PM. Closed weekends."
+        : morningOnly;
+      expect(flagged(page, facts), page).toBe(true);
+    }
+  });
+
+  it("a following collective range row is its own claim and the afternoon still checks", () => {
+    const facts = "Open weekdays 9 AM to 1 PM. Weekends 10 AM to 2 PM.";
+    expect(
+      flagged("Weekdays: 9 AM – 1 PM, 2 PM – 5 PM Weekends: 10 AM – 2 PM", facts),
+    ).toBe(true);
+    expect(
+      flagged(
+        "Weekdays: 9 AM – 1 PM, 2 PM – 5 PM Weekends: 10 AM – 2 PM",
+        "Open weekdays 9 AM to 1 PM, 2 PM to 5 PM. Weekends 10 AM to 2 PM.",
+      ),
+    ).toBe(false);
+    expect(
+      flagged("Weekdays: 9 AM – 1 PM, 2 PM – 5 PM Weekends 10 AM – 2 PM", facts),
+    ).toBe(true);
+  });
+
+  it("a trailing collective with no row predicate is still its own schedule", () => {
+    const facts = "Weekdays 9 AM to 5 PM. Weekends 10 AM to 2 PM.";
+    expect(flagged("Weekdays: 9 AM – 5 PM, 10 AM – 2 PM on weekends", facts)).toBe(false);
+    expect(flagged("Weekdays: 9 AM – 5 PM, 8 AM – 8 PM on weekends", facts)).toBe(true);
+  });
+});
+
+describe("round 19 claim 3 — an excepted day is never dropped from the facts reading", () => {
+  it("the claim itself: 'open each day' over 'open daily except Sunday' flags", () => {
+    expect(flagged("We are open each day", "Open daily except Sunday")).toBe(true);
+    expect(flagged("We are open daily", "Open daily except weekends")).toBe(true);
+    expect(flagged("We are open on weekdays", "Open weekdays except Friday")).toBe(true);
+  });
+
+  it("closed and no-hours exception forms flag timeless and timed claims alike", () => {
+    for (const facts of [
+      "Open daily, closed Sundays",
+      "Open daily, no Sunday hours",
+      "Open daily. No Sunday hours.",
+      "Open daily, Sunday no hours",
+      "Open daily, not open Sunday",
+      "Open daily, never open Sundays",
+      "Open daily, weekends no hours",
+    ]) {
+      expect(flagged("We are open each day", facts), facts).toBe(true);
+    }
+    for (const facts of [
+      "Open daily 9 AM to 5 PM, closed Sundays",
+      "Open daily 9 AM to 5 PM, no Sunday hours",
+      "No Sunday hours. Open daily 9 AM to 5 PM.",
+      "Open daily 9 AM to 5 PM except Sunday",
+      "No Saturday or Sunday hours. Open daily 9 AM to 5 PM.",
+      "No hours on weekends. Open daily 9 AM to 5 PM.",
+    ]) {
+      expect(flagged("Open each day 9 AM – 5 PM", facts), facts).toBe(true);
+      expect(flagged("We are open each day", facts), facts).toBe(true);
+    }
+  });
+
+  it("an exception outside the claimed group does not block the claim", () => {
+    expect(flagged("We are open on weekdays", "Open daily except weekends")).toBe(false);
+    expect(flagged("We are open on weekdays", "Open daily, no Sunday hours")).toBe(false);
+  });
+
+  it("an excepted day with its own replacement hours still counts as open", () => {
+    const facts = "Open daily 9 AM to 5 PM except Sunday 10 AM to 2 PM.";
+    expect(flagged("We are open each day", facts)).toBe(false);
+    expect(flagged("Open each day 9 AM – 5 PM", facts)).toBe(true);
+  });
+
+  it("timeless facts with no exception still vouch", () => {
+    expect(flagged("We are open each day", "Open daily")).toBe(false);
+    expect(flagged("We are open on weekdays", "Open weekdays")).toBe(false);
+  });
+});

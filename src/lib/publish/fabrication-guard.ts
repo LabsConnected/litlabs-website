@@ -782,6 +782,19 @@ export interface HoursClaimMatch {
  * statement traces. A timeless day-group statement ("open
  * on weekdays") asserts days, not times, and traces when
  * every day in the group carries stated hours.
+ *
+ * Round 19 (binding, truncation, exceptions): a
+ * collective claims hours only when the statement binds
+ * it to them — a neighbouring non-hours clause ("online
+ * booking available each day") never spreads a named
+ * day's range across the week (shared parser). A
+ * split-shift continuation stays inside its claim when
+ * a collective row follows it ("Weekdays: 9 AM – 1 PM,
+ * 2 PM – 5 PM" + "Weekends: Closed" checks both
+ * halves; the closure row is its own row, never a
+ * truncation). And the timeless facts fallback honors
+ * excepted/closed/no-hours days: "Open daily except
+ * Sunday" never vouches for "open each day".
  */
 export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   const weekday = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?`;
@@ -812,8 +825,15 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   // schedule, not a split-shift half of the claim before it.
   // The optional meridiem in the lookahead stops the range
   // from backtracking off its own "PM" to evade the test.
+  // Round 19: a trailing collective carrying its own row
+  // predicate ("Weekends: Closed", "Weekends Closed",
+  // "Weekends: 10 AM – 2 PM") opens its own row — it is not
+  // the continuation's day group, and it never truncates
+  // the split shift before it ("Weekdays: 9 AM – 1 PM,
+  // 2 PM – 5 PM" + "Weekends: Closed" checks both halves).
   const ownTrailingGroup =
-    String.raw`(?!(?:\s*(?:am|pm))?\s*,?\s*(?:on\s+)?` + collectiveSpec + String.raw`\b)`;
+    String.raw`(?!(?:\s*(?:am|pm))?\s*,?\s*(?:on\s+)?` + collectiveSpec +
+    String.raw`\b(?!\s*:?\s*(?:closed\b|` + range + String.raw`)))`;
   // Stitched continuation ranges: split-shift halves joined by a
   // comma, semicolon, slash, ampersand, "and", or bare spacing.
   // A continuation must start with a time, so the next row's
@@ -902,7 +922,7 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     // row's label, never the previous row's trailing group.
     new RegExp(
       String.raw`\b` + ranges + String.raw`\s*,?\s*(?:on\s+)?` + collectiveSpec +
-        String.raw`\b(?!\s*:\s*(?:closed\b|` + range + String.raw`)|\s+` + range + String.raw`)`,
+        String.raw`\b(?!\s*:\s*(?:closed\b|` + range + String.raw`)|\s+(?:closed\b|` + range + String.raw`))`,
       "gi",
     ),
   ];
@@ -1106,10 +1126,37 @@ export function hoursClaimDaySet(
  * — one trace rule, two callers, no second copy to drift.
  */
 export function hoursClaimIsTraceable(claim: string, facts: string): boolean {
-  if (facts.includes(claim)) return true;
   const claimTimes = extractTimesInText(claim);
   const claimDays = hoursClaimDaySet(claim);
   const schedule = parseBusinessHours(facts, GUARD_HOURS_OPTIONS);
+  if (facts.includes(claim)) {
+    // Verbatim provenance, narrowed round 19 only where
+    // the facts schedule contradicts the claim: a claim
+    // that is a substring of a qualified statement ("open
+    // daily" inside "open daily except weekends") drops
+    // the qualifier, and the exception is not droppable
+    // furniture. A closed/excepted claimed day with no
+    // stated replacement hours, or a timed claim a
+    // claimed day does not carry exactly, falls through
+    // to the schedule trace below.
+    const contradicted =
+      !/\bclosed\b/.test(claim) &&
+      [...claimDays].some(
+        (d) =>
+          schedule.closedDays.has(d) ||
+          (schedule.exceptedDays.has(d) &&
+            (schedule.days[d]?.ranges.length ?? 0) === 0) ||
+          (claimTimes.length >= 2 &&
+            claimTimes.length % 2 === 0 &&
+            !scheduleHasExactRange(
+              schedule,
+              d,
+              claimTimes[0],
+              claimTimes[1],
+            )),
+      );
+    if (!contradicted) return true;
+  }
   // Round 14: a mixed closed-plus-times claim must trace BOTH
   // halves. Checking only the times let a false closure ride
   // on tracing hours; checking only the closure let invented
@@ -1140,6 +1187,14 @@ export function hoursClaimIsTraceable(claim: string, facts: string): boolean {
     if ([...claimDays].every((d) => (schedule.days[d]?.ranges.length ?? 0) > 0)) {
       return true;
     }
+    // Round 19: an excepted day with no stated replacement
+    // hours is not an open day. The timeless facts fallback
+    // below read only "open daily" out of "Open daily
+    // except Sunday" and vouched for the excepted Sunday;
+    // the exception is part of the facts reading. (An
+    // excepted day carrying its own hours returned true
+    // above — it is open, on its own schedule.)
+    if ([...claimDays].some((d) => schedule.exceptedDays.has(d))) return false;
     return hoursClaimsInText(facts).some((factClaim) => {
       if (!/^open\b/i.test(factClaim.text)) return false;
       if (/\bclosed\b/i.test(factClaim.text)) return false;

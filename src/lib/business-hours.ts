@@ -166,10 +166,15 @@
  *     2 PM to 5 PM" has "weekdays" between the ranges, and the
  *     continuation is the weekdays' afternoon, not a day-less
  *     range that spills into the weekend.
- * A collective word no range claims still credits the range in
- * whose statement span it sits (the span between neighbouring
- * ranges inside one sentence) — at collective rank, and
- * subject to the same closure/exception subtraction.
+ * A collective word no range claims still credits a range no
+ * day token claimed when hours-label glue binds the two
+ * ("Daily hours are 9 AM to 5 PM") — at collective rank, and
+ * subject to the same closure/exception subtraction. Round
+ * 19: a collective in a neighbouring non-hours clause
+ * ("Monday 9 AM to 5 PM, online booking available each
+ * day") never inherits a range another statement claimed,
+ * and "no Sunday hours" / "not open Sunday" govern the
+ * same closure runs "closed" does.
  *
  * PROFILES. Two deliberate, documented divergences between the
  * consumers are preserved as parser options, not as separate
@@ -877,6 +882,115 @@ function closedRunsFromText(
 }
 
 /**
+ * Round 19: closure statements with no "closed" in them —
+ * "no Sunday hours", "no hours on Sunday", "Sunday no
+ * hours", "not open Sunday", "never open Sundays". These
+ * state the same fact a closure states, so they govern the
+ * same day-spec run and subtract the same collective hours;
+ * leaving them unread let "Open daily 9 AM to 5 PM, no
+ * Sunday hours" credit Sunday with the daily range and let
+ * a timeless "open each day" claim trace over facts that
+ * except Sunday in plain words. The forms are exact: a
+ * day-spec run directly introduced by the predicate, or
+ * directly trailing into "no hours" as its subject. A
+ * subject run expands backward only over same-kind list
+ * members, so "Open daily, Sunday no hours" closes Sunday
+ * alone — the collective before the comma is the open
+ * statement's group, not part of the no-hours subject.
+ */
+function noHoursRunsFromText(
+  text: string,
+  tokens: DayToken[],
+  items: TimedItem[],
+): ClosedRun[] {
+  const governed: ClosedRun[] = [];
+  const runs = dayRunsFrom(tokens, text);
+  const statements = statementSpansIn(text, tokens, items);
+  const statementEndAt = (pos: number): number =>
+    statements.find((s) => pos >= s.start && pos < s.end)?.end ?? text.length;
+  const push = (run: DayRun) => {
+    if (!governed.some((g) => g.start === run.start && g.end === run.end)) {
+      governed.push({ days: run.days, start: run.start, end: run.end });
+    }
+  };
+  // Introducing forms: "no hours on Sunday", "no Sunday
+  // hours", "not/never open (on) Sunday".
+  const introPatterns: Array<{ re: RegExp; needsHoursAfter: boolean }> = [
+    { re: /\bno\s+hours?\s+on\s+/gi, needsHoursAfter: false },
+    { re: /\bno\s+/gi, needsHoursAfter: true },
+    { re: /\b(?:not|never)\s+open\s+(?:on\s+)?/gi, needsHoursAfter: false },
+  ];
+  for (const { re, needsHoursAfter } of introPatterns) {
+    for (const m of text.matchAll(re)) {
+      const after = (m.index ?? 0) + m[0].length;
+      const run = runs.find((r) => r.start >= after);
+      if (!run || text.slice(after, run.start).trim().length > 0) continue;
+      if (needsHoursAfter) {
+        // "No Saturday or Sunday hours": an or-joined list
+        // is one governed run even though the shared run
+        // grouping reads only list/range connectors.
+        const firstTi = tokens.findIndex((t) => t.index === run.start);
+        let lastTi = firstTi + run.tokens.length - 1;
+        while (
+          lastTi + 1 < tokens.length &&
+          /^[\s,&]*(?:(?:and|or)\s+)?[\s,&]*$/i.test(
+            text.slice(tokens[lastTi].end, tokens[lastTi + 1].index),
+          ) &&
+          /\bor\b/i.test(text.slice(tokens[lastTi].end, tokens[lastTi + 1].index))
+        ) {
+          lastTi++;
+        }
+        const subject = tokens.slice(firstTi, lastTi + 1);
+        if (!/^\s*hours?\b/i.test(text.slice(tokens[lastTi].end))) continue;
+        push({
+          days: daysFromRunTokens(subject, text),
+          start: subject[0].index,
+          end: tokens[lastTi].end,
+          tokens: subject,
+        });
+        continue;
+      }
+      push(trimIntroducedRun(run, text, items, statementEndAt(m.index ?? 0)));
+    }
+  }
+  // Subject form: "Sunday no hours", "Saturday and Sunday
+  // no hours", "Weekends: no hours".
+  tokens.forEach((tok, ti) => {
+    if (!/^\s*,?\s*:?\s*no\s+hours?\b/i.test(text.slice(tok.end))) return;
+    let first = ti;
+    while (first > 0) {
+      const prev = tokens[first - 1];
+      if (prev.named !== tok.named) break;
+      if (!LIST_OR_RANGE_GAP.test(text.slice(prev.end, tokens[first].index))) break;
+      if (/[.!?;]/.test(text.slice(prev.end, tokens[first].index))) break;
+      // A collective with clause words before it ("Open
+      // daily, weekends no hours") is that clause's group,
+      // not part of this subject; a bare list head
+      // ("Weekdays, weekends no hours") still joins.
+      if (!prev.named) {
+        const segStart =
+          Math.max(
+            ...[...text.slice(0, prev.index).matchAll(/[.!?;,\r\n]/g)].map(
+              (m) => (m.index ?? 0) + 1,
+            ),
+            0,
+          );
+        if (/[a-z]/i.test(text.slice(segStart, prev.index))) break;
+      }
+      first--;
+    }
+    const subject = tokens.slice(first, ti + 1);
+    push({
+      days: daysFromRunTokens(subject, text),
+      start: subject[0].index,
+      end: tok.end,
+      tokens: subject,
+    });
+  });
+  return governed;
+}
+
+/**
  * The day-spec runs an "except" directly governs ("except
  * Saturday", "except weekends"), with the span of the
  * "except" keyword itself. Claim ownership (rule 1b) and the
@@ -1027,6 +1141,23 @@ function accountForParse(args: {
     run.tokens.forEach((tok, k) => {
       const ti = idxs[k];
       if (placed(ti)) return;
+      // Round 19: a collective with clause words before it
+      // in its comma segment ("Open daily, Sunday no
+      // hours", "Online booking available each day, Monday
+      // 9 AM to 5 PM") is that clause's group, not a list
+      // member dropped from the placed sibling's statement.
+      // A bare collective heading its segment ("Weekdays,
+      // Saturday …") is a list member and still trips.
+      if (!tok.named) {
+        const segStart =
+          Math.max(
+            ...[...text.slice(0, tok.index).matchAll(/[.!?;,\r\n]/g)].map(
+              (m) => (m.index ?? 0) + 1,
+            ),
+            0,
+          );
+        if (/[a-z]/i.test(text.slice(segStart, tok.index))) return;
+      }
       const joinedToPlaced = [k - 1, k + 1].some((j) => {
         if (j < 0 || j >= run.tokens.length || !placed(idxs[j])) return false;
         const [a, b] = j < k ? [run.tokens[j], tok] : [tok, run.tokens[j]];
@@ -1229,8 +1360,14 @@ const RANGE_RANK = 1;
 export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}): WeekSchedule {
   const tokens = dayTokensIn(text, opts.abbreviatedWeekdays ?? false);
   const items = timedItemsIn(text);
-  const { runs: closedRuns, unconsumed: unconsumedClosed } =
+  const { runs: closedKeywordRuns, unconsumed: unconsumedClosed } =
     closedRunsFromText(text, tokens, items);
+  // Round 19: "no Sunday hours" / "not open Sunday" govern
+  // the same runs a "closed" statement governs.
+  const closedRuns = [
+    ...closedKeywordRuns,
+    ...noHoursRunsFromText(text, tokens, items),
+  ];
   const closedDays = new Set<number>();
   for (const run of closedRuns) {
     for (const d of run.days) closedDays.add(d);
@@ -1365,6 +1502,24 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
             const curGoverned = closedRunAt(tokens[j]) ?? exceptionRunAt(tokens[j]);
             if (prevGoverned && prevGoverned !== curGoverned) break;
             if (curGoverned && prevGoverned !== curGoverned) break;
+            // Round 19: a collective with clause words
+            // before it in its segment ("Open daily,
+            // Monday 9 AM to 5 PM", "Online booking
+            // available each day, Monday …") belongs to
+            // that clause, not to this range's day list.
+            // A bare collective heading its segment
+            // ("Weekdays, Saturday 9 AM to 5 PM") is a
+            // list member and joins as before.
+            if (!tokens[j - 1].named && /[,]|&|\band\b/i.test(joinGap)) {
+              const segStart =
+                Math.max(
+                  ...[...text.slice(0, tokens[j - 1].index).matchAll(/[.!?;,\r\n]/g)].map(
+                    (m) => (m.index ?? 0) + 1,
+                  ),
+                  0,
+                );
+              if (/[a-z]/i.test(text.slice(segStart, tokens[j - 1].index))) break;
+            }
             run.unshift(j - 1);
           }
           claimRun(ii, run, "trail");
@@ -1391,13 +1546,24 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
         /[\r\n]/.test(forwardGap) &&
         nextTi >= 0 &&
         segmentHeadsOwnStatement(text, items, tokens[nextTi].index, text.length);
+      // Round 19: a collective is forward-claimed only
+      // through label glue ("9 AM to 5 PM daily", "… on
+      // weekdays", "…, open daily"). A collective across a
+      // non-hours clause ("9 AM to 5 PM, online booking
+      // available each day") modifies that clause, not the
+      // range, and claims nothing.
+      const forwardCollectiveBound =
+        nextTi < 0 ||
+        tokens[nextTi].named ||
+        /^\s*,?\s*(?:on\s+|open\s+(?:on\s+)?)?$/i.test(forwardGap);
       if (
         nextTi >= 0 &&
         !owner.has(nextTi) &&
         !exceptionRunAt(tokens[nextTi]) &&
         !itemInside(item.end, tokens[nextTi].index) &&
         !/(?:[.!?;]|\bclosed\b|\bexcept\b)/i.test(forwardGap) &&
-        !forwardCrossesLineIntoStatement
+        !forwardCrossesLineIntoStatement &&
+        forwardCollectiveBound
       ) {
         const run = [nextTi];
         for (let j = nextTi; j + 1 < tokens.length && !owner.has(j + 1); j++) {
@@ -1472,15 +1638,23 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
       });
     });
 
-    // A collective token no range claimed still credits the
-    // range in whose statement span it sits (the text between
-    // the neighbouring ranges, inside its sentence) — the
-    // span reading both old implementations applied, now a
-    // fallback for unclaimed collectives only, at collective
-    // rank. (A collective a range DID claim is attributed by
-    // the ownership rules above; that is what keeps "Open
-    // weekdays 9 AM to 5 PM, weekends 10 AM to 2 PM" from
-    // crediting Saturday with the weekday range.)
+    // A collective token no range claimed still credits a
+    // range no day token claimed when the statement binds
+    // the two through hours-label glue ("Daily hours are
+    // 9 AM to 5 PM", "Each day, hours are …", "Weekday
+    // opening hours: …") — the span reading both old
+    // implementations applied, narrowed round 19 to the
+    // binding that makes it an hours statement. A
+    // collective in a neighbouring clause never inherits a
+    // range another statement claimed: "Monday 9 AM to
+    // 5 PM, online booking available each day" states
+    // Monday's hours and a booking clause, not daily
+    // hours, and the unbound collective asserts nothing —
+    // missing hours, never invented ones. (A collective a
+    // range DID claim is attributed by the ownership rules
+    // above; that is what keeps "Open weekdays 9 AM to
+    // 5 PM, weekends 10 AM to 2 PM" from crediting Saturday
+    // with the weekday range.)
     const rangeItemIdxs = items
       .map((it, ii) => (it.isRange ? ii : -1))
       .filter((ii) => ii >= 0);
@@ -1509,10 +1683,55 @@ export function parseBusinessHours(text: string, opts: BusinessHoursOptions = {}
         k + 1 < rangeItemIdxs.length ? items[rangeItemIdxs[k + 1]].start : text.length,
         sentenceEndMatch ? item.end + sentenceEndMatch.index + 1 : text.length,
       );
+      // Round 19 binding: the range claimed no token, and
+      // only label glue joins the collective to it. Other
+      // collective tokens in a label list ("Weekdays and
+      // weekends hours are …") are part of the label; a
+      // named token between collective and range is another
+      // statement and breaks the binding.
+      const rangeClaimed = tokens.some((t, ti) => owner.get(ti) === ii);
+      if (rangeClaimed) return;
+      const labelRest = (from: number, to: number): string | null => {
+        let rest = text.slice(from, to);
+        const between = tokens.filter((t) => t.index >= from && t.end <= to);
+        if (between.some((t) => t.named)) return null;
+        for (const t of [...between].reverse()) {
+          rest = rest.slice(0, t.index - from) + " " + rest.slice(t.end - from);
+        }
+        return rest;
+      };
+      const collectiveBound = (tok: DayToken): boolean => {
+        if (tok.end <= item.start) {
+          const segStart =
+            Math.max(
+              spanStart,
+              ...[...text.slice(0, tok.index).matchAll(/[.!?;,\r\n]/g)].map(
+                (m) => (m.index ?? 0) + 1,
+              ),
+              0,
+            );
+          const before = labelRest(segStart, tok.index);
+          if (
+            before === null ||
+            !/^[\s,&/]*(?:(?:and|opening|hours?|open)\s+)*[\s,&/]*$/i.test(before)
+          ) {
+            return false;
+          }
+          const gap = labelRest(tok.end, item.start);
+          return (
+            gap !== null &&
+            /^\s*(?:[,:\-–—]\s*)?(?:(?:and|&|\/)\s*)?(?:(?:opening\s+)?hours?\s*(?:are|is|:|[-–—])?\s*|we\s+(?:are\s+)?open\s*(?:from\s*)?|open\s*(?:from\s*)?|(?:are|is)\s*)?$/i.test(
+              gap,
+            )
+          );
+        }
+        const gap = text.slice(item.end, tok.index);
+        return /^\s*,?\s*(?:on\s+|open\s+(?:on\s+)?|hours?\s+)?$/i.test(gap);
+      };
       tokens.forEach((tok, ti) => {
         if (tok.named || owner.has(ti)) return;
         if (closedRunAt(tok) || exceptionRunAt(tok)) return;
-        if (tok.index >= spanStart && tok.index < spanEnd) {
+        if (tok.index >= spanStart && tok.index < spanEnd && collectiveBound(tok)) {
           spanCredited.add(ti);
           for (const d of tok.days) credit(ii, d, tok.days.length);
         }

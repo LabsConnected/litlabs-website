@@ -301,3 +301,43 @@ describe("round 18 — settlement leaves valid collective pages byte-identical",
     expect(bad.files[0].content).not.toContain("8 AM");
   });
 });
+
+describe("round 19 — settlement shares the collective-binding, split-shift, and exception rules", () => {
+  it("a Saturday row invented from a booking clause is substituted; Monday stands", () => {
+    const facts = "Monday 9 AM to 5 PM, online booking available each day";
+    const page =
+      "<html><body><p>Monday: 9 AM – 5 PM</p><p>Saturday: 9 AM – 5 PM</p></body></html>";
+    const { files, substitutions } = sub(page, facts);
+    expect(substitutions.filter((s) => s.kind === "hours")).toHaveLength(1);
+    expect(files[0].content).toContain("Monday: 9 AM – 5 PM");
+    expect(files[0].content).toContain("Saturday: [Your opening hours]");
+  });
+
+  it("an invented split-shift afternoon before a closure row is substituted whole", () => {
+    const facts = "Open weekdays 9 AM to 1 PM. Closed weekends.";
+    const page =
+      "<html><body><p>Weekdays: 9 AM – 1 PM, 2 PM – 5 PM</p><p>Weekends: Closed</p></body></html>";
+    const { files, substitutions } = sub(page, facts);
+    expect(substitutions.filter((s) => s.kind === "hours")).toHaveLength(1);
+    expect(files[0].content).not.toContain("2 PM");
+    expect(files[0].content).toContain("Weekends: Closed");
+  });
+
+  it("the correct split shift before the closure row is untouched", () => {
+    const facts = "Open weekdays 9 AM to 1 PM, 2 PM to 5 PM. Closed weekends.";
+    const page =
+      "<html><body><p>Weekdays: 9 AM – 1 PM, 2 PM – 5 PM</p><p>Weekends: Closed</p></body></html>";
+    const { files, substitutions } = sub(page, facts);
+    expect(substitutions).toEqual([]);
+    expect(files[0].content).toBe(page);
+  });
+
+  it("a timeless all-days claim over excepted facts is substituted", () => {
+    const page = "<html><body><p>We are open each day</p></body></html>";
+    for (const facts of ["Open daily except Sunday", "Open daily, no Sunday hours"]) {
+      const { files, substitutions } = sub(page, facts);
+      expect(substitutions.filter((s) => s.kind === "hours"), facts).toHaveLength(1);
+      expect(files[0].content).toContain("[Your opening hours]");
+    }
+  });
+});
