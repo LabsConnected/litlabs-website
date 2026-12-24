@@ -185,13 +185,25 @@ const TIME_QUESTION_EXCLUSIONS =
 // The preposition before a place stacks in speech ("what time
 // is it for in Spring Lake Michigan", "over in Grand Haven"):
 // the whole stack belongs to the sentence, never the place
-// (R18, same rule as the weather door).
+// (R18, same rule as the weather door). A forecast phrase may
+// sit before the stack the same way ("what time is it next
+// week in Grand Haven", R39 door parity); cleanPlace strips
+// it when it rides inside the capture instead ("for next
+// week Grand Haven").
+const FORECAST_PHRASE = String.raw`(?:\s+(?:(?:next|this)\s+(?:week|weekend|month|year|morning|afternoon|evening|night|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?)|(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:morning|afternoon|evening|night)))?`;
+const PREP_STACK = String.raw`(?:\s+(?:in|for|at|near|around|over))+\s+`;
 const PLACE_PATTERNS: RegExp[] = [
-  /\bwhat(?:'s| is) the (?:current |local )?(?:time|date|day)(?: and date)?(?:\s+(?:in|for|at|near|around|over))+\s+(.+)/i,
-  /\bwhat time is it(?:\s+(?:in|for|at|near|around|over))+\s+(.+)/i,
-  /\bwhat day is it(?:\s+(?:in|for|at|near|around|over))+\s+(.+)/i,
-  /\bcurrent (?:time|date)(?: and date)?(?:\s+(?:in|for|at|near|around|over))+\s+(.+)/i,
-  /\blocal time(?:\s+(?:in|for|at|near|around|over))+\s+(.+)/i,
+  new RegExp(
+    String.raw`\bwhat(?:'s| is) the (?:current |local )?(?:time|date|day)(?: and date)?${FORECAST_PHRASE}${PREP_STACK}(.+)`,
+    "i",
+  ),
+  new RegExp(String.raw`\bwhat time is it${FORECAST_PHRASE}${PREP_STACK}(.+)`, "i"),
+  new RegExp(String.raw`\bwhat day is it${FORECAST_PHRASE}${PREP_STACK}(.+)`, "i"),
+  new RegExp(
+    String.raw`\bcurrent (?:time|date)(?: and date)?${FORECAST_PHRASE}${PREP_STACK}(.+)`,
+    "i",
+  ),
+  new RegExp(String.raw`\blocal time${FORECAST_PHRASE}${PREP_STACK}(.+)`, "i"),
   /\btime(?:\s+(?:in|for|at|near|around|over))+\s+(.+?)\s*(?:right now|now)\s*[?.!]*\s*$/i,
 ];
 

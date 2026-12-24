@@ -154,6 +154,24 @@
  *    answer strips the preposition stack left after a
  *    leading region/country label ("Michigan in Spring
  *    Lake" reads Spring Lake, Michigan).
+ * PR #1365 review round 7 rules (full text in
+ * tool-executor-place.test.ts):
+ * R38 CODE FORM WINS ONLY WHERE IT FOLLOWS THE CITY: a
+ *    code-shaped word introducing a location is the
+ *    preposition ("WEATHER IN JAPAN" reads Japan; a
+ *    leading IN/AT before an exact region/country label
+ *    strips at every door), while a code after the city
+ *    or before a city name stands ("Columbus IN US",
+ *    "AT Vienna" — R35/R13).
+ * R39 FORECAST PHRASES STRIP WHOLE: "next/this week/
+ *    weekend", "<day> morning" and kin are one sentence
+ *    unit before a stated place at every door; no
+ *    forecast word enters the city, and a genuine
+ *    day-name city keeps its name ("Friday Harbor").
+ * R40 BARE-TAIL NOW AND DAY-PART ENDINGS: "weather now"
+ *    and "weather Friday morning" end a bare tail like
+ *    the plain forms, so a place stated first keeps its
+ *    place (R19/R33).
  */
 
 import "server-only";
@@ -816,12 +834,32 @@ export function isSentenceOnlyPhrase(phrase: string): boolean {
 const LEADING_FILLER_PHRASES =
   /^(?:all\s+right|thank\s+you(?:\s+(?:very\s+much|so\s+much))?|thanks\s+(?:a\s+lot|so\s+much)|good\s+(?:morning|afternoon|evening|day)|i\s+(?:was\s+)?wonder(?:ing)?|just\s+wondering|(?:hey|hello|hi)\s+(?:there|everyone|everybody|all)|excuse\s+me|pardon\s+me|by\s+the\s+way)(?:\s*[,;:])?\s+(?=\S)/i;
 
+/**
+ * Multi-word forecast phrases that may precede a stated
+ * place but are never part of it (R39): "next week Spring
+ * Lake Michigan", "this weekend Grand Haven", "tomorrow
+ * morning Spring Lake", "Friday morning Spring Lake". The
+ * single-word strip left the phrase's last word in the
+ * city ("week Spring Lake") because a forecast word
+ * before a name word reads as a genuine name (R31). The
+ * phrase is one sentence unit and strips whole, only
+ * while a remainder survives; a lone day name is not a
+ * unit, so "Friday Harbor" keeps its name.
+ */
+const LEADING_FORECAST_PHRASES =
+  /^(?:(?:next|this)\s+(?:week|weekend|month|year|morning|afternoon|evening|night|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?)|(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:morning|afternoon|evening|night))(?:\s*[,;:])?\s+(?=\S)/i;
+
 export function stripLeadingSentenceWords(phrase: string): string {
   let rest = phrase.trim();
   for (;;) {
     const pair = rest.match(LEADING_FILLER_PHRASES);
     if (pair) {
       rest = rest.slice(pair[0].length).trim();
+      continue;
+    }
+    const forecastPhrase = rest.match(LEADING_FORECAST_PHRASES);
+    if (forecastPhrase) {
+      rest = rest.slice(forecastPhrase[0].length).trim();
       continue;
     }
     const word = rest.match(
@@ -836,12 +874,27 @@ export function stripLeadingSentenceWords(phrase: string): string {
     }
     // Code form wins (R13): an all-uppercase 2-3 letter token is
     // a code, not a sentence word — "AT Vienna" is Austria,
-    // never the preposition "at" with a city after it.
+    // never the preposition "at" with a city after it. The
+    // exception is a code-shaped preposition introducing an
+    // exact region/country label (R38): "IN JAPAN" and "AT
+    // Austria" state the label, never a city named IN/AT;
+    // before a city name the code stands.
     if (
       word[1].length <= 3 &&
       word[1] === word[1].toUpperCase() &&
       word[1] !== word[1].toLowerCase()
     ) {
+      if (lower === "in" || lower === "at") {
+        const remainder = rest.slice(word[0].length).trim();
+        if (
+          remainder.split(/\s+/).length <= 2 &&
+          (knownRegionPhrase(remainder) !== null ||
+            countryNameFor(remainder) !== null)
+        ) {
+          rest = remainder;
+          continue;
+        }
+      }
       return rest;
     }
     if (conditional || forecast) {

@@ -144,7 +144,11 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
     const rest = message.slice(anchor.index + anchor[0].length);
     const sentence = firstSentenceSegment(rest);
     const prepScan = new RegExp(
-      String.raw`\b(?:in|for|at|near|around)\s+(${token}(?:[\s,]+${token}){0,4})`,
+      // Seven tokens: a three-word forecast stack ("next
+      // Friday morning") before a two-word city, its region,
+      // and its country must not truncate the stated region
+      // (R39); splitPlacePhrase owns terminators and slots.
+      String.raw`\b(?:in|for|at|near|around)\s+(${token}(?:[\s,]+${token}){0,6})`,
       "giu",
     );
     let fallback: ExplicitPlace | null = null;
@@ -166,14 +170,31 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
       // city. A code-form preposition whose capture is only
       // a country label states no city capture; an all-caps
       // stated place ("WEATHER IN SPRING LAKE MICHIGAN")
-      // captures a city and still reads.
+      // captures a city and still reads. Code form wins
+      // only where it follows the city (R38): when nothing
+      // but sentence furniture precedes the code in its
+      // sentence, the code introduces the location and the
+      // stated country reads ("WEATHER IN JAPAN", "weather
+      // like IN JAPAN") instead of falling back to a saved
+      // or previous place.
       const prepWord = match[0]
         .slice(0, match[0].length - capture.length)
         .trim();
       if (
         isCodeFormPlaceCode(prepWord) &&
         countryNameFor(stripped) !== null &&
-        knownRegionPhrase(stripped) === null
+        knownRegionPhrase(stripped) === null &&
+        sentence
+          .slice(0, match.index)
+          .split(/[^\p{L}\p{M}'’-]+/u)
+          .filter(Boolean)
+          .some(
+            (t) =>
+              !isSentenceWord(t) &&
+              !/^(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella|is|it|the|a|an|gonna|going|to|be|hot|cold|windy|humid|how|what|whats|now|right|please|thanks|thank|you)$/i.test(
+                t,
+              ),
+          )
       ) {
         continue;
       }
@@ -316,9 +337,14 @@ function findWeatherTails(message: string): number[] {
   // "weather for the weekend" end the tail exactly like
   // "weather tomorrow" and "weather this week".
   const dayName = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)`;
-  const timePhrase = String.raw`(?:today|tomorrow|tonight|this (?:week|weekend|morning|afternoon|evening|${dayName})|next (?:week|weekend|month|${dayName})|tomorrow (?:morning|afternoon|evening|night)|the weekend|${dayName})`;
+  const dayPart = String.raw`(?:morning|afternoon|evening|night)`;
+  // Day-part endings are tail forms too (R40): "weather
+  // Friday morning", "weather on Monday morning", "weather
+  // this Friday morning", "weather later today" end the
+  // tail like the plain day forms.
+  const timePhrase = String.raw`(?:(?:today|tomorrow|tonight)(?: ${dayPart})?|later (?:today|tonight)|this (?:week|weekend|${dayPart}|${dayName}(?: ${dayPart})?)|next (?:week|weekend|month|${dayName}(?: ${dayPart})?)|the weekend|${dayName}(?: ${dayPart})?)`;
   const bareTail = new RegExp(
-    String.raw`^(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:[\s,;]+(?:forecast|weather|temperature|like|(?:for|on|over)\s+${timePhrase}|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|right now|please|thanks|thank you))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast))\b.*)?\s*[?.!]*\s*$`,
+    String.raw`^(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:[\s,;]+(?:forecast|weather|temperature|like|(?:for|on|over)\s+${timePhrase}|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|right now|now|please|thanks|thank you))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast))\b.*)?\s*[?.!]*\s*$`,
     "iu",
   );
   const tails: number[] = [];
