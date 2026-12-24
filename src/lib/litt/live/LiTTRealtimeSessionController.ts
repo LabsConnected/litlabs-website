@@ -58,6 +58,40 @@ const IDLE_INDICATORS: LiveConnectionIndicators = {
 };
 
 // ---------------------------------------------------------------------------
+// LiveKit room name resolution
+// ---------------------------------------------------------------------------
+
+/**
+ * Placeholder userIds that callers substitute when the real Clerk ID is
+ * unavailable (CommandStudio's live context uses "unknown"; the dev
+ * anonymous session is "anonymous-dev" server-side). None of these can
+ * match the token route's litt-<session.userId>- ownership prefix, so a
+ * room built from one is rejected 403 even with a valid session.
+ */
+const PLACEHOLDER_USER_IDS = new Set([
+  "unknown",
+  "anon",
+  "anonymous",
+  "anonymous-dev",
+]);
+
+/**
+ * Resolve the caller-supplied LiveKit room name. Returns undefined when
+ * the userId is absent or a placeholder, so the token route
+ * server-generates a room inside the caller's own namespace instead of
+ * rejecting a placeholder-prefixed name.
+ */
+export function resolveLiveRoomName(
+  userId: string | null | undefined,
+  agentSlug: string | null | undefined,
+  now: number = Date.now(),
+): string | undefined {
+  const id = userId?.trim();
+  if (!id || PLACEHOLDER_USER_IDS.has(id.toLowerCase())) return undefined;
+  return `litt-${id}-${agentSlug || "default"}-${now.toString(36)}`;
+}
+
+// ---------------------------------------------------------------------------
 // LiTT system instruction builder
 // ---------------------------------------------------------------------------
 
@@ -622,9 +656,10 @@ export class LiTTRealtimeSessionController {
     // in the caller's own litt-<userId>- namespace (403 otherwise), and it
     // server-generates a room in that namespace when none is supplied. An
     // anonymous fallback name would be rejected by that check.
-    const roomName = this.context?.userId
-      ? `litt-${this.context.userId}-${this.context?.agentSlug || "default"}-${Date.now().toString(36)}`
-      : undefined;
+    const roomName = resolveLiveRoomName(
+      this.context?.userId,
+      this.context?.agentSlug,
+    );
     await this.transport.connect({
       roomName,
       agentId: this.context?.agentSlug,
