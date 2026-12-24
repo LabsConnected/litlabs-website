@@ -147,8 +147,15 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
 
 /** Words that make a leading phrase a sentence, not a place (R19/R20). */
 const LEADING_SENTENCE_WORDS = new Set([
-  "what", "what's", "why", "how", "how's", "when", "where", "who",
-  "can", "could", "any",
+  "what", "what's", "what’s", "whats", "why", "how", "how's", "how’s",
+  "hows", "when", "where", "who",
+  "can", "could", "any", "gonna",
+  // R26 filler/greeting words are sentence furniture in a
+  // leading phrase, never the city ("Thanks, Grand Haven"
+  // strips to Grand Haven before this check; a lone filler
+  // phrase rejects here and in isSentenceOnlyPhrase).
+  "thanks", "thank", "hello", "hi", "please", "wonder", "wondering",
+  "sorry", "everyone", "everybody",
   "please", "tell", "show", "build", "make", "change", "read",
   "is", "are", "it", "this", "that", "today", "tomorrow", "tonight",
   // Tail keywords themselves are furniture in a leading
@@ -183,12 +190,20 @@ const LEADING_SENTENCE_WORDS = new Set([
  * fails the bare-tail grammar and the scan moves on.
  */
 function findWeatherTails(message: string): number[] {
+  // Spoken forms are tail vocabulary too (R27): apostrophe-
+  // less "whats"/"hows" (and curly-apostrophe transcription)
+  // tail exactly like "what's"/"how's", so "Boston whats the
+  // weather like" states Boston, never city "Boston whats
+  // the". "gonna rain/snow" is the spoken is-it form.
   const candidate =
-    /\b(?:what(?:'s| is)|how(?:'s| is)|what should i wear|do i need an umbrella|is it|will it|how hot|how cold|how windy|how humid|any (?:rain|snow)|weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\b/giu;
+    /\b(?:what(?:['’]s|s| is)|how(?:['’]s|s| is)|what should i wear|do i need an umbrella|is it|will it|gonna|how hot|how cold|how windy|how humid|any (?:rain|snow)|weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\b/giu;
   const interrogative =
-    /^(?:(?:what(?:'s| is)|how(?:'s| is))\s+(?:the\s+)?(?:weather|temperature|forecast)|what should i wear|do i need an umbrella|any\s+(?:rain|snow)|(?:rain|snow)\s+coming|(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold)|how(?:'s| is)(?:\s+it)?\s+going to\s+(?:rain|snow)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?)\b/iu;
+    /^(?:(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast)|what should i wear|do i need an umbrella|any\s+(?:rain|snow)|(?:rain|snow)\s+coming|(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold)|(?:is it\s+)?gonna\s+(?:rain|snow)|how(?:['’]s|s| is)(?:\s+it)?\s+going to\s+(?:rain|snow)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?)\b/iu;
+  // Polite suffixes end a bare tail with or without their
+  // comma (R27): "weather, please" and "weather, thanks"
+  // read like "weather please".
   const bareTail =
-    /^(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:\s+(?:forecast|weather|temperature|like|today|tomorrow|tonight|this week|this morning|this afternoon|this evening|tomorrow morning|tomorrow afternoon|tomorrow evening|tomorrow night|around noon|around midnight|at noon|at midnight|right now|please))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:'s| is)|how(?:'s| is))\s+(?:the\s+)?(?:weather|temperature|forecast))\b.*)?\s*[?.!]*\s*$/iu;
+    /^(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:[\s,;]+(?:forecast|weather|temperature|like|today|tomorrow|tonight|this week|this morning|this afternoon|this evening|tomorrow morning|tomorrow afternoon|tomorrow evening|tomorrow night|around noon|around midnight|at noon|at midnight|right now|please|thanks|thank you))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast))\b.*)?\s*[?.!]*\s*$/iu;
   const tails: number[] = [];
   let match: RegExpExecArray | null;
   while ((match = candidate.exec(message)) !== null) {
@@ -378,7 +393,19 @@ export function parsePlaceAnswer(message: string): ExplicitPlace | null {
     (s) => !isFillerSentence(s),
   );
   if (segments.length !== 1) return null;
-  const trimmed = segments[0];
+  // A polite suffix after the stated place ends the answer
+  // (R27), comma or not — "Spring Lake Michigan, please"
+  // completes the ask; it is not a new topic. A leading
+  // "please" still rejects below.
+  let trimmed = segments[0];
+  for (;;) {
+    const stripped = trimmed
+      .replace(/(?:\s*,\s*|\s+)(?:please|thanks|thank you)\s*$/i, "")
+      .trim();
+    if (stripped === trimmed) break;
+    trimmed = stripped;
+  }
+  if (!trimmed) return null;
   if (NON_PLACE_ANSWERS.has(trimmed.toLowerCase())) return null;
   if (/\b(what|why|how|when|where|who|can|could|please|tell|show|build|make|change|read)\b/i.test(trimmed)) {
     return null;

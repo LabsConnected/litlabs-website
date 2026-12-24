@@ -93,6 +93,21 @@
  * R25 DOOR PARITY: genuine sentence-word names carrying a
  *    region and lowercase comma-slot codes read the same at
  *    every door; comma structure survives validation intact.
+ * PR #1365 review round 3 rules (full text in
+ * tool-executor-place.test.ts):
+ * R26 FILLER/GREETING PHRASES ARE NEVER PLACES: a leading
+ *    filler phrase ("thanks", "good morning", "I wonder")
+ *    is skipped when a place follows and rejected when
+ *    none does, the same at every door; a placeless
+ *    question falls through honestly.
+ * R27 SPOKEN-FORM TAILS AND POLITE SUFFIXES: apostrophe-less
+ *    "whats"/"hows" are tail vocabulary, and polite
+ *    suffixes end a bare tail with or without their comma
+ *    ("weather, please" reads like "weather please").
+ * R28 MID-NAME ABBREVIATIONS: "St."/"Mt."/"Ft." after a
+ *    directional or name word ("North St. Paul") keeps its
+ *    period mid-name; a sentence starter after it and a
+ *    sentence-ending code still bound the capture.
  */
 
 import "server-only";
@@ -547,6 +562,11 @@ const NON_CITY_WORDS = new Set([
   "noon", "midnight", "tonight",
   "me",
   "well", "hey", "so", "okay", "ok", "alright", "all", "right",
+  // R26 filler/greeting words: never a city, alone or as the
+  // whole phrase ("Thanks", "Hello"). "good" stays out —
+  // "Good Hope" is a genuine name; only the greeting
+  // phrases ("good morning") are filler, handled as phrases.
+  "thanks", "thank", "hello", "please", "wonder", "wondering",
   // "home" is deliberately absent: "Home, Pennsylvania" is a
   // genuine place and its city word must survive the split;
   // a lone "home" is rejected at the doors as sentence-only.
@@ -565,11 +585,20 @@ const NON_PLACE_STARTERS = new Set([
   "local", "hourly", "current", "daily",
   "noon", "midnight", "tonight",
   "well", "hey", "okay", "ok", "alright",
+  // R26: filler never starts a city name; the doors strip it
+  // before the split, and this is the safety net for any
+  // phrase that reaches the split unstripped.
+  "thanks", "thank", "hello", "please",
 ]);
 
 /** Trailing filler stripped from a captured place phrase. */
 const PLACE_TRAILING_FILLER = new Set([
   "today", "tomorrow", "yesterday", "now", "please", "right",
+  // R26/R27 polite suffixes: "Grand Haven, thanks" and
+  // "Grand Haven thank you" state Grand Haven; a comma
+  // segment made only of these empties instead of reading
+  // as a region slot.
+  "thanks", "thank", "you",
 ]);
 
 /**
@@ -604,6 +633,11 @@ const PLACE_TERMINATORS = new Set([
 const SENTENCE_WORDS = new Set([
   "in", "for", "at", "near", "nearby", "around", "over", "like",
   "hey", "so", "okay", "ok", "well", "alright",
+  // R26 filler/greeting words strip like the rest of the
+  // class ("thanks, Grand Haven", "hello Grand Haven");
+  // code form still wins, so "HI" remains Hawaii.
+  "thanks", "thank", "hello", "hi", "please", "sorry",
+  "everyone", "everybody",
   // Forecast-time words leading a capture belong to the
   // sentence too: "weather for tomorrow in Grand Haven"
   // captures "tomorrow in Grand Haven" without this.
@@ -649,6 +683,10 @@ export function isSentenceWord(word: string): boolean {
  * location, device timezone, or the city ask (R20).
  */
 export function isSentenceOnlyPhrase(phrase: string): boolean {
+  // A whole filler/greeting phrase states no place (R26):
+  // "good morning", "I wonder", "thank you" reject at every
+  // door instead of capturing as the city.
+  if (isFillerSentence(phrase)) return true;
   const tokens = phrase
     .toLowerCase()
     .split(/[\s,;:]+/)
@@ -665,10 +703,21 @@ export function isSentenceOnlyPhrase(phrase: string): boolean {
  * carry its comma ("well, Spring Lake Michigan" — the comma
  * belongs to the filler, not to comma structure, R12).
  */
+/**
+ * Multi-word filler/greeting phrases that may precede a
+ * stated place but are never part of it (R26): "thanks,
+ * Grand Haven", "good morning, Spring Lake Michigan", "I
+ * wonder, Grand Haven weather". Stripped only while a
+ * remainder survives; a phrase that is nothing but filler
+ * is returned unchanged for the caller's rejection path.
+ */
+const LEADING_FILLER_PHRASES =
+  /^(?:all\s+right|thank\s+you(?:\s+(?:very\s+much|so\s+much))?|thanks\s+(?:a\s+lot|so\s+much)|good\s+(?:morning|afternoon|evening|day)|i\s+(?:was\s+)?wonder(?:ing)?|just\s+wondering|(?:hey|hello|hi)\s+(?:there|everyone|everybody|all)|excuse\s+me|pardon\s+me|by\s+the\s+way)(?:\s*[,;:])?\s+(?=\S)/i;
+
 export function stripLeadingSentenceWords(phrase: string): string {
   let rest = phrase.trim();
   for (;;) {
-    const pair = rest.match(/^all\s+right(?:\s*[,;:])?\s+(?=\S)/i);
+    const pair = rest.match(LEADING_FILLER_PHRASES);
     if (pair) {
       rest = rest.slice(pair[0].length).trim();
       continue;
@@ -729,6 +778,20 @@ export function dropPrepositionBeforeRegion(phrase: string): string {
 /** Abbreviations whose period belongs to a place name (R23). */
 const PLACE_ABBREVIATIONS = new Set([
   "st", "mt", "ft", "dr", "mr", "mrs", "ms", "prof", "sr", "jr",
+]);
+
+/**
+ * Abbreviations that sit MID-NAME after a directional or
+ * name word (R28): "North St. Paul", "East St. Louis",
+ * "Port St. Lucie", "Lake St. Clair". Their period belongs
+ * to the name wherever in it they stand.
+ */
+const MID_NAME_ABBREVIATIONS = new Set(["st", "mt", "ft"]);
+
+/** Directional/name prefixes a mid-name abbreviation follows. */
+const NAME_PREFIX_WORDS = new Set([
+  "north", "south", "east", "west", "port", "fort", "upper",
+  "lower",
 ]);
 
 /** Sentence starters that prove a preceding period ended a sentence. */
@@ -828,6 +891,24 @@ export function sentenceSegments(text: string): string[] {
       ) {
         continue;
       }
+      // Mid-name abbreviation (R28): "North St. Paul" keeps
+      // its period after the directional, in any casing
+      // ("north st. paul" transcribes the same name), and
+      // after a capitalized name word before a capitalized
+      // continuation ("Lake St. Clair"). A sentence starter
+      // after the abbreviation still ends the sentence
+      // ("Main St. Thanks"), and a sentence-ending code is
+      // not an abbreviation ("Portland OR. Thanks", R23).
+      if (
+        MID_NAME_ABBREVIATIONS.has(lower) &&
+        immediatePrev &&
+        !SENTENCE_STARTERS.has(nextWord.toLowerCase()) &&
+        (NAME_PREFIX_WORDS.has(immediatePrev.toLowerCase()) ||
+          (/^\p{Lu}/u.test(immediatePrev) &&
+            /^\p{Lu}/u.test(nextWord)))
+      ) {
+        continue;
+      }
       // A single initial inside a name ("John F. Kennedy")
       // is not a boundary unless a sentence starter follows
       // ("Washington D.C. Thanks" — the final initialism
@@ -899,11 +980,22 @@ const FILLER_SENTENCES = new Set([
   "thanks", "thank you", "please", "okay", "ok", "all right",
   "alright", "good morning", "good afternoon", "good evening",
   "hello", "hi", "hey", "yes", "no",
+  // R26 kin: wondering/greeting filler never carries the
+  // place and never captures as the city when none is stated.
+  "i wonder", "i was wondering", "just wondering", "wondering",
+  "excuse me", "pardon me", "by the way", "hey there",
+  "good day", "sorry", "thanks a lot", "thanks so much",
+  "thank you very much",
+  "thank you so much",
 ]);
 
 export function isFillerSentence(segment: string): boolean {
   return FILLER_SENTENCES.has(
-    segment.trim().toLowerCase().replace(/[?.!,;:]+$/, ""),
+    segment
+      .trim()
+      .toLowerCase()
+      .replace(/[?.!,;:]+$/, "")
+      .replace(/\s+/g, " "),
   );
 }
 

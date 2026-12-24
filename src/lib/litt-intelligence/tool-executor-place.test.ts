@@ -2407,6 +2407,305 @@ describe("PR #1365 review round 2 — boundaries and door parity", () => {
   });
 });
 
+/**
+ * PR #1365 review round 3 (five claims, triaged by execution).
+ * Filler captured as cities, spoken-form tails distorted names,
+ * polite suffixes lost cities, and mid-name abbreviations cut
+ * names short.
+ *
+ * R26 FILLER/GREETING PHRASES ARE NEVER PLACES. A leading
+ *    filler phrase ("thanks", "thank you", "good morning",
+ *    "hello", "I wonder", and kin) is skipped when a place
+ *    follows it and rejected when none does — the same at
+ *    the place-first, extract, bare-answer, and time doors.
+ *    A placeless question with filler on it falls through to
+ *    saved/history location or the city ask, honestly; the
+ *    filler never captures as the city.
+ * R27 SPOKEN-FORM TAILS AND POLITE SUFFIXES. Apostrophe-less
+ *    question words ("whats", "hows") are tail vocabulary
+ *    exactly like "what's"/"how's", and polite suffixes end
+ *    a bare tail with or without their comma ("weather,
+ *    please" reads like "weather please"; ", thanks" kin).
+ * R28 MID-NAME ABBREVIATIONS. "St."/"Mt."/"Ft." after a
+ *    directional or name word ("North St. Paul", "Port St.
+ *    Lucie") keeps its period mid-name, not only at place
+ *    start. A sentence starter after the abbreviation
+ *    ("Main St. Thanks") and a sentence-ending code
+ *    ("Portland OR. Thanks") still bound the capture (R23).
+ */
+describe("PR #1365 review round 3 — filler, spoken tails, abbreviations", () => {
+  it("claim 1: mid-name St. keeps the whole city at every door", () => {
+    expect(parsePlaceAnswer("North St. Paul, Minnesota")).toEqual({
+      city: "North St Paul",
+      region: "Minnesota",
+    });
+    expect(parsePlaceAnswer("East St. Louis, Illinois")).toEqual({
+      city: "East St Louis",
+      region: "Illinois",
+    });
+    expect(parsePlaceAnswer("Port St. Lucie, Florida")).toEqual({
+      city: "Port St Lucie",
+      region: "Florida",
+    });
+    expect(
+      detectTimeIntent("What time is it in North St. Paul, Minnesota?"),
+    ).toEqual({ place: "North St. Paul, Minnesota" });
+    expect(
+      extractExplicitPlace("weather in North St. Paul, Minnesota"),
+    ).toEqual({ city: "North St Paul", region: "Minnesota" });
+    expect(
+      extractExplicitPlace("North St. Paul, Minnesota, what's the weather?"),
+    ).toEqual({ city: "North St Paul", region: "Minnesota" });
+    expect(
+      extractExplicitPlace("North St. Paul Minnesota weather"),
+    ).toEqual({ city: "North St Paul", region: "Minnesota" });
+    // Lowercase transcription shape reads the same way.
+    expect(
+      extractExplicitPlace("weather in north st. paul, minnesota"),
+    ).toEqual({ city: "north st paul", region: "Minnesota" });
+    // Controls: place-start abbreviation, and R23 boundaries
+    // a sentence starter / sentence-ending code still make.
+    expect(parsePlaceAnswer("St. Paul, Minnesota")).toEqual({
+      city: "St Paul",
+      region: "Minnesota",
+    });
+    expect(extractExplicitPlace("Weather in Portland OR. Thanks!")).toEqual({
+      city: "Portland",
+      region: "Oregon",
+    });
+    expect(
+      extractExplicitPlace("weather in St. Louis Missouri. Thanks"),
+    ).toEqual({ city: "St Louis", region: "Missouri" });
+  });
+
+  it("claim 2: apostrophe-less whats/hows are tail vocabulary", () => {
+    expect(extractExplicitPlace("Boston whats the weather like?")).toEqual({
+      city: "Boston",
+      region: null,
+    });
+    expect(extractExplicitPlace("Boston hows the weather?")).toEqual({
+      city: "Boston",
+      region: null,
+    });
+    expect(
+      extractExplicitPlace("Spring Lake Michigan whats the weather like"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(extractExplicitPlace("Boston, whats the weather like?")).toEqual({
+      city: "Boston",
+      region: null,
+    });
+    expect(extractExplicitPlace("Boston whats the temperature?")).toEqual({
+      city: "Boston",
+      region: null,
+    });
+    // Curly-apostrophe transcription form reads the same.
+    expect(extractExplicitPlace("Boston what’s the weather like?")).toEqual({
+      city: "Boston",
+      region: null,
+    });
+    // Spoken gonna-rain tail, and the extract door unchanged.
+    expect(extractExplicitPlace("Boston gonna rain?")).toEqual({
+      city: "Boston",
+      region: null,
+    });
+    expect(extractExplicitPlace("whats the weather in Boston")).toEqual({
+      city: "Boston",
+      region: null,
+    });
+    expect(extractExplicitPlace("Boston what's the weather like?")).toEqual({
+      city: "Boston",
+      region: null,
+    });
+  });
+
+  it("claim 3: filler never replaces the saved location", () => {
+    expect(extractExplicitPlace("I wonder, is it going to rain?")).toBeNull();
+    expect(extractExplicitPlace("is it going to rain?")).toBeNull();
+    expect(
+      extractExplicitPlace("Just wondering, is it going to rain?"),
+    ).toBeNull();
+    expect(
+      extractExplicitPlace("I was wondering, what's the weather like?"),
+    ).toBeNull();
+    // The same filler with a stated place reads the place.
+    expect(extractExplicitPlace("I wonder, Grand Haven weather")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(
+      extractExplicitPlace("I wonder what the weather is in Grand Haven"),
+    ).toEqual({ city: "Grand Haven", region: null });
+  });
+
+  it("claim 4: greetings are never cities, at any door", () => {
+    expect(extractExplicitPlace("Thanks! What's the weather like?")).toBeNull();
+    expect(
+      extractExplicitPlace("Good morning. What's the weather like?"),
+    ).toBeNull();
+    expect(extractExplicitPlace("Thanks, Grand Haven weather")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(extractExplicitPlace("Good morning, Grand Haven weather")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(extractExplicitPlace("Hello, Grand Haven weather")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(extractExplicitPlace("Thank you, Grand Haven weather")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(extractExplicitPlace("Hello! What's the weather like?")).toBeNull();
+    // Bare-answer and time doors read filler the same way.
+    expect(parsePlaceAnswer("Thanks, Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("Good morning, Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("Thanks")).toBeNull();
+    expect(detectTimeIntent("thanks, what time is it")).toEqual({
+      place: null,
+    });
+    expect(detectTimeIntent("what time is it in Grand Haven, thanks")).toEqual(
+      { place: "Grand Haven" },
+    );
+  });
+
+  it("claim 5: polite suffixes end a bare tail, comma or not", () => {
+    const springLake = { city: "Spring Lake", region: "Michigan" };
+    expect(
+      extractExplicitPlace("Spring Lake Michigan weather, please"),
+    ).toEqual(springLake);
+    expect(
+      extractExplicitPlace("Spring Lake Michigan forecast, please"),
+    ).toEqual(springLake);
+    expect(
+      extractExplicitPlace("Spring Lake Michigan weather please"),
+    ).toEqual(springLake);
+    expect(
+      extractExplicitPlace("Spring Lake Michigan weather, thanks"),
+    ).toEqual(springLake);
+    expect(
+      extractExplicitPlace("Spring Lake Michigan weather, thank you"),
+    ).toEqual(springLake);
+    expect(extractExplicitPlace("Grand Haven weather, please!")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    // Sibling doors: polite suffixes after a stated place.
+    expect(parsePlaceAnswer("Spring Lake Michigan, please")).toEqual(
+      springLake,
+    );
+    expect(parsePlaceAnswer("Spring Lake Michigan, thanks")).toEqual(
+      springLake,
+    );
+    expect(extractExplicitPlace("weather in Grand Haven, thanks")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(detectTimeIntent("what time is it in Grand Haven, please")).toEqual(
+      { place: "Grand Haven" },
+    );
+  });
+
+  it("sibling audit: filler and spoken forms across the doors", () => {
+    const springLake = { city: "Spring Lake", region: "Michigan" };
+    // Filler before a place-first statement, every shape.
+    expect(
+      extractExplicitPlace("Thanks, Spring Lake Michigan, is it going to rain?"),
+    ).toEqual(springLake);
+    expect(
+      extractExplicitPlace("Good evening, Spring Lake Michigan weather"),
+    ).toEqual(springLake);
+    expect(
+      extractExplicitPlace("Excuse me, Spring Lake Michigan weather"),
+    ).toEqual(springLake);
+    expect(extractExplicitPlace("Please, Grand Haven weather")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(extractExplicitPlace("Sorry, Grand Haven weather")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(
+      extractExplicitPlace("Thanks so much, Grand Haven weather"),
+    ).toEqual({ city: "Grand Haven", region: null });
+    expect(
+      extractExplicitPlace("Good morning everyone, Grand Haven weather"),
+    ).toEqual({ city: "Grand Haven", region: null });
+    expect(extractExplicitPlace("Hi there, Grand Haven weather")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(extractExplicitPlace("Hello there, Grand Haven weather")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    // Filler with no place stated falls through honestly.
+    expect(extractExplicitPlace("Good evening. Is it going to snow?")).toBeNull();
+    expect(extractExplicitPlace("Hello, is it raining?")).toBeNull();
+    // Genuine names the filler class must not eat.
+    expect(extractExplicitPlace("Good Hope Alabama weather")).toEqual({
+      city: "Good Hope",
+      region: "Alabama",
+    });
+    expect(extractExplicitPlace("Morning Sun Iowa weather")).toEqual({
+      city: "Morning Sun",
+      region: "Iowa",
+    });
+    expect(extractExplicitPlace("Home Pennsylvania weather")).toEqual({
+      city: "Home",
+      region: "Pennsylvania",
+    });
+    // Mid-name abbreviation kin.
+    expect(parsePlaceAnswer("South St. Paul, Minnesota")).toEqual({
+      city: "South St Paul",
+      region: "Minnesota",
+    });
+    expect(
+      extractExplicitPlace("weather in West St. Paul, Minnesota. Thanks"),
+    ).toEqual({ city: "West St Paul", region: "Minnesota" });
+  });
+
+  it("preserved: Larry's sentences and genuine cities at every door", () => {
+    expect(
+      extractExplicitPlace(
+        "all right what is the weather like for in Spring Lake Michigan",
+      ),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(
+      extractExplicitPlace("Spring Lake Michigan what's the weather like"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(extractExplicitPlace("New York City weather")).toEqual({
+      city: "New York City",
+      region: null,
+    });
+    expect(extractExplicitPlace("Kansas City Missouri weather")).toEqual({
+      city: "Kansas City",
+      region: "Missouri",
+    });
+    expect(extractExplicitPlace("De Pere Wisconsin weather")).toEqual({
+      city: "De Pere",
+      region: "Wisconsin",
+    });
+    expect(extractExplicitPlace("Malta Bend Missouri weather")).toEqual({
+      city: "Malta Bend",
+      region: "Missouri",
+    });
+    expect(extractExplicitPlace("St. Louis Missouri weather")).toEqual({
+      city: "St Louis",
+      region: "Missouri",
+    });
+  });
+});
+
 describe("PR #1365 review — execute-level fallthrough", () => {
   beforeEach(() => {
     vi.clearAllMocks();

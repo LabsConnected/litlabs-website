@@ -203,16 +203,27 @@ const NO_PLACE_PATTERNS: RegExp[] = [
 
 /** Clean a captured place phrase: drop trailing punctuation and time filler. */
 function cleanPlace(raw: string): string {
-  return dropPrepositionBeforeRegion(
-    // A following sentence never joins the place (R23):
-    // "what time is it in Portland OR. Thanks" is Portland,
-    // Oregon — the sentence-ending code ends the capture.
-    stripLeadingSentenceWords(firstSentenceSegment(raw))
+  // A following sentence never joins the place (R23):
+  // "what time is it in Portland OR. Thanks" is Portland,
+  // Oregon — the sentence-ending code ends the capture.
+  let place = stripLeadingSentenceWords(firstSentenceSegment(raw))
+    .replace(/[?.!,;:]+\s*$/, "")
+    .trim();
+  // Polite suffixes end the place with or without their
+  // comma (R27), same as the weather door: "Grand Haven,
+  // thanks" and "Grand Haven, please" state Grand Haven.
+  for (;;) {
+    const stripped = place
+      .replace(
+        /(?:\s*,\s*|\s+)(?:right now|now|today|please|thanks|thank you)\s*$/i,
+        "",
+      )
       .replace(/[?.!,;:]+\s*$/, "")
-      .replace(/\s+(?:right now|now|today|please)\s*$/i, "")
-      .replace(/[?.!,;:]+\s*$/, "")
-      .trim(),
-  );
+      .trim();
+    if (stripped === place) break;
+    place = stripped;
+  }
+  return dropPrepositionBeforeRegion(place);
 }
 
 /**
