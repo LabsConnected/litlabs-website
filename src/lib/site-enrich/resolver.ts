@@ -282,21 +282,43 @@ interface PixabayHit {
   tags?: string;
   user?: string;
   type?: string;
+  isAiGenerated?: boolean;
 }
 
 /**
  * Pixabay (pixabay.com/api) — free tier, commercial use, attribution
  * not required (Larry approval 2026-12-24; Pexels key issuance was
  * paused, so this is the second keyed lane). Terms that shape this
- * code: photo-only + safesearch filters keep illustrations/AI stock
- * out of subject slots; permanent hotlinking is prohibited, which
- * the existing enrich placement already honors by downloading every
- * resolved URL into project assets; API responses must be cached
- * 24 hours — process-local cache below (a restart simply re-asks,
+ * code: photo-only + safesearch filters keep illustrations out of
+ * subject slots, but they do NOT keep AI stock out — Pixabay serves
+ * AI-generated hits inside the photo category, flagged per hit as
+ * isAiGenerated, and those are rejected below (real-photography
+ * rule). Permanent hotlinking is prohibited, which the existing
+ * enrich placement already honors by downloading every resolved URL
+ * into project assets; API responses must be cached 24 hours —
+ * bounded process-local cache below (expired entries evicted, entry
+ * count capped oldest-first, so distinct searches cannot retain
+ * hits for the worker's whole lifetime; a restart simply re-asks,
  * inside the 100 req/min free limit).
  */
 const PIXABAY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const PIXABAY_CACHE_MAX_ENTRIES = 100;
 const pixabayCache = new Map<string, { expires: number; hits: PixabayHit[] }>();
+
+/** Evict expired entries, then oldest-first down to the entry cap.
+ *  Map order is insertion order; cache hits refresh an entry's
+ *  position (without extending its TTL), so the front of the map is
+ *  the least recently used search. */
+function prunePixabayCache(now: number): void {
+  for (const [cacheKey, entry] of pixabayCache) {
+    if (entry.expires <= now) pixabayCache.delete(cacheKey);
+  }
+  while (pixabayCache.size > PIXABAY_CACHE_MAX_ENTRIES) {
+    const oldest = pixabayCache.keys().next().value;
+    if (oldest === undefined) break;
+    pixabayCache.delete(oldest);
+  }
+}
 
 async function fetchPixabayPhotos(
   query: string,
@@ -304,8 +326,15 @@ async function fetchPixabayPhotos(
   overall?: AbortSignal,
 ): Promise<PixabayHit[] | null> {
   const cacheKey = query.toLowerCase();
+  prunePixabayCache(Date.now());
   const cached = pixabayCache.get(cacheKey);
-  if (cached && cached.expires > Date.now()) return cached.hits;
+  if (cached) {
+    // Refresh recency for oldest-first eviction; the 24h expiry is
+    // NOT extended — TTL runs from the original API response.
+    pixabayCache.delete(cacheKey);
+    pixabayCache.set(cacheKey, cached);
+    return cached.hits;
+  }
   const url = new URL(PIXABAY_API_URL);
   url.searchParams.set("key", key);
   url.searchParams.set("q", query);
@@ -326,9 +355,15 @@ async function fetchPixabayPhotos(
   if (!resp?.ok) return null;
   const data = (await resp.json()) as { hits?: PixabayHit[] };
   const hits = (data.hits ?? []).filter(
-    (h) => (h.type === undefined || h.type === "photo") && (h.largeImageURL || h.webformatURL),
+    (h) =>
+      h.isAiGenerated !== true &&
+      (h.type === undefined || h.type === "photo") &&
+      (h.largeImageURL || h.webformatURL),
   );
+  prunePixabayCache(Date.now());
+  pixabayCache.delete(cacheKey);
   pixabayCache.set(cacheKey, { expires: Date.now() + PIXABAY_CACHE_TTL_MS, hits });
+  prunePixabayCache(Date.now());
   return hits;
 }
 

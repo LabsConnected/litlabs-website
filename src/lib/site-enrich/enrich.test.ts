@@ -486,6 +486,94 @@ describe("resolveSlotImage", () => {
     expect(resolved?.provider).toBe("openverse");
     expect(attempts).toContainEqual({ provider: "pixabay", status: "unconfigured" });
   });
+
+  it("Pixabay AI-generated photo-category hit is rejected, real photo accepted", async () => {
+    process.env.PIXABAY_API_KEY = "test-key";
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (isPixabay(u)) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([["content-type", "application/json"]]),
+          json: async () => ({
+            hits: [
+              {
+                // AI stock inside the photo category: passes the
+                // image_type=photo + type filters, listed first with
+                // identical tags — only the isAiGenerated flag can
+                // keep it out of the slot.
+                largeImageURL: "https://cdn.pixabay.com/photo/ai-dog.jpg",
+                tags: "dog, bath, grooming",
+                user: "PixTester",
+                type: "photo",
+                isAiGenerated: true,
+              },
+              {
+                largeImageURL: "https://cdn.pixabay.com/photo/real-dog.jpg",
+                tags: "dog, bath, grooming",
+                user: "PixTester",
+                type: "photo",
+                isAiGenerated: false,
+              },
+            ],
+          }),
+        };
+      }
+      if (isOpenverse(u)) return openverseEmpty();
+      return fakeImageResponse(u);
+    }));
+    // Distinct subject: the 24h Pixabay response cache from the
+    // resolve test above must not answer this case.
+    const resolved = await resolveSlotImage("dog bath grooming", 0);
+    expect(resolved?.provider).toBe("pixabay");
+    expect(resolved?.url).toBe("https://cdn.pixabay.com/photo/real-dog.jpg");
+  });
+
+  it("Pixabay cache is bounded: oldest search evicted past the entry cap, newest still cached", async () => {
+    process.env.PIXABAY_API_KEY = "test-key";
+    const fetches = new Map<string, number>();
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (isPixabay(u)) {
+        const q = new URL(u).searchParams.get("q") ?? "";
+        fetches.set(q, (fetches.get(q) ?? 0) + 1);
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([["content-type", "application/json"]]),
+          json: async () => ({
+            hits: [
+              {
+                largeImageURL: `https://cdn.pixabay.com/photo/${q.replace(/\s+/g, "-")}.jpg`,
+                tags: q.split(" ").join(", "),
+                user: "PixTester",
+                type: "photo",
+                isAiGenerated: false,
+              },
+            ],
+          }),
+        };
+      }
+      if (isOpenverse(u)) return openverseEmpty();
+      return fakeImageResponse(u);
+    }));
+    // 101 distinct searches: one past the 100-entry cache cap, so the
+    // oldest of them must have been evicted (entries cached by the
+    // tests above only make the eviction happen sooner).
+    for (let i = 0; i <= 100; i++) {
+      const resolved = await resolveSlotImage(`cache subject${i}`, 0);
+      expect(resolved?.provider).toBe("pixabay");
+    }
+    expect(fetches.get("cache subject0")).toBe(1);
+    expect(fetches.get("cache subject100")).toBe(1);
+    // Evicted: resolving the oldest search again re-asks the API.
+    await resolveSlotImage("cache subject0", 0);
+    expect(fetches.get("cache subject0")).toBe(2);
+    // Still cached inside its 24h TTL: no new API request.
+    await resolveSlotImage("cache subject100", 0);
+    expect(fetches.get("cache subject100")).toBe(1);
+  });
 });
 
 describe("enrichStaticSiteVisuals", () => {
