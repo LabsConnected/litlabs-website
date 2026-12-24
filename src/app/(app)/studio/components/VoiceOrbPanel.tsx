@@ -24,12 +24,18 @@
  * (Larry, 2026-12-24: "just the orb not all the options").
  *
  * Placement (Larry, 2026-12-24): the expanded panel rises UPWARD
- * out of the composer into the chat area — an overlay anchored to
- * the composer shell's top edge, centered horizontally, orb first
- * with status and controls underneath it. The composer stays pinned
- * at the bottom and the mini orb stays in the composer; expanding
- * never pushes the conversation or the composer around. Layout
- * only: session handling and controls are unchanged.
+ * out of the composer into the chat area, centered horizontally,
+ * orb first with status and controls underneath it. The composer
+ * stays pinned at the bottom and the mini orb stays in the
+ * composer. The panel RESERVES layout space in the composer column
+ * (in-flow, not an overlay): the column grows upward and the
+ * transcript shrinks, so the card can never cover the latest reply
+ * or the New-messages button. It also carries NO z-index: the voice
+ * settings sheet lives inside the composer glass-panel (a
+ * backdrop-filter stacking context at z-auto, later in DOM order),
+ * so any z-index here would stack the orb card above the sheet and
+ * eat preset taps. Layout only: session handling and controls are
+ * unchanged.
  *
  * Single-orb rule (double-orb fix, 2026-12-18): this panel and the
  * mini orb below are rendered ONLY by the composer instance that
@@ -123,11 +129,11 @@ export function VoiceOrbPanel({ onHide, onClose }: VoiceOrbPanelProps) {
 
   return (
     <div
-      className="pointer-events-none absolute inset-x-0 bottom-full z-40 flex justify-center px-3 pb-3"
+      className="relative flex justify-center px-3 pb-1.5 pt-1"
       data-testid="voice-orb-panel-anchor"
     >
     <div
-      className="voice-orb-rise pointer-events-auto relative flex w-full max-w-xs flex-col items-center gap-1 rounded-3xl border px-3 pb-2.5 pt-3"
+      className="voice-orb-rise relative flex w-full max-w-xs flex-col items-center gap-1 rounded-3xl border px-3 pb-2.5 pt-3"
       style={{
         borderColor: "var(--studio-border-strong)",
         backgroundColor: "var(--studio-elevated)",
@@ -266,7 +272,7 @@ export function VoiceMiniOrb({
   onRestore: () => void;
 }) {
   return (
-    <div className="relative z-30 flex justify-center py-1">
+    <div className="relative flex justify-center py-1">
       <button
         type="button"
         onClick={onRestore}

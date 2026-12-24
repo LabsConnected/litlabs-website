@@ -34,18 +34,41 @@ vi.mock("@/app/(app)/studio/context/VoiceSessionContext", () => ({
   }),
 }));
 
-import { VoiceOrbPanel } from "./VoiceOrbPanel";
+import { VoiceOrbPanel, VoiceMiniOrb } from "./VoiceOrbPanel";
 
 describe("VoiceOrbPanel — expanded placement", () => {
-  it("anchors above the composer, centered, rising into the chat area", () => {
+  it("reserves layout space above the composer, centered, rising into the chat area", () => {
     render(<VoiceOrbPanel onHide={vi.fn()} onClose={vi.fn()} />);
     const anchor = screen.getByTestId("voice-orb-panel-anchor");
-    expect(anchor.className).toContain("absolute");
-    expect(anchor.className).toContain("bottom-full");
+    // In-flow, not an overlay: the composer column grows upward and
+    // the transcript shrinks, so the card can never cover the latest
+    // reply or the New-messages button (PR #1368 review).
+    expect(anchor.className).toContain("relative");
+    expect(anchor.className).not.toContain("absolute");
+    expect(anchor.className).not.toContain("bottom-full");
     expect(anchor.className).toContain("justify-center");
     const panel = screen.getByTestId("voice-orb-panel");
     expect(panel.className).toContain("voice-orb-rise");
     expect(panel.className).toContain("items-center");
+  });
+
+  it("carries no z-index that could trap the voice settings sheet below it", () => {
+    // The settings sheet is fixed z-[10016] inside the composer
+    // glass-panel, whose backdrop-filter stacking context sits at
+    // z-auto; any z-index on the orb anchor (rendered before the
+    // glass panel) stacks the orb card above the whole sheet and
+    // eats preset taps (PR #1368 review). No z class = DOM order
+    // puts the glass panel, and its sheet, above the orb.
+    render(<VoiceOrbPanel onHide={vi.fn()} onClose={vi.fn()} />);
+    const anchor = screen.getByTestId("voice-orb-panel-anchor");
+    expect(anchor.className).not.toMatch(/(^|\s)z-/);
+    expect(screen.getByTestId("voice-orb-panel").className).not.toMatch(/(^|\s)z-/);
+  });
+
+  it("mini orb carries no z-index either (same stacking trap)", () => {
+    render(<VoiceMiniOrb state="listening" onRestore={vi.fn()} />);
+    const mini = screen.getByTestId("voice-mini-orb");
+    expect(mini.parentElement?.className ?? "").not.toMatch(/(^|\s)z-/);
   });
 
   it("shows just the orb: no voice preset options, controls underneath", () => {
