@@ -108,6 +108,46 @@ import { substituteUnverifiedFacts } from "./placeholder-settlement";
  *     "Delivery Time") stay checked,
  *     and plural "… Times" / "… Schedule" still
  *     require an activity noun (L4).
+ *  R16 Availability "… Time" heads stay checked as a
+ *     class, and an unclassifiable head is checked,
+ *     never silently excluded. R15's default is
+ *     inverted: a singular "… Time" segment assigns its
+ *     row to an activity only when its head positively
+ *     names an activity period ("Story Time", "Craft
+ *     Time", "Play Time") or an activity noun ("Class
+ *     Time"). Customer-access heads — visiting, last
+ *     entry, admission, entry, doors, check-in,
+ *     drop-off, pickup, arrival, departure, boarding —
+ *     assert when customers are served and stay checked
+ *     at both doors, with or without "Time"
+ *     ("Admissions:", "Visiting:"). A head in neither
+ *     class ("Wait Time", "Lead Time", "Zebra Time") is
+ *     checked: invented hours must not pass silently,
+ *     and a genuine activity period outside the
+ *     positive lexicon is flagged or substituted, never
+ *     passed (L3's direction).
+ *  R17 Sentence shape is read by structure, not by a
+ *     finite-verb lexicon. A governing segment (or
+ *     colon label) assigns its row only when it is a
+ *     clean noun phrase: a head noun with at most one
+ *     plain modifier (further modifiers are determiners,
+ *     possessives, adverbial adjectives, -ing forms, or
+ *     activity nouns), followed only by noun-phrase
+ *     furniture — prepositional phrases, adverbs,
+ *     participle phrases, conjunctions, schedule/times
+ *     suffixes — or by a relative clause whose remainder
+ *     after its verb is that same furniture ("Workshops
+ *     We Offer", "Classes We Offer Weekly", "Classes
+ *     We Offer for Kids"). Further clause material
+ *     after the relative verb ("Classes we offer fill
+ *     quickly"), a non-furniture tail after the head
+ *     noun ("Classes fill quickly", "Our classes fill
+ *     quickly", "Tours depart daily"), a pronoun-first
+ *     clause, or a plain modifier stack that reads as
+ *     subject-verb ("Staff lead classes") is a sentence:
+ *     it never governs, at either door, whatever verb
+ *     it carries. When shape is uncertain the row is
+ *     checked.
  *
  * CLOSED LIMITS — input classes deliberately not read or
  * not checked, and why each is honest rather than wrong.
@@ -288,6 +328,19 @@ describe("matrix C — headings and labels classify one way at both doors", () =
     // heads stay checked at both doors.
     "Closing Time", "Business Time", "Holiday Time", "Clinic Time",
     "Delivery Time",
+    // R16: customer-access "… Time" heads are
+    // availability, checked at both doors; a head in
+    // neither class is checked, never silently excluded.
+    "Visiting Time", "Last Entry Time", "Admission Time", "Entry Time",
+    "Doors Time", "Door Time", "Check-In Time", "Check In Time",
+    "Drop-Off Time", "Pickup Time", "Pick-Up Time", "Arrival Time",
+    "Departure Time", "Boarding Time", "Wait Time", "Response Time",
+    "Turnaround Time", "Lead Time", "Service Time", "Appointment Time",
+    "Zebra Time",
+    // R16 sibling door: availability heads without
+    // "Time" stay checked too, colon included.
+    "Admissions", "Visiting", "Entry", "Last Entry", "Check-In",
+    "Doors", "Arrival", "Boarding",
   ];
   for (const h of checked) {
     it(`heading "${h}" keeps its row checked`, () => {
@@ -307,8 +360,12 @@ describe("matrix C — headings and labels classify one way at both doors", () =
     "Classes", "Puppy Class", "Yoga Classes", "Class Schedule",
     "Session Times", "Class Times", "Open House", "Grand Opening",
     "Happy Hour", "Happy Hours", "Class Appointments",
-    // R15: singular "… Time" names the activity period.
+    // R15/R16: singular "… Time" names the activity
+    // period only when its head positively does.
     "Story Time", "Craft Time", "Toddler Time", "Nap Time", "Tea Time",
+    "Play Time", "Quiet Time", "Snack Time", "Circle Time", "Music Time",
+    "Reading Time", "Free Time", "Family Time", "Class Time",
+    "Session Time", "Lesson Time", "Workshop Time",
     // R14: noun phrase + trailing relative clause governs.
     "Workshops We Offer", "Classes We Offer", "Workshops That We Offer",
     "Classes You Can Take", "Workshops We Offer Weekly",
@@ -415,6 +472,20 @@ describe("matrix E — list inheritance and governing segments", () => {
     "<h2>Classes</h2><ul><li>Saturday: 10 AM – 11 AM</li><li>Sunday: 10 AM – 11 AM</li></ul>",
     "<div>Classes</div><div>Saturday: 10 AM – 11 AM</div>",
     "<div>Classes for all ages</div><div>Saturday: 10 AM – 11 AM</div>",
+    // R17: clean noun phrases still govern, relative
+    // clause and furniture tails included.
+    "<p>Classes we offer weekly</p><p>Saturday: 10 AM – 11 AM</p>",
+    "<p>Classes we offer in spring</p><p>Saturday: 10 AM – 11 AM</p>",
+    "<p>Classes we offer for kids</p><p>Saturday: 10 AM – 11 AM</p>",
+    "<p>Workshops our staff leads weekly</p><p>Saturday: 10 AM – 11 AM</p>",
+    "<p>Workshops our staff leads</p><p>Saturday: 10 AM – 11 AM</p>",
+    "<p>Classes for kids and adults</p><p>Saturday: 10 AM – 11 AM</p>",
+    "<p>Classes and workshops</p><p>Saturday: 10 AM – 11 AM</p>",
+    "<p>Yoga and classes</p><p>Saturday: 10 AM – 11 AM</p>",
+    "<p>Fun classes for kids</p><p>Saturday: 10 AM – 11 AM</p>",
+    "<p>Our weekly classes</p><p>Saturday: 10 AM – 11 AM</p>",
+    "<p>Classes available daily</p><p>Saturday: 10 AM – 11 AM</p>",
+    "<p>Classes coming soon</p><p>Saturday: 10 AM – 11 AM</p>",
   ];
   for (const html of excludedLists) {
     it(`excludes list ${html.slice(0, 60)}…`, () => {
@@ -459,6 +530,26 @@ describe("matrix E — list inheritance and governing segments", () => {
     "<h2>Classes We Offer Are Fun</h2><p>Saturday: 10 AM – 11 AM</p>",
     "<h2>What Classes Do We Offer?</h2><p>Saturday: 10 AM – 11 AM</p>",
     "<h2>Services We Offer</h2><p>Monday: 9 AM – 8 PM</p>",
+    // R17: a relative clause followed by further clause
+    // material is a sentence, whatever verb it carries;
+    // a non-furniture tail after the head noun likewise.
+    // The colon-label door reads the same shape.
+    "<p>Classes we offer fill quickly</p><p>Monday: 9 AM – 8 PM</p>",
+    "<section><p>Classes we offer fill quickly</p></section><section><p>Monday: 9 AM – 8 PM</p></section>",
+    "<p>Classes we offer sell out</p><p>Monday: 9 AM – 8 PM</p>",
+    "<p>Classes we offer book up fast</p><p>Monday: 9 AM – 8 PM</p>",
+    "<p>Workshops our staff leads fill quickly</p><p>Monday: 9 AM – 8 PM</p>",
+    "<p>Classes you can take fill quickly</p><p>Monday: 9 AM – 8 PM</p>",
+    "<p>Classes that we offer fill quickly</p><p>Monday: 9 AM – 8 PM</p>",
+    "<p>Classes we offer for kids fill quickly</p><p>Monday: 9 AM – 8 PM</p>",
+    "<h2>Classes We Offer Fill Quickly</h2><p>Monday: 9 AM – 8 PM</p>",
+    "<p>Classes fill quickly</p><p>Monday: 9 AM – 8 PM</p>",
+    "<p>Our classes fill quickly</p><p>Monday: 9 AM – 8 PM</p>",
+    "<p>Classes sell out fast</p><p>Monday: 9 AM – 8 PM</p>",
+    "<p>Tours depart daily</p><p>Monday: 9 AM – 8 PM</p>",
+    "<p>Staff lead classes</p><p>Monday: 9 AM – 8 PM</p>",
+    "<p>Classes we offer fill quickly: Monday 9 AM – 8 PM</p>",
+    "<p>Our classes fill quickly: Monday 9 AM – 8 PM</p>",
   ];
   for (const html of checkedAfter) {
     it(`checks row after ${html.slice(0, 60)}…`, () => {
@@ -548,6 +639,22 @@ describe("matrix G — settlement substitutes exactly the flagged claims", () =>
       expect(substitutions, html).toEqual([]);
       expect(files[0].content).toBe(html);
     }
+  });
+
+  it("R16/R17: availability Time rows and sentence-hidden rows substitute", () => {
+    const visiting = settled(P("Visiting Time: Monday 9 AM – 8 PM"));
+    expect(visiting.substitutions).toHaveLength(1);
+    expect(visiting.files[0].content).toContain("[Your opening hours]");
+    const sentence = settled(
+      "<p>Classes we offer fill quickly</p><p>Monday: 9 AM – 8 PM</p>",
+    );
+    expect(sentence.substitutions).toHaveLength(1);
+    expect(sentence.files[0].content).toContain(
+      "Classes we offer fill quickly",
+    );
+    expect(sentence.files[0].content).toContain(
+      "Monday: [Your opening hours]",
+    );
   });
 
   it("tracing rows stand; false rows beside them substitute", () => {

@@ -940,6 +940,22 @@ export interface HoursClaimMatch {
  * period at both doors, framing/business/seasonal heads
  * excepted, and plural "… Times"/"Schedule" still
  * require an activity noun (L4).
+ *
+ * Batched class fix 2 (matrix rules R16–R17): the
+ * "… Time" default is inverted — customer-access heads
+ * (visiting, last entry, admission, entry, doors,
+ * check-in, arrival, boarding, and kin, with or without
+ * "Time") are availability and stay checked, an
+ * unclassifiable head is checked, and only a head that
+ * positively names an activity period assigns its row.
+ * Sentence shape is read by structure, not by a
+ * finite-verb lexicon: a governing segment or colon
+ * label assigns its row only as a clean noun phrase —
+ * further clause material after a relative verb
+ * ("Classes we offer fill quickly") or a non-furniture
+ * tail after the head noun ("Classes fill quickly") is
+ * a sentence and never governs, whatever verb it
+ * carries. Uncertain classification errs checked.
  */
 export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   const weekday = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?`;
@@ -1275,8 +1291,14 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     /^(?:please\s+)?(?:note|update|announcement|reminder|attention|important|new|now)$/i;
   // Round 22 R5: availability labels assert when customers
   // are served (round 21 R2, colon form included).
+  // R16: the class is customer access, not a word list
+  // that misses kin — admission, visiting, entry,
+  // check-in, doors, arrival, departure, boarding,
+  // registration, and intake assert when customers are
+  // served exactly as appointments do, at both doors and
+  // with or without a trailing "Time".
   const availabilityLabel =
-    /\b(?:appointments?|consultations?|bookings?|reservations?|walk[-\s]?ins?|drop[-\s]?offs?|pick[-\s]?ups?)\b/i;
+    /\b(?:appointments?|consultations?|bookings?|reservations?|walk[-\s]?ins?|drop[-\s]?offs?|pick[-\s]?ups?|admissions?|visiting|entr(?:y|ies)|check[-\s]?(?:ins?|outs?)|doors?|arrivals?|departures?|boarding|registrations?|enrollments?|enrolments?|intake|seating)\b/i;
   // Round 22 R6: a bare business noun — "clinic"/"practice"
   // with only an article or possessive before it — is the
   // business, not an activity. A qualifier ("Vaccination
@@ -1289,6 +1311,216 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     String.raw`\b` + activityNoun + String.raw`\b`,
     "i",
   );
+  const activityWordRe = new RegExp(
+    String.raw`^` + activityNoun + String.raw`$`,
+    "i",
+  );
+  // R16: heads that positively name an activity period
+  // ("Story Time", "Play Time"). A "… Time" head outside
+  // this class and outside the activity nouns is checked,
+  // never silently excluded — the lexicon's misses err
+  // checked (L3's direction), so invented hours cannot
+  // pass under an unclassifiable head.
+  const activityPeriodHead =
+    /\b(?:story|craft|toddler|nap|tea|play|quiet|snack|circle|music|reading|free|family|art|game|dance|swim|bath)\b/i;
+  // R17: sentence shape by structure. A segment assigns
+  // its row only as a clean noun phrase: a head noun with
+  // at most one plain modifier, then only noun-phrase
+  // furniture (prepositional phrases, adverbs, participle
+  // phrases, conjunctions, schedule/times suffixes), or a
+  // relative clause whose remainder after its verb is
+  // that same furniture. Anything else — further clause
+  // material after the relative verb, a non-furniture
+  // tail after the head noun, a pronoun-first clause, a
+  // plain modifier stack reading as subject-verb — is a
+  // sentence and never governs, whatever verb it carries.
+  // The finite-verb list remains one signal, never the
+  // only one: an unlisted verb cannot turn a sentence
+  // into a governing label.
+  const finiteVerbRe =
+    /\b(?:is|are|was|were|has|have|offers?|runs?|meets?|starts?|begins?|holds?|takes?|happens?|includes?|features?|provides?|welcomes?)\b/i;
+  const segmentWords = (segment: string): string[] =>
+    segment.toLowerCase().match(/[a-z][a-z'’-]*/g) ?? [];
+  const prepositionWord =
+    /^(?:for|in|at|on|with|by|of|to|from|during|before|after|under|over|near|around|through|per|via)$/;
+  const determinerWord =
+    /^(?:the|a|an|our|your|their|this|that|these|those|my|his|her|its|all|any|each|every|no)$/;
+  const adverbWord =
+    /^(?:weekly|daily|monthly|yearly|annually|seasonally|today|tonight|tomorrow|now|soon|here|there|online|downtown|outdoors|indoors|outside|inside|together|only|[a-z]+ly)$/;
+  const adjectiveFurniture =
+    /^(?:available|upcoming|seasonal|annual|weekly|daily|monthly|free|fun|new)$/;
+  const nounPhraseWord = (word: string): boolean =>
+    !prepositionWord.test(word) &&
+    !determinerWord.test(word) &&
+    !/^(?:and|or|we|you|they|he|she|it|i)$/.test(word);
+  // Noun-phrase furniture: the only material that may
+  // follow a head noun or a relative clause's verb in a
+  // label. A prepositional phrase carries a determiner
+  // and at most two noun words (plus a conjoined pair),
+  // so clause material after it ("for kids fill
+  // quickly") is left over and reads as a sentence.
+  const furnitureTail = (words: string[]): boolean => {
+    let i = 0;
+    while (i < words.length) {
+      const word = words[i];
+      if (
+        adverbWord.test(word) ||
+        adjectiveFurniture.test(word) ||
+        /ing$/.test(word) ||
+        /^(?:schedule|times?|appointments?|hours)$/.test(word)
+      ) {
+        i += 1;
+        continue;
+      }
+      if (/^(?:and|or)$/.test(word)) {
+        let j = i + 1;
+        let taken = 0;
+        while (j < words.length && taken < 2 && nounPhraseWord(words[j])) {
+          j += 1;
+          taken += 1;
+        }
+        if (taken === 0) return false;
+        i = j;
+        continue;
+      }
+      if (prepositionWord.test(word)) {
+        let j = i + 1;
+        if (j < words.length && determinerWord.test(words[j])) j += 1;
+        let taken = 0;
+        while (j < words.length && taken < 2 && nounPhraseWord(words[j])) {
+          j += 1;
+          taken += 1;
+        }
+        if (taken === 0) return false;
+        if (j < words.length && /^(?:and|or)$/.test(words[j])) {
+          let k = j + 1;
+          let joined = 0;
+          while (k < words.length && joined < 2 && nounPhraseWord(words[k])) {
+            k += 1;
+            joined += 1;
+          }
+          if (joined > 0) j = k;
+        }
+        i = j;
+        continue;
+      }
+      if (
+        /^(?:this|next|every|each)$/.test(word) &&
+        i + 1 < words.length &&
+        nounPhraseWord(words[i + 1])
+      ) {
+        i += 2;
+        continue;
+      }
+      return false;
+    }
+    return true;
+  };
+  // A trailing relative clause, read by shape: head
+  // phrase, relative subject (pronoun, or possessive /
+  // determiner plus noun, optionally behind that/which/
+  // who), optional modal, one verb word — any verb word,
+  // listed or not — then the remainder, which must be
+  // furniture for the segment to stay a label.
+  const relativeClauseOf = (
+    words: string[],
+  ): { head: string[]; remainder: string[] } | null => {
+    for (let i = 1; i < words.length; i++) {
+      let subjectEnd = -1;
+      if (/^(?:that|which|who)$/.test(words[i])) {
+        if (/^(?:we|you|they|he|she|it|i)$/.test(words[i + 1] ?? "")) {
+          subjectEnd = i + 2;
+        } else if (
+          /^(?:our|your|their|the|this)$/.test(words[i + 1] ?? "") &&
+          words[i + 2] !== undefined
+        ) {
+          subjectEnd = i + 3;
+        } else {
+          subjectEnd = i + 1;
+        }
+      } else if (/^(?:we|you|they|he|she|it|i)$/.test(words[i])) {
+        subjectEnd = i + 1;
+      } else if (
+        /^(?:our|your|their|the|this)$/.test(words[i]) &&
+        words[i + 1] !== undefined &&
+        !prepositionWord.test(words[i - 1])
+      ) {
+        subjectEnd = i + 2;
+      }
+      if (subjectEnd < 0) continue;
+      let verbIndex = subjectEnd;
+      if (
+        /^(?:can|could|will|would|may|might|do|does|did|have|has|had|shall|should)$/.test(
+          words[verbIndex] ?? "",
+        )
+      ) {
+        verbIndex += 1;
+      }
+      const verb = words[verbIndex];
+      if (
+        verb === undefined ||
+        prepositionWord.test(verb) ||
+        determinerWord.test(verb) ||
+        /^(?:and|or)$/.test(verb)
+      ) {
+        continue;
+      }
+      return {
+        head: words.slice(0, i),
+        remainder: words.slice(verbIndex + 1),
+      };
+    }
+    return null;
+  };
+  const clauseShapedSegment = (segment: string): boolean => {
+    const words = segmentWords(segment);
+    if (words.length === 0) return false;
+    if (/^(?:we|you|they|he|she|it|i)$/.test(words[0])) return true;
+    const relative = relativeClauseOf(words);
+    if (relative && !furnitureTail(relative.remainder)) return true;
+    if (!relative && finiteVerbRe.test(segment)) return true;
+    const headWords = relative ? relative.head : words;
+    // An invitation naming its activity ("Join us for
+    // puppy class") is label form (R1), not a sentence
+    // hiding hours.
+    if (
+      /^(?:join|book|visit|come|reserve|register|try|take)$/.test(words[0]) &&
+      headWords.some((w) => activityWordRe.test(w))
+    ) {
+      return false;
+    }
+    let headIndex = -1;
+    headWords.forEach((word, index) => {
+      if (activityWordRe.test(word)) headIndex = index;
+    });
+    if (
+      headIndex < 0 &&
+      /^(?:time|times|schedule)$/.test(headWords[headWords.length - 1] ?? "")
+    ) {
+      headIndex = headWords.length - 1;
+    }
+    if (headIndex < 0) return false;
+    if (!furnitureTail(headWords.slice(headIndex + 1))) return true;
+    // At most one plain modifier before the head noun;
+    // further modifiers are determiners, possessives,
+    // adverbial adjectives, -ing forms, activity nouns,
+    // or activity-period names. A plain stack ("Staff
+    // lead classes", "Kids love classes") reads as
+    // subject-verb and never governs.
+    const plainModifiers = headWords
+      .slice(0, headIndex)
+      .filter(
+        (word) =>
+          !determinerWord.test(word) &&
+          !/^(?:and|or)$/.test(word) &&
+          !adverbWord.test(word) &&
+          !adjectiveFurniture.test(word) &&
+          !/ing$/.test(word) &&
+          !activityWordRe.test(word) &&
+          !activityPeriodHead.test(word),
+      );
+    return plainModifiers.length > 1;
+  };
   // The label reading of one label segment (colon label, or
   // a heading/label segment governing the row under it):
   // "label" when the segment assigns its row to an
@@ -1328,21 +1560,29 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
       }
       return "label";
     }
-    // R15: a singular "… Time" segment names an activity
-    // period ("Story Time", "Craft Time", "Toddler
-    // Time") and assigns its row to that activity, at
-    // both doors. Framing, availability, and
+    // R15/R16: a singular "… Time" segment assigns its
+    // row to an activity only when its head positively
+    // names an activity period ("Story Time", "Craft
+    // Time", "Play Time"), at both doors. Framing,
+    // availability, customer-access, and
     // business/seasonal heads ("Closing Time",
-    // "Business Time", "Holiday Time") are the business's
-    // hours and stay checked; a business noun with its
-    // time was already returned checked above.
+    // "Visiting Time", "Last Entry Time", "Holiday
+    // Time") are the business's hours and stay checked;
+    // a head in neither class ("Wait Time", "Zebra
+    // Time") is checked too — unclassifiable is never
+    // silently excluded. A business noun with its time
+    // was already returned checked above.
     const timeLabel = trimmed.match(/^(.+?)\s+time$/i);
     if (timeLabel) {
-      return /\b(?:closing|business|store|shop|office|local|current|summer|winter|holiday|seasonal|delivery)\b/i.test(
-        timeLabel[1],
-      )
-        ? null
-        : "label";
+      if (
+        /\b(?:closing|business|store|shop|office|local|current|summer|winter|holiday|seasonal|delivery)\b/i.test(
+          timeLabel[1],
+        ) ||
+        availabilityLabel.test(timeLabel[1])
+      ) {
+        return null;
+      }
+      return activityPeriodHead.test(timeLabel[1]) ? "label" : null;
     }
     // A schedule or plural-times segment naming no
     // activity noun is checked (closed limit L4); a bare
@@ -1393,7 +1633,13 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     // the label verdict precedes the framing test below
     // ("Happy Hours:" is a named event, not framing).
     const label = prefix.match(/([A-Za-z][A-Za-z'’&\- ]{0,48}):\s*$/);
-    if (label) return labelFormOf(label[1], true);
+    if (label) {
+      // R17: a sentence-shaped colon label ("Our classes
+      // fill quickly:") owns nothing; the row is checked.
+      return clauseShapedSegment(label[1])
+        ? null
+        : labelFormOf(label[1], true);
+    }
     // R2: opening-hours framing governing the range wins.
     if (framingAdjacent.test(prefix)) return null;
     // R1, bare label heading the row ("Class weekdays …",
@@ -1507,50 +1753,21 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
           break;
         }
       }
-      // R10: a sentence never governs. The governing
-      // segment must be a label-like noun phrase — no
-      // sentence-ending punctuation, no finite clause
-      // ("We offer classes for all ages.", "Our classes
-      // are fun."). A prior section's sentence therefore
-      // never labels the next section's hours.
-      // R14: shape, not verb presence — a noun phrase
-      // with a trailing relative clause ("Workshops We
-      // Offer", "Classes You Can Take") is still a
-      // label. Strip that clause (head noun phrase, then
-      // relative pronoun, optional modal, one finite
-      // verb, and no second finite verb after it) and
-      // read what remains: a pronoun-first head or a
-      // verb left in the head is a sentence ("Classes
-      // we offer are fun" keeps its second verb and
-      // never governs).
-      const finiteVerb =
-        String.raw`(?:is|are|was|were|has|have|offers?|runs?|meets?|starts?|begins?|holds?|takes?|happens?|includes?|features?|provides?|welcomes?)`;
-      const relativeClause = segment?.match(
-        new RegExp(
-          String.raw`^(.+?)\s+(?:that|which|who|we|you|they|he|she|it|i|(?:our|your|their|the|this)\s+\w+)(?:\s+(?:can|could|will|would|may|might|do|does|did|have|has|had))?\s+` +
-            finiteVerb +
-            String.raw`\b(.*)$`,
-          "i",
-        ),
-      );
-      const labelHead =
-        relativeClause &&
-        !new RegExp(String.raw`\b` + finiteVerb + String.raw`\b`, "i").test(
-          relativeClause[2],
-        )
-          ? relativeClause[1]
-          : segment;
-      const clauseSegment =
-        labelHead !== undefined &&
-        (/^(?:we|you|they|he|she|it|i)\b/i.test(labelHead) ||
-          new RegExp(String.raw`\b` + finiteVerb + String.raw`\b`, "i").test(
-            labelHead,
-          ));
+      // R10/R14/R17: a sentence never governs. The
+      // governing segment must be a clean noun phrase —
+      // no sentence-ending punctuation, and no clause
+      // shape read by structure ("We offer classes for
+      // all ages.", "Our classes are fun.", "Classes we
+      // offer fill quickly"). A noun phrase with a
+      // trailing relative clause ("Workshops We Offer",
+      // "Classes You Can Take") is still a label. A
+      // prior section's sentence therefore never labels
+      // the next section's hours.
       if (
         segment !== undefined &&
         !/\d/.test(segment) &&
         !/[.!?]/.test(terminator) &&
-        !clauseSegment
+        !clauseShapedSegment(segment)
       ) {
         const colon = /:\s*$/.test(segment);
         return labelFormOf(segment.replace(/:\s*$/, ""), colon);
