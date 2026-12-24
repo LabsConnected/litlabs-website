@@ -617,8 +617,14 @@ export class LiTTRealtimeSessionController {
       },
     });
 
-    // Connect to the LiveKit room
-    const roomName = `litt-${this.context?.userId || "anon"}-${this.context?.agentSlug || "default"}-${Date.now().toString(36)}`;
+    // Connect to the LiveKit room. When the userId is unknown, omit
+    // roomName entirely: the token route only honors caller-supplied rooms
+    // in the caller's own litt-<userId>- namespace (403 otherwise), and it
+    // server-generates a room in that namespace when none is supplied. An
+    // anonymous fallback name would be rejected by that check.
+    const roomName = this.context?.userId
+      ? `litt-${this.context.userId}-${this.context?.agentSlug || "default"}-${Date.now().toString(36)}`
+      : undefined;
     await this.transport.connect({
       roomName,
       agentId: this.context?.agentSlug,

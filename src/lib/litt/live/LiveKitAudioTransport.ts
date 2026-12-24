@@ -51,7 +51,8 @@ export type TransportState =
 export type AgentState = "idle" | "thinking" | "speaking";
 
 export interface LiveKitTransportConfig {
-  roomName: string;
+  /** Omit when the userId is unknown; the server generates the room. */
+  roomName?: string;
   agentId?: string;
   instructions?: string;
   voice?: string;
