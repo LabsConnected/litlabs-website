@@ -1801,6 +1801,69 @@ describe("StudioTranscript — conversation position restore (layout order §2, 
   });
 });
 
+describe("StudioTranscript — container resize keeps the pinned tail (orb expand, PR #1368 round 2)", () => {
+  const MESSAGES = [
+    { role: "user", content: "First question", createdAt: Date.now() },
+    { role: "assistant", content: "First answer", status: "completed", createdAt: Date.now() },
+  ] as never[];
+
+  let resizeCallback: ResizeObserverCallback | null = null;
+  const OriginalResizeObserver = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    resizeCallback = null;
+    globalThis.ResizeObserver = class {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallback = callback;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as never;
+  });
+
+  afterEach(() => {
+    globalThis.ResizeObserver = OriginalResizeObserver;
+  });
+
+  function renderWithGeometry() {
+    render(
+      <StudioTranscript
+        messages={MESSAGES}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+      />,
+    );
+    const el = screen.getByTestId("studio-transcript");
+    Object.defineProperty(el, "scrollHeight", { value: 1000, configurable: true });
+    Object.defineProperty(el, "clientHeight", { value: 400, configurable: true });
+    return el;
+  }
+
+  function shrinkContainer(el: HTMLElement) {
+    // The in-flow orb panel reserves ~200px: clientHeight drops,
+    // scrollTop does not move on its own.
+    Object.defineProperty(el, "clientHeight", { value: 200, configurable: true });
+    expect(resizeCallback).toBeTruthy();
+    resizeCallback?.([], {} as ResizeObserver);
+  }
+
+  it("pinned to the bottom: shrinking the container scrolls the reply ending back into view", () => {
+    const el = renderWithGeometry();
+    el.scrollTop = 600; // exactly at the bottom (1000 - 600 - 400 = 0)
+    shrinkContainer(el);
+    expect(el.scrollTop).toBe(800); // 1000 - 200: tail visible again
+  });
+
+  it("unpinned reader: shrinking the container never yanks the view", () => {
+    const el = renderWithGeometry();
+    el.scrollTop = 100;
+    fireEvent.scroll(el); // distance 500: unpinned, reading history
+    shrinkContainer(el);
+    expect(el.scrollTop).toBe(100);
+  });
+});
+
 describe("StudioTranscript — plainFailureLanes (walk2 D2)", () => {
   it("renders the host-execution explanation verbatim when the reason carries it", () => {
     const reason = `Run failed — ${HOST_EXECUTION_UNAVAILABLE_MESSAGE}`;
