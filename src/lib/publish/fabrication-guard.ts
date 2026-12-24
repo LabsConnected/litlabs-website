@@ -344,6 +344,25 @@ export function validateNoFabricatedContent(input: {
       );
     }
   
+    // 4b. Runs 17/18: a page claiming prices are listed/shown while
+    //     no price amount appears anywhere is a false pricing claim
+    //     (deterministic FAQ shipped "Prices are listed with each
+    //     service" over a page with zero prices, and this guard
+    //     passed it). Claim + no currency amount = fabricated.
+    const pricesListedClaim = content.match(
+      /\bprices?\s+(?:are\s+)?(?:listed|shown|displayed)\b|\bsee\s+(?:our\s+)?pricing\s+(?:above|below|section)\b/i,
+    );
+    const hasPriceAmount = /\$\s?\d|\b\d+(?:\.\d{2})?\s*(?:dollars|usd)\b/i.test(content);
+    if (pricesListedClaim && !hasPriceAmount) {
+      add(
+        "Pricing",
+        `Your site says prices are listed, but no prices appear on the page. ` +
+          `Add real prices, or change the wording to ask for a quote.`,
+        file.path,
+        excerpt(content, pricesListedClaim[0]),
+      );
+    }
+
     // 5. Placeholder contact details and filler text. Detection runs
     //    on the VISIBLE text: placeholder ATTRIBUTES are form hints
     //    (the section blocks legitimately ship placeholder="you@example.com"

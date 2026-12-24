@@ -2377,7 +2377,7 @@ export function deterministicComposeResponse(
     { kind: "areas", heading: "Service area", towns: town ? [town] : ["Local area"] },
     { kind: "faq", heading: "Frequently asked questions", items: [
       { question: "How do I get started?", answer: "Use the booking form and we will confirm the next step." },
-      { question: "What does it cost?", answer: dog ? "Prices are listed with each service; the final price depends on your dog's size and coat." : "Pricing depends on the job — ask for a quote; no price is promised here." },
+      { question: "What does it cost?", answer: dog ? "Pricing depends on your dog's size and coat — ask for a quote; no price is promised here." : "Pricing depends on the job — ask for a quote; no price is promised here." },
       { question: "How soon can you help?", answer: "Timing depends on availability; we confirm it with you directly." },
       { question: "What areas do you serve?", answer: "See the service area section; ask if your town is not listed." },
       { question: "What should I prepare?", answer: dog ? "Bring your dog on a leash and tell us about any sensitivities." : "Share photos and details in your request so we can plan properly." },

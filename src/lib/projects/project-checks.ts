@@ -532,13 +532,18 @@ export function completionChecksUnavailableNotSavedNote(reason: string): string 
  * ARE persisted, so the note may point at the panels truthfully.
  */
 export function completionChecksNotConfiguredNote(): string {
+  // Runs 17/18: this note used to claim "nothing verified / treat as
+  // unchecked" while the result card said Site ready from the build
+  // verdict checks that did run and pass — two surfaces contradicting
+  // each other. Scope the note to what is actually true: the project
+  // SCRIPT checks (build/test/lint/audit) are not configured for a
+  // script-less static project, so those specific checks did not run.
+  // It must never claim the site is unchecked when site checks ran.
   return (
-    `IMPORTANT — the automatic checks ran for this build, but none of them are ` +
-    `configured for this project (it has no build, test, lint or audit scripts, ` +
-    `and no configured equivalents for the rest), so nothing actually verified ` +
-    `the finished site. Treat this build as unchecked: the Checks panel and the ` +
-    `Jobs tab show every check as "Not configured" with the run's time, and the ` +
-    `checks will run for real once the project has scripts configured.`
+    `Note: the project script checks (build, test, lint and audit) are not ` +
+    `configured for this project, so those specific checks did not run. ` +
+    `The Checks panel and the Jobs tab show them as "Not configured" with ` +
+    `the run's time; they will run once the project has scripts configured.`
   );
 }
 
