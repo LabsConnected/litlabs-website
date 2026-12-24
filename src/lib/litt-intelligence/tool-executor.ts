@@ -55,6 +55,7 @@ import {
   knownRegionPhrase,
   lastSentenceSegment,
   leadingStripEarnsPlace,
+  normalizeCountry,
   sentenceSegments,
   splitPlacePhrase,
   stripLeadingSentenceWords,
@@ -68,6 +69,38 @@ export type { ExplicitPlace };
 export type ToolId = "weather" | "time" | "web_search" | "web_fetch" | "browser_screenshot" | "clarify" | "none";
 
 /* ── Explicit location extraction ──────────────────────────────── */
+
+/**
+ * True when a bare clean capture is only the fallback place's
+ * own stated region/country (R32): "weather in Friday Harbor
+ * in Washington" first captures the full stated place as
+ * fallback (Friday is a forecast word), then the scan retries
+ * at "in Washington" and the bare region must not replace
+ * the city. Same for a code-form city word ("DE Pere in
+ * Wisconsin"), a conditional-word city ("Morning Sun in
+ * Iowa"), "<region> state", and a stated country ("Friday
+ * Harbor in Canada"). A clean capture carrying its own city
+ * or region is never this shape, so R31's stated-place-wins
+ * retry ("Christmas in Spring Lake Michigan") stands.
+ */
+function bareCaptureIsOwnRegion(
+  fallback: ExplicitPlace,
+  place: ExplicitPlace,
+): boolean {
+  if (place.region || place.country) return false;
+  if (!fallback.region && !fallback.country) return false;
+  const city = place.city.trim();
+  if (fallback.region) {
+    const bare = city.replace(/\s+state$/i, "");
+    if (bare.toLowerCase() === fallback.region.toLowerCase()) return true;
+    if (knownRegionPhrase(bare)?.region === fallback.region) return true;
+  }
+  if (fallback.country) {
+    const stated = countryNameFor(city) ?? normalizeCountry(city);
+    if (stated && stated === normalizeCountry(fallback.country)) return true;
+  }
+  return false;
+}
 
 /**
  * Extracts an explicit place from a weather-related message.
@@ -156,7 +189,14 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
           /^(?:in|for|at|near|around)$/i.test(secondWord) &&
           !isCodeFormPlaceCode(secondWord)
         );
-      if (clean) return place;
+      // A stated city-plus-region is never demoted below its
+      // own region (R32): the bare region capture after it
+      // ("…in Washington") loses to the full stated place.
+      if (clean) {
+        return fallback && bareCaptureIsOwnRegion(fallback, place)
+          ? fallback
+          : place;
+      }
       fallback ??= place;
     }
     if (fallback) return fallback;
@@ -195,6 +235,39 @@ const LEADING_SENTENCE_WORDS = new Set([
 ]);
 
 /**
+ * Imperative-verb / question words that can head a genuine
+ * place name (R34): Tell City, Show Low, Why. They reject a
+ * leading phrase or bare answer only when no region/country
+ * is stated — carrying one, the name reads at every door
+ * (R25 parity with the extract and time doors).
+ */
+const NAME_LEADING_WORDS = new Set([
+  "tell", "show", "build", "make", "change", "read", "why",
+]);
+
+/**
+ * True when a parsed place is a verb/question-led genuine
+ * name (R34): the leading word heads the city, a region or
+ * country is stated, and the rest of the city is name words
+ * only — "Tell City Indiana" and "Why Arizona" read, "show
+ * me Grand Haven Michigan" (sentence word inside the city)
+ * and region-less "tell me" do not.
+ */
+function verbLedNameReads(place: ExplicitPlace): boolean {
+  if (!place.region && !place.country) return false;
+  const cityTokens = place.city.split(/[\s,]+/).filter(Boolean);
+  if (!NAME_LEADING_WORDS.has(cityTokens[0]?.toLowerCase() ?? "")) {
+    return false;
+  }
+  return cityTokens
+    .slice(1)
+    .every(
+      (t) =>
+        !isSentenceWord(t) && !LEADING_SENTENCE_WORDS.has(t.toLowerCase()),
+    );
+}
+
+/**
  * Find the place-first weather tail (R24): the same
  * vocabulary the main extractor anchors on — weather,
  * temperature, forecast, rain, snow, wind, humidity,
@@ -221,9 +294,17 @@ function findWeatherTails(message: string): number[] {
     /^(?:(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast)|what should i wear|do i need an umbrella|any\s+(?:rain|snow)|(?:rain|snow)\s+coming|(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold)|(?:is it\s+)?gonna\s+(?:rain|snow)|how(?:['’]s|s| is)(?:\s+it)?\s+going to\s+(?:rain|snow)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?)\b/iu;
   // Polite suffixes end a bare tail with or without their
   // comma (R27): "weather, please" and "weather, thanks"
-  // read like "weather please".
-  const bareTail =
-    /^(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:[\s,;]+(?:forecast|weather|temperature|like|today|tomorrow|tonight|this week|this morning|this afternoon|this evening|tomorrow morning|tomorrow afternoon|tomorrow evening|tomorrow night|around noon|around midnight|at noon|at midnight|right now|please|thanks|thank you))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast))\b.*)?\s*[?.!]*\s*$/iu;
+  // read like "weather please". Time phrases are tail forms
+  // with or without their preposition (R33): "weather for
+  // tomorrow", "weather on Friday", "weather this weekend",
+  // "weather for the weekend" end the tail exactly like
+  // "weather tomorrow" and "weather this week".
+  const dayName = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)`;
+  const timePhrase = String.raw`(?:today|tomorrow|tonight|this (?:week|weekend|morning|afternoon|evening|${dayName})|next (?:week|weekend|month|${dayName})|tomorrow (?:morning|afternoon|evening|night)|the weekend|${dayName})`;
+  const bareTail = new RegExp(
+    String.raw`^(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:[\s,;]+(?:forecast|weather|temperature|like|(?:for|on|over)\s+${timePhrase}|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|right now|please|thanks|thank you))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast))\b.*)?\s*[?.!]*\s*$`,
+    "iu",
+  );
   const tails: number[] = [];
   let match: RegExpExecArray | null;
   while ((match = candidate.exec(message)) !== null) {
@@ -303,16 +384,6 @@ function leadingPlaceBeforeTail(
   const firstSegmentTokens = (leading.split(",")[0] ?? "")
     .split(/\s+/)
     .filter(Boolean).length;
-  if (
-    tokens.some(
-      (t, i) =>
-        LEADING_SENTENCE_WORDS.has(t.toLowerCase()) &&
-        !isCodeFormPlaceCode(t) &&
-        !(i >= firstSegmentTokens && isKnownPlaceCode(t.toLowerCase())),
-    )
-  ) {
-    return null;
-  }
   if (!tokens.every((t) => /^[\p{L}][\p{L}\p{M}'’-]*$/u.test(t) || /^\d{5}(?:-\d{4})?$/.test(t))) {
     return null;
   }
@@ -323,6 +394,25 @@ function leadingPlaceBeforeTail(
   if (
     !place ||
     (isSentenceOnlyPhrase(place.city) && !place.region && !place.country)
+  ) {
+    return null;
+  }
+  const offending = tokens
+    .map((t, i) => ({ t, i }))
+    .filter(
+      ({ t, i }) =>
+        LEADING_SENTENCE_WORDS.has(t.toLowerCase()) &&
+        !isCodeFormPlaceCode(t) &&
+        !(i >= firstSegmentTokens && isKnownPlaceCode(t.toLowerCase())),
+    );
+  // A verb/question-led genuine name carrying its region
+  // reads here exactly as at the extract door (R34): "Tell
+  // City Indiana weather", "Show Low Arizona weather", "Why
+  // Arizona weather". Any other sentence word in the leading
+  // phrase still rejects it as furniture.
+  if (
+    offending.length > 0 &&
+    !(offending.every(({ i }) => i === 0) && verbLedNameReads(place))
   ) {
     return null;
   }
@@ -415,6 +505,25 @@ function remainderIsRealPlace(words: string[]): boolean {
  * of web fetch.
  */
 export function parsePlaceAnswer(message: string): ExplicitPlace | null {
+  const place = parsePlaceAnswerInner(message);
+  if (!place) return null;
+  // A verb/question word anywhere in the answer rejects it
+  // unless it heads a genuine name carrying its region
+  // (R34): "Tell City Indiana" completes the ask, "tell me
+  // a joke" and "Grand Haven tell Michigan" do not.
+  const deferrable = message
+    .toLowerCase()
+    .split(/[^\p{L}'’-]+/u)
+    .filter((t) => NAME_LEADING_WORDS.has(t));
+  if (deferrable.length === 0) return place;
+  const cityFirst = place.city.split(/[\s,]+/).filter(Boolean)[0] ?? "";
+  return verbLedNameReads(place) &&
+    deferrable.every((t) => t === cityFirst.toLowerCase())
+    ? place
+    : null;
+}
+
+function parsePlaceAnswerInner(message: string): ExplicitPlace | null {
   const raw = message.trim().replace(/[?.!]+$/, "").trim();
   if (!raw || raw.length > 60) return null;
   // A question is a new topic, not an answer.
@@ -449,7 +558,11 @@ export function parsePlaceAnswer(message: string): ExplicitPlace | null {
   ) {
     return null;
   }
-  if (/\b(what|why|how|when|where|who|can|could|please|tell|show|build|make|change|read)\b/i.test(trimmed)) {
+  // Verb/question words that can head a genuine name (tell,
+  // show, why, …) are gated by the wrapper (R34), not here:
+  // carrying a region they are the name, without one the
+  // wrapper rejects the answer as a new topic.
+  if (/\b(what|how|when|where|who|can|could|please)\b/i.test(trimmed)) {
     return null;
   }
   // Links and addresses are never places: a scheme, a path slash,

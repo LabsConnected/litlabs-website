@@ -2947,6 +2947,253 @@ describe("PR #1365 review round 4 — code form, comma-slot codes, forecast days
   });
 });
 
+/**
+ * PR #1365 review round 5 (three claims, triaged by execution).
+ * Fallback classification let the scan replace a stated city
+ * with its own region, bare-tail time phrases with a
+ * preposition hid the place, and genuine verb-led names were
+ * rejected at the place-first and bare-answer doors.
+ *
+ * R32 A STATED CITY-PLUS-REGION IS NEVER DEMOTED BELOW ITS
+ *    OWN REGION. Fallback classification (a forecast-word or
+ *    code-form first word: "Friday Harbor", "DE Pere") must
+ *    not let a later clean capture that is only that place's
+ *    stated region or country ("…in Washington", "…in
+ *    Canada", "…in Washington state") replace the full
+ *    stated place. A later clean capture carrying its own
+ *    city still wins ("Christmas in Spring Lake Michigan"
+ *    states Spring Lake, R31).
+ * R33 BARE-TAIL TIME PHRASES ARE TAIL FORMS. "for
+ *    tomorrow/tonight/today/Friday", "on Friday", "this/
+ *    next weekend/week", "for the weekend" end a bare tail
+ *    exactly like the plain forms ("weather tomorrow",
+ *    "weather this week"), polite suffixes included.
+ * R34 GENUINE NAMES CARRYING THEIR REGION READ AT EVERY
+ *    DOOR (R25 parity). An imperative-verb or question word
+ *    that heads a name carrying its region/country ("Tell
+ *    City Indiana", "Show Low Arizona", "Why Arizona")
+ *    reads as the name place-first and as a bare answer,
+ *    exactly as the extract and time doors already read it.
+ *    Without a stated region/country the same word remains
+ *    sentence furniture ("tell me a joke", "show me Grand
+ *    Haven weather" state no place), and a sentence word
+ *    inside the city ("Show me Grand Haven Michigan") still
+ *    rejects.
+ */
+describe("PR #1365 review round 5 — regions, time tails, verb-led names", () => {
+  it("claim 1: the scan never replaces a stated city with its own region", () => {
+    expect(
+      extractExplicitPlace("Weather in Friday Harbor in Washington"),
+    ).toEqual({ city: "Friday Harbor", region: "Washington" });
+    expect(extractExplicitPlace("Weather in DE Pere in Wisconsin")).toEqual({
+      city: "DE Pere",
+      region: "Wisconsin",
+    });
+    // Comma forms already read whole; preposition forms now match.
+    expect(extractExplicitPlace("weather in Friday Harbor, Washington")).toEqual(
+      { city: "Friday Harbor", region: "Washington" },
+    );
+    expect(extractExplicitPlace("weather in DE Pere, Wisconsin")).toEqual({
+      city: "DE Pere",
+      region: "Wisconsin",
+    });
+    // Sibling demotions: conditional-word and day-name cities,
+    // country instead of region, "<region> state", other
+    // prepositions, code-form region.
+    expect(extractExplicitPlace("weather in Morning Sun in Iowa")).toEqual({
+      city: "Morning Sun",
+      region: "Iowa",
+    });
+    expect(extractExplicitPlace("weather in Home in Pennsylvania")).toEqual({
+      city: "Home",
+      region: "Pennsylvania",
+    });
+    expect(extractExplicitPlace("weather in Sunday River in Maine")).toEqual({
+      city: "Sunday River",
+      region: "Maine",
+    });
+    expect(extractExplicitPlace("weather in Friday Harbor in Canada")).toEqual({
+      city: "Friday Harbor",
+      region: null,
+      country: "CA",
+    });
+    expect(
+      extractExplicitPlace("weather in Friday Harbor in Washington state"),
+    ).toEqual({ city: "Friday Harbor", region: "Washington" });
+    expect(
+      extractExplicitPlace("weather in Friday Harbor near Washington"),
+    ).toEqual({ city: "Friday Harbor", region: "Washington" });
+    expect(extractExplicitPlace("weather in DE Pere in WI")).toEqual({
+      city: "DE Pere",
+      region: "Wisconsin",
+    });
+    // Other doors already read the full stated place.
+    expect(
+      detectTimeIntent("what time is it in Friday Harbor in Washington"),
+    ).toEqual({ place: "Friday Harbor Washington" });
+    expect(parsePlaceAnswer("Friday Harbor in Washington")).toEqual({
+      city: "Friday Harbor",
+      region: "Washington",
+    });
+    expect(extractExplicitPlace("Friday Harbor in Washington weather")).toEqual(
+      { city: "Friday Harbor", region: "Washington" },
+    );
+    expect(extractExplicitPlace("Home in Pennsylvania weather")).toEqual({
+      city: "Home",
+      region: "Pennsylvania",
+    });
+    expect(parsePlaceAnswer("Home in Pennsylvania")).toEqual({
+      city: "Home",
+      region: "Pennsylvania",
+    });
+    // Controls: a later clean capture carrying its own city
+    // still wins (R31), and a leading code label still retries.
+    expect(
+      extractExplicitPlace("weather in Christmas in Spring Lake Michigan"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(extractExplicitPlace("weather in AT Vienna")).toEqual({
+      city: "Vienna",
+      region: null,
+    });
+    expect(
+      extractExplicitPlace("weather for tomorrow in Grand Haven Michigan"),
+    ).toEqual({ city: "Grand Haven", region: "Michigan" });
+  });
+
+  it("claim 2: bare-tail time phrases end the tail like the plain forms", () => {
+    const springLake = { city: "Spring Lake", region: "Michigan" };
+    expect(extractExplicitPlace("Spring Lake Michigan weather for tomorrow")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan weather this weekend")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan forecast for tonight")).toEqual(springLake);
+    // Sibling phrases: for/on + day or stack, this/next forms,
+    // the-weekend forms, polite suffixes after the phrase.
+    expect(extractExplicitPlace("Spring Lake Michigan weather for today")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan weather for Friday")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan weather on Friday")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan weather this Friday")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan weather next Friday")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan weather Friday")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan weather next week")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan weather for next week")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan weather next weekend")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan weather for this weekend")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan weather for the weekend")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan weather over the weekend")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan weather for tomorrow morning")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan weather for tomorrow, please")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan weather in the morning")).toEqual(springLake);
+    expect(extractExplicitPlace("Grand Haven weather for tomorrow please")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    // Controls: plain forms already read; a non-tail sentence
+    // after the keyword still states no weather place.
+    expect(extractExplicitPlace("Spring Lake Michigan weather tomorrow")).toEqual(springLake);
+    expect(extractExplicitPlace("Spring Lake Michigan weather this week")).toEqual(springLake);
+    expect(extractExplicitPlace("Grand Haven weather is nice")).toBeNull();
+  });
+
+  it("claim 3: verb-led genuine names read at every door", () => {
+    expect(extractExplicitPlace("Tell City Indiana weather")).toEqual({
+      city: "Tell City",
+      region: "Indiana",
+    });
+    expect(extractExplicitPlace("Show Low Arizona weather")).toEqual({
+      city: "Show Low",
+      region: "Arizona",
+    });
+    expect(parsePlaceAnswer("Tell City Indiana")).toEqual({
+      city: "Tell City",
+      region: "Indiana",
+    });
+    expect(parsePlaceAnswer("Show Low Arizona")).toEqual({
+      city: "Show Low",
+      region: "Arizona",
+    });
+    // Comma forms and polite suffixes read the same.
+    expect(extractExplicitPlace("Tell City, Indiana weather")).toEqual({
+      city: "Tell City",
+      region: "Indiana",
+    });
+    expect(extractExplicitPlace("Show Low, Arizona weather")).toEqual({
+      city: "Show Low",
+      region: "Arizona",
+    });
+    expect(parsePlaceAnswer("Tell City, Indiana")).toEqual({
+      city: "Tell City",
+      region: "Indiana",
+    });
+    expect(parsePlaceAnswer("Tell City Indiana, please")).toEqual({
+      city: "Tell City",
+      region: "Indiana",
+    });
+    // Sibling question-word name; extract/time doors already read these.
+    expect(extractExplicitPlace("Why Arizona weather")).toEqual({
+      city: "Why",
+      region: "Arizona",
+    });
+    expect(extractExplicitPlace("Why, Arizona weather")).toEqual({
+      city: "Why",
+      region: "Arizona",
+    });
+    expect(parsePlaceAnswer("Why Arizona")).toEqual({
+      city: "Why",
+      region: "Arizona",
+    });
+    expect(extractExplicitPlace("weather in Tell City Indiana")).toEqual({
+      city: "Tell City",
+      region: "Indiana",
+    });
+    expect(detectTimeIntent("what time is it in Tell City Indiana")).toEqual({
+      place: "Tell City Indiana",
+    });
+    expect(detectTimeIntent("what time is it in Show Low Arizona")).toEqual({
+      place: "Show Low Arizona",
+    });
+    // Controls: no stated region, the verb stays furniture;
+    // a sentence word inside the city still rejects.
+    expect(extractExplicitPlace("Tell me the weather")).toBeNull();
+    expect(extractExplicitPlace("Show me Grand Haven weather")).toBeNull();
+    expect(extractExplicitPlace("Show me Grand Haven Michigan weather")).toBeNull();
+    expect(parsePlaceAnswer("tell me a joke")).toBeNull();
+    expect(parsePlaceAnswer("show me")).toBeNull();
+    expect(parsePlaceAnswer("Tell me")).toBeNull();
+  });
+
+  it("preserved shapes stand", () => {
+    expect(
+      extractExplicitPlace(
+        "all right what is the weather like for in Spring Lake Michigan",
+      ),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(
+      extractExplicitPlace("Spring Lake Michigan what's the weather like"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(extractExplicitPlace("North St. Paul, Minnesota weather")).toEqual({
+      city: "North St Paul",
+      region: "Minnesota",
+    });
+    expect(extractExplicitPlace("Weather in Portland OR. Thanks!")).toEqual({
+      city: "Portland",
+      region: "Oregon",
+    });
+    expect(extractExplicitPlace("Home Pennsylvania, what's the weather?")).toEqual(
+      { city: "Home", region: "Pennsylvania" },
+    );
+    expect(extractExplicitPlace("Morning Sun Iowa weather")).toEqual({
+      city: "Morning Sun",
+      region: "Iowa",
+    });
+    expect(extractExplicitPlace("Honolulu HI weather")).toEqual({
+      city: "Honolulu",
+      region: "Hawaii",
+    });
+    expect(
+      extractExplicitPlace("Weather in Helena, MT. Could you bring a jacket?"),
+    ).toEqual({ city: "Helena", region: "Montana" });
+  });
+});
+
 describe("PR #1365 review — execute-level fallthrough", () => {
   beforeEach(() => {
     vi.clearAllMocks();

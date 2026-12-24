@@ -122,6 +122,20 @@
  *    next/this week/weekend forms are sentence words; a
  *    stated place after the stack wins, and a capture whose
  *    second word is a preposition is fallback only.
+ * PR #1365 review round 5 rules (full text in
+ * tool-executor-place.test.ts):
+ * R32 A STATED CITY-PLUS-REGION IS NEVER DEMOTED BELOW ITS
+ *    OWN REGION: fallback classification ("Friday Harbor",
+ *    "DE Pere") never lets a bare region/country capture
+ *    replace the full stated place.
+ * R33 BARE-TAIL TIME PHRASES ARE TAIL FORMS: "for tomorrow",
+ *    "on Friday", "this/next weekend" end a bare tail like
+ *    the plain forms.
+ * R34 GENUINE NAMES CARRYING THEIR REGION READ AT EVERY
+ *    DOOR: a verb/question-led name with a stated region
+ *    ("Tell City Indiana", "Show Low Arizona", "Why
+ *    Arizona") reads place-first and as a bare answer;
+ *    without a region the word stays sentence furniture.
  */
 
 import "server-only";
@@ -823,6 +837,25 @@ export function stripLeadingSentenceWords(phrase: string): string {
         // Kansas City" is furniture; "Morning Sun Iowa" is a
         // name and keeps its first word.
         if (!PREPOSITIONS.has(nextLower)) return rest;
+        // "Home in Pennsylvania" is the name-plus-region
+        // statement (R32), not the deictic: a preposition and
+        // an exact stated region after "home" keep the name,
+        // so the scan never demotes it to bare Pennsylvania.
+        // "home in Grand Haven" still strips — a city after
+        // the preposition is the deictic shape.
+        if (lower === "home") {
+          const remainder = rest.slice(word[0].length).trim();
+          const regionPart = remainder.match(
+            /^(?:in|for|at)\s+(.+)$/i,
+          )?.[1];
+          if (
+            regionPart &&
+            regionPart.split(/\s+/).length <= 2 &&
+            knownRegionPhrase(regionPart) !== null
+          ) {
+            return rest;
+          }
+        }
       } else if (
         // Forecast words strip before a preposition or more
         // forecast/sentence furniture (R31): "next week in
@@ -845,18 +878,35 @@ export function stripLeadingSentenceWords(phrase: string): string {
  * A preposition immediately before a trailing stated region is
  * a sentence word, not part of the city (R18): "Spring Lake in
  * Michigan" is Spring Lake, Michigan — never city "Spring Lake
- * in". Only fires when the trailing words are a known region,
- * so a genuine city word before a non-region stays. Shared by
- * the weather, time, and bare-answer doors.
+ * in". Only fires when the trailing words are a known region
+ * or country ("Friday Harbor in Canada", R32), so a genuine
+ * city word before a non-region stays. Shared by the weather,
+ * time, and bare-answer doors.
  */
 export function dropPrepositionBeforeRegion(phrase: string): string {
   const tokens = phrase.split(/\s+/).filter(Boolean);
   for (const len of [2, 1]) {
     if (tokens.length <= len + 1) continue;
     const prep = tokens[tokens.length - len - 1];
-    if (!/^(?:in|for|at)$/i.test(prep)) continue;
-    if (knownRegionPhrase(tokens.slice(-len).join(" ")) !== null) {
+    if (!/^(?:in|for|at|near|around)$/i.test(prep)) continue;
+    const trailing = tokens.slice(-len).join(" ");
+    if (
+      knownRegionPhrase(trailing) !== null ||
+      countryNameFor(trailing) !== null
+    ) {
       tokens.splice(tokens.length - len - 1, 1);
+      return tokens.join(" ");
+    }
+    // "<region> state" is the stated region with its label
+    // ("Friday Harbor in Washington state", R32): the
+    // preposition and the label both belong to the sentence.
+    if (
+      len === 2 &&
+      tokens[tokens.length - 1].toLowerCase() === "state" &&
+      knownRegionPhrase(tokens[tokens.length - 2]) !== null
+    ) {
+      tokens.splice(tokens.length - len - 1, 1);
+      tokens.pop();
       return tokens.join(" ");
     }
   }
