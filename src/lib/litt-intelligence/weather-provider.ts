@@ -21,6 +21,8 @@ export interface GeoLocation {
   latitude: number;
   longitude: number;
   country: string;
+  /** Open-Meteo country_code, carried for code-to-code matching (R15). */
+  countryCode: string | null;
   admin1: string | null;
   timezone: string | null;
 }
@@ -82,6 +84,7 @@ export async function geocodeCity(
       latitude: number;
       longitude: number;
       country: string;
+      country_code?: string | null;
       admin1?: string | null;
       timezone?: string | null;
     }>;
@@ -94,6 +97,7 @@ export async function geocodeCity(
     latitude: r.latitude,
     longitude: r.longitude,
     country: r.country,
+    countryCode: r.country_code ?? null,
     admin1: r.admin1 ?? null,
     timezone: r.timezone ?? null,
   }));
@@ -146,6 +150,7 @@ export async function getCurrentWeather(
       latitude,
       longitude,
       country: "",
+      countryCode: null,
       admin1: null,
       timezone: null,
     },
@@ -219,6 +224,7 @@ export async function getHourlyForecast(
       latitude,
       longitude,
       country: "",
+      countryCode: null,
       admin1: null,
       timezone: null,
     },
@@ -300,6 +306,7 @@ export async function getDailyForecast(
       latitude,
       longitude,
       country: "",
+      countryCode: null,
       admin1: null,
       timezone: null,
     },

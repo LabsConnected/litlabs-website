@@ -27,6 +27,11 @@
 
 import "server-only";
 import { geocodeCity } from "./weather-provider";
+import {
+  countryMatches,
+  regionMatchesAdmin1,
+  splitPlacePhrase,
+} from "./place-region";
 
 /* ── Place → IANA timezone table ────────────────────────────────── */
 
@@ -55,6 +60,8 @@ const PLACE_TIMEZONES: Record<string, string> = {
   "atlanta": "America/New_York",
   "detroit": "America/Detroit",
   "grand haven": "America/Detroit",
+  "grand haven, michigan": "America/Detroit",
+  "grand haven michigan": "America/Detroit",
   "muskegon": "America/Detroit",
   "chicago": "America/Chicago",
   "houston": "America/Chicago",
@@ -251,7 +258,14 @@ function placeLookupKeys(place: string): string[] {
 type Geocoder = (
   city: string,
   count?: number,
-) => Promise<Array<{ timezone: string | null }>>;
+) => Promise<
+  Array<{
+    timezone: string | null;
+    admin1?: string | null;
+    country?: string | null;
+    countryCode?: string | null;
+  }>
+>;
 
 /**
  * Resolve a named place to its IANA timezone: curated table first
@@ -264,6 +278,8 @@ export async function resolveTimeZoneForPlace(
   geocode: Geocoder = geocodeCity,
 ): Promise<string | null> {
   const keys = placeLookupKeys(place);
+  const split = splitPlacePhrase(place);
+  const statedContext = Boolean(split?.region || split?.country);
 
   // The place may BE a timezone: "UTC", "Europe/London", "GMT".
   // Canonicalize through Intl so the returned zone is the proper
@@ -273,13 +289,43 @@ export async function resolveTimeZoneForPlace(
       return new Intl.DateTimeFormat("en-US", { timeZone: key })
         .resolvedOptions().timeZone;
     }
+  }
+  // Curated table: a bare city ("London", "Perth") or an exact
+  // composite key may answer offline. When a region/country was
+  // stated, a city-only key must NOT override it — "London,
+  // Ontario" is not Europe/London and "Perth, WA, AU" is not
+  // answered by guessing; the region-aware geocode below decides
+  // (round-2 claims 1 and 3).
+  for (const key of keys) {
+    if (statedContext && key !== keys[0]) continue;
     const tableHit = PLACE_TIMEZONES[key];
     if (tableHit) return tableHit;
   }
 
   try {
-    const results = await geocode(place, 1);
-    const tz = results[0]?.timezone ?? null;
+    // Region-aware geocoding (Larry, 2026-12-23; round-1 claim 6,
+    // round-2 claims 1–3): the full phrase "Spring Lake Michigan"
+    // geocodes to nothing, "Spring Lake" alone resolves North
+    // Carolina first, and "Windsor, Ontario" must geocode
+    // "Windsor" with Ontario as the match context. Split city +
+    // region + country through the shared phrase splitter —
+    // comma or not, abbreviation or full name, one country-aware
+    // normalization path — geocode the city part (ZIPs and
+    // unicode names intact), and when a region/country was
+    // stated only accept a result in it.
+    const region = split?.region ?? null;
+    const country = split?.country ?? null;
+    const cityPart = split?.city ?? place.split(",")[0].trim();
+    const results = await geocode(cityPart, region || country ? 10 : 1);
+    const match =
+      region || country
+        ? results.find(
+            (r) =>
+              (!region || regionMatchesAdmin1(region, r.admin1, country)) &&
+              countryMatches(country, r.country, r.countryCode),
+          )
+        : results[0];
+    const tz = match?.timezone ?? null;
     if (tz && isValidTimeZone(tz)) return tz;
   } catch {
     // Geocoder unreachable — resolution fails honestly below.

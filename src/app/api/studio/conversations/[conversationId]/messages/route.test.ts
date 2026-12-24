@@ -3485,6 +3485,47 @@ describe("POST /api/studio/conversations/[conversationId]/messages — turnKind 
     expect(assistantInserts[0].status).toBe("completed");
   });
 
+  // Silence bound (Larry, 2026-12-23): "if it's not able to respond,
+  // I'm sick of it where I have to stop it". A fast-lane provider
+  // that hangs must settle the turn ITSELF — failed, with the honest
+  // could-not-get-an-answer line — inside the bound, with no Stop
+  // press from Larry. Distinct from a user Stop (cancelled).
+  it("a hanging fast-lane provider settles itself failed with the honest line, no Stop needed", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(streamText).mockImplementation((_prompt: any, _onChunk: any, opts: any) => {
+        return new Promise((_res, rej) => {
+          opts?.signal?.addEventListener(
+            "abort",
+            () => rej(new DOMException("The operation was aborted.", "AbortError")),
+            { once: true },
+          );
+        }) as any;
+      });
+
+      const postPromise = POST(
+        makeRequest({ message: "hey what's up", clientRequestId: "req-fast-lane-hang" }),
+        { params: Promise.resolve({ conversationId: "conv-123" }) },
+      );
+      // Let the lane register and call the provider, then run the
+      // clock past the fast-lane silence bound.
+      await vi.waitFor(() => {
+        expect(streamText).toHaveBeenCalled();
+      });
+      await vi.advanceTimersByTimeAsync(31_000);
+      const res = await postPromise;
+      expect(res.status).toBe(200);
+      const { events } = await readSSE(res);
+      const doneEvents = events.filter((e) => e.type === "done");
+      expect(doneEvents.length).toBe(1);
+      expect(doneEvents[0].assistantMessage.status).toBe("failed");
+      expect(doneEvents[0].assistantMessage.content).toContain("could not get an answer");
+      expect(getActiveExecution("conv-123")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Voice round-3 sibling branches (PR #1363 follow-up): the web-search
   // and project-question fast paths had the greeting lane's exact shape —
   // async work with no registered execution, reply persisted as

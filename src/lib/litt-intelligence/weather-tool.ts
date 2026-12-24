@@ -18,6 +18,11 @@ import type { UserContext } from "./user-context";
 import { formatTemperature } from "./user-context";
 import { checkPermission, recordToolCall } from "./permission-gate";
 import {
+  countryMatches,
+  normalizeRegion,
+  regionMatchesAdmin1,
+} from "./place-region";
+import {
   geocodeCity,
   getCurrentWeather,
   getHourlyForecast,
@@ -59,16 +64,45 @@ export async function fetchWeatherForUser(
     lon = ctx.location.longitude;
     locationName = ctx.location.city ?? `${lat.toFixed(2)}, ${lon.toFixed(2)}`;
   } else if (ctx.location.city) {
-    const geo = await geocodeCity(ctx.location.city);
-    if (geo.length === 0) {
+    // Region-aware selection (Larry, 2026-12-23): same-name cities
+    // geocode in population order — "Spring Lake" alone resolves to
+    // North Carolina, not Michigan. When the user stated a region,
+    // only a result in that region may answer; no match is stated
+    // plainly instead of silently serving another state's weather.
+    // A ZIP city value resolves directly through the geocoder.
+    // One normalization path, country-aware (round-1 claim 1,
+    // round-2 claim 3): a saved/platform region code ("MI")
+    // normalizes to the full name admin1 carries, exactly as an
+    // explicitly parsed region does — and a non-US country keeps
+    // the region as stated ("WA" + AU is Western Australia,
+    // never Washington). A stated country must match too.
+    const region = normalizeRegion(ctx.location.region, ctx.location.country);
+    const country = ctx.location.country;
+    const geo = await geocodeCity(
+      ctx.location.city,
+      region || country ? 10 : 1,
+    );
+    const match =
+      region || country
+        ? geo.find(
+            (g) =>
+              (!region ||
+                regionMatchesAdmin1(region, g.admin1, country)) &&
+              countryMatches(country, g.country, g.countryCode),
+          )
+        : geo[0];
+    if (!match) {
+      const where = [region, country].filter(Boolean).join(", ");
       return {
         success: false,
-        error: `Could not find coordinates for "${ctx.location.city}".`,
+        error: where
+          ? `I couldn't find "${ctx.location.city}" in ${where}, so I won't guess with another place's weather. Check the city and state and ask again.`
+          : `Could not find coordinates for "${ctx.location.city}".`,
       };
     }
-    lat = geo[0].latitude;
-    lon = geo[0].longitude;
-    locationName = geo[0].name;
+    lat = match.latitude;
+    lon = match.longitude;
+    locationName = match.admin1 ? `${match.name}, ${match.admin1}` : match.name;
   } else {
     return {
       success: false,

@@ -1,0 +1,1656 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+/**
+ * Weather/time place handling (Larry's live voice test, 2026-12-23):
+ *  - "what is the weather like in Spring Lake Michigan" re-asked
+ *    "what city should I check?" — the stated place was dropped.
+ *  - A bare place answer to that ask ("Michigan Spring Lake
+ *    Michigan", "49456 Spring Lake Michigan") started over instead
+ *    of completing the pending ask.
+ *  - "what time is it" interrogated for a city instead of answering
+ *    in the user's (device) timezone.
+ * Geocoding facts pinned here (verified against Open-Meteo):
+ * "Spring Lake" alone resolves North Carolina first; the Michigan
+ * Spring Lake is third (admin1 Michigan, ZIP 49456); the phrase
+ * "Spring Lake Michigan" geocodes to nothing; "49456" geocodes to
+ * Spring Lake, Michigan. Region-aware selection is therefore part
+ * of honoring a stated place — never silently the wrong state.
+ */
+
+vi.mock("@/lib/supabase-admin", () => ({
+  getAdminSupabase: () => {
+    throw new Error("not configured");
+  },
+  isAdminSupabaseConfigured: () => false,
+}));
+
+vi.mock("@/lib/connectors/connector-repository", () => ({
+  getUserPreferences: vi.fn().mockResolvedValue(null),
+  getCapabilityStatus: vi.fn().mockResolvedValue(null),
+  upsertCapability: vi.fn().mockResolvedValue(true),
+  logConnectorAction: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("@/lib/litt-intelligence/user-context", () => ({
+  getUserContext: vi.fn(),
+  formatTemperature: (ctx: { temperatureUnit: string }, tempC: number) =>
+    ctx.temperatureUnit === "celsius"
+      ? `${Math.round(tempC)}°C`
+      : `${Math.round((tempC * 9) / 5 + 32)}°F`,
+  hasLocation: (ctx: { location: { city: string | null; source: string } }) =>
+    ctx.location.source !== "none" && ctx.location.city != null,
+}));
+
+import {
+  detectAndExecuteTool,
+  detectToolIntent,
+  extractExplicitPlace,
+  parsePlaceAnswer,
+} from "@/lib/litt-intelligence/tool-executor";
+import type { UserContext } from "@/lib/litt-intelligence/user-context";
+import {
+  countryMatches,
+  countryNameFor,
+  normalizeCountry,
+  normalizeRegion,
+  regionMatchesAdmin1,
+  splitPlacePhrase,
+} from "@/lib/litt-intelligence/place-region";
+
+const { getUserContext } = await import(
+  "@/lib/litt-intelligence/user-context"
+);
+
+const mockFetch = vi.fn();
+vi.stubGlobal("fetch", mockFetch);
+
+function makeCtx(overrides: Partial<UserContext> = {}): UserContext {
+  return {
+    userId: "user_test1",
+    displayName: "Larry",
+    email: "larry@test.com",
+    timezone: null,
+    locale: "en-US",
+    temperatureUnit: "fahrenheit",
+    distanceUnit: "imperial",
+    location: {
+      city: null,
+      region: null,
+      country: null,
+      latitude: null,
+      longitude: null,
+      source: "none",
+    },
+    newsInterests: [],
+    dailyBriefingEnabled: false,
+    dailyBriefingTime: null,
+    capabilities: {},
+    fetchedAt: Date.now(),
+    ...overrides,
+  } as UserContext;
+}
+
+const SPRING_LAKES = [
+  { name: "Spring Lake", latitude: 35.16794, longitude: -78.97281, country: "United States", admin1: "North Carolina", timezone: "America/New_York" },
+  { name: "Spring Lake", latitude: 40.15345, longitude: -74.02819, country: "United States", admin1: "New Jersey", timezone: "America/New_York" },
+  { name: "Spring Lake", latitude: 43.07696, longitude: -86.197, country: "United States", admin1: "Michigan", timezone: "America/Detroit" },
+];
+
+function stubProviderFetch() {
+  mockFetch.mockImplementation(async (input: unknown) => {
+    const url = String(input);
+    if (url.includes("geocoding-api")) {
+      const name = decodeURIComponent(new URL(url).searchParams.get("name") ?? "");
+      const lowerName = name.toLowerCase();
+      const results =
+        name === "49456"
+          ? [SPRING_LAKES[2]]
+          : name === "32501"
+            ? [{ name: "Pensacola", latitude: 30.42, longitude: -87.22, country: "United States", admin1: "Florida", timezone: "America/Chicago" }]
+            : lowerName === "florida"
+              ? [{ name: "Florida", latitude: -34.1, longitude: -56.21, country: "Uruguay", admin1: "Florida", timezone: "America/Montevideo" }]
+              : lowerName === "windsor"
+                ? [
+                    { name: "Windsor", latitude: 51.48, longitude: -0.61, country: "United Kingdom", admin1: "England", timezone: "Europe/London" },
+                    { name: "Windsor", latitude: 42.32, longitude: -83.03, country: "Canada", admin1: "Ontario", timezone: "America/Toronto" },
+                  ]
+                : lowerName === "perth"
+                  ? [
+                      { name: "Perth", latitude: 56.4, longitude: -3.43, country: "United Kingdom", admin1: "Scotland", timezone: "Europe/London" },
+                      { name: "Perth", latitude: -31.95, longitude: 115.86, country: "Australia", admin1: "Western Australia", timezone: "Australia/Perth" },
+                    ]
+                  : lowerName === "toronto"
+                    ? [{ name: "Toronto", latitude: 43.7, longitude: -79.42, country: "Canada", admin1: "Ontario", timezone: "America/Toronto" }]
+                    : lowerName === "tromsø"
+                      ? [{ name: "Tromsø", latitude: 69.65, longitude: 18.96, country: "Norway", admin1: "Troms", timezone: "Europe/Oslo" }]
+                      : lowerName === "são paulo"
+                        ? [{ name: "São Paulo", latitude: -23.55, longitude: -46.64, country: "Brazil", admin1: "São Paulo", timezone: "America/Sao_Paulo" }]
+                        : lowerName === "münchen"
+                          ? [{ name: "München", latitude: 48.14, longitude: 11.58, country: "Germany", admin1: "Bavaria", timezone: "Europe/Berlin" }]
+                          : lowerName === "prague"
+                            ? [
+                                { name: "Prague", latitude: 35.49, longitude: -96.69, country: "United States", country_code: "US", admin1: "Oklahoma", timezone: "America/Chicago" },
+                                { name: "Prague", latitude: 50.09, longitude: 14.42, country: "Czechia", country_code: "CZ", admin1: "Prague", timezone: "Europe/Prague" },
+                              ]
+                            : lowerName === "pristina"
+                              ? [{ name: "Pristina", latitude: 42.67, longitude: 21.16, country: "Kosovo", country_code: "XK", admin1: "Pristina", timezone: "Europe/Belgrade" }]
+                          : name.toLowerCase().includes("spring lake") && !name.toLowerCase().includes("michigan")
+            ? SPRING_LAKES
+            : name.toLowerCase().includes("grand haven")
+              ? [{ name: "Grand Haven", latitude: 43.0631, longitude: -86.2284, country: "United States", admin1: "Michigan", timezone: "America/Detroit" }]
+              : name.toLowerCase().includes("new york")
+                ? [{ name: "New York", latitude: 40.71427, longitude: -74.00597, country: "United States", admin1: "New York", timezone: "America/New_York" }]
+                : [];
+      return { ok: true, json: async () => ({ results }) };
+    }
+    if (url.includes("api.open-meteo.com")) {
+      return {
+        ok: true,
+        json: async () => ({
+          current: {
+            time: "2026-12-23T16:12",
+            temperature_2m: 1,
+            apparent_temperature: -3,
+            relative_humidity_2m: 80,
+            wind_speed_10m: 14,
+            wind_direction_10m: 270,
+            weather_code: 71,
+            is_day: 1,
+          },
+          daily: {
+            time: ["2026-12-23", "2026-12-24", "2026-12-25"],
+            temperature_2m_max: [2, 4, 0],
+            temperature_2m_min: [-2, -1, -5],
+            weather_code: [71, 3, 71],
+            precipitation_sum: [1.2, 0, 2.0],
+            precipitation_probability_max: [80, 20, 90],
+            wind_speed_10m_max: [18, 12, 22],
+            sunrise: ["2026-12-23T08:05", "2026-12-24T08:06", "2026-12-25T08:06"],
+            sunset: ["2026-12-23T17:12", "2026-12-24T17:13", "2026-12-25T17:14"],
+          },
+        }),
+      };
+    }
+    return { ok: true, json: async () => ({ results: [] }) };
+  });
+}
+
+const ASK_HISTORY = [
+  { role: "user" as const, content: "how is the weather today" },
+  { role: "assistant" as const, content: "Sure — what city should I check?" },
+];
+
+describe("extractExplicitPlace", () => {
+  it("keeps a stated city + state, even when the city starts with a season word", () => {
+    expect(extractExplicitPlace("what is the weather like in Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(extractExplicitPlace("weather in Grand Haven")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in Spring Lake, MI")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+  });
+
+  it("still rejects non-places", () => {
+    expect(extractExplicitPlace("weather in spring")).toBeNull();
+    expect(extractExplicitPlace("weather in the morning")).toBeNull();
+    expect(extractExplicitPlace("how is the weather today")).toBeNull();
+  });
+
+  it("extracts a stated ZIP", () => {
+    expect(extractExplicitPlace("weather in 49456")).toEqual({
+      city: "49456",
+      region: null,
+    });
+  });
+});
+
+describe("parsePlaceAnswer", () => {
+  it("parses the shapes Larry actually answered with", () => {
+    expect(parsePlaceAnswer("Michigan Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("49456 Spring Lake Michigan")).toEqual({
+      city: "49456",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("Spring Lake")).toEqual({
+      city: "Spring Lake",
+      region: null,
+    });
+  });
+
+  it("rejects non-place replies", () => {
+    expect(parsePlaceAnswer("never mind")).toBeNull();
+    expect(parsePlaceAnswer("yes")).toBeNull();
+    expect(parsePlaceAnswer("what can you do for me")).toBeNull();
+  });
+});
+
+describe("detectAndExecuteTool — stated place is honored", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(makeCtx());
+    stubProviderFetch();
+  });
+
+  it("answers weather for the stated Spring Lake, Michigan — no re-ask, no wrong state", async () => {
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "what is the weather like in Spring Lake Michigan",
+    );
+    expect(result.executed).toBe(true);
+    expect(result.toolId).toBe("weather");
+    expect(result.text).not.toContain("what city");
+    expect(result.text).toContain("Spring Lake");
+    expect(result.text).toContain("Michigan");
+  });
+
+  it("says so plainly when the stated state has no such place — never another state's weather", async () => {
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "what is the weather like in Spring Lake Texas",
+    );
+    expect(result.executed).toBe(true);
+    expect(result.text).toContain("Texas");
+    expect(result.text).not.toContain("North Carolina");
+    expect(result.text).not.toMatch(/°F/);
+  });
+
+  it("a bare place answer completes the pending weather ask", async () => {
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "Michigan Spring Lake Michigan",
+      { history: ASK_HISTORY },
+    );
+    expect(result.executed).toBe(true);
+    expect(result.toolId).toBe("weather");
+    expect(result.text).toContain("Michigan");
+    expect(result.text).not.toContain("what city");
+  });
+
+  it("a ZIP answer completes the pending weather ask", async () => {
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "49456 Spring Lake Michigan",
+      { history: ASK_HISTORY },
+    );
+    expect(result.executed).toBe(true);
+    expect(result.toolId).toBe("weather");
+    expect(result.text).toContain("Spring Lake");
+    expect(result.text).toContain("Michigan");
+  });
+
+  it("control: no place anywhere still asks once", async () => {
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "how is the weather today",
+    );
+    expect(result.executed).toBe(true);
+    expect(result.text).toContain("what city should I check?");
+  });
+
+  it("control: a non-place reply after the ask does not fire weather", async () => {
+    const result = await detectAndExecuteTool("user_test1", "never mind", {
+      history: ASK_HISTORY,
+    });
+    expect(result.toolId).not.toBe("weather");
+  });
+});
+
+describe("detectAndExecuteTool — bare time question", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(makeCtx());
+    stubProviderFetch();
+  });
+
+  it("answers in the device timezone instead of interrogating for a city", async () => {
+    const result = await detectAndExecuteTool("user_test1", "what time is it", {
+      now: new Date("2026-12-23T21:12:00.000Z"),
+      clientTimeZone: "America/Detroit",
+    });
+    expect(result.executed).toBe(true);
+    expect(result.toolId).toBe("time");
+    expect(result.text).toContain("4:12 PM EST");
+    expect(result.text).toContain("America/Detroit");
+    expect(result.text).not.toContain("which city");
+  });
+
+  it("a bare place answer completes the pending time ask", async () => {
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "Spring Lake Michigan",
+      {
+        now: new Date("2026-12-23T21:12:00.000Z"),
+        history: [
+          { role: "user" as const, content: "what time is it" },
+          {
+            role: "assistant" as const,
+            content:
+              "Sure — which city should I use? I compute the time from the server clock, so I need a place to pin it to.",
+          },
+        ],
+      },
+    );
+    expect(result.executed).toBe(true);
+    expect(result.toolId).toBe("time");
+    expect(result.text).toContain("4:12 PM EST");
+  });
+
+  it("control: no timezone known anywhere still asks", async () => {
+    const result = await detectAndExecuteTool("user_test1", "what time is it", {
+      now: new Date("2026-12-23T21:12:00.000Z"),
+    });
+    expect(result.executed).toBe(true);
+    expect(result.text).toContain("which city should I use?");
+  });
+
+  it("an invalid client timezone is ignored, never computed with", async () => {
+    const result = await detectAndExecuteTool("user_test1", "what time is it", {
+      now: new Date("2026-12-23T21:12:00.000Z"),
+      clientTimeZone: "Not/AZone",
+    });
+    expect(result.text).toContain("which city should I use?");
+  });
+});
+
+/**
+ * PR #1364 review round (Greptile, seven claims, all triaged REAL
+ * by execution). Rules as written
+ * before the fix:
+ *
+ * R1 ONE region normalization path. Every region source — parsed
+ *    from the message, saved in preferences, platform geo header,
+ *    abbreviation, any case — normalizes through the same function
+ *    to the full state name before any admin1 comparison. Claims 1
+ *    (saved "MI") and 6 (time "Spring Lake, MI") are one defect at
+ *    two doors.
+ * R2 Completing a pending ask answers the question that was asked:
+ *    the place-answer branch carries the pending ask's weather type
+ *    and day offset ("weather tomorrow?" + city = tomorrow's
+ *    forecast, never current). Claim 2.
+ * R3 Place-answer acceptance is conservative: URLs, links, emails,
+ *    and domain-shaped text never parse as places, and a fresh
+ *    fetch intent wins over the pending ask. Claim 3.
+ * R4 The extractor capture grammar terminates a place at
+ *    forecast-time words (today, tomorrow, tonight, this/next +
+ *    week/weekend, day names): "weather in New York this week"
+ *    captures "New York". Claim 4.
+ * R5 "<state> City" is a city name, not city + region: a leading
+ *    state is stripped only when the remainder is a real place,
+ *    never when it is a lone generic suffix (City/Town/Village).
+ *    "New York City" parses as that city with no region asserted —
+ *    the phrase states none, and asserting one would misdirect
+ *    "Michigan City" (Indiana) to Michigan. Claim 5.
+ * R6 Direct time questions split city + trailing region with or
+ *    without a comma, through the same phrase splitter and R1
+ *    normalization. Claim 6.
+ * (Claim 7, banner suppression keyed on settlement kind, is pinned
+ * in turn-silence.test.ts and the cancelled-quiet hook tests.)
+ */
+describe("PR #1364 review round — place machinery edges", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(makeCtx());
+    stubProviderFetch();
+  });
+
+  it("claim 4: forecast-time words terminate the captured place", () => {
+    expect(extractExplicitPlace("weather in New York this week")).toEqual({
+      city: "New York",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in Austin tomorrow")).toEqual({
+      city: "Austin",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in Paris tonight")).toEqual({
+      city: "Paris",
+      region: null,
+    });
+    expect(
+      extractExplicitPlace("weather in Spring Lake Michigan this week"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(extractExplicitPlace("forecast for Grand Haven on Friday")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in Grand Haven next weekend")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    // Controls: plain captures unchanged.
+    expect(extractExplicitPlace("weather in New York")).toEqual({
+      city: "New York",
+      region: null,
+    });
+    expect(extractExplicitPlace("what is the weather like in Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+  });
+
+  it("claim 5: region-suffixed cities parse as the city they are", () => {
+    expect(parsePlaceAnswer("New York City")).toEqual({
+      city: "New York City",
+      region: null,
+    });
+    expect(parsePlaceAnswer("Kansas City")).toEqual({
+      city: "Kansas City",
+      region: null,
+    });
+    expect(parsePlaceAnswer("Oklahoma City")).toEqual({
+      city: "Oklahoma City",
+      region: null,
+    });
+    expect(parsePlaceAnswer("Michigan City")).toEqual({
+      city: "Michigan City",
+      region: null,
+    });
+    expect(parsePlaceAnswer("Texas City")).toEqual({
+      city: "Texas City",
+      region: null,
+    });
+    // Controls: state-first spoken shapes still strip.
+    expect(parsePlaceAnswer("Michigan Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("Texas Austin")).toEqual({
+      city: "Austin",
+      region: "Texas",
+    });
+    expect(parsePlaceAnswer("New York Albany")).toEqual({
+      city: "Albany",
+      region: "New York",
+    });
+  });
+
+  it("claim 3: links, emails, and domains never parse as places", () => {
+    expect(parsePlaceAnswer("https://example.com")).toBeNull();
+    expect(parsePlaceAnswer("http://example.com/weather")).toBeNull();
+    expect(parsePlaceAnswer("www.example.com")).toBeNull();
+    expect(parsePlaceAnswer("example.com")).toBeNull();
+    expect(parsePlaceAnswer("larry@example.com")).toBeNull();
+    expect(parsePlaceAnswer("12345")).toEqual({ city: "12345", region: null });
+    expect(parsePlaceAnswer("123")).toBeNull();
+  });
+
+  it("claim 3: a fresh fetch intent wins over the pending weather ask", () => {
+    const intent = detectToolIntent("https://example.com", ASK_HISTORY);
+    expect(intent?.tool).toBe("web_fetch");
+  });
+
+  it("claim 2: completing a pending forecast ask keeps type and day offset", () => {
+    const tomorrowAsk = [
+      { role: "user" as const, content: "What's the weather tomorrow?" },
+      { role: "assistant" as const, content: "Sure — what city should I check?" },
+    ];
+    expect(detectToolIntent("Grand Haven", tomorrowAsk)).toMatchObject({
+      tool: "weather",
+      weatherType: "daily",
+      weatherDayOffset: 1,
+    });
+    expect(detectToolIntent("49456", tomorrowAsk)).toMatchObject({
+      tool: "weather",
+      weatherType: "daily",
+      weatherDayOffset: 1,
+    });
+    expect(detectToolIntent("Spring Lake Michigan", tomorrowAsk)).toMatchObject({
+      tool: "weather",
+      weatherType: "daily",
+      weatherDayOffset: 1,
+    });
+
+    const weekAsk = [
+      { role: "user" as const, content: "What's the weather this week?" },
+      { role: "assistant" as const, content: "Sure — what city should I check?" },
+    ];
+    expect(detectToolIntent("Grand Haven", weekAsk)).toMatchObject({
+      tool: "weather",
+      weatherType: "daily",
+      weatherDayOffset: 0,
+    });
+
+    // Control: a pending current-weather ask still completes current.
+    expect(detectToolIntent("Grand Haven", ASK_HISTORY)).toMatchObject({
+      tool: "weather",
+      weatherType: "current",
+      weatherDayOffset: 0,
+    });
+  });
+
+  it("claim 2: the completed forecast answer is tomorrow's, not current", async () => {
+    const result = await detectAndExecuteTool("user_test1", "Grand Haven", {
+      history: [
+        { role: "user" as const, content: "What's the weather tomorrow?" },
+        { role: "assistant" as const, content: "Sure — what city should I check?" },
+      ],
+    });
+    expect(result.executed).toBe(true);
+    expect(result.toolId).toBe("weather");
+    expect(result.text).toContain("Tomorrow");
+    expect(result.text).toContain("Grand Haven");
+  });
+
+  it("claim 1: a saved region as abbreviation, lowercase, or full name all match", async () => {
+    for (const region of ["MI", "mi", "Michigan", "michigan"]) {
+      (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(
+        makeCtx({
+          location: {
+            city: "Spring Lake",
+            region,
+            country: "US",
+            latitude: null,
+            longitude: null,
+            source: "confirmed",
+          },
+        }),
+      );
+      const result = await detectAndExecuteTool(
+        "user_test1",
+        "how is the weather today",
+      );
+      expect(result.executed).toBe(true);
+      expect(result.text).toContain("Spring Lake");
+      expect(result.text).toContain("Michigan");
+      expect(result.text).not.toContain("couldn't find");
+    }
+  });
+
+  it("claim 6: direct time questions split city + region, comma or not", async () => {
+    for (const q of [
+      "what time is it in Spring Lake Michigan",
+      "what time is it in Spring Lake, MI",
+      "what time is it in Spring Lake, mi",
+      "what time is it in Spring Lake, Michigan",
+    ]) {
+      const result = await detectAndExecuteTool("user_test1", q, {
+        now: new Date("2026-12-23T21:12:00.000Z"),
+      });
+      expect(result.executed).toBe(true);
+      expect(result.toolId).toBe("time");
+      expect(result.text).toContain("4:12 PM EST");
+      expect(result.text).toContain("America/Detroit");
+    }
+  });
+});
+
+/**
+ * PR #1364 review round 2 (four claims, all triaged REAL):
+ *  1. "Windsor, Ontario" swallowed the comma region into the city
+ *     because Ontario is not a US state; the geocoder got
+ *     "Windsor Ontario" and returned nothing.
+ *  2. ASCII-only cleanup stripped ZIPs ("32501, Florida" became
+ *     the city "Florida") and non-ASCII letters ("Tromsø" became
+ *     "Troms").
+ *  3. normalizeRegion("WA") expanded to "Washington" with no
+ *     country awareness: Perth/WA/AU rendered and matched as
+ *     Perth, Washington, AU.
+ *  4. A test comment carried a local filesystem path banned by
+ *     the repo rules (removed above; no behavior).
+ * Rules as written before the fix:
+ *
+ * R8 COUNTRY AWARENESS. Region normalization knows the country
+ *    context. A US state alias expands only in US context, or
+ *    when no country is stated (stated precedence: with no
+ *    country, a colliding alias reads as the US state — "Perth,
+ *    WA" alone is Washington and fails honestly rather than
+ *    guessing Australia). With a non-US country present the
+ *    region passes through exactly as stated, never rewritten to
+ *    a US state: Perth, WA, AU stays Perth, WA, AU. Admin1
+ *    matching expands the stated code inside its own country
+ *    (WA/AU matches "Western Australia", ON/CA matches
+ *    "Ontario") without rewriting the stated value.
+ * R9 THE COMMA SLOT IS A REGION SLOT regardless of country:
+ *    "Windsor, Ontario" splits city/region and the region is
+ *    carried to the geocoder match as admin1 context, never
+ *    swallowed into the city name. A trailing known country
+ *    ("Perth, WA, AU", "Paris, France") is country context,
+ *    matched against the geocoder's country, not a region.
+ * R10 NOTHING IS STRIPPED SILENTLY. A stated ZIP survives as a
+ *    ZIP and resolves as one, with a stated region kept as the
+ *    cross-check, in either order ("32501, Florida" and
+ *    "Florida 32501"). Unicode place names survive intact to
+ *    the geocoder ("Tromsø", "São Paulo", "München"). Cleanup
+ *    removes punctuation and spacing, never letters or digits
+ *    that carry place meaning.
+ * R11 HONESTY. No wrong-country or wrong-state guessing: when
+ *    the stated region/country cannot be matched, the answer
+ *    says so plainly instead of serving a same-named place
+ *    elsewhere. R1–R7 behavior is preserved throughout.
+ */
+describe("PR #1364 review round 2 — country-aware place machinery", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(makeCtx());
+    stubProviderFetch();
+  });
+
+  it("claim 1/R9: the comma slot is a region slot regardless of country", () => {
+    expect(splitPlacePhrase("Windsor, Ontario")).toEqual({
+      city: "Windsor",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(splitPlacePhrase("Windsor Ontario")).toEqual({
+      city: "Windsor",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(splitPlacePhrase("Toronto, ON")).toEqual({
+      city: "Toronto",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(splitPlacePhrase("Toronto, ON, CA")).toEqual({
+      city: "Toronto",
+      region: "ON",
+      country: "CA",
+    });
+    expect(splitPlacePhrase("Vancouver, British Columbia")).toEqual({
+      city: "Vancouver",
+      region: "British Columbia",
+      country: "CA",
+    });
+    expect(splitPlacePhrase("Paris, France")).toEqual({
+      city: "Paris",
+      region: null,
+      country: "FR",
+    });
+  });
+
+  it("claim 3/R8: a non-US country keeps the region exactly as stated", () => {
+    expect(splitPlacePhrase("Perth, WA, AU")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+    expect(splitPlacePhrase("Perth WA AU")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+    expect(splitPlacePhrase("Sydney, NSW, AU")).toEqual({
+      city: "Sydney",
+      region: "NSW",
+      country: "AU",
+    });
+    // No country stated: unique AU/CA codes still read as their
+    // own region; a colliding alias reads as the US state (R8
+    // precedence), so "Perth, WA" alone never guesses Australia.
+    expect(splitPlacePhrase("Sydney, NSW")).toEqual({
+      city: "Sydney",
+      region: "New South Wales",
+      country: "AU",
+    });
+    expect(splitPlacePhrase("Adelaide, SA")).toEqual({
+      city: "Adelaide",
+      region: "South Australia",
+      country: "AU",
+    });
+    expect(splitPlacePhrase("Perth, WA")).toEqual({
+      city: "Perth",
+      region: "Washington",
+    });
+    // Controls: US shapes unchanged.
+    expect(splitPlacePhrase("Spring Lake, MI")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(splitPlacePhrase("Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(splitPlacePhrase("Kansas City")).toEqual({
+      city: "Kansas City",
+      region: null,
+    });
+  });
+
+  it("claim 3/R8: normalizeRegion and admin1 matching are country-aware", () => {
+    expect(normalizeRegion("WA", "AU")).toBe("WA");
+    expect(normalizeRegion("WA", "US")).toBe("Washington");
+    expect(normalizeRegion("WA")).toBe("Washington");
+    expect(normalizeRegion("MI", "US")).toBe("Michigan");
+    expect(normalizeRegion("ON", "CA")).toBe("ON");
+    expect(normalizeRegion("ON")).toBe("Ontario");
+    expect(normalizeRegion("NSW", "AU")).toBe("NSW");
+    expect(normalizeRegion("NSW")).toBe("New South Wales");
+    expect(normalizeRegion("Ontario")).toBe("Ontario");
+    expect(normalizeRegion("Ontario", "CA")).toBe("Ontario");
+
+    expect(regionMatchesAdmin1("WA", "Western Australia", "AU")).toBe(true);
+    expect(regionMatchesAdmin1("WA", "Washington", "AU")).toBe(false);
+    expect(regionMatchesAdmin1("WA", "Washington", "US")).toBe(true);
+    expect(regionMatchesAdmin1("ON", "Ontario", "CA")).toBe(true);
+    expect(regionMatchesAdmin1("NT", "Northern Territory", "AU")).toBe(true);
+    expect(regionMatchesAdmin1("NT", "Northwest Territories", "CA")).toBe(true);
+    expect(regionMatchesAdmin1("Ontario", "Ontario")).toBe(true);
+    expect(regionMatchesAdmin1("MI", "Michigan", "US")).toBe(true);
+  });
+
+  it("claim 2/R10: ZIPs survive as ZIPs, region kept as cross-check, either order", () => {
+    for (const phrase of [
+      "32501, Florida",
+      "Florida, 32501",
+      "32501 Florida",
+      "Florida 32501",
+    ]) {
+      expect(splitPlacePhrase(phrase)).toEqual({
+        city: "32501",
+        region: "Florida",
+      });
+    }
+    expect(extractExplicitPlace("weather in 32501, Florida")).toEqual({
+      city: "32501",
+      region: "Florida",
+    });
+    expect(extractExplicitPlace("weather in Florida 32501")).toEqual({
+      city: "32501",
+      region: "Florida",
+    });
+    expect(parsePlaceAnswer("32501, Florida")).toEqual({
+      city: "32501",
+      region: "Florida",
+    });
+    expect(parsePlaceAnswer("Florida 32501")).toEqual({
+      city: "32501",
+      region: "Florida",
+    });
+    // Controls: Larry's exact shapes still complete.
+    expect(parsePlaceAnswer("49456 Spring Lake Michigan")).toEqual({
+      city: "49456",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("Michigan Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+  });
+
+  it("claim 2/R10: unicode place names survive intact", () => {
+    expect(splitPlacePhrase("Tromsø")).toEqual({ city: "Tromsø", region: null });
+    expect(splitPlacePhrase("São Paulo")).toEqual({
+      city: "São Paulo",
+      region: null,
+    });
+    expect(splitPlacePhrase("München")).toEqual({ city: "München", region: null });
+    expect(extractExplicitPlace("weather in Tromsø")).toEqual({
+      city: "Tromsø",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in São Paulo")).toEqual({
+      city: "São Paulo",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in München")).toEqual({
+      city: "München",
+      region: null,
+    });
+    expect(parsePlaceAnswer("Tromsø")).toEqual({ city: "Tromsø", region: null });
+    expect(parsePlaceAnswer("Montréal, QC")).toEqual({
+      city: "Montréal",
+      region: "Quebec",
+      country: "CA",
+    });
+  });
+
+  it("crosses: Canadian provinces and AU state codes parse as regions", () => {
+    const cases: Array<[string, string, string]> = [
+      ["Toronto, ON", "Ontario", "CA"],
+      ["Vancouver, BC", "British Columbia", "CA"],
+      ["Montreal, QC", "Quebec", "CA"],
+      ["Calgary, AB", "Alberta", "CA"],
+      ["Winnipeg, MB", "Manitoba", "CA"],
+      ["Regina, SK", "Saskatchewan", "CA"],
+      ["Halifax, NS", "Nova Scotia", "CA"],
+      ["Fredericton, NB", "New Brunswick", "CA"],
+      ["Charlottetown, PE", "Prince Edward Island", "CA"],
+      ["Whitehorse, YT", "Yukon", "CA"],
+      ["Iqaluit, NU", "Nunavut", "CA"],
+      ["Sydney, NSW", "New South Wales", "AU"],
+      ["Melbourne, VIC", "Victoria", "AU"],
+      ["Brisbane, QLD", "Queensland", "AU"],
+      ["Adelaide, SA", "South Australia", "AU"],
+      ["Hobart, TAS", "Tasmania", "AU"],
+      ["Canberra, ACT", "Australian Capital Territory", "AU"],
+    ];
+    for (const [phrase, region, country] of cases) {
+      expect(splitPlacePhrase(phrase)).toMatchObject({ region, country });
+    }
+    // NT collides (AU Northern Territory / CA Northwest
+    // Territories): with no country it stays exactly as stated
+    // and the city + admin1 match disambiguate.
+    expect(splitPlacePhrase("Darwin, NT")).toEqual({
+      city: "Darwin",
+      region: "NT",
+    });
+    expect(splitPlacePhrase("Yellowknife, NT")).toEqual({
+      city: "Yellowknife",
+      region: "NT",
+    });
+    expect(splitPlacePhrase("Darwin, NT, AU")).toEqual({
+      city: "Darwin",
+      region: "NT",
+      country: "AU",
+    });
+  });
+
+  it("claim 1: weather in Windsor, Ontario answers Windsor, Ontario — never England", async () => {
+    expect(extractExplicitPlace("weather in Windsor, Ontario")).toEqual({
+      city: "Windsor",
+      region: "Ontario",
+      country: "CA",
+    });
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "weather in Windsor, Ontario",
+    );
+    expect(result.executed).toBe(true);
+    expect(result.toolId).toBe("weather");
+    expect(result.text).toContain("Windsor");
+    expect(result.text).toContain("Ontario");
+    expect(result.text).not.toContain("England");
+    expect(result.text).not.toContain("couldn't find");
+  });
+
+  it("claim 3: weather in Perth, WA, AU answers Western Australia — never Washington", async () => {
+    expect(extractExplicitPlace("weather in Perth, WA, AU")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "weather in Perth, WA, AU",
+    );
+    expect(result.executed).toBe(true);
+    expect(result.text).toContain("Perth");
+    expect(result.text).toContain("Western Australia");
+    expect(result.text).not.toContain("Washington");
+    expect(result.text).not.toContain("Scotland");
+  });
+
+  it("claim 2: a stated ZIP resolves as a ZIP, never as the region name", async () => {
+    for (const q of ["weather in 32501, Florida", "weather in Florida 32501"]) {
+      const result = await detectAndExecuteTool("user_test1", q);
+      expect(result.executed).toBe(true);
+      expect(result.text).toContain("Pensacola");
+      expect(result.text).toContain("Florida");
+      expect(result.text).not.toContain("Uruguay");
+    }
+  });
+
+  it("claim 2: unicode cities reach the geocoder intact", async () => {
+    const tromso = await detectAndExecuteTool("user_test1", "weather in Tromsø");
+    expect(tromso.text).toContain("Tromsø");
+    const saoPaulo = await detectAndExecuteTool(
+      "user_test1",
+      "weather in São Paulo",
+    );
+    expect(saoPaulo.text).toContain("São Paulo");
+  });
+
+  it("claim 3: saved Perth/WA/AU and Windsor/Ontario/CA match their own country", async () => {
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeCtx({
+        location: {
+          city: "Perth",
+          region: "WA",
+          country: "AU",
+          latitude: null,
+          longitude: null,
+          source: "confirmed",
+        },
+      }),
+    );
+    const perth = await detectAndExecuteTool(
+      "user_test1",
+      "how is the weather today",
+    );
+    expect(perth.text).toContain("Western Australia");
+    expect(perth.text).not.toContain("couldn't find");
+
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeCtx({
+        location: {
+          city: "Windsor",
+          region: "Ontario",
+          country: "CA",
+          latitude: null,
+          longitude: null,
+          source: "confirmed",
+        },
+      }),
+    );
+    const windsor = await detectAndExecuteTool(
+      "user_test1",
+      "how is the weather today",
+    );
+    expect(windsor.text).toContain("Ontario");
+    expect(windsor.text).not.toContain("couldn't find");
+
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeCtx({
+        location: {
+          city: "Toronto",
+          region: "ON",
+          country: "CA",
+          latitude: null,
+          longitude: null,
+          source: "confirmed",
+        },
+      }),
+    );
+    const toronto = await detectAndExecuteTool(
+      "user_test1",
+      "how is the weather today",
+    );
+    expect(toronto.text).toContain("Toronto");
+    expect(toronto.text).not.toContain("couldn't find");
+  });
+
+  it("spoken order: leading country/region answers and county segments", () => {
+    expect(parsePlaceAnswer("Canada Toronto")).toEqual({
+      city: "Toronto",
+      region: null,
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Australia Perth WA")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+    expect(parsePlaceAnswer("Ontario Windsor")).toEqual({
+      city: "Windsor",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(splitPlacePhrase("Spring Lake, Ottawa County, Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+  });
+
+  it("R11: a stated region with no match still says so plainly", async () => {
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "weather in Windsor, Texas",
+    );
+    expect(result.executed).toBe(true);
+    expect(result.text).toContain("Texas");
+    expect(result.text).not.toMatch(/°F/);
+  });
+});
+
+/**
+ * PR #1364 review round 3 — city names eaten by label matching.
+ * Claims (all executed against the round-2 head):
+ *  1. parsePlaceAnswer("De Pere") became city "Pere", country
+ *     "DE": the leading-country strip matched the capitalized
+ *     word "De" to the Germany code, case-insensitively.
+ *  2. A saved Prague/CZ without coordinates rejected the valid
+ *     geocoder result: the country table had no CZ entry and
+ *     geocodeCity exposed the country NAME ("Czechia") while
+ *     dropping Open-Meteo's country_code, so code-vs-name
+ *     matching depended on table completeness.
+ *  3. parsePlaceAnswer flattened commas, then the leading
+ *     region/country strip ate the city: "Victoria, BC" became
+ *     city "BC", "Peru, Indiana" city "Indiana", "Mexico,
+ *     Missouri" city "Missouri".
+ * Rules as written before the fix:
+ *
+ * R12 COMMA STRUCTURE WINS. When the answer already carries
+ *    comma slots, the first slot is the city and the rest are
+ *    region/country slots (R9) — leading region/country
+ *    stripping applies only to comma-free spoken order
+ *    ("Michigan Spring Lake Michigan"), never against explicit
+ *    comma structure.
+ * R13 CODE FORM. A two/three-letter country or region code
+ *    matches as a code only in code form: written uppercase,
+ *    or sitting in an explicit code slot (a comma segment, a
+ *    saved/platform field). A capitalized or lowercase word
+ *    ("De", "de") is a name, not a code. Country/region NAMES
+ *    match in any case. Limit: an all-caps leading code
+ *    ("DE Berlin") reads as the code — that is what code form
+ *    means; "De Berlin" keeps "De" as part of the name.
+ * R14 A LABEL NEVER EATS A LABEL. A leading region/country
+ *    strip (comma-free spoken order) fires only when the
+ *    remainder is a plausible city — not when the remainder is
+ *    itself only a region/country label ("Victoria BC",
+ *    "Peru Indiana", "Mexico Missouri" read city-first, the
+ *    standard order). A remainder carrying its own region/
+ *    country context ("Spring Lake Michigan", "Perth WA")
+ *    is a city reading and strips normally. Limit: label+
+ *    label spoken region-first ("Indiana Peru") reads in
+ *    standard city-first order; the comma form ("Peru,
+ *    Indiana") is unambiguous and always wins (R12).
+ * R15 CODE-TO-CODE COUNTRY MATCHING. The geocoder's
+ *    country_code is carried through and a stated country
+ *    code matches it code-to-code; the name table is only the
+ *    fallback for name-form input, so a country missing from
+ *    the table (CZ before this round, XK still) matches
+ *    whenever both sides carry a code. A missing table entry
+ *    degrades to honest no-match only when neither side
+ *    carries a code (R11).
+ */
+describe("PR #1364 review round 3 — city names are not labels", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(makeCtx());
+    stubProviderFetch();
+  });
+
+  it("claim 1/R13: 'De Pere' keeps its name; a code matches only in code form", () => {
+    for (const city of ["De Pere", "De Soto", "De Kalb", "De Witt", "De Leon"]) {
+      expect(parsePlaceAnswer(city)).toEqual({ city, region: null });
+      expect(splitPlacePhrase(city)).toEqual({ city, region: null });
+    }
+    expect(parsePlaceAnswer("De Pere, Wisconsin")).toEqual({
+      city: "De Pere",
+      region: "Wisconsin",
+    });
+    expect(parsePlaceAnswer("de pere")).toEqual({
+      city: "de pere",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in De Pere")).toEqual({
+      city: "De Pere",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in De Pere, Wisconsin")).toEqual({
+      city: "De Pere",
+      region: "Wisconsin",
+    });
+    // Code-form controls: uppercase code strips, name strips,
+    // capitalized word does not.
+    expect(countryNameFor("De")).toBeNull();
+    expect(countryNameFor("de")).toBeNull();
+    expect(countryNameFor("DE")).toBe("DE");
+    expect(countryNameFor("Germany")).toBe("DE");
+    expect(countryNameFor("Peru")).toBe("PE");
+    expect(parsePlaceAnswer("DE Berlin")).toEqual({
+      city: "Berlin",
+      region: null,
+      country: "DE",
+    });
+    expect(parsePlaceAnswer("Germany Berlin")).toEqual({
+      city: "Berlin",
+      region: null,
+      country: "DE",
+    });
+    expect(parsePlaceAnswer("De Berlin")).toEqual({
+      city: "De Berlin",
+      region: null,
+    });
+    // Comma slot is a code slot: lowercase codes read as codes
+    // there (R13), exactly as "Spring Lake, mi" already did.
+    expect(splitPlacePhrase("Paris, fr")).toEqual({
+      city: "Paris",
+      region: null,
+      country: "FR",
+    });
+    expect(splitPlacePhrase("Spring Lake, mi")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+  });
+
+  it("claim 3/R12: comma structure wins — the first slot is the city", () => {
+    expect(parsePlaceAnswer("Victoria, BC")).toEqual({
+      city: "Victoria",
+      region: "British Columbia",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Peru, Indiana")).toEqual({
+      city: "Peru",
+      region: "Indiana",
+    });
+    expect(parsePlaceAnswer("Mexico, Missouri")).toEqual({
+      city: "Mexico",
+      region: "Missouri",
+    });
+    expect(parsePlaceAnswer("Paris, Texas")).toEqual({
+      city: "Paris",
+      region: "Texas",
+    });
+    expect(parsePlaceAnswer("London, Ontario")).toEqual({
+      city: "London",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Berlin, New Hampshire")).toEqual({
+      city: "Berlin",
+      region: "New Hampshire",
+    });
+    expect(extractExplicitPlace("weather in Victoria, BC")).toEqual({
+      city: "Victoria",
+      region: "British Columbia",
+      country: "CA",
+    });
+    expect(extractExplicitPlace("weather in Peru, Indiana")).toEqual({
+      city: "Peru",
+      region: "Indiana",
+    });
+    // Controls: round-2 comma shapes unchanged.
+    expect(parsePlaceAnswer("Spring Lake, Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("Perth, WA, AU")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+    expect(parsePlaceAnswer("Windsor, Ontario")).toEqual({
+      city: "Windsor",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("32501, Florida")).toEqual({
+      city: "32501",
+      region: "Florida",
+    });
+  });
+
+  it("claim 3/R14: comma-free label+label reads city-first; spoken strips still work", () => {
+    expect(parsePlaceAnswer("Victoria BC")).toEqual({
+      city: "Victoria",
+      region: "British Columbia",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Peru Indiana")).toEqual({
+      city: "Peru",
+      region: "Indiana",
+    });
+    expect(parsePlaceAnswer("Mexico Missouri")).toEqual({
+      city: "Mexico",
+      region: "Missouri",
+    });
+    expect(parsePlaceAnswer("Paris Texas")).toEqual({
+      city: "Paris",
+      region: "Texas",
+    });
+    expect(parsePlaceAnswer("London Ontario")).toEqual({
+      city: "London",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Berlin New Hampshire")).toEqual({
+      city: "Berlin",
+      region: "New Hampshire",
+    });
+    // Spoken region/country-first strips still fire when the
+    // remainder is a plausible city.
+    expect(parsePlaceAnswer("Michigan Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("Texas Austin")).toEqual({
+      city: "Austin",
+      region: "Texas",
+    });
+    expect(parsePlaceAnswer("Ontario Windsor")).toEqual({
+      city: "Windsor",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Canada Toronto")).toEqual({
+      city: "Toronto",
+      region: null,
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Australia Perth WA")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+    expect(parsePlaceAnswer("New York Albany")).toEqual({
+      city: "Albany",
+      region: "New York",
+    });
+    expect(parsePlaceAnswer("Peru Lima")).toEqual({
+      city: "Lima",
+      region: null,
+      country: "PE",
+    });
+    expect(parsePlaceAnswer("Victoria Melbourne")).toEqual({
+      city: "Melbourne",
+      region: "Victoria",
+      country: "AU",
+    });
+    expect(parsePlaceAnswer("49456 Spring Lake Michigan")).toEqual({
+      city: "49456",
+      region: "Michigan",
+    });
+  });
+
+  it("claim 2/R15: country matching is code-to-code, table is only the name fallback", () => {
+    // The claim itself: stated code, geocoder name + code.
+    expect(countryMatches("CZ", "Czechia", "CZ")).toBe(true);
+    expect(countryMatches("CZ", "Czechia")).toBe(true);
+    expect(countryMatches("Czechia", "Czechia", "CZ")).toBe(true);
+    expect(countryMatches("Czech Republic", "Czechia", "CZ")).toBe(true);
+    expect(normalizeCountry("CZ")).toBe("CZ");
+    expect(normalizeCountry("Czechia")).toBe("CZ");
+    // A code absent from the table still matches code-to-code,
+    // and only code-to-code.
+    expect(countryMatches("XK", "Kosovo", "XK")).toBe(true);
+    expect(countryMatches("XK", "Kosovo")).toBe(false);
+    expect(countryMatches("Kosovo", "Kosovo", "XK")).toBe(true);
+    // Wrong country still fails, code or name.
+    expect(countryMatches("CZ", "Poland", "PL")).toBe(false);
+    expect(countryMatches("CZ", "United States", "US")).toBe(false);
+    expect(countryMatches("France", "Germany", "DE")).toBe(false);
+    // Table-audit gap class: name-form stated countries that
+    // were missing now resolve; colliding/word codes stay
+    // name-only so they cannot eat words or region slots.
+    expect(normalizeCountry("Austria")).toBe("AT");
+    expect(normalizeCountry("Hungary")).toBe("HU");
+    expect(normalizeCountry("Slovakia")).toBe("SK");
+    expect(normalizeCountry("Iceland")).toBe("IS");
+    expect(countryMatches("AT", "Austria", "AT")).toBe(true);
+    expect(countryMatches("Austria", "Austria")).toBe(true);
+    expect(splitPlacePhrase("Prague, Czechia")).toEqual({
+      city: "Prague",
+      region: null,
+      country: "CZ",
+    });
+    expect(splitPlacePhrase("Vienna, Austria")).toEqual({
+      city: "Vienna",
+      region: null,
+      country: "AT",
+    });
+    expect(splitPlacePhrase("Baltimore, MD")).toEqual({
+      city: "Baltimore",
+      region: "Maryland",
+    });
+    expect(splitPlacePhrase("Atlanta, Georgia")).toEqual({
+      city: "Atlanta",
+      region: "Georgia",
+    });
+    // Name-only codes still read as codes in an explicit comma
+    // code slot (R13), and an unknown uppercase leading code
+    // strips like a known one — "De" never does (claim 1).
+    expect(splitPlacePhrase("Vienna, at")).toEqual({
+      city: "Vienna",
+      region: null,
+      country: "AT",
+    });
+    expect(splitPlacePhrase("Reykjavik, is")).toEqual({
+      city: "Reykjavik",
+      region: null,
+      country: "IS",
+    });
+    expect(parsePlaceAnswer("AT Vienna")).toEqual({
+      city: "Vienna",
+      region: null,
+      country: "AT",
+    });
+    expect(parsePlaceAnswer("XK Pristina")).toEqual({
+      city: "Pristina",
+      region: null,
+      country: "XK",
+    });
+    expect(parsePlaceAnswer("Austria Vienna")).toEqual({
+      city: "Vienna",
+      region: null,
+      country: "AT",
+    });
+  });
+
+  it("claim 2: saved Prague/CZ and Pristina/XK answer their own country", async () => {
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeCtx({
+        location: {
+          city: "Prague",
+          region: null,
+          country: "CZ",
+          latitude: null,
+          longitude: null,
+          source: "confirmed",
+        },
+      }),
+    );
+    const prague = await detectAndExecuteTool(
+      "user_test1",
+      "how is the weather today",
+    );
+    expect(prague.text).toContain("Prague");
+    expect(prague.text).not.toContain("Oklahoma");
+    expect(prague.text).not.toContain("couldn't find");
+
+    // XK is deliberately absent from the country table: this
+    // passes only if the geocoder's country_code is carried
+    // through and matched code-to-code (R15).
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeCtx({
+        location: {
+          city: "Pristina",
+          region: null,
+          country: "XK",
+          latitude: null,
+          longitude: null,
+          source: "confirmed",
+        },
+      }),
+    );
+    const pristina = await detectAndExecuteTool(
+      "user_test1",
+      "how is the weather today",
+    );
+    expect(pristina.text).toContain("Pristina");
+    expect(pristina.text).not.toContain("couldn't find");
+  });
+});
+
+/**
+ * PR #1364 review round 4 — leading strips still over-accept in
+ * comma-free spoken order. Claims (both executed against the
+ * round-3 head):
+ *  1. parsePlaceAnswer("FT Worth Texas") became city
+ *     "Worth Texas", country "FT": FT is not a country code,
+ *     but the unknown-uppercase fallback accepted it as one,
+ *     so Texas was never recognized as the region.
+ *  2. parsePlaceAnswer("Malta Bend Missouri") became city
+ *     "Bend Missouri", country "MT": the leading country-name
+ *     strip ate the Missouri town's first word because the
+ *     remainder "Bend Missouri" parses as city + state.
+ * Controls correct: "Fort Worth Texas", "Ft Worth Texas",
+ * "Malta Bend, Missouri" (R12), "Michigan Spring Lake
+ * Michigan", "De Pere", "Victoria, BC", "Perth, WA, AU".
+ * Rules as written before the fix:
+ *
+ * R16 A LEADING STRIP MUST EARN ITS PLACE (accounting).
+ *    Comma-free spoken order only (R12). Before stripping a
+ *    leading region/country label, read the whole phrase
+ *    city-first. If that reading already places a recognized
+ *    trailing region/country, every word is accounted, and
+ *    the leading label strips only when it is consistent
+ *    with the trailing label: it duplicates it ("Michigan
+ *    Spring Lake Michigan"), governs it (a country over its
+ *    own region: "Australia Perth WA", "Canada Toronto
+ *    Ontario"), or is governed by it (a region under its
+ *    country: "Ontario Windsor Canada", "Michigan Spring
+ *    Lake US"). Otherwise the city-first reading wins and
+ *    the leading word belongs to the city name ("Malta Bend
+ *    Missouri", "FT Worth Texas", "Delaware Water Gap
+ *    Pennsylvania", "Kansas City Missouri"). If the
+ *    city-first reading places no trailing label, the strip
+ *    fires as before when the remainder is a real place
+ *    ("Texas Austin", "Canada Toronto", "DE Berlin") — and
+ *    that is the only door for the unknown-code fallback: an
+ *    unknown uppercase token reads as a country code only
+ *    when the remainder carries no recognized trailing
+ *    region/country structure of its own ("XK Pristina"
+ *    strips; "FT Worth Texas" does not).
+ * R17 A GENERIC WORD IS NEVER THE WHOLE REMAINDER CITY.
+ *    Extends the claim-5/R14 guard: the remainder after a
+ *    strip must not reduce to a lone generic place word as
+ *    its city ("City" in "Texas City Texas", "Beach" in
+ *    "Virginia Beach Virginia", "Bend" in "Malta Bend") —
+ *    that word belongs to the city name in front of it, so
+ *    the phrase reads city-first. Limit: the generic list
+ *    is a heuristic, not a gazetteer — a real lone-generic
+ *    city spoken region-first ("Oregon Bend") also reads
+ *    city-first; the fuller name goes to the geocoder
+ *    instead of a shortened one.
+ */
+describe("PR #1364 review round 4 — a leading strip must earn its place", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(makeCtx());
+    stubProviderFetch();
+  });
+
+  it("claim 1/R16: a city abbreviation is not a country when a trailing region accounts for the phrase", () => {
+    expect(parsePlaceAnswer("FT Worth Texas")).toEqual({
+      city: "FT Worth",
+      region: "Texas",
+    });
+    // Controls: the spelled-out and capitalized forms already
+    // parsed city-first.
+    expect(parsePlaceAnswer("Fort Worth Texas")).toEqual({
+      city: "Fort Worth",
+      region: "Texas",
+    });
+    expect(parsePlaceAnswer("Ft Worth Texas")).toEqual({
+      city: "Ft Worth",
+      region: "Texas",
+    });
+    // Same door, saint abbreviation: "ST" is no country code
+    // either, and Missouri already accounts for the phrase.
+    expect(parsePlaceAnswer("ST Louis Missouri")).toEqual({
+      city: "ST Louis",
+      region: "Missouri",
+    });
+    // No trailing structure: "Worth" alone is a generic word,
+    // never the whole remainder city (R17), so nothing strips.
+    expect(parsePlaceAnswer("FT Worth")).toEqual({
+      city: "FT Worth",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in FT Worth Texas")).toEqual({
+      city: "FT Worth",
+      region: "Texas",
+    });
+    // The unknown-code fallback still fires where it should:
+    // no recognized trailing structure of its own (R16).
+    expect(parsePlaceAnswer("XK Pristina")).toEqual({
+      city: "Pristina",
+      region: null,
+      country: "XK",
+    });
+    expect(parsePlaceAnswer("AT Vienna")).toEqual({
+      city: "Vienna",
+      region: null,
+      country: "AT",
+    });
+    expect(parsePlaceAnswer("DE Berlin")).toEqual({
+      city: "Berlin",
+      region: null,
+      country: "DE",
+    });
+  });
+
+  it("claim 2/R16: a town first-word that is also a country name stays in the city", () => {
+    expect(parsePlaceAnswer("Malta Bend Missouri")).toEqual({
+      city: "Malta Bend",
+      region: "Missouri",
+    });
+    // Controls: comma structure already won (R12), and the
+    // standard-order reading needs no strip at all.
+    expect(parsePlaceAnswer("Malta Bend, Missouri")).toEqual({
+      city: "Malta Bend",
+      region: "Missouri",
+    });
+    expect(extractExplicitPlace("weather in Malta Bend Missouri")).toEqual({
+      city: "Malta Bend",
+      region: "Missouri",
+    });
+    // No trailing state: "Bend" alone is generic (R17), so
+    // the town name stays whole instead of becoming a Malta
+    // search.
+    expect(parsePlaceAnswer("Malta Bend")).toEqual({
+      city: "Malta Bend",
+      region: null,
+    });
+    // Round-3 label+label shapes still read city-first.
+    expect(parsePlaceAnswer("Peru Indiana")).toEqual({
+      city: "Peru",
+      region: "Indiana",
+    });
+    expect(parsePlaceAnswer("Mexico Missouri")).toEqual({
+      city: "Mexico",
+      region: "Missouri",
+    });
+    expect(parsePlaceAnswer("Victoria Texas")).toEqual({
+      city: "Victoria",
+      region: "Texas",
+    });
+  });
+
+  it("R16 sibling doors: an inconsistent leading label never eats the city", () => {
+    // Region name as town first-word, different trailing
+    // state: the city-first reading accounts for every word.
+    expect(parsePlaceAnswer("Delaware Water Gap Pennsylvania")).toEqual({
+      city: "Delaware Water Gap",
+      region: "Pennsylvania",
+    });
+    expect(parsePlaceAnswer("Kansas City Missouri")).toEqual({
+      city: "Kansas City",
+      region: "Missouri",
+    });
+    expect(parsePlaceAnswer("Michigan City Indiana")).toEqual({
+      city: "Michigan City",
+      region: "Indiana",
+    });
+    expect(parsePlaceAnswer("Georgia Bend Oregon")).toEqual({
+      city: "Georgia Bend",
+      region: "Oregon",
+    });
+    expect(parsePlaceAnswer("Ontario Windsor Michigan")).toEqual({
+      city: "Ontario Windsor",
+      region: "Michigan",
+    });
+  });
+
+  it("R16: consistent leading labels still strip — duplicate, governing, governed", () => {
+    // Duplicate trailing label (Larry's exact shape).
+    expect(parsePlaceAnswer("Michigan Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("49456 Spring Lake Michigan")).toEqual({
+      city: "49456",
+      region: "Michigan",
+    });
+    // Country governing its own trailing region.
+    expect(parsePlaceAnswer("Australia Perth WA")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+    expect(parsePlaceAnswer("Canada Toronto Ontario")).toEqual({
+      city: "Toronto",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("US Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+      country: "US",
+    });
+    // Region governed by its trailing country.
+    expect(parsePlaceAnswer("Ontario Windsor Canada")).toEqual({
+      city: "Windsor",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Michigan Spring Lake US")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+      country: "US",
+    });
+    // Duplicate country, code then name.
+    expect(parsePlaceAnswer("DE Berlin Germany")).toEqual({
+      city: "Berlin",
+      region: null,
+      country: "DE",
+    });
+    // Region repeated as its code: the trailing code reads
+    // inside the leading region's country.
+    expect(parsePlaceAnswer("Western Australia Perth WA")).toEqual({
+      city: "Perth",
+      region: "Western Australia",
+      country: "AU",
+    });
+    // No trailing structure: genuine spoken strips unchanged.
+    expect(parsePlaceAnswer("Texas Austin")).toEqual({
+      city: "Austin",
+      region: "Texas",
+    });
+    expect(parsePlaceAnswer("Canada Toronto")).toEqual({
+      city: "Toronto",
+      region: null,
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Ontario Windsor")).toEqual({
+      city: "Windsor",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("New York Albany")).toEqual({
+      city: "Albany",
+      region: "New York",
+    });
+    expect(parsePlaceAnswer("Victoria Melbourne")).toEqual({
+      city: "Melbourne",
+      region: "Victoria",
+      country: "AU",
+    });
+    expect(parsePlaceAnswer("Peru Lima")).toEqual({
+      city: "Lima",
+      region: null,
+      country: "PE",
+    });
+    // Controls that never strip.
+    expect(parsePlaceAnswer("Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("De Pere")).toEqual({
+      city: "De Pere",
+      region: null,
+    });
+    expect(parsePlaceAnswer("Victoria, BC")).toEqual({
+      city: "Victoria",
+      region: "British Columbia",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Perth, WA, AU")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+  });
+
+  it("R17: a generic word is never the whole remainder city", () => {
+    expect(parsePlaceAnswer("Virginia Beach Virginia")).toEqual({
+      city: "Virginia Beach",
+      region: "Virginia",
+    });
+    expect(parsePlaceAnswer("Virginia Beach")).toEqual({
+      city: "Virginia Beach",
+      region: null,
+    });
+    expect(parsePlaceAnswer("Texas City Texas")).toEqual({
+      city: "Texas City",
+      region: "Texas",
+    });
+    // Region-first with the full city name still strips.
+    expect(parsePlaceAnswer("Virginia Virginia Beach")).toEqual({
+      city: "Virginia Beach",
+      region: "Virginia",
+    });
+    expect(parsePlaceAnswer("Florida Miami Beach")).toEqual({
+      city: "Miami Beach",
+      region: "Florida",
+    });
+    // Documented limit (R17): Bend, Oregon is a real
+    // lone-generic city; spoken region-first it reads
+    // city-first and the fuller name goes to the geocoder.
+    expect(parsePlaceAnswer("Oregon Bend")).toEqual({
+      city: "Oregon Bend",
+      region: null,
+    });
+  });
+});
