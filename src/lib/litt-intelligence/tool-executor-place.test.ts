@@ -4099,6 +4099,42 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    ("weather Columbus IN US") still states no
  *    adjacent capture (R35/R38 preserved control).
  *
+ * Convergence round 8 (batched class fix 7, 2026-12-24):
+ * four review claims, all outside L1–L8, fixed by class:
+ * R77 DATE PHRASES NEVER ENTER THE PLACE: a month-day,
+ *    day-of-month, ISO, or holiday date is sentence
+ *    furniture like a forecast phrase — leading
+ *    ("local time on July 4 in London", "on Christmas
+ *    in London") and trailing ("Grand Haven on July
+ *    4", "London on Christmas") at every door. A month
+ *    or holiday word alone is not furniture ("Cape
+ *    May", "Christmas Florida" keep their names); a
+ *    holiday before an exact region label keeps its
+ *    name-plus-region reading (R32 parity).
+ * R78 A STATED PLACE BEATS A TRAILING PURPOSE PHRASE:
+ *    a for/near/by capture that is purpose/locality
+ *    furniture ("Grand Haven weather for work" / "for
+ *    the commute" / "for driving" / "near the lake")
+ *    is never the place; the stated place reads
+ *    place-first, and with none stated ("weather for
+ *    work") the turn falls through honestly. A
+ *    determiner name ("for the Dalles") and a purpose
+ *    word carrying its region still read.
+ * R79 PLACE-FIRST TAILS COVER PURPOSE AND CHANCE
+ *    FORMS: take/carry-an-umbrella, any-chance-of-rain,
+ *    and weather-for-activity tails after a stated
+ *    place read that place exactly like their listed
+ *    siblings (R71) — never null to history.
+ * R80 TRAILING PURPOSE/LOCALITY PHRASES TERMINATE
+ *    THE CAPTURE: "weather in Grand Haven for a run"
+ *    / "near the lake" / "by the lake" / "near Lake
+ *    Michigan" state Grand Haven at extract, time,
+ *    and bare doors; the phrase never rides in the
+ *    city. "for"/"near" before an exact region label
+ *    is the region's preposition and never cuts;
+ *    "by" cuts only before determiner furniture
+ *    ("Stoke by Nayland" keeps its words).
+ *
  * CLOSED LIMITS LIST — input classes deliberately not
  * read, each honest (no place / ask / fall through)
  * rather than wrong. A reviewer claim inside a limit is
@@ -4746,6 +4782,41 @@ describe("convergence audit matrix — whole place parser", () => {
     ["Weather Toronto, ON", ["Toronto", "Ontario", "CA"]],
     ["Weather Grand Haven MI", null],
     ["weather Columbus IN US", null],
+    // Convergence round 8, R77 dates / R78 purpose captures /
+    // R79 place-first tails / R80 trailing terminators
+    ["weather in Grand Haven on July 4", ["Grand Haven", null]],
+    ["weather on July 4 in Grand Haven", ["Grand Haven", null]],
+    ["Grand Haven weather on July 4", ["Grand Haven", null]],
+    ["weather in Christmas Florida", ["Christmas", "Florida"]],
+    ["Grand Haven weather for work", ["Grand Haven", null]],
+    ["Grand Haven weather for the commute", ["Grand Haven", null]],
+    ["Grand Haven weather for driving", ["Grand Haven", null]],
+    ["Spring Lake Michigan weather for work", ["Spring Lake", "Michigan"]],
+    ["Grand Haven weather for a run", ["Grand Haven", null]],
+    ["Grand Haven weather for work tomorrow", ["Grand Haven", null]],
+    ["weather for work", null],
+    ["weather for a run", null],
+    ["weather near the lake", null],
+    ["weather for Grand Haven", ["Grand Haven", null]],
+    ["weather for work in Grand Haven", ["Grand Haven", null]],
+    ["weather for a run in Grand Haven", ["Grand Haven", null]],
+    ["Spring Lake Michigan should I take an umbrella", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan should I carry an umbrella", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan any chance of rain", ["Spring Lake", "Michigan"]],
+    ["Grand Haven any chance of snow", ["Grand Haven", null]],
+    ["Spring Lake Michigan weather for a run", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan weather for a run tomorrow", ["Spring Lake", "Michigan"]],
+    ["weather in Grand Haven for a run", ["Grand Haven", null]],
+    ["weather in Grand Haven near the lake", ["Grand Haven", null]],
+    ["weather in Grand Haven by the lake", ["Grand Haven", null]],
+    ["weather in Grand Haven near Lake Michigan", ["Grand Haven", null]],
+    ["weather in Spring Lake Michigan for work", ["Spring Lake", "Michigan"]],
+    ["weather in Stratford on Avon for work", ["Stratford on Avon", null]],
+    ["weather in King of Prussia Pennsylvania for work", ["King of Prussia", "Pennsylvania"]],
+    ["weather in Lake in the Hills Illinois near the lake", ["Lake in the Hills", "Illinois"]],
+    ["weather near Grand Haven for work", ["Grand Haven", null]],
+    ["Grand Haven weather near the lake", ["Grand Haven", null]],
+    ["weather in Forney Texas", ["Forney", "Texas"]],
   ];
   it("extract door matrix", () => {
     for (const [input, expected] of extractCases) {
@@ -5120,6 +5191,14 @@ describe("convergence audit matrix — whole place parser", () => {
     ["up on Grand Haven", ["Grand Haven", null]],
     ["all over Grand Haven Michigan", ["Grand Haven", "Michigan"]],
     ["right on Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    // Convergence round 8, R77/R80 bare door
+    ["Grand Haven on July 4", ["Grand Haven", null]],
+    ["Grand Haven for work", ["Grand Haven", null]],
+    ["Grand Haven for a run", ["Grand Haven", null]],
+    ["Grand Haven near the lake", ["Grand Haven", null]],
+    ["Spring Lake Michigan for work", ["Spring Lake", "Michigan"]],
+    ["Stratford on Avon", ["Stratford on Avon", null]],
+    ["Forney Texas", ["Forney", "Texas"]],
   ];
   it("bare-answer door matrix", () => {
     for (const [input, expected] of bareCases) {
@@ -5204,6 +5283,19 @@ describe("convergence audit matrix — whole place parser", () => {
       ["local time in Grand Haven", "Grand Haven"],
       ["What is the local time in Grand Haven?", "Grand Haven"],
       ["current time in UTC", "UTC"],
+      // Convergence round 8, R77 dates / R80 terminators, time door
+      ["Local time on July 4 in London", "London"],
+      ["local time on July 4th in London", "London"],
+      ["what time is it on July 4 in London", "London"],
+      ["local time on Christmas in London", "London"],
+      ["local time on 2026-07-04 in London", "London"],
+      ["local time on July 4, 2026 in London", "London"],
+      ["local time on the 4th of July in London", "London"],
+      ["what time is it in London on Christmas", "London"],
+      ["local time in Christmas Florida", "Christmas Florida"],
+      ["what time is it in Grand Haven for a run", "Grand Haven"],
+      ["what time is it in Grand Haven near the lake", "Grand Haven"],
+      ["what time is it in Spring Lake Michigan for work", "Spring Lake Michigan"],
     ];
     for (const [input, place] of timeCases) {
       expect(detectTimeIntent(input)).toEqual({ place });

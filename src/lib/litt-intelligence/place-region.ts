@@ -859,6 +859,77 @@ const PLACE_TERMINATORS = new Set([
 ]);
 
 /**
+ * Date vocabulary (R77): month names, holidays, and the
+ * purpose nouns of R78/R80. A date phrase is sentence
+ * furniture exactly like a forecast phrase — "local time
+ * on July 4 in London" states London, never a city named
+ * "July 4 in London"; "Grand Haven on July 4" states
+ * Grand Haven. A month word alone is not furniture
+ * ("Cape May New Jersey", "Christmas Florida" keep
+ * their names): a date reads only as month-plus-day,
+ * day-of-month, an ISO date, or a holiday after "on"
+ * (leading) / trailing the stated place.
+ */
+const MONTH_NAMES = new Set([
+  "january", "february", "march", "april", "may", "june",
+  "july", "august", "september", "october", "november",
+  "december",
+]);
+const HOLIDAY_NAMES = new Set([
+  "christmas", "thanksgiving", "halloween", "easter",
+  "hanukkah", "kwanzaa", "diwali", "ramadan",
+]);
+const MONTH_PATTERN = String.raw`(?:january|february|march|april|may|june|july|august|september|october|november|december)`;
+const HOLIDAY_PATTERN = String.raw`(?:christmas|thanksgiving|halloween|easter|hanukkah|kwanzaa|diwali|ramadan|new year'?s(?: day| eve)?|christmas eve|valentine'?s day|independence day|memorial day|labor day|mother'?s day|father'?s day)`;
+const DATE_PATTERN = String.raw`(?:${MONTH_PATTERN}\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)\s+of\s+${MONTH_PATTERN}(?:,?\s+\d{4})?|\d{4}-\d{2}-\d{2})`;
+
+/**
+ * Purpose nouns (R78/R80): the activity a weather ask is
+ * FOR is never the place it asks about — "Grand Haven
+ * weather for work" states Grand Haven, never city
+ * "work"; "weather in Grand Haven for a run" states
+ * Grand Haven. Finite vocabulary like the filler class
+ * (L2): an unlisted bare purpose noun after "for" still
+ * terminates a stated place's capture (R80), it just
+ * cannot be told from a city when it stands alone as
+ * the whole capture. A purpose word carrying a stated
+ * region/country is a name and reads ("for Work
+ * Texas" is not this class).
+ */
+const PURPOSE_NOUNS = new Set([
+  "work", "school", "driving", "exercise", "fishing",
+  "golf", "dinner", "lunch", "breakfast", "brunch",
+  "church", "vacation", "holiday", "shopping",
+  "errands", "running", "jogging", "walking", "hiking",
+  "biking", "swimming", "camping", "practice",
+  "rehearsal", "class", "classes", "appointment",
+  "meeting", "party", "wedding", "funeral",
+  "graduation", "concert", "festival", "commute",
+]);
+
+/**
+ * True when a preposition capture is a purpose/locality
+ * phrase, never a place (R78): determiner-led lowercase
+ * furniture ("for a run", "for the commute", "near the
+ * lake") or a bare purpose noun ("for work", "for
+ * driving") with no stated region/country. A determiner
+ * name keeps its capital ("for the Dalles", "near the
+ * Hague") and a purpose word carrying its region is a
+ * name; both read.
+ */
+export function isPurposeCapture(
+  captureWords: string[],
+  place: ExplicitPlace,
+): boolean {
+  if (place.region || place.country) return false;
+  const [first = "", second = ""] = captureWords;
+  if (/^(?:a|an|the)$/i.test(first)) {
+    return /^[a-z]/.test(second);
+  }
+  return captureWords.length <= 2 && PURPOSE_NOUNS.has(first.toLowerCase());
+}
+
+/**
  * Furniture base of a token (R42): possessive forecast
  * words read as their base ("today's"/"today’s" → today,
  * "Monday's" → monday) and spoken possessives likewise
@@ -1081,9 +1152,36 @@ const LEADING_FILLER_PHRASES =
 const LEADING_FORECAST_PHRASES =
   /^(?:(?:next|this)\s+(?:week|weekend|month|year|morning|afternoon|evening|night|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?)|(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:morning|afternoon|evening|night))(?:['’]s)?(?:\s*[,;:])?\s+(?=\S)/i;
 
+const LEADING_DATE_PHRASE = new RegExp(
+  String.raw`^(?:on\s+)?(${DATE_PATTERN}|${HOLIDAY_PATTERN})\s+(?:in|at|near|around)\s+(?=\S)`,
+  "i",
+);
+
 export function stripLeadingSentenceWords(phrase: string): string {
   let rest = phrase.trim();
   for (;;) {
+    // R77: a date phrase before its preposition belongs
+    // to the sentence ("July 4 in London", "on Christmas
+    // in London", "2026-07-04 in London" state London) —
+    // the date never enters the city. A holiday before
+    // an exact region label is a name-plus-region
+    // statement and keeps its name ("Christmas in
+    // Florida", R32 parity); a numeric date is
+    // unambiguous and strips either way.
+    const datePhrase = rest.match(LEADING_DATE_PHRASE);
+    if (datePhrase) {
+      const remainder = rest.slice(datePhrase[0].length).trim();
+      const holidayLed = !/\d/.test(datePhrase[1]);
+      if (
+        !holidayLed ||
+        (knownRegionPhrase(remainder) === null &&
+          countryNameFor(remainder) === null)
+      ) {
+        rest = remainder;
+        continue;
+      }
+      return rest;
+    }
     const pair = rest.match(LEADING_FILLER_PHRASES);
     if (pair) {
       rest = rest.slice(pair[0].length).trim();
@@ -1337,6 +1435,22 @@ const TRAILING_FURNITURE_PATTERNS: RegExp[] = [
   // R62 long polite endings strip like the short forms.
   /\s+(?:now|noon|midnight|please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?|todays|tonights|tomorrows|yesterdays)\s*$/i,
   /\s+(?:today|tonight|tomorrow|yesterday|weekend|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|evening)['’]s\s*$/i,
+  // R77 trailing dates strip whole, preposition
+  // included: "Grand Haven on July 4" / "London on
+  // Christmas" / "Grand Haven July 4" state their
+  // place; the date never rides in the city.
+  new RegExp(String.raw`\s+on\s+(?:${DATE_PATTERN}|${HOLIDAY_PATTERN})\s*$`, "i"),
+  new RegExp(String.raw`\s+${DATE_PATTERN}\s*$`, "i"),
+  // R80 trailing purpose/locality phrases terminate
+  // the stated place: "Grand Haven for a run" / "near
+  // the lake" / "by the lake" / "for work" state Grand
+  // Haven at every door; the phrase never enters the
+  // city. A capitalized reference place after "near"
+  // is locality furniture the same way ("Bay City near
+  // Saginaw" states Bay City).
+  /\s+(?:for|near|by)\s+(?:a|an|the)\s+[\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*)?\s*$/iu,
+  /\s+for\s+(?:work|school|driving|exercise|fishing|golf|dinner|lunch|breakfast|brunch|church|vacation|holiday|shopping|errands|running|jogging|walking|hiking|biking|swimming|camping|practice|rehearsal|class|classes|appointment|meeting|party|wedding|funeral|graduation|concert|festival|commute)\s*$/i,
+  /\s+near\s+\p{Lu}[\p{L}'-]*(?:\s+\p{Lu}[\p{L}'-]*)?\s*$/u,
 ];
 export function stripTrailingPlaceFurniture(phrase: string): string {
   let rest = phrase.trim();
@@ -1791,7 +1905,36 @@ function tokenizeSegment(segment: string, regionFollows = false): string[] {
         (/^(?:at|around)$/i.test(w) &&
           /^(?:\d{1,2}(?::\d{2})?(?:am|pm)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)$/i.test(
             words[i + 1] ?? "",
-          ))),
+          )) ||
+        // R80 purpose/locality phrases terminate the
+        // capture at the shared splitter, so every door
+        // reads the stated place ("weather in Grand
+        // Haven for a run", "Spring Lake Michigan for
+        // work", "Grand Haven near the lake" / "by the
+        // lake" / "near Lake Michigan"). "for"/"near"
+        // before an exact region label is the stated
+        // region's preposition and never cuts ("Grand
+        // Haven for Michigan"); "by" cuts only before
+        // determiner furniture, so a genuine by-name
+        // keeps its words ("Stoke by Nayland").
+        ((/^(?:for|near)$/i.test(w) &&
+          !isCodeFormPlaceCode(w) &&
+          !remainderIsRegionLabel(words.slice(i + 1))) ||
+          (/^by$/i.test(w) &&
+            /^(?:a|an|the)$/i.test(words[i + 1] ?? "") &&
+            /^[a-z]/.test(words[i + 2] ?? ""))) ||
+        // R77 trailing dates terminate the same way:
+        // "on" before a month/holiday/ISO date and a
+        // month before its day number are furniture
+        // ("Grand Haven on July 4", "London on
+        // Christmas"); "Stratford on Avon" and "Cape
+        // May" keep their name words.
+        (/^on$/i.test(w) &&
+          (MONTH_NAMES.has((words[i + 1] ?? "").toLowerCase()) ||
+            HOLIDAY_NAMES.has((words[i + 1] ?? "").toLowerCase()) ||
+            /^\d{4}-\d{2}-\d{2}$/.test(words[i + 1] ?? ""))) ||
+        (MONTH_NAMES.has(w.toLowerCase()) &&
+          /^\d{1,2}(?:st|nd|rd|th)?$/i.test(words[i + 1] ?? ""))),
   );
   if (cut > 0) words = words.slice(0, cut);
   // Stranded furniture after the terminator cut pops (R42):
