@@ -93,7 +93,20 @@ function bareCaptureIsOwnRegion(
   fallback: ExplicitPlace,
   place: ExplicitPlace,
 ): boolean {
-  if (place.region || place.country) return false;
+  // R81: a retry capture that is the fallback's own
+  // region plus its country ("London near Ontario
+  // Canada" retrying at "Ontario Canada") is the
+  // same demotion as the bare region; a capture
+  // carrying its own region, or a different country,
+  // is a stated place of its own.
+  if (place.region) return false;
+  if (
+    place.country &&
+    normalizeCountry(place.country) !==
+      normalizeCountry(fallback.country)
+  ) {
+    return false;
+  }
   if (!fallback.region && !fallback.country) return false;
   const city = place.city.trim();
   if (fallback.region) {
@@ -481,7 +494,20 @@ function extractKeywordAdjacentPlace(
         // R48: "may" inside a name carrying its region is
         // the name ("Cape May New Jersey").
         !(t.toLowerCase() === "may" && (place.region || place.country))) ||
-      (t.toLowerCase() === "the" && i > 0),
+      // R82/R55: a "the" inside a by-the-sea/ocean name
+      // form, or inside a name carrying its stated
+      // region ("Weather Carmel by the Sea,
+      // California", "Weather Lake in the Hills,
+      // Illinois"), is the name, never furniture; a
+      // "the" ending the city still rejects.
+      (t.toLowerCase() === "the" &&
+        i > 0 &&
+        !/\bby the (?:sea|ocean)\b/i.test(place.city) &&
+        !(
+          (place.region || place.country) &&
+          /\bthe\b/i.test(place.city) &&
+          !/\bthe$/i.test(place.city.trim())
+        )),
   );
   if (
     offending.length > 0 &&
@@ -640,7 +666,7 @@ function findWeatherTails(message: string): number[] {
   // tail like the plain day forms.
   const timePhrase = String.raw`(?:(?:today|tomorrow|tonight)(?: ${dayPart})?|later (?:today|tonight)|this (?:week|weekend|${dayPart}|${dayName}(?: ${dayPart})?)|next (?:week|weekend|month|${dayName}(?: ${dayPart})?)|the weekend|${dayName}(?: ${dayPart})?)`;
   const bareTail = new RegExp(
-    String.raw`^(?:(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))?|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|rainy|snowy|windy)(?:[\s,;]+(?:forecast|weather|temperature|report|conditions|outlook|update|advisory|warning|watch|speed|level|index|like|looking like|supposed to be like|nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|chill|expected|likely|outside|out|sunny|cloudy|foggy|(?:for|on|over)\s+${timePhrase}|(?:for|near|by)\s+(?:a|an|the)\s+[\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*)?|for\s+(?:work|school|driving|exercise|fishing|golf|dinner|lunch|breakfast|brunch|church|vacation|holiday|shopping|errands|running|jogging|walking|hiking|biking|swimming|camping|practice|rehearsal|class|classes|appointment|meeting|party|wedding|funeral|graduation|concert|festival|commute)|on\s+(?:(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)\s+of\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)(?:,?\s+\d{4})?|\d{4}-\d{2}-\d{2}|christmas|thanksgiving|halloween|easter|hanukkah|kwanzaa|diwali|ramadan)|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|(?:at|around) \d{1,2}(?::\d{2})?\s*(?:am|pm)?|right now|now|please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+(?:going|about|expected|supposed)\s+to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast|humidity|wind|rain|snow|umbrella|(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow)|(?:rain|snow)\s+chance|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))|(?:going|about|expected|supposed)\s+to\s+(?:rain|snow))\b.*)?\s*[?.!]*\s*$`,
+    String.raw`^(?:(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))?|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|rainy|snowy|windy)(?:[\s,;]+(?:forecast|weather|temperature|report|conditions|outlook|update|advisory|warning|watch|speed|level|index|like|looking like|supposed to be like|nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|chill|expected|likely|outside|out|sunny|cloudy|foggy|(?:for|on|over)\s+${timePhrase}|(?:for|near|by)\s+(?:a|an|the)\s+[\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*)?|for\s+(?:work|school|driving|exercise|fishing|golf|dinner|lunch|breakfast|brunch|church|vacation|holiday|shopping|errands|running|jogging|walking|hiking|biking|swimming|camping|practice|rehearsal|class|classes|appointment|meeting|party|wedding|funeral|graduation|concert|festival|commute)|on\s+(?:the\s+)?(?:(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)(?:\s+of\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)(?:,?\s+\d{4})?)?|\d{4}-\d{2}-\d{2}|(?:christmas|thanksgiving|halloween|easter|hanukkah|kwanzaa|diwali|ramadan)(?:\s+(?:day|eve))?|weekend|week|holiday)|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|(?:at|around) \d{1,2}(?::\d{2})?\s*(?:am|pm)?|right now|now|please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+(?:going|about|expected|supposed)\s+to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast|humidity|wind|rain|snow|umbrella|(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow)|(?:rain|snow)\s+chance|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))|(?:going|about|expected|supposed)\s+to\s+(?:rain|snow))\b.*)?\s*[?.!]*\s*$`,
     "iu",
   );
   const tails: number[] = [];
@@ -747,8 +773,19 @@ function leadingPlaceBeforeTail(
           !(i >= firstSegmentTokens && isKnownPlaceCode(t.toLowerCase()))) ||
         // R45: "the" heads a genuine name only at the
         // start ("The Dalles Oregon"); inside the phrase
-        // it is sentence furniture.
-        (t.toLowerCase() === "the" && i > 0),
+        // it is sentence furniture — except inside a
+        // by-the-sea/ocean name form or a name carrying
+        // its stated region (R82/R55: "Carmel by the
+        // Sea, California weather", "Lake in the Hills
+        // Illinois weather" read whole).
+        (t.toLowerCase() === "the" &&
+          i > 0 &&
+          !/\bby the (?:sea|ocean)\b/i.test(place.city) &&
+          !(
+            (place.region || place.country) &&
+            /\bthe\b/i.test(place.city) &&
+            !/\bthe$/i.test(place.city.trim())
+          )),
     );
   // A verb/question-led genuine name carrying its region
   // reads here exactly as at the extract door (R34): "Tell
@@ -1140,6 +1177,13 @@ function parsePlaceAnswerInner(message: string): ExplicitPlace | null {
       // region, or ending the city, it still rejects.
       (/\bthe\b/i.test(trimmed) &&
         !/^the\s/i.test(trimmed) &&
+        // R82: a by-the-sea/ocean name form reads at
+        // the bare door with or without its region
+        // ("carmel by the sea" completes the ask).
+        !(
+          structured !== null &&
+          /\bby the (?:sea|ocean)\b/i.test(structured.city)
+        ) &&
         !(
           carriesRegion &&
           structured !== null &&

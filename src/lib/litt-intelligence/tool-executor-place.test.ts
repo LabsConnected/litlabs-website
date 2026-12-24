@@ -4135,6 +4135,38 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    "by" cuts only before determiner furniture
  *    ("Stoke by Nayland" keeps its words).
  *
+ * Convergence round 9 (batched class fix 8, 2026-12-24):
+ * four review claims, all outside L1–L8, fixed by class:
+ * R81 NEAR BEFORE AN EXACT REGION/COUNTRY LABEL IS
+ *    THE REGION'S PREPOSITION at every door: "London
+ *    near Ontario" is London, Ontario at extract,
+ *    time, and bare — never London, England. The
+ *    trailing strip, the shared splitter, and the
+ *    extract retry demotion all preserve the stated
+ *    label, region-plus-country included ("Windsor
+ *    near Ontario Canada"); a reference place that
+ *    is no label still terminates ("Bay City near
+ *    Saginaw").
+ * R82 BY-THE-SEA/OCEAN NAME FORMS SURVIVE: "Carmel
+ *    by the Sea" keeps its name at every door, comma
+ *    form, keyword-adjacent, place-first, and
+ *    lowercase-with-region forms included; the
+ *    inside-"the" checks exempt the name form and
+ *    region-carried names. By-the-lake locality
+ *    still terminates ("Grand Haven by the lake").
+ * R83 PURPOSE NOUNS REJECT STANDALONE PURPOSE ONLY:
+ *    a multiword town name headed by a purpose noun
+ *    reads ("Weather for Church Point", "Golf
+ *    Manor", lowercase "church point"); standalone
+ *    purpose and purpose furniture state no place
+ *    ("weather for church", "for church service").
+ * R84 TRAILING DATE PHRASES TERMINATE WHOLE: "on
+ *    the 4th of July", "on the weekend/holiday",
+ *    "on the 4th", and holiday-Day forms ("on
+ *    Christmas Day") end the capture at extract,
+ *    time, and bare doors with no sentence-word
+ *    residue ("London on the" never asserts).
+ *
  * CLOSED LIMITS LIST — input classes deliberately not
  * read, each honest (no place / ask / fall through)
  * rather than wrong. A reviewer claim inside a limit is
@@ -4817,6 +4849,37 @@ describe("convergence audit matrix — whole place parser", () => {
     ["weather near Grand Haven for work", ["Grand Haven", null]],
     ["Grand Haven weather near the lake", ["Grand Haven", null]],
     ["weather in Forney Texas", ["Forney", "Texas"]],
+    // Convergence round 9, R81 near-region / R82
+    // by-the-sea / R83 purpose-noun towns / R84 dates
+    ["weather in London near Ontario", ["London", "Ontario", "CA"]],
+    ["weather in London near Ontario Canada", ["London", "Ontario", "CA"]],
+    ["weather in London near ON", ["London", "Ontario", "CA"]],
+    ["weather in London near England", ["London", "England", "GB"]],
+    ["weather in Grand Haven near Michigan", ["Grand Haven", "Michigan"]],
+    ["weather in Bay City near Saginaw", ["Bay City", null]],
+    ["weather in Carmel by the Sea", ["Carmel by the Sea", null]],
+    ["weather in Carmel by the Sea, California", ["Carmel by the Sea", "California"]],
+    ["weather in Carmel by the Sea California", ["Carmel by the Sea", "California"]],
+    ["weather in carmel by the sea california", ["carmel by the sea", "California"]],
+    ["Weather Carmel by the Sea, California", ["Carmel by the Sea", "California"]],
+    ["Carmel by the Sea, California weather", ["Carmel by the Sea", "California"]],
+    ["weather in Lake in the Hills, Illinois", ["Lake in the Hills", "Illinois"]],
+    ["Weather for Church Point", ["Church Point", null]],
+    ["weather for church point", ["church point", null]],
+    ["weather near Church Point", ["Church Point", null]],
+    ["weather for School Creek", ["School Creek", null]],
+    ["weather for Golf Manor", ["Golf Manor", null]],
+    ["weather for Church Point Louisiana", ["Church Point", "Louisiana"]],
+    ["weather for church", null],
+    ["weather for church service", null],
+    ["weather for school tomorrow", null],
+    ["weather for dinner tonight", null],
+    ["weather in London on the 4th of July", ["London", null]],
+    ["weather in London on the weekend", ["London", null]],
+    ["weather in London on Christmas Day", ["London", null]],
+    ["Grand Haven on the weekend weather", ["Grand Haven", null]],
+    ["Grand Haven weather on the weekend", ["Grand Haven", null]],
+    ["Grand Haven weather on Christmas Day", ["Grand Haven", null]],
   ];
   it("extract door matrix", () => {
     for (const [input, expected] of extractCases) {
@@ -5199,6 +5262,20 @@ describe("convergence audit matrix — whole place parser", () => {
     ["Spring Lake Michigan for work", ["Spring Lake", "Michigan"]],
     ["Stratford on Avon", ["Stratford on Avon", null]],
     ["Forney Texas", ["Forney", "Texas"]],
+    // Convergence round 9, R81/R82/R84 bare door
+    ["London near Ontario", ["London", "Ontario", "CA"]],
+    ["London near Ontario Canada", ["London", "Ontario", "CA"]],
+    ["London near ON", ["London", "Ontario", "CA"]],
+    ["London near England", ["London", "England", "GB"]],
+    ["Carmel by the Sea", ["Carmel by the Sea", null]],
+    ["carmel by the sea", ["carmel by the sea", null]],
+    ["Carmel by the Sea, California", ["Carmel by the Sea", "California"]],
+    ["Carmel by the Sea California", ["Carmel by the Sea", "California"]],
+    ["Church Point", ["Church Point", null]],
+    ["London on the 4th of July", ["London", null]],
+    ["London on the weekend", ["London", null]],
+    ["London on Christmas Day", ["London", null]],
+    ["Grand Haven on the weekend", ["Grand Haven", null]],
   ];
   it("bare-answer door matrix", () => {
     for (const [input, expected] of bareCases) {
@@ -5296,6 +5373,23 @@ describe("convergence audit matrix — whole place parser", () => {
       ["what time is it in Grand Haven for a run", "Grand Haven"],
       ["what time is it in Grand Haven near the lake", "Grand Haven"],
       ["what time is it in Spring Lake Michigan for work", "Spring Lake Michigan"],
+      // Convergence round 9, R81/R82/R84 time door
+      ["What time is it in London near Ontario?", "London Ontario"],
+      ["what time is it in Windsor near Ontario Canada", "Windsor Ontario Canada"],
+      ["what time is it in London near ON", "London ON"],
+      ["what time is it in London near England", "London England"],
+      ["what time is it in Grand Haven near Michigan", "Grand Haven Michigan"],
+      ["what time is it in Bay City near Saginaw", "Bay City"],
+      ["What time is it in Carmel by the Sea?", "Carmel by the Sea"],
+      ["what time is it in Carmel by the Sea, California", "Carmel by the Sea, California"],
+      ["what time is it in carmel by the sea california", "carmel by the sea california"],
+      ["what time is it in Church Point", "Church Point"],
+      ["what time is it in London on the 4th of July", "London"],
+      ["what time is it in London on the weekend", "London"],
+      ["what time is it in London on the holiday", "London"],
+      ["what time is it in London on the 4th", "London"],
+      ["what time is it in London on Christmas Day", "London"],
+      ["what time is it in London on Thanksgiving Day", "London"],
     ];
     for (const [input, place] of timeCases) {
       expect(detectTimeIntent(input)).toEqual({ place });

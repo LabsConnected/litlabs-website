@@ -276,6 +276,29 @@
  * R71 PLACE-FIRST TAILS COVER EVERY INTENT TOPIC
  *    ("what's the humidity/wind/chance of rain" and
  *    going-to-rain tails read the stated place).
+ * Convergence round 8 rules (full text in
+ * tool-executor-place.test.ts):
+ * R77-R80 dates / purpose captures / place-first
+ *    purpose tails / trailing terminators.
+ * Convergence round 9 rules (full text in
+ * tool-executor-place.test.ts):
+ * R81 NEAR BEFORE AN EXACT REGION/COUNTRY LABEL IS
+ *    THE REGION'S PREPOSITION at every door, never
+ *    locality furniture ("London near Ontario" is
+ *    London, Ontario at extract, time, and bare).
+ * R82 BY-THE-SEA/OCEAN NAME FORMS SURVIVE the
+ *    trailing-furniture strip, the tokenizer cut,
+ *    and the inside-"the" checks ("Carmel by the
+ *    Sea" keeps its name, comma form included);
+ *    by-the-lake locality still terminates.
+ * R83 PURPOSE NOUNS REJECT STANDALONE PURPOSE ONLY:
+ *    a multiword town name headed by a purpose noun
+ *    ("Church Point", "Golf Manor") reads; "for
+ *    church" / "for church service" state no place.
+ * R84 TRAILING DATE PHRASES TERMINATE WHOLE: "on
+ *    the 4th of July", "on the weekend/holiday",
+ *    and holiday-Day forms end the capture at
+ *    every door, no sentence-word residue.
  */
 
 import "server-only";
@@ -880,7 +903,7 @@ const HOLIDAY_NAMES = new Set([
   "hanukkah", "kwanzaa", "diwali", "ramadan",
 ]);
 const MONTH_PATTERN = String.raw`(?:january|february|march|april|may|june|july|august|september|october|november|december)`;
-const HOLIDAY_PATTERN = String.raw`(?:christmas|thanksgiving|halloween|easter|hanukkah|kwanzaa|diwali|ramadan|new year'?s(?: day| eve)?|christmas eve|valentine'?s day|independence day|memorial day|labor day|mother'?s day|father'?s day)`;
+const HOLIDAY_PATTERN = String.raw`(?:(?:christmas|thanksgiving|halloween|easter|hanukkah|kwanzaa|diwali|ramadan)(?:\s+(?:day|eve))?|new year'?s(?: day| eve)?|valentine'?s day|independence day|memorial day|labor day|mother'?s day|father'?s day)`;
 const DATE_PATTERN = String.raw`(?:${MONTH_PATTERN}\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)\s+of\s+${MONTH_PATTERN}(?:,?\s+\d{4})?|\d{4}-\d{2}-\d{2})`;
 
 /**
@@ -926,7 +949,25 @@ export function isPurposeCapture(
   if (/^(?:a|an|the)$/i.test(first)) {
     return /^[a-z]/.test(second);
   }
-  return captureWords.length <= 2 && PURPOSE_NOUNS.has(first.toLowerCase());
+  if (!PURPOSE_NOUNS.has(first.toLowerCase())) return false;
+  // R83: a purpose noun rejects standalone purpose
+  // only. A multiword town name headed by one reads
+  // ("Church Point", "School Creek", "Golf Manor",
+  // lowercase transcription included when the second
+  // word is a generic place suffix); purpose
+  // furniture after it ("church service", "school
+  // tomorrow", "dinner tonight") states no place.
+  if (captureWords.length === 1) return true;
+  if (/^\p{Lu}/u.test(second)) return false;
+  const secondLower = second.toLowerCase();
+  if (
+    /^(?:point|creek|manor|city|town|village|falls|springs|harbor|harbour|river|grove|rapids|heights|valley|cove|landing|crossing|junction|plains|beach|bend|county|ridge|hollow|gap|hill|hills|lake|bay|port|fort|mount|peak|shore|island|park)$/.test(
+      secondLower,
+    )
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -1352,14 +1393,22 @@ export function stripLeadingSentenceWords(phrase: string): string {
  */
 export function dropPrepositionBeforeRegion(phrase: string): string {
   const tokens = phrase.split(/\s+/).filter(Boolean);
-  for (const len of [2, 1]) {
+  for (const len of [3, 2, 1]) {
     if (tokens.length <= len + 1) continue;
     const prep = tokens[tokens.length - len - 1];
     if (!/^(?:in|for|at|near|around)$/i.test(prep)) continue;
     const trailing = tokens.slice(-len).join(" ");
     const trailingRegion = knownRegionPhrase(trailing);
     const trailingCountry = countryNameFor(trailing);
-    if (trailingRegion !== null || trailingCountry !== null) {
+    // R81: region-plus-country after the preposition
+    // is the stated label whole ("Windsor near
+    // Ontario Canada", "Vancouver near British
+    // Columbia Canada"), never locality furniture.
+    if (
+      trailingRegion !== null ||
+      trailingCountry !== null ||
+      remainderIsRegionLabel(tokens.slice(-len))
+    ) {
       if (
         isCodeFormPlaceCode(prep) &&
         trailingCountry !== null &&
@@ -1435,10 +1484,23 @@ const TRAILING_FURNITURE_PATTERNS: RegExp[] = [
   // R62 long polite endings strip like the short forms.
   /\s+(?:now|noon|midnight|please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?|todays|tonights|tomorrows|yesterdays)\s*$/i,
   /\s+(?:today|tonight|tomorrow|yesterday|weekend|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|evening)['’]s\s*$/i,
+  // R84 trailing date phrases terminate whole, the
+  // determiner included: "London on the 4th of July"
+  // / "on the weekend" / "on the holiday" / "on the
+  // 4th" state London, never "London on the" residue.
+  // These run before the bare-date pattern below,
+  // which would otherwise strand "on the".
+  new RegExp(
+    String.raw`\s+(?:on|for)\s+the\s+(?:${DATE_PATTERN}|${HOLIDAY_PATTERN}|weekend|week|holiday|\d{1,2}(?:st|nd|rd|th))\s*$`,
+    "i",
+  ),
+  /\s+(?:on|for)\s+the\s+(?:weekend|week|holiday)\s*$/i,
   // R77 trailing dates strip whole, preposition
   // included: "Grand Haven on July 4" / "London on
   // Christmas" / "Grand Haven July 4" state their
-  // place; the date never rides in the city.
+  // place; the date never rides in the city. R84:
+  // holiday-Day forms are the same date ("London on
+  // Christmas Day" / "on Thanksgiving Day").
   new RegExp(String.raw`\s+on\s+(?:${DATE_PATTERN}|${HOLIDAY_PATTERN})\s*$`, "i"),
   new RegExp(String.raw`\s+${DATE_PATTERN}\s*$`, "i"),
   // R80 trailing purpose/locality phrases terminate
@@ -1448,9 +1510,7 @@ const TRAILING_FURNITURE_PATTERNS: RegExp[] = [
   // city. A capitalized reference place after "near"
   // is locality furniture the same way ("Bay City near
   // Saginaw" states Bay City).
-  /\s+(?:for|near|by)\s+(?:a|an|the)\s+[\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*)?\s*$/iu,
   /\s+for\s+(?:work|school|driving|exercise|fishing|golf|dinner|lunch|breakfast|brunch|church|vacation|holiday|shopping|errands|running|jogging|walking|hiking|biking|swimming|camping|practice|rehearsal|class|classes|appointment|meeting|party|wedding|funeral|graduation|concert|festival|commute)\s*$/i,
-  /\s+near\s+\p{Lu}[\p{L}'-]*(?:\s+\p{Lu}[\p{L}'-]*)?\s*$/u,
 ];
 export function stripTrailingPlaceFurniture(phrase: string): string {
   let rest = phrase.trim();
@@ -1459,6 +1519,55 @@ export function stripTrailingPlaceFurniture(phrase: string): string {
     for (const pattern of TRAILING_FURNITURE_PATTERNS) {
       stripped = stripped.replace(pattern, "").trim();
       if (stripped !== rest) break;
+    }
+    if (stripped === rest) {
+      // R81: "near" before an exact region/country
+      // label is the region's preposition, never
+      // locality furniture ("London near Ontario" /
+      // "near Ontario Canada" / "near England" keep
+      // their stated region at the time and bare
+      // doors exactly as at extract); a capitalized
+      // reference place that is no label still
+      // terminates ("Bay City near Saginaw", "Grand
+      // Haven near Lake Michigan").
+      const nearReference = rest.match(
+        /\s+near\s+(\p{Lu}[\p{L}'-]*(?:\s+\p{Lu}[\p{L}'-]*)?)\s*$/u,
+      );
+      if (
+        nearReference &&
+        !remainderIsRegionLabel(nearReference[1].split(/\s+/))
+      ) {
+        stripped = rest.slice(0, nearReference.index).trim();
+      }
+    }
+    if (stripped === rest) {
+      // R80/R82: determiner purpose/locality phrases
+      // terminate ("for a run", "near the lake", "by
+      // the lake"), but a by-the-sea/ocean name form
+      // survives whole, region after it included
+      // ("Carmel by the Sea", "Carmel by the Sea
+      // California", lowercase transcription too) —
+      // amputating it asserts a different city.
+      const determinerPhrase = rest.match(
+        /\s+(for|near|by)\s+(a|an|the)\s+([\p{L}][\p{L}'-]*)(?:\s+([\p{L}][\p{L}'-]*))?\s*$/iu,
+      );
+      if (determinerPhrase) {
+        const [, prep, determiner, noun, tail] = determinerPhrase;
+        const nameForm =
+          /^by$/i.test(prep) &&
+          /^the$/i.test(determiner) &&
+          ((/^(?:sea|ocean)$/i.test(noun) &&
+            (!tail || remainderIsRegionLabel([tail]))) ||
+            // A capitalized noun after by-the is a
+            // name form at this door exactly as in
+            // the tokenizer, whose by-cut is
+            // lowercase-only ("Grand Haven by the
+            // Lake" reads whole at extract and time).
+            /^\p{Lu}/u.test(noun));
+        if (!nameForm) {
+          stripped = rest.slice(0, determinerPhrase.index).trim();
+        }
+      }
     }
     if (stripped === rest || !stripped) return rest;
     rest = stripped;
@@ -1866,6 +1975,27 @@ function remainderIsRegionLabel(words: string[]): boolean {
  */
 function tokenizeSegment(segment: string, regionFollows = false): string[] {
   let words = segment.split(/\s+/).map(cleanToken).filter(Boolean);
+  // R81: a preposition before an exact stated
+  // region/country label belongs to the sentence,
+  // never to the city, in the shared splitter itself
+  // ("London near Ontario" splits London, Ontario;
+  // "Spring Lake in Michigan" splits Spring Lake,
+  // Michigan) — the extract door's dropPreposition
+  // reading at every door. Code form is never the
+  // preposition ("Columbus IN US" keeps Indiana),
+  // and a name-internal preposition before a
+  // non-label keeps its words ("Lake in the Hills
+  // Illinois", "Stratford on Avon").
+  for (let i = 1; i < words.length; i++) {
+    if (
+      /^(?:in|for|at|near|around)$/i.test(words[i]) &&
+      !isCodeFormPlaceCode(words[i]) &&
+      remainderIsRegionLabel(words.slice(i + 1))
+    ) {
+      words.splice(i, 1);
+      break;
+    }
+  }
   const cut = words.findIndex(
     (w, i) =>
       i > 0 &&
@@ -1920,9 +2050,15 @@ function tokenizeSegment(segment: string, regionFollows = false): string[] {
         ((/^(?:for|near)$/i.test(w) &&
           !isCodeFormPlaceCode(w) &&
           !remainderIsRegionLabel(words.slice(i + 1))) ||
+          // R82: by-the-sea/ocean is a name form, never
+          // determiner locality furniture, any casing
+          // and with its region stated ("carmel by the
+          // sea california" keeps its name); by-the-lake
+          // still terminates.
           (/^by$/i.test(w) &&
             /^(?:a|an|the)$/i.test(words[i + 1] ?? "") &&
-            /^[a-z]/.test(words[i + 2] ?? ""))) ||
+            /^[a-z]/.test(words[i + 2] ?? "") &&
+            !/^(?:sea|ocean)$/i.test(words[i + 2] ?? ""))) ||
         // R77 trailing dates terminate the same way:
         // "on" before a month/holiday/ISO date and a
         // month before its day number are furniture
@@ -1932,7 +2068,16 @@ function tokenizeSegment(segment: string, regionFollows = false): string[] {
         (/^on$/i.test(w) &&
           (MONTH_NAMES.has((words[i + 1] ?? "").toLowerCase()) ||
             HOLIDAY_NAMES.has((words[i + 1] ?? "").toLowerCase()) ||
-            /^\d{4}-\d{2}-\d{2}$/.test(words[i + 1] ?? ""))) ||
+            /^\d{4}-\d{2}-\d{2}$/.test(words[i + 1] ?? "") ||
+            // R84: "on the 4th of July" / "on the
+            // weekend" / "on the holiday" / "on the
+            // 4th" terminate at "on", whole phrase.
+            (/^the$/i.test(words[i + 1] ?? "") &&
+              (/^(?:weekend|week|holiday)$/i.test(words[i + 2] ?? "") ||
+                /^\d{1,2}(?:st|nd|rd|th)$/i.test(words[i + 2] ?? "") ||
+                HOLIDAY_NAMES.has(
+                  (words[i + 2] ?? "").toLowerCase(),
+                ))))) ||
         (MONTH_NAMES.has(w.toLowerCase()) &&
           /^\d{1,2}(?:st|nd|rd|th)?$/i.test(words[i + 1] ?? ""))),
   );
