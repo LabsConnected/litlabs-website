@@ -29,8 +29,15 @@ import "server-only";
 import { geocodeCity } from "./weather-provider";
 import {
   countryMatches,
+  dropPrepositionBeforeRegion,
+  firstSentenceSegment,
+  isRequestPhrasePlace,
+  validateAssertedPlace,
+  isSentenceOnlyPhrase,
   regionMatchesAdmin1,
   splitPlacePhrase,
+  stripLeadingSentenceWords,
+  stripTrailingPlaceFurniture,
 } from "./place-region";
 
 /* ── Place → IANA timezone table ────────────────────────────────── */
@@ -174,16 +181,50 @@ const PLACE_TIMEZONES: Record<string, string> = {
  * time" asks — schedules, openings, durations. Detection must never
  * steal them from the lanes that own them.
  */
+// R72: conversion and difference questions are how-to
+// asks, never current-time asks ("How do I convert local
+// time to UTC?", "Convert local time to UTC", "What is
+// the time difference between London and Tokyo?", "How
+// many hours ahead is London?") — the model lane owns
+// them; the time tool must not assert the conversion
+// target as a place or steal the turn placeless.
 const TIME_QUESTION_EXCLUSIONS =
-  /\bwhat time (?:does|do|did|will|would|should|can|is the|is there|are|was)\b|\bhow (?:much|long) time\b|\btime (?:zone|frame|period|limit|management)\b/i;
+  /\bwhat time (?:does|do|did|will|would|should|can|is the|is there|are|was)\b|\bhow (?:much|long) time\b|\btime (?:zone|frame|period|limit|management)\b|\bconvert(?:ing|s|ed)?\b|\bconversion\b|\btime difference\b|\bhow many hours\b|\bhours (?:ahead|behind)\b/i;
 
+// The preposition before a place stacks in speech ("what time
+// is it for in Spring Lake Michigan", "over in Grand Haven"):
+// the whole stack belongs to the sentence, never the place
+// (R18, same rule as the weather door). A forecast phrase may
+// sit before the stack the same way ("what time is it next
+// week in Grand Haven", R39 door parity); cleanPlace strips
+// it when it rides inside the capture instead ("for next
+// week Grand Haven").
+// R92: the multiword forecast forms ride before the
+// stack the same way ("what time is it next few days
+// in Grand Haven" / "this coming weekend in …").
+const FORECAST_PHRASE = String.raw`(?:\s+(?:(?:the\s+)?(?:next|coming|following)\s+(?:few\s+)?(?:days|weeks|months|week|weekend)|this\s+coming\s+(?:weekend|week)|few\s+(?:days|weeks|months)|(?:next|this)\s+(?:week|weekend|month|year|morning|afternoon|evening|night|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?)|(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:morning|afternoon|evening|night)))?`;
+// R70: an intensifier/directional stack before its
+// preposition ("right in", "all in", "down in", "right
+// now in") belongs to the sentence at the time door
+// exactly as at the extract door; the stated place after
+// the stack is the place.
+// R74: the stack may end on over/on exactly as at the
+// other doors ("what time is it right on Grand Haven",
+// "all over Grand Haven" states Grand Haven).
+const PREP_STACK = String.raw`(?:\s+(?:right|all|just|down|up|out|back|way|here|there|close|far|now))*\s+(?:in|for|at|near|around|over|by|outside|to|on)(?:\s+(?:in|for|at|near|around|over))*\s+`;
 const PLACE_PATTERNS: RegExp[] = [
-  /\bwhat(?:'s| is) the (?:current |local )?(?:time|date|day)(?: and date)?\s+(?:in|for)\s+(.+)/i,
-  /\bwhat time is it\s+(?:in|for)\s+(.+)/i,
-  /\bwhat day is it\s+(?:in|for)\s+(.+)/i,
-  /\bcurrent (?:time|date)(?: and date)?\s+in\s+(.+)/i,
-  /\blocal time\s+in\s+(.+)/i,
-  /\btime\s+(?:in|for)\s+(.+?)\s*(?:right now|now)\s*[?.!]*\s*$/i,
+  new RegExp(
+    String.raw`\bwhat(?:'s| is) the (?:current |local )?(?:time|date|day)(?: and date)?${FORECAST_PHRASE}${PREP_STACK}(.+)`,
+    "i",
+  ),
+  new RegExp(String.raw`\bwhat time is it${FORECAST_PHRASE}${PREP_STACK}(.+)`, "i"),
+  new RegExp(String.raw`\bwhat day is it${FORECAST_PHRASE}${PREP_STACK}(.+)`, "i"),
+  new RegExp(
+    String.raw`\bcurrent (?:time|date)(?: and date)?${FORECAST_PHRASE}${PREP_STACK}(.+)`,
+    "i",
+  ),
+  new RegExp(String.raw`\blocal time${FORECAST_PHRASE}${PREP_STACK}(.+)`, "i"),
+  /\btime(?:\s+(?:in|for|at|near|around|over))+\s+(.+?)\s*(?:right now|now)\s*[?.!]*\s*$/i,
 ];
 
 const NO_PLACE_PATTERNS: RegExp[] = [
@@ -195,11 +236,32 @@ const NO_PLACE_PATTERNS: RegExp[] = [
 
 /** Clean a captured place phrase: drop trailing punctuation and time filler. */
 function cleanPlace(raw: string): string {
-  return raw
-    .replace(/[?.!,;:]+\s*$/, "")
-    .replace(/\s+(?:right now|now|today|please)\s*$/i, "")
-    .replace(/[?.!,;:]+\s*$/, "")
-    .trim();
+  // A following sentence never joins the place (R23):
+  // "what time is it in Portland OR. Thanks" is Portland,
+  // Oregon — the sentence-ending code ends the capture.
+  let place = stripTrailingPlaceFurniture(
+    stripLeadingSentenceWords(firstSentenceSegment(raw))
+      .replace(/[?.!,;:]+\s*$/, "")
+      .trim(),
+  );
+  // Polite suffixes end the place with or without their
+  // comma (R27/R62), same as the weather door, short or
+  // long form: "Grand Haven, thanks", "Grand Haven,
+  // please", and "Grand Haven, thank you very much"
+  // state Grand Haven; the filler never rides in the
+  // place the geocoder is asked for.
+  for (;;) {
+    const stripped = stripTrailingPlaceFurniture(place)
+      .replace(
+        /(?:\s*,\s*|\s+)(?:right now|now|today|please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?)\s*$/i,
+        "",
+      )
+      .replace(/[?.!,;:]+\s*$/, "")
+      .trim();
+    if (stripped === place) break;
+    place = stripped;
+  }
+  return dropPrepositionBeforeRegion(place);
 }
 
 /**
@@ -216,8 +278,64 @@ export function detectTimeIntent(
   for (const pattern of PLACE_PATTERNS) {
     const match = message.match(pattern);
     if (match?.[1]) {
-      const place = cleanPlace(match[1]);
-      if (place.length >= 2) return { place };
+      let place = cleanPlace(match[1]);
+      // Sentence furniture before the stated place ("what time
+      // is it for a run in Grand Haven"): when the whole
+      // capture does not read as a place, retry after the last
+      // preposition (R21, same rule as the weather door). A
+      // capture that already reads as a place is never
+      // re-read, so "Spring Lake in Michigan" keeps its city.
+      if (place && !splitPlacePhrase(place)) {
+        const retry = place.match(
+          /\b(?:in|at|near|around)\s+(.+)$/i,
+        );
+        if (retry?.[1]) {
+          const retried = cleanPlace(retry[1]);
+          if (retried && splitPlacePhrase(retried)) place = retried;
+        }
+      }
+      // A deictic/sentence-word capture ("around here", "at
+      // home", "near me") states no place (R20): fall through
+      // to the placeless reading — saved/device timezone —
+      // instead of geocoding a city named here/home. A
+      // request phrase wearing a region ("Show the
+      // Michigan") states no place at this door either
+      // (R36); genuine verb-led names ("Tell City Indiana")
+      // carry no furniture and read.
+      // R66: the capture returns as a place only when the
+      // shared splitter reads it as one. Region-less
+      // locality phrases ("the Detroit area", "Detroit
+      // area", "the Bay Area", "the Upper Peninsula")
+      // and determiner time/generic furniture ("the
+      // morning", "the city", "the suburbs") state no
+      // place and fall through honestly (L4); a region-
+      // carried area still reads ("the Grand Haven
+      // Michigan area", "Bay Area California").
+      const split = splitPlacePhrase(place);
+      const localityPhrase =
+        /(?:^|\s)area$/i.test(place) &&
+        !(split && (split.region || split.country));
+      const determinerGeneric =
+        /^the\s+(?:city|town|village|borough|area|region|suburbs|neighborhood|neighbourhood|morning|afternoon|evening|night|day|week|weekend|downtown|uptown|midtown|(?:north|south|east|west)\s+side)$/i.test(
+          place,
+        );
+      if (
+        place.length >= 2 &&
+        split &&
+        !localityPhrase &&
+        !determinerGeneric &&
+        !isSentenceOnlyPhrase(place) &&
+        !isRequestPhrasePlace(split) &&
+        // R95: every time pattern anchors its capture
+        // behind a place preposition, so a predicate-
+        // named town reads ("what time is it in Nice?")
+        // exactly as at the weather door.
+        validateAssertedPlace(split, {
+          explicitPlacePreposition: true,
+        }) !== null
+      ) {
+        return { place };
+      }
     }
   }
 
@@ -260,6 +378,7 @@ type Geocoder = (
   count?: number,
 ) => Promise<
   Array<{
+    name?: string;
     timezone: string | null;
     admin1?: string | null;
     country?: string | null;
@@ -316,7 +435,27 @@ export async function resolveTimeZoneForPlace(
     const region = split?.region ?? null;
     const country = split?.country ?? null;
     const cityPart = split?.city ?? place.split(",")[0].trim();
-    const results = await geocode(cityPart, region || country ? 10 : 1);
+    const results = await geocode(cityPart, 10);
+    // Answer-time certainty (Larry, Dec 24, 2026): a bare
+    // same-name place geocoding to several timezones is
+    // uncertain — return null so the caller asks, never
+    // the first result's zone confidently. Curated exact
+    // keys above still answer; a stated region/country
+    // still narrows below.
+    if (!region && !country && !/^\d+$/.test(cityPart.trim())) {
+      const exact = results.filter(
+        (r) =>
+          !r.name ||
+          r.name.localeCompare(cityPart, undefined, {
+            sensitivity: "base",
+          }) === 0,
+      );
+      const considered = exact.length > 0 ? exact : results;
+      const zones = new Set(
+        considered.map((r) => r.timezone).filter(Boolean),
+      );
+      if (zones.size > 1) return null;
+    }
     const match =
       region || country
         ? results.find(
