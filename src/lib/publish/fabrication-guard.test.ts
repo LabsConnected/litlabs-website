@@ -807,4 +807,12 @@ describe("Runs 17/18 false pricing-listed claim", () => {
     const r = validateNoFabricatedContent({ files: [file("index.html", "<p>Pricing depends on size — ask for a quote; no price is promised here.</p>")] });
     expect(r.ok).toBe(true);
   });
+  it("flags claim broken by inline formatting", () => {
+    const r = validateNoFabricatedContent({ files: [file("index.html", "<p>Prices are <strong>listed with each service</strong>.</p>")] });
+    expect(r.violations.some((v) => v.section === "Pricing")).toBe(true);
+  });
+  it("hidden comment price does not satisfy claim", () => {
+    const r = validateNoFabricatedContent({ files: [file("index.html", "<p>Prices are listed with each service.</p><!-- old price: $45 -->")] });
+    expect(r.violations.some((v) => v.section === "Pricing")).toBe(true);
+  });
 });
