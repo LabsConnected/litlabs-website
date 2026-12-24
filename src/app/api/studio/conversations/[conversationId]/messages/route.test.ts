@@ -132,6 +132,7 @@ const actionRuntimeMocks = vi.hoisted(() => ({
   transitionActionRun: vi.fn(),
   requestActionRunCancellation: vi.fn(),
   listActionRuns: vi.fn(async () => [] as unknown[]),
+  listActionEvents: vi.fn(async () => [] as unknown[]),
 }));
 
 vi.mock("@/lib/action-runtime", () => actionRuntimeMocks);
@@ -2272,6 +2273,119 @@ describe("GET /api/studio/conversations/[conversationId]/messages — failure re
     });
     const body = await res.json();
     expect(body.messages.at(-1).failureReason).toBeUndefined();
+  });
+
+  // Verdict persistence (builder bounded package item 4, Runs 15/16):
+  // a completed run with failed checks must reload WITH its verdicts,
+  // or the result card returns as an unqualified "Site ready!".
+  it("re-attaches failed check verdicts to a completed message — the verdict survives a reload", async () => {
+    const t0 = Date.parse("2026-12-24T21:14:00.000Z");
+    const iso = (s: number) => new Date(t0 + s * 1000).toISOString();
+    vi.mocked(listMessages).mockResolvedValue([
+      { id: "m1", role: "user", content: "build it", status: "completed", createdAt: iso(0), updatedAt: iso(0) },
+      {
+        id: "m2",
+        role: "assistant",
+        content: "Done — I built Spring Lake Dog Grooming.",
+        status: "completed",
+        createdAt: iso(2),
+        updatedAt: iso(120),
+      },
+    ] as any);
+    actionRuntimeMocks.listActionRuns.mockResolvedValue([
+      { id: "run-1", status: "completed", failureMessage: null, createdAt: iso(1) },
+    ] as any);
+    actionRuntimeMocks.listActionEvents.mockResolvedValue([
+      { payload: { kind: "build_result", check: "Completeness", passed: false, errorCount: 1 } },
+      { payload: { kind: "build_result", check: "Brief gallery", passed: false } },
+      { payload: { kind: "build_result", check: "Layout", passed: true } },
+    ] as any);
+
+    const res = await GET(new NextRequest("http://localhost/api/studio/conversations/conv-123/messages"), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    const done = body.messages.find((m: { id: string }) => m.id === "m2");
+    expect(done.status).toBe("completed");
+    expect(done.toolActivity).toEqual([
+      { toolId: "Completeness", success: false, summary: "Completeness: failed" },
+      { toolId: "Brief gallery", success: false, summary: "Brief gallery: failed" },
+      { toolId: "Layout", success: true, summary: "Layout: passed" },
+    ]);
+    expect(actionRuntimeMocks.listActionEvents).toHaveBeenCalledWith(
+      "run-1",
+      "user_123",
+      expect.objectContaining({ limit: 500 }),
+    );
+  });
+
+  it("re-attaches passing verdicts to a clean completed message", async () => {
+    const t0 = Date.parse("2026-12-24T21:14:00.000Z");
+    const iso = (s: number) => new Date(t0 + s * 1000).toISOString();
+    vi.mocked(listMessages).mockResolvedValue([
+      {
+        id: "m2",
+        role: "assistant",
+        content: "Done.",
+        status: "completed",
+        createdAt: iso(2),
+        updatedAt: iso(120),
+      },
+    ] as any);
+    actionRuntimeMocks.listActionRuns.mockResolvedValue([
+      { id: "run-1", status: "completed", failureMessage: null, createdAt: iso(1) },
+    ] as any);
+    actionRuntimeMocks.listActionEvents.mockResolvedValue([
+      { payload: { kind: "build_result", check: "Completeness", passed: true } },
+      { payload: { kind: "build_result", check: "Brief gallery", passed: true } },
+    ] as any);
+
+    const res = await GET(new NextRequest("http://localhost/api/studio/conversations/conv-123/messages"), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    const body = await res.json();
+    expect(body.messages.at(-1).toolActivity).toEqual([
+      { toolId: "Completeness", success: true, summary: "Completeness: passed" },
+      { toolId: "Brief gallery", success: true, summary: "Brief gallery: passed" },
+    ]);
+  });
+
+  it("failed reload keeps failureReason and gains its check verdicts", async () => {
+    const t0 = Date.parse("2026-12-24T21:14:00.000Z");
+    const iso = (s: number) => new Date(t0 + s * 1000).toISOString();
+    vi.mocked(listMessages).mockResolvedValue([
+      {
+        id: "m2",
+        role: "assistant",
+        content: "We hit a snag, try again.",
+        status: "failed",
+        createdAt: iso(2),
+        updatedAt: iso(120),
+      },
+    ] as any);
+    actionRuntimeMocks.listActionRuns.mockResolvedValue([
+      {
+        id: "run-1",
+        status: "failed",
+        failureMessage: "Quality gate failed: thin image coverage",
+        createdAt: iso(1),
+      },
+    ] as any);
+    actionRuntimeMocks.listActionEvents.mockResolvedValue([
+      { payload: { kind: "build_result", check: "Brief gallery", passed: false } },
+    ] as any);
+
+    const res = await GET(new NextRequest("http://localhost/api/studio/conversations/conv-123/messages"), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    const body = await res.json();
+    expect(body.messages.at(-1).failureReason).toBe(
+      "Quality gate failed: thin image coverage",
+    );
+    expect(body.messages.at(-1).toolActivity).toEqual([
+      { toolId: "Brief gallery", success: false, summary: "Brief gallery: failed" },
+    ]);
   });
 });
 describe("POST /api/studio/conversations/[conversationId]/messages — project reconciliation (#551a)", () => {

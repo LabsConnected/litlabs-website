@@ -99,7 +99,14 @@ export interface ConversationMessage {
   sources?: MessageSource[] | null;
   /** V2: Pending approval state when LiTT pauses for ACT-mode approval */
   pendingApproval?: { toolId: string; reason: string; pausedRunId?: string; inputs?: Record<string, unknown> } | null;
-  /** V2: Tool activity log for progress display */
+  /**
+   * Tool activity log for progress display. Stored jsonb column when
+   * present (sanitized in conversation-service mapMessage); otherwise
+   * server-attached at read time by the messages GET, which re-attaches
+   * the run's check verdicts (Completeness, Brief gallery, …) from the
+   * action run's durable build_result events so a completed run with
+   * failed checks reloads with its verdict instead of "Site ready!".
+   */
   toolActivity?: Array<{ toolId: string; success?: boolean; summary: string }> | null;
   /**
    * Server-attached at read time (not a stored column): the failed

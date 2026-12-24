@@ -85,6 +85,7 @@ import { sourcesFromToolResult } from "@/lib/litt-intelligence/search-sources";
 import { deploymentEvidenceFrom, evaluateCompletion } from "@/lib/studio/completion-evidence";
 import {
   createActionRun,
+  listActionEvents,
   listActionRuns,
   requestActionRunCancellation,
   transitionActionRun,
@@ -93,6 +94,10 @@ import {
   type ActionRun,
 } from "@/lib/action-runtime";
 import { failureReasonByMessageId } from "@/lib/studio/message-failure-reason";
+import {
+  checkVerdictRunByMessageId,
+  checkVerdictsFromEvents,
+} from "@/lib/studio/message-check-verdicts";
 import { isCapabilityQuestion, isSimpleChatEligible, isSimpleChatMessage, isTargetlessRemark, littCapabilityAnswer, namedFreeLaneFailure, simpleChatPrompt } from "@/lib/studio/simple-chat";
 import { isIncompleteQuestionFragment } from "@/features/voice/lib/turn-detection";
 import {
@@ -4091,16 +4096,52 @@ async function getHandler(req: NextRequest, routeCtx: RouteParams) {
   // messages they produced. Best-effort: a transcript must never fail
   // to load because reason read-back did.
   try {
-    if (messages.some((m) => m.role === "assistant" && m.status === "failed" && !m.failureReason)) {
+    const needsReason = messages.some(
+      (m) => m.role === "assistant" && m.status === "failed" && !m.failureReason,
+    );
+    // Verdict persistence (builder bounded package item 4): a run
+    // that settled "completed" with failed Completeness/Brief
+    // gallery checks must reload with those verdicts — message
+    // storage carries no toolActivity, so without this read-back
+    // the result card returns as an unqualified "Site ready!". The
+    // durable record is the action run's build_result events.
+    const needsVerdicts = messages.some(
+      (m) =>
+        m.role === "assistant" &&
+        (m.status === "completed" || m.status === "failed") &&
+        !(m.toolActivity && m.toolActivity.length > 0),
+    );
+    if (needsReason || needsVerdicts) {
       const runs = await listActionRuns(userId, { conversationId: conversation.id, limit: 100 });
-      const reasons = failureReasonByMessageId(messages, runs);
-      for (const message of messages) {
-        const reason = reasons.get(message.id);
-        if (reason && !message.failureReason) message.failureReason = reason;
+      if (needsReason) {
+        const reasons = failureReasonByMessageId(messages, runs);
+        for (const message of messages) {
+          const reason = reasons.get(message.id);
+          if (reason && !message.failureReason) message.failureReason = reason;
+        }
+      }
+      if (needsVerdicts) {
+        const pairs = checkVerdictRunByMessageId(messages, runs);
+        const byId = new Map(messages.map((m) => [m.id, m]));
+        await Promise.all(
+          [...pairs.entries()].map(async ([messageId, runId]) => {
+            const message = byId.get(messageId);
+            if (!message) return;
+            try {
+              const events = await listActionEvents(runId, userId, { limit: 500 });
+              const verdicts = checkVerdictsFromEvents(events);
+              if (verdicts.length > 0) message.toolActivity = verdicts;
+            } catch {
+              // Per-run best-effort: one unreadable event log must
+              // not strip the other messages' verdicts.
+            }
+          }),
+        );
       }
     }
   } catch {
-    // Non-fatal — transcript still loads, just without restored reasons.
+    // Non-fatal — transcript still loads, just without restored
+    // reasons/verdicts.
   }
 
   return NextResponse.json({ messages, revision: conversation.revision });
