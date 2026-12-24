@@ -2706,6 +2706,247 @@ describe("PR #1365 review round 3 — filler, spoken tails, abbreviations", () =
   });
 });
 
+/**
+ * PR #1365 review round 4 (four claims, triaged by execution).
+ * Code-form codes were lowercased into sentence words at the
+ * greeting and sentence-only checks, a comma-slot state code
+ * was read as Mount, and forecast days captured as cities.
+ *
+ * R29 CODE FORM WINS AT EVERY CHECK. No check lowercases
+ *    before the code check: an all-uppercase known region/
+ *    country code (HI, ME, IN, OK, NO, AT, IT) is a code,
+ *    never a sentence, greeting, filler, or non-place word,
+ *    wherever it stands. A lowercase code reads as a code
+ *    only in its explicit comma slot (R13/R25), place-first
+ *    included ("Honolulu, hi, what's the weather?").
+ * R30 A COMMA-SLOT CODE IS NEVER A MID-NAME ABBREVIATION.
+ *    "Helena, MT. Could you…" — MT in the comma slot is
+ *    Montana and its period ends the sentence; an all-
+ *    uppercase known code after a city ("Helena MT. Could
+ *    you…") is likewise the trailing code, never Mount.
+ *    Genuine titlecase mid-name St./Mt./Ft. with no comma
+ *    before it (North St. Paul, Port St. Lucie) keeps its
+ *    period (R28).
+ * R31 FORECAST-TIME WORDS ARE NEVER CITIES. Day names and
+ *    abbreviations and next/this week/weekend/month forms
+ *    join today/tomorrow in the sentence-word class: they
+ *    strip from a capture before a preposition or another
+ *    forecast word, a capture of only forecast words states
+ *    no place, and a stated place after the stack wins. A
+ *    day name before a name word keeps its place in a
+ *    genuine name (Friday Harbor, Sunday River). A capture
+ *    whose second word is a preposition ("Christmas in
+ *    Spring Lake") is never the clean capture — the stated
+ *    place after the preposition wins, the whole phrase
+ *    surviving as fallback only (Lake in the Hills).
+ */
+describe("PR #1365 review round 4 — code form, comma-slot codes, forecast days", () => {
+  it("claim 1: a comma-slot state code ends the sentence, never reads as Mount", () => {
+    expect(
+      extractExplicitPlace("Weather in Helena, MT. Could you bring a jacket?"),
+    ).toEqual({ city: "Helena", region: "Montana" });
+    expect(
+      detectTimeIntent("What time is it in Helena, MT. Could you check?"),
+    ).toEqual({ place: "Helena, MT" });
+    // No comma: the all-uppercase code after the city is the
+    // trailing code, not Mount (R30).
+    expect(
+      extractExplicitPlace("Weather in Helena MT. Could you bring a jacket?"),
+    ).toEqual({ city: "Helena", region: "Montana" });
+    // Controls: sentence starter after the code, bare answer,
+    // and genuine mid-name abbreviations keep their reading.
+    expect(extractExplicitPlace("Weather in Great Falls, MT. Thanks!")).toEqual(
+      { city: "Great Falls", region: "Montana" },
+    );
+    expect(parsePlaceAnswer("Helena, MT. Thanks!")).toEqual({
+      city: "Helena",
+      region: "Montana",
+    });
+    expect(
+      extractExplicitPlace("Weather in Port St. Lucie, FL. Could you check?"),
+    ).toEqual({ city: "Port St Lucie", region: "Florida" });
+    expect(
+      extractExplicitPlace("Weather in North St. Paul. Could you check?"),
+    ).toEqual({ city: "North St Paul", region: null });
+  });
+
+  it("claim 2: a trailing state code is not a greeting at the place-first door", () => {
+    expect(extractExplicitPlace("Honolulu HI weather")).toEqual({
+      city: "Honolulu",
+      region: "Hawaii",
+    });
+    expect(extractExplicitPlace("Honolulu, hi, what is the weather?")).toEqual({
+      city: "Honolulu",
+      region: "Hawaii",
+    });
+    expect(extractExplicitPlace("Honolulu, HI weather")).toEqual({
+      city: "Honolulu",
+      region: "Hawaii",
+    });
+    // Sibling codes the greeting check also ate: OK, IT.
+    expect(extractExplicitPlace("Tulsa OK weather")).toEqual({
+      city: "Tulsa",
+      region: "Oklahoma",
+    });
+    expect(extractExplicitPlace("Tulsa, ok, what's the weather?")).toEqual({
+      city: "Tulsa",
+      region: "Oklahoma",
+    });
+    expect(extractExplicitPlace("Rome IT weather")).toEqual({
+      city: "Rome",
+      region: null,
+      country: "IT",
+    });
+    expect(extractExplicitPlace("Rome, it, what's the weather?")).toEqual({
+      city: "Rome",
+      region: null,
+      country: "IT",
+    });
+    // Name-only country codes are codes in code form too.
+    expect(extractExplicitPlace("Reykjavik IS weather")).toEqual({
+      city: "Reykjavik",
+      region: null,
+      country: "IS",
+    });
+    // Controls: the other doors already read it; a lowercase
+    // code with no comma slot is not code form (R13).
+    expect(parsePlaceAnswer("Honolulu HI")).toEqual({
+      city: "Honolulu",
+      region: "Hawaii",
+    });
+    expect(detectTimeIntent("what time is it in Honolulu HI")).toEqual({
+      place: "Honolulu HI",
+    });
+    expect(extractExplicitPlace("Honolulu hi weather")).toBeNull();
+  });
+
+  it("claim 3: forecast days and stacks never capture as the city", () => {
+    expect(extractExplicitPlace("what's the weather for Monday?")).toBeNull();
+    expect(extractExplicitPlace("weather for Sunday")).toBeNull();
+    expect(extractExplicitPlace("what's the weather for next week?")).toBeNull();
+    expect(extractExplicitPlace("Monday weather")).toBeNull();
+    expect(parsePlaceAnswer("Monday")).toBeNull();
+    expect(detectTimeIntent("what time is it in Monday")).toEqual({
+      place: null,
+    });
+    // A stated place after the stack wins.
+    expect(
+      extractExplicitPlace("weather for next week in Spring Lake"),
+    ).toEqual({ city: "Spring Lake", region: null });
+    expect(extractExplicitPlace("weather for Friday in Spring Lake")).toEqual({
+      city: "Spring Lake",
+      region: null,
+    });
+    expect(
+      extractExplicitPlace("weather for next weekend in Spring Lake"),
+    ).toEqual({ city: "Spring Lake", region: null });
+    expect(extractExplicitPlace("weather for Mon in Spring Lake")).toEqual({
+      city: "Spring Lake",
+      region: null,
+    });
+    expect(
+      extractExplicitPlace("weather for next month in Spring Lake"),
+    ).toEqual({ city: "Spring Lake", region: null });
+    // Unknown forecast word before a stated place: the stated
+    // place wins, the whole phrase is fallback only (R31).
+    expect(
+      extractExplicitPlace("weather for Christmas in Spring Lake"),
+    ).toEqual({ city: "Spring Lake", region: null });
+    expect(extractExplicitPlace("weather in Lake in the Hills")).toEqual({
+      city: "Lake in the Hills",
+      region: null,
+    });
+    // Genuine day-name cities keep their name.
+    expect(extractExplicitPlace("Friday Harbor Washington weather")).toEqual({
+      city: "Friday Harbor",
+      region: "Washington",
+    });
+    expect(parsePlaceAnswer("Friday Harbor, Washington")).toEqual({
+      city: "Friday Harbor",
+      region: "Washington",
+    });
+  });
+
+  it("claim 4: uppercase place codes are codes at every door", () => {
+    expect(detectTimeIntent("what time is it in HI")).toEqual({ place: "HI" });
+    expect(extractExplicitPlace("weather in HI")).toEqual({
+      city: "HI",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in ME")).toEqual({
+      city: "ME",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in IN")).toEqual({
+      city: "IN",
+      region: null,
+    });
+    expect(parsePlaceAnswer("HI")).toEqual({ city: "HI", region: null });
+    // Sibling codes the lowercase-first checks ate: OK (non-
+    // place answer), NO (filler sentence), AT (preposition).
+    expect(parsePlaceAnswer("OK")).toEqual({ city: "OK", region: null });
+    expect(parsePlaceAnswer("NO")).toEqual({ city: "NO", region: null });
+    expect(parsePlaceAnswer("AT")).toEqual({ city: "AT", region: null });
+    expect(extractExplicitPlace("weather in OK")).toEqual({
+      city: "OK",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in NO")).toEqual({
+      city: "NO",
+      region: null,
+    });
+    expect(detectTimeIntent("what time is it in ME")).toEqual({ place: "ME" });
+    // The comma region slot reads ME/OK as codes too.
+    expect(extractExplicitPlace("weather in Portland, ME")).toEqual({
+      city: "Portland",
+      region: "Maine",
+    });
+    expect(extractExplicitPlace("weather in Tulsa, OK")).toEqual({
+      city: "Tulsa",
+      region: "Oklahoma",
+    });
+    // Lowercase forms stay sentence words.
+    expect(parsePlaceAnswer("ok")).toBeNull();
+    expect(parsePlaceAnswer("no")).toBeNull();
+    expect(extractExplicitPlace("weather in hi")).toBeNull();
+    expect(extractExplicitPlace("weather in me")).toBeNull();
+  });
+
+  it("preserved shapes stand", () => {
+    expect(
+      extractExplicitPlace(
+        "all right what is the weather like for in Spring Lake Michigan",
+      ),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(
+      extractExplicitPlace("Spring Lake Michigan what's the weather like"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(extractExplicitPlace("North St. Paul, Minnesota weather")).toEqual({
+      city: "North St Paul",
+      region: "Minnesota",
+    });
+    expect(extractExplicitPlace("Weather in Portland OR. Thanks!")).toEqual({
+      city: "Portland",
+      region: "Oregon",
+    });
+    expect(extractExplicitPlace("Home Pennsylvania, what's the weather?")).toEqual(
+      { city: "Home", region: "Pennsylvania" },
+    );
+    expect(extractExplicitPlace("Morning Sun Iowa weather")).toEqual({
+      city: "Morning Sun",
+      region: "Iowa",
+    });
+    expect(extractExplicitPlace("St. Louis Missouri weather")).toEqual({
+      city: "St Louis",
+      region: "Missouri",
+    });
+    expect(extractExplicitPlace("weather in AT Vienna")).toEqual({
+      city: "Vienna",
+      region: null,
+    });
+  });
+});
+
 describe("PR #1365 review — execute-level fallthrough", () => {
   beforeEach(() => {
     vi.clearAllMocks();

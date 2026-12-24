@@ -108,6 +108,20 @@
  *    directional or name word ("North St. Paul") keeps its
  *    period mid-name; a sentence starter after it and a
  *    sentence-ending code still bound the capture.
+ * PR #1365 review round 4 rules (full text in
+ * tool-executor-place.test.ts):
+ * R29 CODE FORM WINS AT EVERY CHECK: no check lowercases
+ *    before the code check; an all-uppercase known code
+ *    (HI, ME, IN, OK, NO, AT, IT) is never a sentence,
+ *    greeting, filler, or non-place word. A lowercase code
+ *    reads as a code only in its comma slot (R13/R25).
+ * R30 A COMMA-SLOT CODE IS NEVER A MID-NAME ABBREVIATION:
+ *    "Helena, MT. Could you…" ends the sentence at MT;
+ *    titlecase mid-name St./Mt./Ft. keeps its period.
+ * R31 FORECAST-TIME WORDS ARE NEVER CITIES: day names and
+ *    next/this week/weekend forms are sentence words; a
+ *    stated place after the stack wins, and a capture whose
+ *    second word is a preposition is fallback only.
  */
 
 import "server-only";
@@ -665,12 +679,67 @@ const PREPOSITIONS = new Set([
   "in", "for", "at", "near", "nearby", "around", "over",
 ]);
 
+/**
+ * Forecast-time words (R31): day names and abbreviations and
+ * next/this week/weekend/month forms join today/tomorrow in
+ * the sentence-word class — "weather for Monday" states no
+ * place, and "weather for next week in Spring Lake" states
+ * Spring Lake, never city "Monday" or "next". They strip
+ * from a capture only before a preposition or another
+ * forecast word, so a genuine day-name city keeps its name
+ * ("Friday Harbor", "Sunday River", "Sun City").
+ */
+const FORECAST_WORDS = new Set([
+  "monday", "tuesday", "wednesday", "thursday", "friday",
+  "saturday", "sunday",
+  "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri",
+  "sat", "sun",
+  "next", "this", "week", "weekend", "month", "year",
+]);
+
+/**
+ * Country codes as values: AT/BE/SK/IS/MT/AL/ME/MD/BY/AM are
+ * name-only table entries (their code is no key, so it can
+ * never eat a word), but written in code form they are still
+ * known codes (R29).
+ */
+const COUNTRY_CODES = new Set(
+  Object.values(COUNTRIES).map((c) => c.code.toLowerCase()),
+);
+
+/** True when a lowercase token is a known region/country code. */
+export function isKnownPlaceCode(lower: string): boolean {
+  return Boolean(
+    US_STATES[lower] ||
+      CA_REGIONS[lower] ||
+      AU_REGIONS[lower] ||
+      COUNTRIES[lower] ||
+      COUNTRY_CODES.has(lower),
+  );
+}
+
+/**
+ * Code form (R13/R29): an all-uppercase known region/country
+ * code is a code, never a sentence word — "HI" is Hawaii,
+ * "ME" is Maine, "IN" is Indiana, "OK" is Oklahoma, "NO" is
+ * Norway, "AT" is Austria, "IT" is Italy. No check may
+ * lowercase a token before this one.
+ */
+export function isCodeFormPlaceCode(word: string): boolean {
+  return (
+    /^[A-Z]{2,3}$/.test(word) && isKnownPlaceCode(word.toLowerCase())
+  );
+}
+
 /** True when a word belongs to the sentence, never to a place (R20). */
 export function isSentenceWord(word: string): boolean {
+  // Code form wins at every check (R29).
+  if (isCodeFormPlaceCode(word)) return false;
   const lower = word.toLowerCase();
   return (
     SENTENCE_WORDS.has(lower) ||
     CONDITIONAL_SENTENCE_WORDS.has(lower) ||
+    FORECAST_WORDS.has(lower) ||
     lower === "all" ||
     lower === "right"
   );
@@ -687,8 +756,9 @@ export function isSentenceOnlyPhrase(phrase: string): boolean {
   // "good morning", "I wonder", "thank you" reject at every
   // door instead of capturing as the city.
   if (isFillerSentence(phrase)) return true;
+  // Case survives tokenizing (R29): lowercasing first read
+  // code-form HI/ME/IN as the sentence words hi/me/in.
   const tokens = phrase
-    .toLowerCase()
     .split(/[\s,;:]+/)
     .map((t) => t.replace(/[?.!]+$/, ""))
     .filter(Boolean);
@@ -728,7 +798,10 @@ export function stripLeadingSentenceWords(phrase: string): string {
     if (!word) return rest;
     const lower = word[1].toLowerCase();
     const conditional = CONDITIONAL_SENTENCE_WORDS.has(lower);
-    if (!SENTENCE_WORDS.has(lower) && !conditional) return rest;
+    const forecast = FORECAST_WORDS.has(lower);
+    if (!SENTENCE_WORDS.has(lower) && !conditional && !forecast) {
+      return rest;
+    }
     // Code form wins (R13): an all-uppercase 2-3 letter token is
     // a code, not a sentence word — "AT Vienna" is Austria,
     // never the preposition "at" with a city after it.
@@ -739,15 +812,30 @@ export function stripLeadingSentenceWords(phrase: string): string {
     ) {
       return rest;
     }
-    if (conditional) {
-      // Strip only before a preposition (R20): "morning in
-      // Kansas City" is furniture; "Morning Sun Iowa" is a
-      // name and keeps its first word.
+    if (conditional || forecast) {
       const next = rest
         .slice(word[0].length)
         .trim()
         .match(/^([\p{L}][\p{L}\p{M}'’-]*)\b/iu);
-      if (!next || !PREPOSITIONS.has(next[1].toLowerCase())) return rest;
+      const nextLower = next?.[1].toLowerCase() ?? "";
+      if (conditional) {
+        // Strip only before a preposition (R20): "morning in
+        // Kansas City" is furniture; "Morning Sun Iowa" is a
+        // name and keeps its first word.
+        if (!PREPOSITIONS.has(nextLower)) return rest;
+      } else if (
+        // Forecast words strip before a preposition or more
+        // forecast/sentence furniture (R31): "next week in
+        // Spring Lake", "Monday morning in Kansas City". A
+        // day name before a name word is a genuine name
+        // ("Friday Harbor") and keeps its first word.
+        !PREPOSITIONS.has(nextLower) &&
+        !FORECAST_WORDS.has(nextLower) &&
+        !CONDITIONAL_SENTENCE_WORDS.has(nextLower) &&
+        !SENTENCE_WORDS.has(nextLower)
+      ) {
+        return rest;
+      }
     }
     rest = rest.slice(word[0].length).trim();
   }
@@ -799,15 +887,6 @@ const SENTENCE_STARTERS = new Set([
   "thanks", "thank", "it", "please", "okay", "ok", "yes", "no",
   "good", "hello", "hi", "hey", "well", "so",
 ]);
-
-function isKnownPlaceCode(lower: string): boolean {
-  return Boolean(
-    US_STATES[lower] ||
-      CA_REGIONS[lower] ||
-      AU_REGIONS[lower] ||
-      COUNTRIES[lower],
-  );
-}
 
 function isKnownRegionCode(lower: string): boolean {
   return Boolean(US_STATES[lower] || CA_REGIONS[lower] || AU_REGIONS[lower]);
@@ -880,6 +959,15 @@ export function sentenceSegments(text: string): string[] {
       /^(?:the|a|an)$/i.test(immediatePrev);
 
     if (token.length <= 2) {
+      // A comma-slot code is never an abbreviation (R30):
+      // "Helena, MT. Could you…" — MT sits in the region
+      // slot (R9) and its period ends the sentence. An
+      // all-uppercase known code is likewise the code, never
+      // Mount ("Helena MT. Could you…", R29).
+      const commaSlot = /,\s*$/.test(
+        before.slice(0, before.length - token.length),
+      );
+      const codeForm = isCodeFormPlaceCode(token);
       // A known abbreviation or single initial at the start
       // of a place keeps its period ("in St. Louis", "in N.
       // Charleston"); the same token after a full place word
@@ -887,6 +975,8 @@ export function sentenceSegments(text: string): string[] {
       // Thanks").
       if (
         atPlaceStart &&
+        !commaSlot &&
+        !codeForm &&
         (PLACE_ABBREVIATIONS.has(lower) || token.length === 1)
       ) {
         continue;
@@ -901,6 +991,8 @@ export function sentenceSegments(text: string): string[] {
       // not an abbreviation ("Portland OR. Thanks", R23).
       if (
         MID_NAME_ABBREVIATIONS.has(lower) &&
+        !commaSlot &&
+        !codeForm &&
         immediatePrev &&
         !SENTENCE_STARTERS.has(nextWord.toLowerCase()) &&
         (NAME_PREFIX_WORDS.has(immediatePrev.toLowerCase()) ||
@@ -990,6 +1082,9 @@ const FILLER_SENTENCES = new Set([
 ]);
 
 export function isFillerSentence(segment: string): boolean {
+  // Code form wins (R29): "NO" is Norway, never the filler
+  // word "no" — lowercasing first dropped the bare answer.
+  if (isCodeFormPlaceCode(segment.trim())) return false;
   return FILLER_SENTENCES.has(
     segment
       .trim()
@@ -1093,11 +1188,25 @@ function isPlaceWords(words: string[]): boolean {
   // A bare number is not a city (a 5-digit ZIP is handled before
   // this; "123" alone must not parse as a place).
   if (!words.some((w) => /\p{L}/u.test(w))) return false;
-  if (NON_PLACE_STARTERS.has(words[0].toLowerCase())) return false;
+  // Code form wins (R29): lone "ME"/"OK" is Maine/Oklahoma,
+  // never the non-city words "me"/"ok" they lowercase to.
+  if (
+    NON_PLACE_STARTERS.has(words[0].toLowerCase()) &&
+    !isCodeFormPlaceCode(words[0])
+  ) {
+    return false;
+  }
   // A lone non-city word is not a place; a multi-word name whose
   // words are all non-city words is not either. A season word may
   // START a multi-word city name ("Spring Lake").
-  if (words.every((w) => NON_CITY_WORDS.has(w.toLowerCase()))) return false;
+  if (
+    words.every(
+      (w) =>
+        NON_CITY_WORDS.has(w.toLowerCase()) && !isCodeFormPlaceCode(w),
+    )
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -1227,9 +1336,17 @@ export function splitPlacePhrase(
     const cityWords =
       segments.length >= 3 ? segments[0] : segments.slice(0, -1).flat();
     if (regionWords.length > 4 || !isPlaceWords(cityWords)) return null;
+    // Code form wins in the region slot too (R29):
+    // "Portland, ME" and "Tulsa, OK" state their region;
+    // the slot is an explicit code slot, so a lowercase
+    // known code reads as a code there as well (R25).
+    const regionIsCode =
+      regionWords.length === 1 &&
+      isKnownPlaceCode(regionWords[0].toLowerCase());
     if (
-      NON_PLACE_STARTERS.has(regionWords[0].toLowerCase()) ||
-      regionWords.every((w) => NON_CITY_WORDS.has(w.toLowerCase()))
+      !regionIsCode &&
+      (NON_PLACE_STARTERS.has(regionWords[0].toLowerCase()) ||
+        regionWords.every((w) => NON_CITY_WORDS.has(w.toLowerCase())))
     ) {
       return null;
     }

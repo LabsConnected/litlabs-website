@@ -47,7 +47,9 @@ import {
   countryNameFor,
   dropPrepositionBeforeRegion,
   firstSentenceSegment,
+  isCodeFormPlaceCode,
   isFillerSentence,
+  isKnownPlaceCode,
   isSentenceOnlyPhrase,
   isSentenceWord,
   knownRegionPhrase,
@@ -132,10 +134,28 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
       ) {
         continue;
       }
-      const firstWord = capture.split(/[\s,]+/).filter(Boolean)[0] ?? "";
+      const captureWords = capture.split(/[\s,]+/).filter(Boolean);
+      const firstWord = captureWords[0] ?? "";
+      const secondWord = captureWords[1] ?? "";
+      // A capture whose second word is a preposition is never
+      // the clean capture (R31): "Christmas in Spring Lake"
+      // is forecast furniture before a stated place, and the
+      // clean capture after the preposition wins; the whole
+      // phrase survives as fallback for genuine names shaped
+      // that way ("Lake in the Hills"). A code-form second
+      // word is a code, not a preposition ("Vienna AT …").
       const clean =
         !isSentenceWord(firstWord) &&
-        !/^(?:the|a|an)$/i.test(firstWord);
+        // A leading code is a label, not the city (R29):
+        // "weather in AT Vienna" retries past AT and states
+        // Vienna; a lone code survives as fallback ("weather
+        // in HI").
+        !isCodeFormPlaceCode(firstWord) &&
+        !/^(?:the|a|an)$/i.test(firstWord) &&
+        !(
+          /^(?:in|for|at|near|around)$/i.test(secondWord) &&
+          !isCodeFormPlaceCode(secondWord)
+        );
       if (clean) return place;
       fallback ??= place;
     }
@@ -273,8 +293,23 @@ function leadingPlaceBeforeTail(
   // leaves such a phrase unchanged by design, so reject it
   // here and fall through to saved location or the city ask.
   if (isSentenceOnlyPhrase(tokens.join(" "))) return null;
+  // Code form wins at the greeting check too (R29): a
+  // trailing HI/OK/IT is the stated code, never the greeting
+  // or pronoun it lowercases to ("Honolulu HI weather",
+  // "Tulsa OK weather", "Rome IT weather"). A lowercase code
+  // reads as a code in its comma slot (R25): "Honolulu, hi,
+  // what's the weather?" — tokens after the first comma
+  // segment sit in that slot.
+  const firstSegmentTokens = (leading.split(",")[0] ?? "")
+    .split(/\s+/)
+    .filter(Boolean).length;
   if (
-    tokens.some((t) => LEADING_SENTENCE_WORDS.has(t.toLowerCase()))
+    tokens.some(
+      (t, i) =>
+        LEADING_SENTENCE_WORDS.has(t.toLowerCase()) &&
+        !isCodeFormPlaceCode(t) &&
+        !(i >= firstSegmentTokens && isKnownPlaceCode(t.toLowerCase())),
+    )
   ) {
     return null;
   }
@@ -406,7 +441,14 @@ export function parsePlaceAnswer(message: string): ExplicitPlace | null {
     trimmed = stripped;
   }
   if (!trimmed) return null;
-  if (NON_PLACE_ANSWERS.has(trimmed.toLowerCase())) return null;
+  // Code form wins (R29): "OK" is Oklahoma and "NO" is
+  // Norway, never the non-place answers they lowercase to.
+  if (
+    !isCodeFormPlaceCode(trimmed) &&
+    NON_PLACE_ANSWERS.has(trimmed.toLowerCase())
+  ) {
+    return null;
+  }
   if (/\b(what|why|how|when|where|who|can|could|please|tell|show|build|make|change|read)\b/i.test(trimmed)) {
     return null;
   }
