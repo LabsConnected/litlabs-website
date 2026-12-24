@@ -3837,6 +3837,47 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    their words ("Looking Glass Michigan", "Chance
  *    Oklahoma").
  *
+ * Convergence round 3 (batched class fix 2, 2026-12-24):
+ * four review claims, all outside L1–L8, fixed by class:
+ * R53 COMMA-FORM NAMES KEEP FURNITURE WORDS CARRYING
+ *    THEIR REGION: a weather/furniture name word ending
+ *    the city comma segment before a stated region
+ *    segment is a name word, never an amputation ("Last
+ *    Chance, Colorado", "Sea Level, North Carolina",
+ *    "Mount Snow, Vermont" — R49/R52 parity with the
+ *    comma-free forms). Time terminators still cut
+ *    ("Grand Haven today, Michigan" states Grand Haven).
+ *    A trailing furniture comma segment (polite suffix,
+ *    chance form) is never the region slot ("Spring
+ *    Lake, Michigan, chance of rain" states Michigan,
+ *    never region "chance of").
+ * R54 LEADING WEATHER-TOPIC PHRASES NEVER ENTER THE
+ *    CITY: a keyword-plus-suffix topic phrase ("Wind
+ *    Speed", "Humidity Level", "Rain Forecast", "Rain
+ *    Chance", "Snow Forecast", "Current Conditions")
+ *    strips whole before a stated place in any casing,
+ *    exactly like its lowercase form. The suffix word
+ *    is load-bearing only when stripping it leaves a
+ *    bare region label or a generic lone city ("Weather
+ *    Speed Indiana", "Weather Level Plains Alabama"
+ *    keep their names, R49).
+ * R55 FILLER COMMAS NEVER BREAK A NAME: a comma after
+ *    filler only ("hey,", "well,", "thanks,") is not a
+ *    region slot, so a leading name abbreviation after
+ *    it keeps its period at every door ("hey, St. Louis
+ *    Missouri weather" states St Louis; "Helena, MT."
+ *    still ends the sentence, R30). A "the" inside a
+ *    name carrying its stated region reads at the bare
+ *    door ("Lake in the Hills, Illinois").
+ * R56 POLITE-SUFFIX COMMA SEGMENTS STRIP AT EVERY DOOR:
+ *    the shared splitter drops trailing polite segments
+ *    ("Grand Haven, MI, please" / ", thanks" / ", thank
+ *    you", stacked or not), so the extract door reads
+ *    exactly what the bare and time doors read (R27
+ *    parity). No weather word, no extract: a bare
+ *    "Grand Haven, MI, please" alone is the bare door's
+ *    shape, not a weather ask (L3 intent scope).
+ *
  * CLOSED LIMITS LIST — input classes deliberately not
  * read, each honest (no place / ask / fall through)
  * rather than wrong. A reviewer claim inside a limit is
@@ -4181,6 +4222,95 @@ describe("convergence audit matrix — whole place parser", () => {
     ["humidity level Spring Lake Michigan", ["Spring Lake", "Michigan"]],
     ["May Oklahoma weather", ["May", "Oklahoma"]],
     ["Cape May New Jersey weather", ["Cape May", "New Jersey"]],
+    // Convergence round 3, R53 comma-form furniture names
+    ["Weather in Last Chance, Colorado", ["Last Chance", "Colorado"]],
+    ["Last Chance, Colorado weather", ["Last Chance", "Colorado"]],
+    ["Weather in Last Chance, CO", ["Last Chance", "Colorado"]],
+    ["Weather in Sea Level, North Carolina", ["Sea Level", "North Carolina"]],
+    ["Sea Level, North Carolina weather", ["Sea Level", "North Carolina"]],
+    ["Weather in Mount Snow, Vermont", ["Mount Snow", "Vermont"]],
+    ["Mount Snow, Vermont weather", ["Mount Snow", "Vermont"]],
+    ["Weather in Looking Glass, Michigan", ["Looking Glass", "Michigan"]],
+    ["Weather in Morning Sun, Iowa", ["Morning Sun", "Iowa"]],
+    ["Weather in Friday Harbor, Washington", ["Friday Harbor", "Washington"]],
+    ["Weather in Tell City, Indiana", ["Tell City", "Indiana"]],
+    ["Weather in Hurricane, Utah", ["Hurricane", "Utah"]],
+    ["Weather in Storm Lake, Iowa", ["Storm Lake", "Iowa"]],
+    ["Weather in Speed, Indiana", ["Speed", "Indiana"]],
+    ["Weather in Level, Ohio", ["Level", "Ohio"]],
+    ["Weather in Rain, Oregon", ["Rain", "Oregon"]],
+    ["Weather in Wind, Pennsylvania", ["Wind", "Pennsylvania"]],
+    ["Weather in Snow, Vermont", ["Snow", "Vermont"]],
+    ["Weather in Chance, Oklahoma", ["Chance", "Oklahoma"]],
+    ["Weather in The Dalles, Oregon", ["The Dalles", "Oregon"]],
+    ["Weather in Truth or Consequences, New Mexico", ["Truth or Consequences", "New Mexico"]],
+    ["Weather in King of Prussia, Pennsylvania", ["King of Prussia", "Pennsylvania"]],
+    ["Weather in Lake in the Hills, Illinois", ["Lake in the Hills", "Illinois"]],
+    ["Weather in Grand Haven today, Michigan", ["Grand Haven", "Michigan"]],
+    ["Weather in Grand Haven morning, Michigan", ["Grand Haven", "Michigan"]],
+    ["Weather in Spring Lake, Michigan, chance of rain", ["Spring Lake", "Michigan"]],
+    ["Weather in Spring Lake Michigan, chance of rain", ["Spring Lake", "Michigan"]],
+    // R54 leading weather-topic phrases, any casing
+    ["Wind Speed Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["wind speed Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["Humidity Level Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["Humidity Level Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["Rain Forecast Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["Rain Chance Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["Snow Forecast Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["Current Conditions Spring Lake Michigan", null],
+    ["Current Temperature Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["Weather Report Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["Weather Advisory Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["Hourly Forecast Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["Hourly Weather Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["Local Weather Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["Daily Forecast Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["Temperature Outlook Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["Wind Advisory Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["Wind Speed Grand Haven", ["Grand Haven", null]],
+    ["Wind Speed Speed Indiana", ["Speed", "Indiana"]],
+    ["Wind Speed Level Plains Alabama", ["Level Plains", "Alabama"]],
+    ["Weather Speed Indiana", ["Speed", "Indiana"]],
+    ["Weather Level Plains Alabama", ["Level Plains", "Alabama"]],
+    ["Wind Speed", null],
+    ["Humidity Level", null],
+    // R55 filler commas never break a name
+    ["hey, St. Louis Missouri weather", ["St Louis", "Missouri"]],
+    ["hey, Mt. Washington New Hampshire weather", ["Mt Washington", "New Hampshire"]],
+    ["well, St. Louis Missouri weather", ["St Louis", "Missouri"]],
+    ["thanks, St. Louis Missouri weather", ["St Louis", "Missouri"]],
+    ["ok, St. Louis Missouri weather", ["St Louis", "Missouri"]],
+    ["so, St. Louis Missouri weather", ["St Louis", "Missouri"]],
+    ["hi, St. Louis Missouri weather", ["St Louis", "Missouri"]],
+    ["hello, St. Louis Missouri weather", ["St Louis", "Missouri"]],
+    ["please, St. Louis Missouri weather", ["St Louis", "Missouri"]],
+    ["hey, Ft. Worth Texas weather", ["Ft Worth", "Texas"]],
+    ["hey, Dr. Phillips Florida weather", ["Dr Phillips", "Florida"]],
+    ["hey, St. Charles Missouri weather", ["St Charles", "Missouri"]],
+    ["hey, North St. Paul Minnesota weather", ["North St Paul", "Minnesota"]],
+    ["hey, Port St. Lucie Florida weather", ["Port St Lucie", "Florida"]],
+    ["hey, Sault Ste. Marie Michigan weather", ["Sault Ste Marie", "Michigan"]],
+    ["hey, Grand Haven Michigan weather", ["Grand Haven", "Michigan"]],
+    ["well, Grand Haven, Michigan weather", ["Grand Haven", "Michigan"]],
+    ["hey St. Louis Missouri weather", ["St Louis", "Missouri"]],
+    // R56 polite-suffix comma segments, extract parity
+    ["weather in Grand Haven, MI, please", ["Grand Haven", "Michigan"]],
+    ["weather in Grand Haven, MI, thanks", ["Grand Haven", "Michigan"]],
+    ["weather in Grand Haven, MI, thank you", ["Grand Haven", "Michigan"]],
+    ["weather in Grand Haven, Michigan, please", ["Grand Haven", "Michigan"]],
+    ["weather in Grand Haven Michigan, please", ["Grand Haven", "Michigan"]],
+    ["weather in Grand Haven, please", ["Grand Haven", null]],
+    ["weather in Grand Haven, MI, please!", ["Grand Haven", "Michigan"]],
+    ["weather in Grand Haven, MI, please, thanks", ["Grand Haven", "Michigan"]],
+    ["weather in Toronto, ON, please", ["Toronto", "Ontario", "CA"]],
+    ["weather in Newport, Wales, please", ["Newport", "Wales", "GB"]],
+    ["weather in Columbus, IN, please", ["Columbus", "Indiana"]],
+    ["weather in Portland, me, please", ["Portland", "Maine"]],
+    ["Grand Haven, MI, please weather", ["Grand Haven", "Michigan"]],
+    ["Spring Lake, Michigan, please weather", ["Spring Lake", "Michigan"]],
+    ["please, Grand Haven, MI weather", ["Grand Haven", "Michigan"]],
+    ["Grand Haven, MI, please", null],
   ];
   it("extract door matrix", () => {
     for (const [input, expected] of extractCases) {
@@ -4363,6 +4493,28 @@ describe("convergence audit matrix — whole place parser", () => {
     ["Looking Glass Michigan", ["Looking Glass", "Michigan"]],
     ["Spring Lake Michigan chance of rain", ["Spring Lake", "Michigan"]],
     ["Spring Lake Michigan looking like", ["Spring Lake", "Michigan"]],
+    // Convergence round 3, R53/R55/R56 bare-door parity
+    ["Last Chance, Colorado", ["Last Chance", "Colorado"]],
+    ["Last Chance, CO", ["Last Chance", "Colorado"]],
+    ["Sea Level, North Carolina", ["Sea Level", "North Carolina"]],
+    ["Mount Snow, Vermont", ["Mount Snow", "Vermont"]],
+    ["Looking Glass, Michigan", ["Looking Glass", "Michigan"]],
+    ["Morning Sun, Iowa", ["Morning Sun", "Iowa"]],
+    ["Friday Harbor, Washington", ["Friday Harbor", "Washington"]],
+    ["Tell City, Indiana", ["Tell City", "Indiana"]],
+    ["The Dalles, Oregon", ["The Dalles", "Oregon"]],
+    ["Truth or Consequences, New Mexico", ["Truth or Consequences", "New Mexico"]],
+    ["King of Prussia, Pennsylvania", ["King of Prussia", "Pennsylvania"]],
+    ["Lake in the Hills, Illinois", ["Lake in the Hills", "Illinois"]],
+    ["Lake in the Hills Illinois", ["Lake in the Hills", "Illinois"]],
+    ["Isle of Palms, South Carolina", ["Isle of Palms", "South Carolina"]],
+    ["hey, St. Louis Missouri", ["St Louis", "Missouri"]],
+    ["hey, Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["well, Grand Haven, Michigan", ["Grand Haven", "Michigan"]],
+    ["Grand Haven, MI, please", ["Grand Haven", "Michigan"]],
+    ["Grand Haven, MI, thanks", ["Grand Haven", "Michigan"]],
+    ["Grand Haven, please", ["Grand Haven", null]],
+    ["Spring Lake, Michigan, chance of rain", ["Spring Lake", "Michigan"]],
   ];
   it("bare-answer door matrix", () => {
     for (const [input, expected] of bareCases) {
@@ -4397,6 +4549,9 @@ describe("convergence audit matrix — whole place parser", () => {
       ["what time is it in Columbus IN", "Columbus IN"],
       ["what time is it in Grand Haven on Friday", "Grand Haven"],
       ["what time is it in Grand Haven for tomorrow", "Grand Haven"],
+      ["what time is it in Last Chance, Colorado", "Last Chance, Colorado"],
+      ["what time is it in Grand Haven, MI, please", "Grand Haven, MI"],
+      ["hey, what time is it in St. Louis Missouri", "St. Louis Missouri"],
     ];
     for (const [input, place] of timeCases) {
       expect(detectTimeIntent(input)).toEqual({ place });
@@ -4439,6 +4594,10 @@ describe("convergence audit matrix — whole place parser", () => {
       ["Belfast Northern Ireland", ["Belfast", "Northern Ireland", "GB"]],
       ["Looking Glass Michigan", ["Looking Glass", "Michigan"]],
       ["Chance Oklahoma", ["Chance", "Oklahoma"]],
+      ["Last Chance Colorado", ["Last Chance", "Colorado"]],
+      ["Sea Level North Carolina", ["Sea Level", "North Carolina"]],
+      ["Mount Snow Vermont", ["Mount Snow", "Vermont"]],
+      ["Lake in the Hills Illinois", ["Lake in the Hills", "Illinois"]],
     ];
     for (const [name, expected] of names) {
       check(extractExplicitPlace(`Weather in ${name}`), expected, name);

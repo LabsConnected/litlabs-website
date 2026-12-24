@@ -209,6 +209,22 @@
  * R52 QUESTION/FORECAST FURNITURE STATES NO PLACE
  *    ("looking like", "chance of rain" never invent or
  *    enter a city; region-carried names keep words).
+ * Convergence round 3 rules (full text in
+ * tool-executor-place.test.ts):
+ * R53 COMMA-FORM NAMES KEEP FURNITURE WORDS CARRYING
+ *    THEIR REGION ("Last Chance, Colorado", "Sea Level,
+ *    North Carolina"); a trailing furniture comma
+ *    segment is never the region slot.
+ * R54 LEADING WEATHER-TOPIC PHRASES NEVER ENTER THE
+ *    CITY ("Wind Speed Spring Lake Michigan" states
+ *    Spring Lake, any casing; load-bearing suffix
+ *    names keep theirs, R49).
+ * R55 FILLER COMMAS NEVER BREAK A NAME ("hey, St. Louis
+ *    Missouri" states St Louis at every door; "Lake in
+ *    the Hills, Illinois" reads at the bare door).
+ * R56 POLITE-SUFFIX COMMA SEGMENTS STRIP AT EVERY DOOR
+ *    in the shared splitter ("Grand Haven, MI, please"
+ *    reads at the extract door as at bare/time).
  */
 
 import "server-only";
@@ -1348,9 +1364,25 @@ export function sentenceSegments(text: string): string[] {
       // slot (R9) and its period ends the sentence. An
       // all-uppercase known code is likewise the code, never
       // Mount ("Helena MT. Could you…", R29).
-      const commaSlot = /,\s*$/.test(
-        before.slice(0, before.length - token.length),
-      );
+      // R55: a comma after filler only ("hey, St. Louis")
+      // is not a region slot — the abbreviation after it
+      // keeps its period exactly as without the comma.
+      // The slot reading needs a place word before the
+      // comma ("Helena, MT." still ends the sentence).
+      const beforeToken = before.slice(0, before.length - token.length);
+      const commaSlot =
+        /,\s*$/.test(beforeToken) &&
+        beforeToken
+          .replace(/,\s*$/, "")
+          .split(/[\s,;:]+/)
+          .map((w) => w.replace(/[^\p{L}\p{M}'’-]/gu, ""))
+          .filter(Boolean)
+          .some(
+            (w) =>
+              !SENTENCE_WORDS.has(w.toLowerCase()) &&
+              !PREPOSITIONS.has(w.toLowerCase()) &&
+              !isFillerSentence(w),
+          );
       const codeForm = isCodeFormPlaceCode(token);
       // A known abbreviation or single initial at the start
       // of a place keeps its period ("in St. Louis", "in N.
@@ -1626,7 +1658,7 @@ function remainderIsRegionLabel(words: string[]): boolean {
  * with one — "this week" — is dropped by the caller, not
  * truncated to a false place) and trailing-filler strip.
  */
-function tokenizeSegment(segment: string): string[] {
+function tokenizeSegment(segment: string, regionFollows = false): string[] {
   let words = segment.split(/\s+/).map(cleanToken).filter(Boolean);
   const cut = words.findIndex(
     (w, i) =>
@@ -1637,9 +1669,18 @@ function tokenizeSegment(segment: string): string[] {
       // Snow Vermont") — unless the words before it
       // already state a region, where it is trailing
       // weather furniture after a stated place (R42).
+      // R53: the comma form is the same statement — a
+      // weather/furniture name word ending the city
+      // segment before a stated region segment keeps its
+      // word ("Last Chance, Colorado", "Sea Level, North
+      // Carolina"). Time terminators still cut ("Grand
+      // Haven today, Michigan" states Grand Haven).
       !(
         PLACE_TERMINATORS.has(furnitureBase(w)) &&
-        remainderIsRegionLabel(words.slice(i + 1)) &&
+        (remainderIsRegionLabel(words.slice(i + 1)) ||
+          (regionFollows &&
+            i === words.length - 1 &&
+            REGION_CARRIED_NAME_WORDS.has(furnitureBase(w)))) &&
         !remainderIsRegionLabel(words.slice(0, i).slice(-2)) &&
         !remainderIsRegionLabel(words.slice(0, i).slice(-1))
       ) &&
@@ -1850,9 +1891,14 @@ export function splitPlacePhrase(
   raw: string,
   countryContext?: string | null,
 ): ExplicitPlace | null {
-  const segments = raw
-    .split(",")
-    .map(tokenizeSegment)
+  const rawSegments = raw.split(",");
+  const segments = rawSegments
+    .map((segment, i) =>
+      // R53: a stated region segment after the city
+      // segment makes a trailing furniture name word a
+      // name word, exactly as the comma-free form reads.
+      tokenizeSegment(segment, i < rawSegments.length - 1),
+    )
     .filter((words) => words.length > 0)
     // A segment that is only forecast-time words ("New York,
     // this week") is time context, not a region slot.
@@ -1861,6 +1907,29 @@ export function splitPlacePhrase(
         i === 0 ||
         !words.every((w) => PLACE_TERMINATORS.has(w.toLowerCase())),
     );
+  // R53/R56: a trailing furniture comma segment is never
+  // the region slot — polite suffixes ("Grand Haven, MI,
+  // please", stacked ", please, thanks") and chance forms
+  // ("Spring Lake, Michigan, chance of rain") strip in
+  // the shared splitter, so every door reads the stated
+  // place the bare and time doors read (R27 parity).
+  while (segments.length >= 2) {
+    const tail = segments[segments.length - 1]
+      .join(" ")
+      .toLowerCase();
+    if (
+      /^(?:please|thanks|thank(?: you)?)$/.test(tail) ||
+      /^(?:\d+\s+)?(?:percent\s+)?(?:chance|likelihood|probability|risk)(?:\s+of(?:\s+(?:rain|snow|storms?|thunderstorms?))?)?$/.test(
+        tail,
+      ) ||
+      /^(?:rain|snow)\s+chance$/.test(tail) ||
+      /^(?:looking like|supposed to be like)$/.test(tail)
+    ) {
+      segments.pop();
+      continue;
+    }
+    break;
+  }
   if (segments.length === 0) return null;
 
   // A stated ZIP is the place identity; everything else stated

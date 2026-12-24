@@ -288,45 +288,50 @@ function extractKeywordAdjacentPlace(
   let rest = stripTrailingPlaceFurniture(sentenceAfterAnchor)
     .replace(/^[,;:\s]+/, "")
     .trim();
-  for (;;) {
-    const leadStripped = stripLeadingSentenceWords(rest).trim();
-    // R49: suffix furniture never amputates a name already
-    // carrying its region ("Weather Speed Indiana" states
-    // Speed, Indiana — never bare Indiana). Sentence-word
-    // stripping above still runs ("weather outside Detroit
-    // Michigan" states Detroit).
-    const stated = splitPlacePhrase(
-      dropPrepositionBeforeRegion(leadStripped),
-    );
-    if (
-      stated &&
-      (stated.region || stated.country) &&
-      // Capitalized suffix word is the name ("Speed
-      // Indiana", "Level Plains Alabama"); lowercase is
-      // tail furniture ("wind speed Spring Lake Michigan"
-      // states Spring Lake, R44).
-      /^(?:Report|Conditions|Outlook|Update|Advisory|Warning|Watch|Speed|Level|Index)\s/.test(
-        leadStripped,
-      )
-    ) {
-      rest = leadStripped;
-      break;
-    }
-    const stripped = leadStripped
-      .replace(
-        /^(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index)\s+/i,
-        "",
-      )
-      .trim();
-    if (stripped === rest) break;
-    rest = stripped;
-  }
   const genericLone = new Set([
     "city", "town", "village", "county", "beach", "bend",
     "falls", "springs", "harbor", "harbour", "river",
     "point", "grove", "rapids", "heights", "valley",
     "creek", "cove", "landing", "crossing", "junction",
+    "plains",
   ]);
+  for (;;) {
+    const leadStripped = stripLeadingSentenceWords(rest).trim();
+    // R49/R54: a leading weather-topic phrase never enters
+    // the city ("Wind Speed Spring Lake Michigan" states
+    // Spring Lake, any casing, exactly like its lowercase
+    // form). The suffix word is load-bearing only when
+    // stripping it leaves a bare region label or a generic
+    // lone city — then it heads a genuine name carrying
+    // its region ("Weather Speed Indiana", "Weather Level
+    // Plains Alabama") and never amputates. Sentence-word
+    // stripping above still runs ("weather outside Detroit
+    // Michigan" states Detroit).
+    const suffix = leadStripped.match(
+      /^(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index|forecast|weather|temperature|humidity|umbrella|chance)\s+/i,
+    );
+    if (suffix) {
+      const remainder = leadStripped.slice(suffix[0].length).trim();
+      const remainderPlace = splitPlacePhrase(
+        dropPrepositionBeforeRegion(remainder),
+      );
+      const loadBearing =
+        !remainderPlace ||
+        (!remainderPlace.region &&
+          !remainderPlace.country &&
+          (knownRegionPhrase(remainderPlace.city) !== null ||
+            countryNameFor(remainderPlace.city) !== null)) ||
+        genericLone.has(remainderPlace.city.toLowerCase());
+      if (loadBearing) {
+        rest = leadStripped;
+        break;
+      }
+      rest = remainder;
+      continue;
+    }
+    rest = leadStripped;
+    break;
+  }
   const forecastFurniture = new Set([
     "monday", "tuesday", "wednesday", "thursday", "friday",
     "saturday", "sunday", "today", "tomorrow", "tonight",
@@ -903,7 +908,18 @@ function parsePlaceAnswerInner(message: string): ExplicitPlace | null {
               isKnownPlaceCode(t.toLowerCase())
             ),
         ) ||
-      (/\bthe\b/i.test(trimmed) && !/^the\s/i.test(trimmed)))
+      // R55: a "the" inside a name carrying its stated
+      // region is the name ("Lake in the Hills,
+      // Illinois"), never sentence furniture; without a
+      // region, or ending the city, it still rejects.
+      (/\bthe\b/i.test(trimmed) &&
+        !/^the\s/i.test(trimmed) &&
+        !(
+          carriesRegion &&
+          structured !== null &&
+          /\bthe\b/i.test(structured.city) &&
+          !/\bthe$/i.test(structured.city.trim())
+        )))
   ) {
     return null;
   }
