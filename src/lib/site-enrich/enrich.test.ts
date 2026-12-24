@@ -1000,7 +1000,10 @@ describe("enrichStaticSiteVisuals", () => {
     expect(html).toContain('src="assets/images/gen-b.jpg"');
     expect(html).not.toContain("tiny.jpg");
     expect(html).not.toContain("icon.svg");
-    expect(html.match(/hero\.jpg/g)).toHaveLength(1);
+    // Runs 13/14: og:image now also references the first placed
+    // photo, so hero.jpg appears in the meta tag plus its <img>.
+    expect(html.match(/hero\.jpg/g)).toHaveLength(2);
+    expect(html).toContain('property="og:image"');
     expect(report.imagesResolved).toBe(0);
     // Run 11 (2026-12-21): the created gallery holds only the 2
     // spares, one short of the 3-photo in-gallery minimum, and the

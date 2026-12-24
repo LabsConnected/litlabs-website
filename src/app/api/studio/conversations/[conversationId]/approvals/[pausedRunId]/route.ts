@@ -1328,6 +1328,33 @@ export async function POST(
       let qualityLoop = result.qualityLoop;
       let qualityLoopState = result.qualityLoopState;
       let finalText = result.finalText;
+      // The boundary finale's verdict payload, captured here and
+      // appended AFTER settlement below (Runs 13/14: appended before
+      // settle, the terminal run.completed/run.failed event landed
+      // after it, so Activity's last word was the raw terminal type
+      // instead of the final verdict).
+      let boundaryVerdictPayload: Record<string, unknown> | null = null;
+      const appendBoundaryVerdict = async () => {
+        if (!boundaryVerdictPayload || !resolved.actionRunId) return;
+        const payload = boundaryVerdictPayload;
+        boundaryVerdictPayload = null;
+        try {
+          await appendActionEvent({
+            runId: resolved.actionRunId,
+            userId,
+            type: "agent.status",
+            payload,
+          });
+        } catch (error) {
+          studioLog("approval:quality_verdict_event_failed", {
+            conversationId,
+            userId,
+            actionRunId: resolved.actionRunId,
+            pausedRunId,
+            errorClass: error instanceof Error ? error.message : "unknown",
+          });
+        }
+      };
 
       // Preview startup is owned by the approval boundary, not by the agent
       // loop. Feed its real artifact/runtime result back into the same
@@ -1425,32 +1452,15 @@ export async function POST(
         // verdict events persist with. Best-effort, like the
         // preview.ready write above: a failed event write must not
         // fail the settlement.
-        if (resolved.actionRunId) {
-          try {
-            await appendActionEvent({
-              runId: resolved.actionRunId,
-              userId,
-              type: "agent.status",
-              payload: {
-                kind: "quality_verdict",
-                passed: finale.verdict.ok,
-                missing: finale.verdict.missing,
-                reason: finale.verdict.reason,
-                label: finale.verdict.ok
-                  ? "Quality gate passed"
-                  : `Quality gate failed: ${finale.verdict.reason}`,
-              },
-            });
-          } catch (error) {
-            studioLog("approval:quality_verdict_event_failed", {
-              conversationId,
-              userId,
-              actionRunId: resolved.actionRunId,
-              pausedRunId,
-              errorClass: error instanceof Error ? error.message : "unknown",
-            });
-          }
-        }
+        boundaryVerdictPayload = {
+          kind: "quality_verdict",
+          passed: finale.verdict.ok,
+          missing: finale.verdict.missing,
+          reason: finale.verdict.reason,
+          label: finale.verdict.ok
+            ? "Quality gate passed"
+            : `Quality gate failed: ${finale.verdict.reason}`,
+        };
       }
 
       if (!result.pendingApproval && qualityLoop && !qualityLoop.verdict.ok) {
@@ -1682,6 +1692,7 @@ export async function POST(
           executionToken,
           logEvent: "approval:action_run_nested_handoff_settle_failed",
         });
+        await appendBoundaryVerdict();
         // Forensic signal: proves the persisted handoff carried the new
         // gate's id at settle time — paired with the derivation log, it
         // separates a malformed write from a malformed read.
@@ -1744,6 +1755,9 @@ export async function POST(
           ? "approval:action_run_cancel_settle_failed"
           : "approval:action_run_complete_settle_failed",
       });
+      // Final verdict persisted last in Activity, after the terminal
+      // run.* event (Runs 13/14 ordering defect).
+      await appendBoundaryVerdict();
       return true;
     })
     .catch(async (err) => {

@@ -298,18 +298,41 @@ export function validatePlanAgainstPack(plan: SitePlan, pack: TopicPack): string
     }
   }
 
-  // 4. Images: banned fails, off-list fails, required subjects appear.
+  // 4. Images: banned fails, off-topic fails, required subjects
+  // appear. Runs 13/14 (2026-12-24): exact-list membership forced a
+  // grooming gallery to carry veterinarian/agility/walker/adoption
+  // subjects (the pack serves vets, groomers, boarding and shelters
+  // alike) while the plan's own on-topic subjects ("dog grooming
+  // bath") bounced as off-list. A subject sharing a topic token
+  // with the pack's subjects/match vocabulary is on-topic; banned
+  // still fails. The required list is a menu: a gallery already
+  // carrying a full set of on-topic subjects does not also owe
+  // every required subject.
   const keywords = collectImageKeywords(plan);
   const allowedSubjects = [...pack.images.required, ...pack.images.allowed];
+  const topicTokens = new Set(
+    [...allowedSubjects, ...pack.match.keywords, ...pack.match.phrases]
+      .join(" ")
+      .toLowerCase()
+      .split(/[^a-z]+/)
+      .filter((w) => w.length > 2),
+  );
+  const onTopic = (kw: string) =>
+    allowedSubjects.some((s) => subjectMatches(kw, s)) ||
+    kw.toLowerCase().split(/[^a-z]+/).some((w) => w.length > 2 && topicTokens.has(w));
+  let onTopicCount = 0;
   for (const kw of keywords) {
     const banned = pack.images.banned.find((b) => subjectMatches(kw, b));
     if (banned) {
       errors.push(`${pack.id} pack: image subject "${kw}" is banned for this topic (matches "${banned}")`);
-    } else if (!allowedSubjects.some((s) => subjectMatches(kw, s))) {
+    } else if (!onTopic(kw)) {
       errors.push(`${pack.id} pack: image subject "${kw}" is not in the ${pack.id} allowed subjects`);
+    } else {
+      onTopicCount += 1;
     }
   }
-  for (const subject of pack.images.required) {
+  const galleryFull = onTopicCount >= Math.max(pack.completeness.galleryMinImages, 4);
+  for (const subject of galleryFull ? [] : pack.images.required) {
     // A dog-focused page must not be forced to carry a cat photo
     // (and vice versa) by a shared pets pack (2026-12-12).
     const dogFocused = /\bdog\b/.test(copy) && !/\bcat\b/.test(copy);

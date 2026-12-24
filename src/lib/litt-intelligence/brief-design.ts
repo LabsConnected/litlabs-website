@@ -14,7 +14,7 @@
 
 export interface BriefDesign {
   /** Theme the brief's design words point to, when they name one. */
-  theme?: "dark" | "light" | "forest" | "ocean";
+  theme?: "dark" | "light" | "forest" | "ocean" | "warm";
   /** Accent hue (0-360) for the brief's explicit accent color. */
   accentHue?: number;
 }
@@ -75,12 +75,20 @@ function briefAccentHue(lowered: string): number | undefined {
 export function designFromBrief(text: string): BriefDesign {
   if (!text) return {};
   const lowered = text.toLowerCase();
-  const accentHue = briefAccentHue(lowered);
+  let accentHue = briefAccentHue(lowered);
   let theme: BriefDesign["theme"];
   if (/\bdark\b/.test(lowered)) theme = "dark";
   else if (/\blight\b/.test(lowered)) theme = "light";
   else if (accentHue !== undefined && accentHue >= 130 && accentHue <= 190) theme = "forest";
   else if (accentHue !== undefined && accentHue >= 195 && accentHue <= 230) theme = "ocean";
+  // Warm wording is design intent (Runs 13/14, 2026-12-24: "warm and
+  // professional" planned ocean/210 both runs because nothing read
+  // the word). An explicit color named in the brief still wins the
+  // accent; warm supplies the theme and, absent a color, a warm hue.
+  if (!theme && /\b(warm|cozy|cosy)\b/.test(lowered)) {
+    theme = "warm";
+    if (accentHue === undefined) accentHue = 35;
+  }
   const out: BriefDesign = {};
   if (theme) out.theme = theme;
   if (accentHue !== undefined) out.accentHue = accentHue;

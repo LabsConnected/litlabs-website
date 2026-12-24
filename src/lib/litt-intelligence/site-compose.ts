@@ -1134,8 +1134,11 @@ export function repairSitePlan(
   // form merge below guarantees them under the brief's own labels.
   const briefFormFields = opts?.userBrief ? formFieldsFromBrief(opts.userBrief) : undefined;
   const theme = str(plan.theme, 16)?.toLowerCase();
-  if (briefDesign?.theme === "dark") {
-    plan.theme = "dark";
+  if (briefDesign?.theme) {
+    // A theme the brief itself stated wins over the plan's theme
+    // (Runs 13/14: "warm and professional" repaired into the plan's
+    // ocean because only dark was honored here).
+    plan.theme = briefDesign.theme;
   } else if (!theme || theme === "dark" || !THEMES[theme]) {
     plan.theme = pack.themeDefaults?.theme ?? "light";
   }
@@ -1372,11 +1375,38 @@ export function repairSitePlan(
     used.add(sec);
     const min = req.minItems ?? 0;
     if (req.kind === "gallery") {
+      // Runs 13/14 (2026-12-24): the plan's on-topic gallery subjects
+      // ("dog grooming bath", "happy groomed dog", …) were dropped
+      // for not exactly matching the pack list, then topped up with
+      // the pack's generic subjects in list order — veterinarian,
+      // agility, dog walker, adoption on a grooming site. Those
+      // labels verify hardest and read off-topic, and the gallery
+      // shipped 0-1 photos. A plan subject survives when it is
+      // subject-safe and shares a topic token with the pack's own
+      // subjects/match vocabulary; top-up prefers pack subjects
+      // sharing tokens with the kept subjects and page copy.
+      const topicTokens = new Set(
+        [...allowedSubjects, ...pack.match.keywords, ...pack.match.phrases]
+          .join(" ")
+          .toLowerCase()
+          .split(/[^a-z]+/)
+          .filter((w) => w.length > 2),
+      );
+      const sharesTopic = (s: string) =>
+        s.toLowerCase().split(/[^a-z]+/).some((w) => w.length > 2 && topicTokens.has(w));
       const images = (Array.isArray(sec.images) ? sec.images.filter((x): x is string => typeof x === "string") : [])
-        .filter((x) => subjectOk(x) && allowedSubjects.some((s) => s.toLowerCase() === x.toLowerCase()));
-      for (const s of allowedSubjects) {
+        .filter((x) => subjectOk(x) && sharesTopic(x));
+      const keptTokens = new Set(
+        [...images, copyText].join(" ").toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 2),
+      );
+      const topUp = [...allowedSubjects].sort((a, b) => {
+        const score = (s: string) =>
+          s.toLowerCase().split(/[^a-z]+/).filter((w) => keptTokens.has(w)).length;
+        return score(b) - score(a);
+      });
+      for (const s of topUp) {
         if (images.length >= Math.max(min, pack.completeness.galleryMinImages, 4)) break;
-        if (!images.includes(s)) images.push(s);
+        if (!images.some((x) => x.toLowerCase() === s.toLowerCase())) images.push(s);
       }
       sec.images = images.slice(0, 8);
       delete sec.items;
@@ -1949,6 +1979,17 @@ export function composeSiteHtml(
     ...(hasForm ? [FORM_UPGRADE_SCRIPT] : []),
   ].join("\n");
 
+  // Completeness head (Runs 13/14: "Completeness / 4 errors" both
+  // runs — og:title, og:description, og:image, favicon; the composer
+  // emitted none of them). og:image is declared only when the plan
+  // carries a resolved image path; an unresolved slot is not a
+  // picture, and enrichment stamps og:image when a real photo lands.
+  // The favicon is the business's own initial on its accent color —
+  // never LiTT branding on a customer site.
+  const ogImage = [plan.hero?.image, ...plan.sections.flatMap((s) => s.images ?? [])]
+    .find((v): v is string => typeof v === "string" && /^(https?:\/\/|\/)/.test(v.trim()));
+  const faviconInitial = esc((plan.title.trim().charAt(0) || "•").toUpperCase(), 4);
+  const faviconSvg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='hsl(${accentHue} 70% 45%)'/><text x='32' y='44' font-family='Georgia,serif' font-size='36' fill='#ffffff' text-anchor='middle'>${faviconInitial}</text></svg>`;
   const composed = `<!doctype html>
 <html lang="en">
 <head>
@@ -1956,6 +1997,10 @@ export function composeSiteHtml(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(plan.seoTitle ?? plan.title, 140)}</title>
 <meta name="description" content="${esc(plan.description ?? `${plan.title}`, 160)}">
+<meta property="og:title" content="${esc(plan.seoTitle ?? plan.title, 140)}">
+<meta property="og:description" content="${esc(plan.description ?? `${plan.title}`, 160)}">
+<meta property="og:type" content="website">${ogImage ? `\n<meta property="og:image" content="${esc(ogImage.trim(), 300)}">` : ""}
+<link rel="icon" href="data:image/svg+xml,${encodeURIComponent(faviconSvg)}">
 <style>${css}</style>
 </head>
 <body id="top" data-theme="${esc(plan.theme ?? "light", 16)}">

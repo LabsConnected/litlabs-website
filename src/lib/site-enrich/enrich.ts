@@ -2447,6 +2447,29 @@ export async function enrichStaticSiteVisuals(
       }
     }
 
+    // og:image stamp (Runs 13/14 completeness): the composer cannot
+    // declare og:image before a real photo exists; once placement
+    // has landed one, point og:image at the first placed local
+    // photo so shared links carry the picture. No photo placed →
+    // no stamp, and completeness keeps flagging it honestly.
+    if (report.imagesResolved > 0 || report.filesChanged.includes(entry)) {
+      const { content: preAuditHtml } = await transport.readFile(entry);
+      if (!/property\s*=\s*["']og:image["']/i.test(preAuditHtml)) {
+        const firstLocal = extractImageRefs(preAuditHtml)
+          .map((r) => r.src?.trim() ?? "")
+          .find((src) => src && !/^(https?:|data:|blob:)/i.test(src) && !/\.svg($|[?#])/i.test(src));
+        if (firstLocal && /<\/head>/i.test(preAuditHtml)) {
+          const stamped = preAuditHtml.replace(
+            /<\/head>/i,
+            `<meta property="og:image" content="${firstLocal.replace(/"/g, "&quot;")}">\n</head>`,
+          );
+          await transport.writeFile(entry, stamped);
+          report.finalContentHashes[entry] = createHash("sha256").update(stamped).digest("hex");
+          if (!report.filesChanged.includes(entry)) report.filesChanged.push(entry);
+        }
+      }
+    }
+
     // Final audit of the primary entry file after rewriting.
     const { content: finalHtml } = await transport.readFile(entry);
     const postFiles = new Set(fileSet);
