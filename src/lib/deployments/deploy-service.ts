@@ -65,6 +65,27 @@ export const DEPLOY_TARGET = HOSTING_TARGET;
  * public URL. Existing og:image is never overwritten; a page with no
  * usable photo stays unstamped; a relative og:image is never emitted.
  */
+/**
+ * A src copied out of HTML may already be entity-escaped
+ * ("photo.jpg?width=1200&amp;fit=crop"). Decode one entity pass
+ * before re-escaping for the meta attribute, or the stamp emits
+ * "&amp;amp;" and scrapers request the wrong query (PR #1366
+ * round 3). Single-pass alternation: "&amp;quot;" decodes to the
+ * literal text "&quot;", never to a quote.
+ */
+function decodeHtmlEntities(value: string): string {
+  return value.replace(/&(amp|quot|apos|lt|gt|#39|#x27);/gi, (whole, name: string) => {
+    switch (name.toLowerCase()) {
+      case "amp": return "&";
+      case "quot": return '"';
+      case "apos": case "#39": case "#x27": return "'";
+      case "lt": return "<";
+      case "gt": return ">";
+      default: return whole;
+    }
+  });
+}
+
 export function stampOgImageForPublish<T extends { path: string; content: string }>(
   files: T[],
   publicUrl: string,
@@ -80,7 +101,7 @@ export function stampOgImageForPublish<T extends { path: string; content: string
       : "";
     let ogAbsolute: string | undefined;
     for (const match of file.content.matchAll(/<img\b[^>]*?\ssrc\s*=\s*["']([^"']+)["']/gi)) {
-      const src = match[1].trim();
+      const src = decodeHtmlEntities(match[1].trim());
       if (!src || /^(data:|blob:)/i.test(src) || /\.svg($|[?#])/i.test(src)) continue;
       if (/^https?:\/\//i.test(src)) { ogAbsolute = src; break; }
       const clean = src.replace(/^\/+/, "").replace(/^\.\//, "");

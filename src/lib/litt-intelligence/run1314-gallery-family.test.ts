@@ -198,6 +198,23 @@ describe("PR #1366 round-2 claims", () => {
     expect(stamped[1].content).toBe("binary");
   });
 
+  it("R3-2 publish stamp does not double-escape a pre-escaped src", async () => {
+    const { stampOgImageForPublish } = await import("../deployments/deploy-service");
+    const files = [
+      { path: "index.html", content: '<html><head><title>Happy Paws</title></head><body><img src="assets/images/photo.jpg?width=1200&amp;fit=crop"></body></html>' },
+      { path: "sub/page.html", content: '<html><head></head><body><img src="https://cdn.example.com/photo.jpg?width=1200&amp;fit=crop&amp;auto=format"></body></html>' },
+    ];
+    const stamped = stampOgImageForPublish(files as never, "https://www.litlabs.net/sites/dep-1/");
+    expect(stamped[0].content).toContain(
+      'property="og:image" content="https://www.litlabs.net/sites/dep-1/assets/images/photo.jpg?width=1200&amp;fit=crop"',
+    );
+    expect(stamped[1].content).toContain(
+      'property="og:image" content="https://cdn.example.com/photo.jpg?width=1200&amp;fit=crop&amp;auto=format"',
+    );
+    expect(stamped[0].content).not.toContain("&amp;amp;");
+    expect(stamped[1].content).not.toContain("&amp;amp;");
+  });
+
   it("R2-3 publish stamp never overwrites an existing og:image and never emits relative", async () => {
     const { stampOgImageForPublish } = await import("../deployments/deploy-service");
     const existing = [{ path: "index.html", content: '<html><head><meta property="og:image" content="https://example.com/x.jpg"></head><body><img src="assets/a.jpg"></body></html>' }];

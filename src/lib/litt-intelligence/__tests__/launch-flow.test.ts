@@ -857,6 +857,74 @@ describe("Launch Flow: deploy approval gate", () => {
     expect(result.pendingApproval).toBeUndefined();
   });
 
+  it("R3-1 failed TEST evidence with stage pending settles failed before publish approval", async () => {
+    const { startQualityLoopSession, snapshotQualityLoopSession } = await import("@/lib/litt-intelligence/quality-loop-flow");
+    const session = startQualityLoopSession({
+      runId: "run-r3", projectId: "proj-test", userId: "user-test",
+      userRequest: "Build a simple site",
+    });
+    session.mutationSeen = true;
+    session.inspectionRan = true;
+    session.inspectionResult = { ran: true, needsRedesign: false, fixes: [] } as never;
+    for (const stage of Object.values(session.state.stages)) {
+      stage.status = "passed";
+    }
+    session.state.stages.deploy.status = "pending";
+    session.state.stages.verify.status = "pending";
+    session.state.stages.test.status = "pending";
+    session.state.stages.test.evidence.push({
+      summary: 'Check "terminal.exec" executed and failed.',
+      artifacts: ["terminal.exec:fail"],
+      at: new Date().toISOString(),
+      by: "system",
+      detail: { passed: false, executedChecks: true, reason: "terminal.exec failed" },
+    });
+    const runAgentLoop = vi.fn().mockResolvedValue(successAgentResult({
+      qualityLoopState: snapshotQualityLoopSession(session),
+    } as never));
+    const options = makeOptions({ enableDeploy: true, runAgentLoop });
+    const result = await runLaunchFlow(options);
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("QUALITY_VERDICT_FAILED");
+    expect(result.pendingApproval).toBeUndefined();
+  });
+
+  it("R3-1 later passing TEST evidence clears the block and reaches publish approval", async () => {
+    const { startQualityLoopSession, snapshotQualityLoopSession } = await import("@/lib/litt-intelligence/quality-loop-flow");
+    const session = startQualityLoopSession({
+      runId: "run-r3b", projectId: "proj-test", userId: "user-test",
+      userRequest: "Build a simple site",
+    });
+    session.mutationSeen = true;
+    session.inspectionRan = true;
+    session.inspectionResult = { ran: true, needsRedesign: false, fixes: [] } as never;
+    for (const stage of Object.values(session.state.stages)) {
+      stage.status = "passed";
+    }
+    session.state.stages.deploy.status = "pending";
+    session.state.stages.verify.status = "pending";
+    session.state.stages.test.status = "pending";
+    session.state.stages.test.evidence.push(
+      {
+        summary: 'Check "terminal.exec" executed and failed.',
+        at: new Date().toISOString(), by: "system",
+        detail: { passed: false, executedChecks: true, reason: "terminal.exec failed" },
+      },
+      {
+        summary: 'Check "terminal.exec" executed and passed.',
+        at: new Date().toISOString(), by: "system",
+        detail: { passed: true, executedChecks: true },
+      },
+    );
+    const runAgentLoop = vi.fn().mockResolvedValue(successAgentResult({
+      qualityLoopState: snapshotQualityLoopSession(session),
+    } as never));
+    const options = makeOptions({ enableDeploy: true, runAgentLoop });
+    const result = await runLaunchFlow(options);
+    expect(result.error).not.toBe("QUALITY_VERDICT_FAILED");
+    expect(result.pendingApproval?.toolId).toBe("project.deploy");
+  });
+
   it("does not pause for deploy when enableDeploy is off", async () => {
     const options = makeOptions({ enableDeploy: false });
 

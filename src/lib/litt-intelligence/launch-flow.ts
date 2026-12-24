@@ -1432,8 +1432,27 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
         ? finalizeQualityLoop(gateSession, { deployRequested: false })
         : null;
       const audit = gateSession?.state.visualAudit;
+      // A stage can carry explicit failure evidence while its status
+      // stays pending: the finalizer records TEST detail
+      // {passed:false, executedChecks:true} and names the stage
+      // blocked/missing in the verdict, but never flips it to failed
+      // (PR #1366 round 3). That is failure evidence, not pending
+      // bookkeeping — the latest evidence on any non-deploy stage
+      // reporting passed:false blocks. A later passing observation
+      // clears it (latest wins, mirroring blockedReason). Deploy/
+      // verify stay excluded: Phase 3 has not run, so demanding them
+      // here re-creates the round-2 approval deadlock.
+      const hasBlockedEvidence = gateSession
+        ? Object.entries(gateSession.state.stages).some(([stage, s]) => {
+            if (stage === "deploy" || stage === "verify") return false;
+            const latest = s.evidence[s.evidence.length - 1];
+            const detail = latest?.detail as { passed?: boolean } | undefined;
+            return detail?.passed === false;
+          })
+        : false;
       const hasFailureEvidence = finale
         ? finale.stages.some((stage) => stage.status === "failed") ||
+          hasBlockedEvidence ||
           (audit?.placeholderRefs.length ?? 0) > 0 ||
           (audit?.brokenRefs?.length ?? 0) > 0 ||
           (audit?.coverageFindings?.length ?? 0) > 0

@@ -2023,9 +2023,24 @@ export function composeSiteHtml(
   const siteOrigin = typeof (plan as unknown as Record<string, unknown>).siteUrl === "string"
     ? String((plan as unknown as Record<string, unknown>).siteUrl).trim().replace(/\/+$/, "")
     : "";
-  const ogCandidate = [plan.hero?.image, ...plan.sections.flatMap((s) => s.images ?? [])]
+  // Decode one entity pass before esc() re-escapes: a plan image
+  // URL copied from HTML may already carry "&amp;", and stamping
+  // it verbatim emits "&amp;amp;" (PR #1366 round 3).
+  const decodeEntities = (value: string) =>
+    value.replace(/&(amp|quot|apos|lt|gt|#39|#x27);/gi, (whole, name: string) => {
+      switch (name.toLowerCase()) {
+        case "amp": return "&";
+        case "quot": return '"';
+        case "apos": case "#39": case "#x27": return "'";
+        case "lt": return "<";
+        case "gt": return ">";
+        default: return whole;
+      }
+    });
+  const ogCandidateRaw = [plan.hero?.image, ...plan.sections.flatMap((s) => s.images ?? [])]
     .find((v): v is string => typeof v === "string" && /^(https?:\/\/|\/)/.test(v.trim()))
     ?.trim();
+  const ogCandidate = ogCandidateRaw ? decodeEntities(ogCandidateRaw) : undefined;
   const ogImage = ogCandidate
     ? /^https?:\/\//.test(ogCandidate)
       ? ogCandidate

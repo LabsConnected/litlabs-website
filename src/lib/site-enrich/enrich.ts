@@ -2462,8 +2462,23 @@ export async function enrichStaticSiteVisuals(
       const { content: preAuditHtml } = await transport.readFile(entry);
       if (!/property\s*=\s*["']og:image["']/i.test(preAuditHtml)) {
         const origin = (opts.siteOrigin ?? "").trim().replace(/\/+$/, "");
+        // Decode one entity pass: a src copied out of HTML may
+        // already carry "&amp;", and re-escaping it stamps
+        // "&amp;amp;" — scrapers then request the wrong query
+        // (PR #1366 round 3, sibling of the publish stamp).
+        const decodeEntities = (value: string) =>
+          value.replace(/&(amp|quot|apos|lt|gt|#39|#x27);/gi, (whole, name: string) => {
+            switch (name.toLowerCase()) {
+              case "amp": return "&";
+              case "quot": return '"';
+              case "apos": case "#39": case "#x27": return "'";
+              case "lt": return "<";
+              case "gt": return ">";
+              default: return whole;
+            }
+          });
         const firstPlaced = extractImageRefs(preAuditHtml)
-          .map((r) => r.src?.trim() ?? "")
+          .map((r) => decodeEntities(r.src?.trim() ?? ""))
           .find((src) => src && !/^(data:|blob:)/i.test(src) && !/\.svg($|[?#])/i.test(src));
         const ogAbsolute = firstPlaced
           ? /^https?:\/\//i.test(firstPlaced)
