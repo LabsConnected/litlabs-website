@@ -77,6 +77,32 @@ function pexelsEchoResponse(url: string) {
 function isPexels(url: string) {
   return url.includes("api.pexels.com");
 }
+function isPixabay(url: string) {
+  return url.includes("pixabay.com/api");
+}
+function pixabayDogResponse() {
+  return {
+    ok: true,
+    status: 200,
+    headers: new Map([["content-type", "application/json"]]),
+    json: async () => ({
+      hits: [
+        {
+          largeImageURL: "https://cdn.pixabay.com/photo/groomed-dog.jpg",
+          tags: "dog, grooming, bath, pet",
+          user: "PixTester",
+          type: "photo",
+        },
+        {
+          largeImageURL: "https://cdn.pixabay.com/photo/cartoon-dog.png",
+          tags: "dog, grooming, bath",
+          user: "PixTester",
+          type: "illustration",
+        },
+      ],
+    }),
+  };
+}
 
 interface FakeTransport {
   files: Map<string, string>;
@@ -133,6 +159,7 @@ beforeEach(() => {
   vi.restoreAllMocks();
   mockInsertAssetFromUrl.mockReset();
   delete process.env.PEXELS_API_KEY;
+  delete process.env.PIXABAY_API_KEY;
 });
 
 describe("audit", () => {
@@ -385,6 +412,79 @@ describe("resolveSlotImage", () => {
     expect(seen.some(isPexels)).toBe(false);
     expect(resolved?.provider).toBe("openverse");
     expect(attempts).toContainEqual({ provider: "pexels", status: "unconfigured" });
+  });
+
+  // Pixabay lane (Larry approval 2026-12-24): photo-only safesearch
+  // metadata lane between Pexels and Openverse, same relevance gate
+  // and degradation rules, unconfigured recorded never attempted.
+  it("Pixabay resolves a relevant photo with photo-only safesearch filters", async () => {
+    process.env.PIXABAY_API_KEY = "test-key";
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      seen.push(u);
+      if (isPixabay(u)) return pixabayDogResponse();
+      if (isOpenverse(u)) return openverseDog();
+      return fakeImageResponse(u);
+    }));
+    const attempts: Array<{ provider: string; status: "resolved" | "failed" | "unconfigured" }> = [];
+    const resolved = await resolveSlotImage("dog grooming bath", 0, undefined, attempts);
+    const pixabayUrl = seen.find(isPixabay) ?? "";
+    expect(pixabayUrl).toContain("image_type=photo");
+    expect(pixabayUrl).toContain("safesearch=true");
+    expect(resolved?.provider).toBe("pixabay");
+    expect(resolved?.url).toBe("https://cdn.pixabay.com/photo/groomed-dog.jpg");
+    expect(resolved?.attribution).toContain("PixTester");
+    expect(resolved?.signals?.tags).toContain("grooming");
+    expect(attempts).toContainEqual({ provider: "pixabay", status: "resolved" });
+  });
+
+  it.each([401, 429])("Pixabay %s degrades to a relevant Openverse photo", async (status) => {
+    process.env.PIXABAY_API_KEY = "test-key";
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (isPixabay(u)) return httpError(status);
+      if (isOpenverse(u)) return openverseDog();
+      return fakeImageResponse(u);
+    }));
+    const attempts: Array<{ provider: string; status: "resolved" | "failed" | "unconfigured" }> = [];
+    // Distinct subject: the 24h Pixabay response cache from the
+    // resolve test above must not answer this degradation case.
+    const resolved = await resolveSlotImage("grooming bath dog", 0, undefined, attempts);
+    expect(resolved?.provider).toBe("openverse");
+    expect(attempts).toContainEqual({ provider: "pixabay", status: "failed" });
+    expect(attempts).toContainEqual({ provider: "openverse", status: "resolved" });
+  });
+
+  it("Openverse throttled (429) still yields Pixabay candidates", async () => {
+    process.env.PIXABAY_API_KEY = "test-key";
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (isPixabay(u)) return pixabayDogResponse();
+      if (isOpenverse(u)) return httpError(429);
+      return fakeImageResponse(u);
+    }));
+    const candidates = await resolveSlotCandidates("dog grooming bath", 0);
+    expect(candidates.length).toBeGreaterThan(0);
+    expect(candidates.every((c) => c.provider === "pixabay")).toBe(true);
+    // Illustration hit filtered out even though its tags match.
+    expect(candidates.map((c) => c.url)).not.toContain("https://cdn.pixabay.com/photo/cartoon-dog.png");
+  });
+
+  it("Pixabay unconfigured is recorded, never attempted, Openverse answers", async () => {
+    delete process.env.PIXABAY_API_KEY;
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+      const u = String(url);
+      seen.push(u);
+      if (isOpenverse(u)) return openverseDog();
+      return fakeImageResponse(u);
+    }));
+    const attempts: Array<{ provider: string; status: "resolved" | "failed" | "unconfigured" }> = [];
+    const resolved = await resolveSlotImage("dog grooming bath", 0, undefined, attempts);
+    expect(seen.some(isPixabay)).toBe(false);
+    expect(resolved?.provider).toBe("openverse");
+    expect(attempts).toContainEqual({ provider: "pixabay", status: "unconfigured" });
   });
 });
 

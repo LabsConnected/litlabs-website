@@ -6,8 +6,9 @@ import "server-only";
  * Provider chain — every entry is free by construction; nothing here ever
  * hits a paid provider:
  *   1. Pexels stock search   (PEXELS_API_KEY — free tier, professional photography)
- *   2. Openverse             (no key — CC-licensed real photography, commercial-safe)
- *   3. LoremFlickr           (no key — real CC-licensed Flickr photos by keyword)
+ *   2. Pixabay               (PIXABAY_API_KEY — free tier, commercial, no attribution)
+ *   3. Openverse             (no key — CC-licensed real photography, commercial-safe)
+ *   4. LoremFlickr           (no key — real CC-licensed Flickr photos by keyword)
  *
  * REAL PHOTOGRAPHY ONLY (Larry ruling 2026-12-12): AI-generated imagery
  * is out of site builds entirely — no generator lane, not even as a
@@ -58,6 +59,7 @@ export type ProviderAttempt = {
 
 const PROBE_TIMEOUT_MS = 12_000;
 const PEXELS_API_URL = "https://api.pexels.com/v1/search";
+const PIXABAY_API_URL = "https://pixabay.com/api/";
 const OPENVERSE_API_URL = "https://api.openverse.org/v1/images/";
 const LOREMFLICKR_BASE = "https://loremflickr.com";
 
@@ -274,6 +276,117 @@ async function tryPexels(
   return null;
 }
 
+interface PixabayHit {
+  largeImageURL?: string;
+  webformatURL?: string;
+  tags?: string;
+  user?: string;
+  type?: string;
+}
+
+/**
+ * Pixabay (pixabay.com/api) — free tier, commercial use, attribution
+ * not required (Larry approval 2026-12-24; Pexels key issuance was
+ * paused, so this is the second keyed lane). Terms that shape this
+ * code: photo-only + safesearch filters keep illustrations/AI stock
+ * out of subject slots; permanent hotlinking is prohibited, which
+ * the existing enrich placement already honors by downloading every
+ * resolved URL into project assets; API responses must be cached
+ * 24 hours — process-local cache below (a restart simply re-asks,
+ * inside the 100 req/min free limit).
+ */
+const PIXABAY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const pixabayCache = new Map<string, { expires: number; hits: PixabayHit[] }>();
+
+async function fetchPixabayPhotos(
+  query: string,
+  key: string,
+  overall?: AbortSignal,
+): Promise<PixabayHit[] | null> {
+  const cacheKey = query.toLowerCase();
+  const cached = pixabayCache.get(cacheKey);
+  if (cached && cached.expires > Date.now()) return cached.hits;
+  const url = new URL(PIXABAY_API_URL);
+  url.searchParams.set("key", key);
+  url.searchParams.set("q", query);
+  url.searchParams.set("image_type", "photo");
+  url.searchParams.set("safesearch", "true");
+  url.searchParams.set("orientation", "horizontal");
+  url.searchParams.set("per_page", "20");
+  let resp: Response | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (overall?.aborted) return null;
+    try {
+      resp = await fetch(url, { signal: fetchSignal(overall) });
+    } catch {
+      resp = null;
+    }
+    if (resp !== null && !isTransientStatus(resp.status)) break;
+  }
+  if (!resp?.ok) return null;
+  const data = (await resp.json()) as { hits?: PixabayHit[] };
+  const hits = (data.hits ?? []).filter(
+    (h) => (h.type === undefined || h.type === "photo") && (h.largeImageURL || h.webformatURL),
+  );
+  pixabayCache.set(cacheKey, { expires: Date.now() + PIXABAY_CACHE_TTL_MS, hits });
+  return hits;
+}
+
+function pixabaySignals(h: PixabayHit, url: string): ImageCandidateSignals {
+  return {
+    altText: h.tags,
+    tags: (h.tags ?? "").split(",").map((t) => t.trim()).filter(Boolean),
+    url,
+  };
+}
+
+function pixabayImage(h: PixabayHit, url: string): ResolvedImage {
+  return {
+    url,
+    provider: "pixabay",
+    attribution: h.user ? `Photo by ${h.user} on Pixabay` : "Pixabay",
+    signals: pixabaySignals(h, url),
+  };
+}
+
+async function tryPixabay(
+  keywords: string,
+  seed: number,
+  overall?: AbortSignal,
+  attempts?: ProviderAttempt[],
+  avoidUrls?: ReadonlySet<string>,
+): Promise<ResolvedImage | null> {
+  const key = process.env.PIXABAY_API_KEY?.trim();
+  if (!key) {
+    attempts?.push({ provider: "pixabay", status: "unconfigured" });
+    return null;
+  }
+  if (overall?.aborted) return null;
+  for (const query of queryVariants(keywords).slice(0, 3)) {
+    if (overall?.aborted) return null;
+    try {
+      const hits = await fetchPixabayPhotos(query, key, overall);
+      if (!hits) continue;
+      const accepted: Array<{ img: ResolvedImage; score: number }> = [];
+      for (const h of hits) {
+        const u = h.largeImageURL ?? h.webformatURL;
+        if (!u || avoidUrls?.has(u)) continue;
+        const verdict = await metadataRelevanceScorer.score(keywords, pixabaySignals(h, u));
+        if (verdict.accept) accepted.push({ img: pixabayImage(h, u), score: verdict.score });
+      }
+      if (accepted.length === 0) continue;
+      accepted.sort((a, b) => b.score - a.score);
+      const pool = accepted.filter((c) => c.score >= accepted[0].score - 0.01);
+      attempts?.push({ provider: "pixabay", status: "resolved" });
+      return pool[Math.abs(seed) % pool.length].img;
+    } catch {
+      continue;
+    }
+  }
+  attempts?.push({ provider: "pixabay", status: "failed" });
+  return null;
+}
+
 interface OpenverseResult {
   url?: string;
   title?: string;
@@ -447,6 +560,12 @@ export async function resolveSlotImage(
     if (overall?.aborted) return null;
   }
 
+  if (!exclude?.has("pixabay")) {
+    const pixabay = await tryPixabay(kw, seed, overall, attempts, avoidUrls);
+    if (pixabay) return pixabay;
+    if (overall?.aborted) return null;
+  }
+
   if (!exclude?.has("openverse")) {
     const openverse = await tryOpenverse(kw, seed, overall, attempts, avoidUrls);
     if (openverse) return openverse;
@@ -550,6 +669,43 @@ async function collectPexelsCandidates(
   return out;
 }
 
+async function collectPixabayCandidates(
+  keywords: string,
+  overall?: AbortSignal,
+  attempts?: ProviderAttempt[],
+  avoidUrls?: ReadonlySet<string>,
+): Promise<ResolvedImage[]> {
+  const key = process.env.PIXABAY_API_KEY?.trim();
+  if (!key) {
+    attempts?.push({ provider: "pixabay", status: "unconfigured" });
+    return [];
+  }
+  const byUrl = new Map<string, { img: ResolvedImage; score: number }>();
+  for (const query of queryVariants(keywords).slice(0, 3)) {
+    if (overall?.aborted) break;
+    let hits: PixabayHit[] | null = null;
+    try {
+      hits = await fetchPixabayPhotos(query, key, overall);
+    } catch {
+      hits = null;
+    }
+    if (!hits) continue;
+    for (const h of hits) {
+      const u = h.largeImageURL ?? h.webformatURL;
+      if (!u || avoidUrls?.has(u) || byUrl.has(u)) continue;
+      const verdict = await metadataRelevanceScorer.score(keywords, pixabaySignals(h, u));
+      if (!verdict.accept) continue;
+      byUrl.set(u, { score: verdict.score, img: pixabayImage(h, u) });
+    }
+  }
+  const out = [...byUrl.values()]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, MAX_SLOT_CANDIDATES)
+    .map((c) => c.img);
+  attempts?.push({ provider: "pixabay", status: out.length > 0 ? "resolved" : "failed" });
+  return out;
+}
+
 async function collectOpenverseCandidates(
   keywords: string,
   seed: number,
@@ -614,8 +770,15 @@ export async function resolveSlotCandidates(
     // starved the slot while the other lane was never asked.
     const pexels = await collectPexelsCandidates(kw, overall, attempts, avoidUrls);
     if (overall?.aborted) return pexels;
+    const pixabay = await collectPixabayCandidates(kw, overall, attempts, avoidUrls);
+    if (overall?.aborted) return [...pexels, ...pixabay];
     const openverse = await collectOpenverseCandidates(kw, seed, overall, attempts, avoidUrls);
-    const merged = [...pexels, ...openverse.filter((c) => !pexels.some((p) => p.url === c.url))];
+    const seen = new Set<string>();
+    const merged = [...pexels, ...pixabay, ...openverse].filter((c) => {
+      if (seen.has(c.url)) return false;
+      seen.add(c.url);
+      return true;
+    });
     if (merged.length > 0 || overall?.aborted) return merged.slice(0, MAX_SLOT_CANDIDATES + 6);
     return queryVariants(kw)
       .slice(0, 4)
