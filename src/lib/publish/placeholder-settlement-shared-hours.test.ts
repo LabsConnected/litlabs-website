@@ -229,3 +229,31 @@ describe("round 16 — settlement shares the quantifier and cross-row grammar", 
     expect(files[0].content).toBe(page);
   });
 });
+
+describe("round 17 — settlement substitutes false collective claims", () => {
+  it("the claim itself: 'Open each day' over a closed Sunday is substituted", () => {
+    const facts = "Monday 9 AM to 5 PM. Closed Sunday.";
+    const page = "<html><body><p>Open each day 9 AM – 5 PM</p></body></html>";
+    const { files, substitutions } = sub(page, facts);
+    expect(substitutions.filter((s) => s.kind === "hours")).toHaveLength(1);
+    expect(files[0].content).toContain("[Your opening hours]");
+    expect(files[0].content).not.toContain("9 AM");
+  });
+
+  it("a true daily collective claim is untouched", () => {
+    const page = "<html><body><p>Open each day 9 AM – 5 PM</p></body></html>";
+    const { files, substitutions } = sub(page, "Open daily 9 AM to 5 PM");
+    expect(substitutions).toEqual([]);
+    expect(files[0].content).toBe(page);
+  });
+
+  it("a false weekday collective beside a tracing row is substituted, the row stands", () => {
+    const facts = "Monday 9 AM to 5 PM. Closed Friday.";
+    const page =
+      "<html><body><p>Monday: 9 AM – 5 PM</p><p>Weekdays: 9 AM – 5 PM</p></body></html>";
+    const { files, substitutions } = sub(page, facts);
+    expect(substitutions.filter((s) => s.kind === "hours")).toHaveLength(1);
+    expect(files[0].content).toContain("Monday: 9 AM – 5 PM");
+    expect(files[0].content).not.toContain("Weekdays");
+  });
+});

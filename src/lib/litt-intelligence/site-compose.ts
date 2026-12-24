@@ -11,10 +11,10 @@ import {
   type ImageBlueprintSlot,
 } from "../studio/image-blueprint";
 import {
-  daySetFromText,
   extractTimesInText,
   parseBusinessHours,
 } from "../business-hours";
+import { hoursClaimDaySet } from "../publish/fabrication-guard";
 
 /**
  * Deterministic site composer — the JSON-first generation path for the
@@ -1053,7 +1053,10 @@ function hoursRowTracesToBrief(
   const dayText = String(it.day ?? it.label ?? it.title ?? "");
   const hoursText = String(it.hours ?? it.value ?? it.text ?? "");
   const rowText = `${dayText} ${hoursText}`;
-  const days = daySetFromText(rowText, { collectives: true, abbreviated: true });
+  // Round 17: a collective row label ("Each day", "All
+  // days", "Weekdays") names its whole group by the guard's
+  // claim grammar — never day-less, never pooled.
+  const days = hoursClaimDaySet(rowText, { abbreviated: true });
   const times = extractTimesInText(rowText);
   // No day and no time claimed (the by-appointment line) — nothing
   // to trace, nothing invented.

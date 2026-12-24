@@ -234,3 +234,25 @@ describe("round 14 claim 2 — every range in a plan row must trace (composer)",
     expect(hoursItems(dayFieldTimes)).toEqual(BY_APPOINTMENT);
   });
 });
+
+describe("round 17 — collective plan rows read their whole day group (composer)", () => {
+  it("an 'Each day' row survives over daily facts and collapses over a closed Sunday", () => {
+    const row = [{ day: "Each day", hours: "9 AM – 5 PM" }];
+    const daily = repairSitePlan(planWithHours(row), PACK, {
+      userBrief: `${PREFIX}Open daily 9 AM to 5 PM`,
+    });
+    expect(hoursItems(daily)).toEqual(row);
+    const closedSunday = repairSitePlan(planWithHours(row), PACK, {
+      userBrief: `${PREFIX}Monday 9 AM to 5 PM. Closed Sunday.`,
+    });
+    expect(hoursItems(closedSunday)).toEqual(BY_APPOINTMENT);
+  });
+
+  it("an 'All days' row is checked against every day, not dropped as day-less", () => {
+    const row = [{ day: "All days", hours: "9 AM – 5 PM" }];
+    const daily = repairSitePlan(planWithHours(row), PACK, {
+      userBrief: `${PREFIX}Open daily 9 AM to 5 PM`,
+    });
+    expect(hoursItems(daily)).toEqual(row);
+  });
+});

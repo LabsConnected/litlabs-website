@@ -754,6 +754,17 @@ export interface HoursClaimMatch {
  * "Monday, Tuesday: 9 AM – 5 PM" is a Sunday closure plus a
  * Monday–Tuesday row checked whole, never a cross-row
  * "Closed Monday" that skips Monday's hours.
+ *
+ * Round 17 (collective day groups): collective phrasings
+ * are day groups in the claim grammar — all-days ("daily",
+ * "every/each/all day(s)", "seven/7 days (a week)"),
+ * weekdays, and weekends — in "open <collective> <ranges>",
+ * "<collective>: <ranges>", and "<ranges> (on)
+ * <collective>" forms. The trace checks every day in the
+ * group; an accepted collective never falls into the
+ * pooled-times test. Collective closures ("closed on
+ * weekends") remain outside this grammar, as rounds 15–16
+ * left them.
  */
 export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   const weekday = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?`;
@@ -786,6 +797,19 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   // Sunday: Closed") are the same claim as the bare form.
   const quantifier = String.raw`(?:every\s+(?:single\s+)?|each\s+|all\s+)?`;
   const closureAdverb = String.raw`(?:always\s+|usually\s+|typically\s+)?`;
+  // Round 17: the collective day groups a claim may name.
+  // This is claim grammar only — the facts parser and its
+  // bound are untouched. A collective list ("weekdays and
+  // weekends") names the union of its groups.
+  const allDays =
+    String.raw`(?:daily|every\s+single\s+day|each\s+and\s+every\s+day|every\s+day|each\s+day|all\s+days|all\s+(?:seven|7)\s+days|(?:seven|7)\s+days(?:\s+a\s+week)?)`;
+  const weekdayGroup = String.raw`(?:(?:every|each|all)\s+)?weekdays?`;
+  const weekendGroup = String.raw`(?:(?:every|each|all)\s+)?weekends?`;
+  const collective = String.raw`(?:` + allDays + String.raw`|` + weekdayGroup + String.raw`|` + weekendGroup + String.raw`)`;
+  const collectiveSpec =
+    collective +
+    String.raw`(?:\s*(?:,|&|\/)\s*(?:and\s+)?` + collective +
+    String.raw`|\s+and\s+` + collective + String.raw`)*`;
   const patterns = [
     new RegExp(
       String.raw`\bclosed(?:\s*,\s*|\s+)` + closureAdverb + String.raw`(?:on\s+)?` +
@@ -793,8 +817,8 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
       "gi",
     ),
     new RegExp(
-      String.raw`\bopen\s+(?:daily|every\s+day|each\s+day|7\s*days|seven\s+days)\b(?:\s*,?\s*:?\s*` +
-        ranges + String.raw`)?`,
+      String.raw`\bopen\s+(?:on\s+)?` + collectiveSpec +
+        String.raw`\b(?:\s*,?\s*:?\s*` + ranges + String.raw`)?`,
       "gi",
     ),
     new RegExp(
@@ -819,6 +843,26 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     new RegExp(
       String.raw`\b` + quantifier + daySpec + String.raw`\s*,?\s*:?\s*closed\b(?:\s*,?\s*` +
         ranges + String.raw`)?`,
+      "gi",
+    ),
+    // Round 17: a collective label row ("Weekdays: 9 AM –
+    // 5 PM", "Each day: 9 AM – 5 PM") is a claim naming its
+    // whole group. Ranges are required: a collective closure
+    // ("Weekends: Closed") stays outside the grammar.
+    new RegExp(
+      String.raw`\b` + collectiveSpec + String.raw`\s*,?\s*:?\s*` + ranges,
+      "gi",
+    ),
+    // Round 17: a collective after the range ("9 AM – 5 PM
+    // daily", "9 AM – 5 PM on weekdays") names the claim's
+    // days just as surely as one before it. Boundary
+    // (round 15 stands): a collective that opens its own
+    // row ("Monday: 9 AM – 5 PM" + "Weekdays: 10 AM –
+    // 2 PM", paragraph break collapsed to a space) is that
+    // row's label, never the previous row's trailing group.
+    new RegExp(
+      String.raw`\b` + ranges + String.raw`\s*,?\s*(?:on\s+)?` + collectiveSpec +
+        String.raw`\b(?!\s*:\s*(?:closed\b|` + range + String.raw`)|\s+` + range + String.raw`)`,
       "gi",
     ),
   ];
@@ -917,6 +961,45 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
 }
 
 /**
+ * The day set a claim names (round 17): the shared parser's
+ * named/collective reading, completed with the claim
+ * grammar's collective phrasings the facts parser does not
+ * tokenize ("each day", "all days", "every single day",
+ * quantified weekday/weekend groups). Claim-side only — the
+ * facts schedule and the bound are read exactly as before.
+ * An accepted collective therefore always yields its days,
+ * so the trace below can never pool its clock times across
+ * days it never checked. Exported for the composer's plan-row
+ * trace, which reads a row's day group by the same grammar
+ * (with abbreviated weekday labels) instead of dropping an
+ * "Each day" row as day-less.
+ */
+export function hoursClaimDaySet(
+  claim: string,
+  opts: { abbreviated?: boolean } = {},
+): Set<number> {
+  const days = daySetFromText(claim, {
+    collectives: true,
+    abbreviated: opts.abbreviated ?? false,
+  });
+  if (
+    /\b(?:daily|every\s+single\s+day|each\s+and\s+every\s+day|every\s+day|each\s+day|all\s+days|all\s+(?:seven|7)\s+days|(?:seven|7)\s+days(?:\s+a\s+week)?)\b/i.test(
+      claim,
+    )
+  ) {
+    for (let d = 0; d < 7; d++) days.add(d);
+  }
+  if (/\b(?:(?:every|each|all)\s+)?weekdays?\b/i.test(claim)) {
+    for (let d = 0; d < 5; d++) days.add(d);
+  }
+  if (/\b(?:(?:every|each|all)\s+)?weekends?\b/i.test(claim)) {
+    days.add(5);
+    days.add(6);
+  }
+  return days;
+}
+
+/**
  * Is an opening-hours claim traceable to the provided facts? The
  * claim traces verbatim, or — for a time-range claim — when every
  * weekday it names carries the claim's range EXACTLY in the
@@ -939,7 +1022,7 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
 export function hoursClaimIsTraceable(claim: string, facts: string): boolean {
   if (facts.includes(claim)) return true;
   const claimTimes = extractTimesInText(claim);
-  const claimDays = daySetFromText(claim, { collectives: true });
+  const claimDays = hoursClaimDaySet(claim);
   const schedule = parseBusinessHours(facts, GUARD_HOURS_OPTIONS);
   // Round 14: a mixed closed-plus-times claim must trace BOTH
   // halves. Checking only the times let a false closure ride
@@ -959,8 +1042,10 @@ export function hoursClaimIsTraceable(claim: string, facts: string): boolean {
   }
   if (claimTimes.length >= 2) {
     if (claimDays.size === 0) {
-      // No weekday named: keep the pooled test. The class-11
-      // patterns always name a day, so this is defensive only.
+      // No day or accepted collective named: keep the pooled
+      // test. The class-11 patterns always name a day or a
+      // collective group (round 17), so this is defensive
+      // only — a collective claim never pools its times.
       const factsTimes = extractTimesInText(facts);
       return claimTimes.every((t) => factsTimes.includes(t));
     }

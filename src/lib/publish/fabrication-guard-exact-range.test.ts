@@ -541,3 +541,129 @@ describe("round 16 — sibling doors of the same grammar", () => {
     expect(flagged("Monday: 9 AM – 5 PM Closed, Sundays", closedSunday)).toBe(false);
   });
 });
+
+/**
+ * PR #1362 round 17 (Larry order, 2026-12-23): collective
+ * day phrasings are day groups, never pooled clock times.
+ * Rules, stated before the fix:
+ *  R1 Accepted collective grammar in an hours claim:
+ *     all-days = "daily", "every day", "every single day",
+ *     "each day", "each and every day", "all days",
+ *     "seven days" / "7 days" (optionally "a week"), and
+ *     "all seven days" / "all 7 days"; weekday group =
+ *     "weekday(s)" with optional every/each/all; weekend
+ *     group = "weekend(s)" with optional every/each/all.
+ *     The accepted forms are "open (on) <collective>
+ *     <ranges>", "<collective>[: ] <ranges>", and
+ *     "<ranges> (on) <collective>". Every day in the group
+ *     must carry every claimed range exactly, in the guard
+ *     and in settlement alike (shared enumeration + trace).
+ *     Limit: collective closures ("closed on weekends",
+ *     "Weekends: Closed") remain outside the claim grammar,
+ *     as rounds 15–16 left them; this round does not expand
+ *     into them. Exception forms ("open daily except
+ *     Sunday …") are likewise not expanded here.
+ *  R2 The pooled-times fallback is only for a claim naming
+ *     no day at all. A claim naming an accepted collective
+ *     always checks its days; matching clock times stated
+ *     for some other day never trace it.
+ */
+describe("round 17 — collective day phrasings check every day in the group", () => {
+  const closedSunday = "Monday 9 AM to 5 PM. Closed Sunday.";
+  const dailyFacts = "Open daily 9 AM to 5 PM";
+  const allDayForms = [
+    "daily",
+    "every day",
+    "every single day",
+    "each day",
+    "each and every day",
+    "all days",
+    "seven days",
+    "seven days a week",
+    "7 days",
+    "7 days a week",
+    "all seven days",
+    "all 7 days",
+  ];
+
+  it("the claim itself: 'Open each day' over a closed Sunday flags", () => {
+    expect(flagged("Open each day 9 AM – 5 PM", closedSunday)).toBe(true);
+    expect(flagged("Open daily 9 AM – 5 PM", closedSunday)).toBe(true);
+    expect(flagged("Open each day 9 AM – 5 PM", dailyFacts)).toBe(false);
+  });
+
+  it("every accepted all-days form flags over closed-day facts and passes over daily facts", () => {
+    for (const form of allDayForms) {
+      expect(flagged(`Open ${form} 9 AM – 5 PM`, closedSunday), form).toBe(true);
+      expect(flagged(`Open ${form} 9 AM – 5 PM`, dailyFacts), form).toBe(false);
+      expect(flagged(`Open ${form} 8 AM – 8 PM`, dailyFacts), form).toBe(true);
+    }
+  });
+
+  it("collective label rows are claims with the same day groups", () => {
+    for (const form of allDayForms) {
+      const label = form[0].toUpperCase() + form.slice(1);
+      expect(flagged(`${label}: 9 AM – 5 PM`, closedSunday), form).toBe(true);
+      expect(flagged(`${label}: 9 AM – 5 PM`, dailyFacts), form).toBe(false);
+    }
+  });
+
+  it("a collective after the range still names the claim's days", () => {
+    for (const page of [
+      "Open 9 AM – 5 PM daily",
+      "Open 9 AM – 5 PM each day",
+      "9 AM – 5 PM every day",
+      "9 AM – 5 PM seven days a week",
+      "9 AM – 5 PM on weekdays",
+      "9 AM – 5 PM on weekends",
+    ]) {
+      expect(flagged(page, closedSunday), page).toBe(true);
+    }
+    expect(flagged("Open 9 AM – 5 PM each day", dailyFacts)).toBe(false);
+    expect(flagged("9 AM – 5 PM on weekdays", "Open weekdays 9 AM to 5 PM")).toBe(false);
+    expect(flagged("9 AM – 5 PM on weekends", "Open weekends 9 AM to 5 PM")).toBe(false);
+  });
+
+  it("weekday and weekend collectives check their whole group", () => {
+    const closedFriday = "Open Monday to Thursday 9 AM to 5 PM. Closed Friday.";
+    for (const page of [
+      "Open weekdays 9 AM – 5 PM",
+      "Open every weekday 9 AM – 5 PM",
+      "Weekdays: 9 AM – 5 PM",
+      "Each weekday: 9 AM – 5 PM",
+    ]) {
+      expect(flagged(page, closedFriday), page).toBe(true);
+      expect(flagged(page, "Open weekdays 9 AM to 5 PM"), page).toBe(false);
+      expect(flagged(page.replace("9 AM – 5 PM", "8 AM – 8 PM"), "Open weekdays 9 AM to 5 PM"), page).toBe(true);
+    }
+    const closedSundayWeekend = "Saturday 9 AM to 5 PM. Closed Sunday.";
+    for (const page of [
+      "Open weekends 9 AM – 5 PM",
+      "Open each weekend 9 AM – 5 PM",
+      "Weekends: 9 AM – 5 PM",
+      "All weekends: 9 AM – 5 PM",
+    ]) {
+      expect(flagged(page, closedSundayWeekend), page).toBe(true);
+      expect(flagged(page, "Open weekends 9 AM to 5 PM"), page).toBe(false);
+      expect(flagged(page.replace("9 AM – 5 PM", "8 AM – 8 PM"), "Open weekends 9 AM to 5 PM"), page).toBe(true);
+    }
+  });
+
+  it("collective closures remain outside the claim grammar (standing limit)", () => {
+    expect(
+      flaggedHtml("<p>Monday: 9 AM – 5 PM</p><p>Closed on weekends</p>", "Monday 9 AM to 5 PM."),
+    ).toBe(false);
+    expect(flagged("Weekends: Closed", "Monday 9 AM to 5 PM.")).toBe(false);
+    // A collective closure row after a tracing row is not
+    // absorbed as that row's trailing day group either.
+    expect(
+      flaggedHtml("<p>Monday: 9 AM – 5 PM</p><p>Weekends: Closed</p>", "Monday 9 AM to 5 PM."),
+    ).toBe(false);
+  });
+
+  it("a trailing all-days claim beside a stated closure still checks the closed day", () => {
+    const facts = "Open Monday to Saturday 9 AM to 5 PM. Closed Sunday.";
+    expect(flagged("9 AM – 5 PM daily, closed Sundays", facts)).toBe(true);
+    expect(flagged("Open 9 AM – 5 PM each day, closed Sundays", facts)).toBe(true);
+  });
+});
