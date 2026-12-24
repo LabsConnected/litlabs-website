@@ -48,6 +48,7 @@ import {
   parsePlaceAnswer,
 } from "@/lib/litt-intelligence/tool-executor";
 import type { UserContext } from "@/lib/litt-intelligence/user-context";
+import { detectTimeIntent } from "@/lib/litt-intelligence/time-tool";
 import {
   countryMatches,
   countryNameFor,
@@ -1651,6 +1652,187 @@ describe("PR #1364 review round 4 — a leading strip must earn its place", () =
     expect(parsePlaceAnswer("Oregon Bend")).toEqual({
       city: "Oregon Bend",
       region: null,
+    });
+  });
+});
+
+/**
+ * Larry's live retest on production 632ce3db (2026-12-23 ~19:47
+ * ET, voice turns): "all right what is the weather like for in
+ * Spring Lake Michigan" answered "I couldn't find 'in Spring
+ * Lake' in Michigan" — the extractor's lazy pattern matched the
+ * FIRST preposition ("for") and captured the second one ("in")
+ * into the city. "Spring Lake Michigan what's the weather like"
+ * got the same error: the place-first shape extracted nothing,
+ * so history reuse inherited the bad capture from the prior turn.
+ *
+ * R18 A CAPTURED CITY NEVER BEGINS WITH A SENTENCE WORD. A
+ *    preposition/filler stack before a place ("for in", "over
+ *    in", "near in", "at in", "around", "like in") belongs to
+ *    the sentence, not the place; capture starts after the
+ *    whole stack, at every door — weather extraction, time
+ *    intent, and the bare place answer. Every word accounted:
+ *    sentence words are not place words. Tradeoff stated
+ *    plainly: a genuine multi-word city whose first word is one
+ *    of these prepositions would lose that word; no such city
+ *    is known in the test corpus, and single-token names
+ *    ("Overland Park", "Atwater") are untouched because the
+ *    strip is whole-word only.
+ * R19 A PLACE STATED FIRST IS THE STATED PLACE. "Spring Lake
+ *    Michigan what's the weather like" names its place before
+ *    the weather question; extraction reads it instead of
+ *    falling back to history or saved location. Conservative:
+ *    the leading phrase must parse as a place with no sentence
+ *    words in it, and the tail must be a weather question.
+ */
+describe("fast-lane retest — preposition captured into the city", () => {
+  it("R18: Larry's exact first sentence captures Spring Lake, not 'in Spring Lake'", () => {
+    expect(
+      extractExplicitPlace(
+        "all right what is the weather like for in Spring Lake Michigan",
+      ),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+  });
+
+  it("R19: Larry's exact second sentence states its place first", () => {
+    expect(
+      extractExplicitPlace("Spring Lake Michigan what's the weather like"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+  });
+
+  it("R18: a stacked preposition stack belongs to the sentence", () => {
+    expect(extractExplicitPlace("weather for in Grand Haven")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(
+      extractExplicitPlace("forecast for in Grand Haven Michigan"),
+    ).toEqual({ city: "Grand Haven", region: "Michigan" });
+    expect(extractExplicitPlace("weather near in Grand Haven")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(extractExplicitPlace("what's the weather at in Grand Haven")).toEqual(
+      { city: "Grand Haven", region: null },
+    );
+    expect(extractExplicitPlace("weather in in Grand Haven")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather over in Grand Haven")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather around Grand Haven")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather for Spring Lake")).toEqual({
+      city: "Spring Lake",
+      region: null,
+    });
+    expect(
+      extractExplicitPlace(
+        "hey so what is the weather like for in Spring Lake Michigan",
+      ),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+  });
+
+  it("R19: place-first weather questions, with and without a leading preposition", () => {
+    expect(
+      extractExplicitPlace("Grand Haven Michigan, what's the weather like"),
+    ).toEqual({ city: "Grand Haven", region: "Michigan" });
+    expect(
+      extractExplicitPlace("in Spring Lake Michigan what's the weather like"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(
+      extractExplicitPlace("Grand Haven what's the weather like"),
+    ).toEqual({ city: "Grand Haven", region: null });
+    // Controls: no stated place, no extraction.
+    expect(extractExplicitPlace("tomorrow what's the weather like")).toBeNull();
+    expect(extractExplicitPlace("hey what's the weather like")).toBeNull();
+    expect(extractExplicitPlace("what's the weather like")).toBeNull();
+    expect(extractExplicitPlace("how is the weather today")).toBeNull();
+  });
+
+  it("R18: the time door reads the same stack", () => {
+    expect(detectTimeIntent("what time is it in Spring Lake Michigan")).toEqual(
+      { place: "Spring Lake Michigan" },
+    );
+    expect(
+      detectTimeIntent("what time is it for in Spring Lake Michigan"),
+    ).toEqual({ place: "Spring Lake Michigan" });
+    expect(detectTimeIntent("what time is it over in Grand Haven")).toEqual({
+      place: "Grand Haven",
+    });
+    expect(detectTimeIntent("what time is it around Grand Haven")).toEqual({
+      place: "Grand Haven",
+    });
+  });
+
+  it("R18: a bare place answer never begins with a sentence word", () => {
+    expect(parsePlaceAnswer("in Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("for Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("over in Grand Haven")).toEqual({
+      city: "Grand Haven",
+      region: null,
+    });
+    expect(parsePlaceAnswer("in Spring Lake, Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+  });
+
+  it("R18 sibling doors: forecast words and a preposition before the region", () => {
+    expect(
+      extractExplicitPlace(
+        "what is the weather for tomorrow in Grand Haven Michigan",
+      ),
+    ).toEqual({ city: "Grand Haven", region: "Michigan" });
+    expect(
+      extractExplicitPlace("Spring Lake in Michigan what's the weather like"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(
+      extractExplicitPlace("weather in Spring Lake in Michigan"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(parsePlaceAnswer("Spring Lake in Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("hey Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+  });
+
+  it("preserved: genuine multi-word cities and non-places", () => {
+    expect(extractExplicitPlace("weather in New York City")).toEqual({
+      city: "New York City",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in Kansas City Missouri")).toEqual({
+      city: "Kansas City",
+      region: "Missouri",
+    });
+    expect(extractExplicitPlace("weather in De Pere, Wisconsin")).toEqual({
+      city: "De Pere",
+      region: "Wisconsin",
+    });
+    expect(extractExplicitPlace("weather in Malta Bend Missouri")).toEqual({
+      city: "Malta Bend",
+      region: "Missouri",
+    });
+    expect(extractExplicitPlace("weather in the morning")).toBeNull();
+    expect(extractExplicitPlace("weather in spring")).toBeNull();
+    expect(parsePlaceAnswer("Michigan Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
     });
   });
 });

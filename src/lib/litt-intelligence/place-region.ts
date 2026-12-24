@@ -57,6 +57,14 @@
  *    "Beach" in "Virginia Beach Virginia" belongs to the
  *    city name in front of it, so the phrase reads
  *    city-first.
+ * Retest rules (full text in tool-executor-place.test.ts):
+ * R18 A CAPTURED CITY NEVER BEGINS WITH A SENTENCE WORD: a
+ *    preposition/filler stack before a place ("for in",
+ *    "over in", "around") belongs to the sentence; capture
+ *    starts after the whole stack, at every door.
+ * R19 A PLACE STATED FIRST IS THE STATED PLACE: "Spring Lake
+ *    Michigan what's the weather like" extracts its leading
+ *    place instead of falling back to history.
  */
 
 import "server-only";
@@ -529,6 +537,55 @@ const PLACE_TERMINATORS = new Set([
   "monday", "tuesday", "wednesday", "thursday", "friday",
   "saturday", "sunday",
 ]);
+
+/**
+ * Sentence words that may precede a stated place but are never
+ * part of it (R18): prepositions stack in speech ("weather like
+ * for in Spring Lake Michigan" — Larry's live retest,
+ * 2026-12-23, captured city "in Spring Lake"), and filler
+ * prefixes ride along ("hey", "all right"). Whole-word only, so
+ * single-token names ("Overland Park", "Atwater") are untouched.
+ * Tradeoff: a genuine multi-word city whose first word is one of
+ * these would lose that word; none is known in the test corpus.
+ */
+const SENTENCE_WORDS = new Set([
+  "in", "for", "at", "near", "nearby", "around", "over", "like",
+  "hey", "so", "okay", "ok", "well", "alright",
+  // Forecast-time words leading a capture belong to the
+  // sentence too: "weather for tomorrow in Grand Haven"
+  // captures "tomorrow in Grand Haven" without this.
+  "today", "tomorrow", "tonight",
+]);
+
+/**
+ * Strip a leading preposition/filler stack from a captured place
+ * phrase (R18). Strips only while a remainder survives: a phrase
+ * that is nothing but sentence words is returned unchanged for
+ * the caller's own rejection path.
+ */
+export function stripLeadingSentenceWords(phrase: string): string {
+  let rest = phrase.trim();
+  for (;;) {
+    const pair = rest.match(/^all\s+right\s+(?=\S)/i);
+    if (pair) {
+      rest = rest.slice(pair[0].length).trim();
+      continue;
+    }
+    const word = rest.match(/^([\p{L}][\p{L}\p{M}'’-]*)\s+(?=\S)/iu);
+    if (!word || !SENTENCE_WORDS.has(word[1].toLowerCase())) return rest;
+    // Code form wins (R13): an all-uppercase 2-3 letter token is
+    // a code, not a sentence word — "AT Vienna" is Austria,
+    // never the preposition "at" with a city after it.
+    if (
+      word[1].length <= 3 &&
+      word[1] === word[1].toUpperCase() &&
+      word[1] !== word[1].toLowerCase()
+    ) {
+      return rest;
+    }
+    rest = rest.slice(word[0].length).trim();
+  }
+}
 
 export interface ExplicitPlace {
   /** City name, or a 5-digit ZIP (the geocoder resolves ZIPs). */

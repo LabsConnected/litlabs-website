@@ -48,6 +48,7 @@ import {
   knownRegionPhrase,
   leadingStripEarnsPlace,
   splitPlacePhrase,
+  stripLeadingSentenceWords,
   type ExplicitPlace,
 } from "./place-region";
 
@@ -74,19 +75,26 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
   // city/region/country reading and the forecast terminators.
   const token = String.raw`(?:[\p{L}][\p{L}\p{M}'’-]*|\d{5}(?:-\d{4})?)`;
   const capture = `(${token}(?:[\\s,]+${token}){0,4})`;
+  // The preposition before a place stacks in speech ("weather
+  // like for in Spring Lake Michigan", Larry's live retest
+  // 2026-12-23): the lazy scan matches the FIRST preposition, so
+  // the capture can begin with the second one. Capture starts
+  // after the whole stack (R18) — stripLeadingSentenceWords on
+  // the capture is the belt, "around" in the alternatives opens
+  // that door.
   const patterns = [
     new RegExp(
-      String.raw`\b(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\b[^.!?]*?\b(?:in|for|at|near)\s+` +
+      String.raw`\b(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\b[^.!?]*?\b(?:in|for|at|near|around)\s+` +
         capture,
       "iu",
     ),
     new RegExp(
-      String.raw`\b(?:how hot|how cold|is it hot|is it cold|is it raining|is it snowing)\b[^.!?]*?\b(?:in|at)\s+` +
+      String.raw`\b(?:how hot|how cold|is it hot|is it cold|is it raining|is it snowing)\b[^.!?]*?\b(?:in|at|for|near|around)\s+` +
         capture,
       "iu",
     ),
     new RegExp(
-      String.raw`\b(?:what's|whats|what is)\s+(?:the\s+)?weather\b[^.!?]*?\b(?:in|like in|for|at)\s+` +
+      String.raw`\b(?:what's|whats|what is)\s+(?:the\s+)?weather\b[^.!?]*?\b(?:in|like in|for|at|near|around)\s+` +
         capture,
       "iu",
     ),
@@ -95,12 +103,89 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
   for (const pattern of patterns) {
     const match = message.match(pattern);
     if (match?.[1]) {
-      const place = splitPlacePhrase(match[1]);
+      const place = splitPlacePhrase(
+        dropPrepositionBeforeRegion(stripLeadingSentenceWords(match[1])),
+      );
       if (place) return place;
     }
   }
 
-  return null;
+  return extractLeadingPlace(message);
+}
+
+/**
+ * A preposition immediately before a trailing stated region is
+ * a sentence word, not part of the city (R18): "Spring Lake in
+ * Michigan" is Spring Lake, Michigan — never city "Spring Lake
+ * in". Only fires when the trailing words are a known region,
+ * so a genuine city word before a non-region stays.
+ */
+function dropPrepositionBeforeRegion(phrase: string): string {
+  const tokens = phrase.split(/\s+/).filter(Boolean);
+  for (const len of [2, 1]) {
+    if (tokens.length <= len + 1) continue;
+    const prep = tokens[tokens.length - len - 1];
+    if (!/^(?:in|for|at)$/i.test(prep)) continue;
+    if (knownRegionPhrase(tokens.slice(-len).join(" ")) !== null) {
+      tokens.splice(tokens.length - len - 1, 1);
+      return tokens.join(" ");
+    }
+  }
+  return phrase;
+}
+
+/** Words that make a leading phrase a sentence, not a place (R19). */
+const LEADING_SENTENCE_WORDS = new Set([
+  "what", "why", "how", "when", "where", "who", "can", "could",
+  "please", "tell", "show", "build", "make", "change", "read",
+  "is", "are", "it", "this", "that", "today", "tomorrow", "tonight",
+]);
+
+/**
+ * A place stated before the weather question is the stated
+ * place (R19): "Spring Lake Michigan what's the weather like"
+ * (Larry's live retest, 2026-12-23) extracted nothing, so the
+ * turn fell back to history and inherited the prior turn's bad
+ * capture. Conservative: the leading phrase is at most five
+ * place-shaped tokens with no sentence words in it, and the
+ * tail is a weather question or a bare weather tail.
+ */
+function extractLeadingPlace(message: string): ExplicitPlace | null {
+  const tail =
+    message.match(
+      /\b(?:what'?s|what is|how'?s|how is)\s+(?:the\s+)?(?:weather|temperature|forecast)\b/i,
+    ) ??
+    message.match(
+      /\b(?:weather|temperature|forecast)(?:\s+(?:like|today|tomorrow|tonight|this week|right now))?\s*[?.!]*\s*$/i,
+    );
+  if (!tail || tail.index === undefined || tail.index === 0) return null;
+  const leading = stripLeadingSentenceWords(
+    message.slice(0, tail.index).replace(/[,;:\s]+$/, ""),
+  );
+  const tokens = leading.split(/[\s,]+/).filter(Boolean);
+  if (tokens.length === 0 || tokens.length > 5) return null;
+  if (
+    tokens.some((t) => LEADING_SENTENCE_WORDS.has(t.toLowerCase()))
+  ) {
+    return null;
+  }
+  // A leading phrase that is nothing but a sentence word
+  // ("hey what's the weather like") states no place: the strip
+  // leaves a lone sentence word unchanged by design (R18), so
+  // reject it here.
+  if (
+    stripLeadingSentenceWords(tokens[0]) === tokens[0] &&
+    tokens.length === 1 &&
+    /^(?:in|for|at|near|nearby|around|over|like|hey|so|okay|ok|well|alright)$/i.test(
+      tokens[0],
+    )
+  ) {
+    return null;
+  }
+  if (!tokens.every((t) => /^[\p{L}][\p{L}\p{M}'’-]*$/u.test(t) || /^\d{5}(?:-\d{4})?$/.test(t))) {
+    return null;
+  }
+  return splitPlacePhrase(dropPrepositionBeforeRegion(leading));
 }
 
 /**
@@ -210,17 +295,26 @@ export function parsePlaceAnswer(message: string): ExplicitPlace | null {
     return null;
   }
 
-  if (trimmed.split(/[\s,]+/).filter(Boolean).length > 6) return null;
+  // A bare answer never begins with a sentence word (R18):
+  // "in Spring Lake Michigan" and "over in Grand Haven" are
+  // answers with their prepositions still on. Strip the stack
+  // before comma structure is read, so "in Spring Lake,
+  // Michigan" keeps its slots.
+  const answer = dropPrepositionBeforeRegion(
+    stripLeadingSentenceWords(trimmed),
+  );
+
+  if (answer.split(/[\s,]+/).filter(Boolean).length > 6) return null;
   // Comma structure wins (R12): explicit comma slots are
   // city/region/country (R9) and the first slot is the city —
   // "Victoria, BC", "Peru, Indiana", "Mexico, Missouri" must
   // never flatten into words for the leading-label strip to
   // eat. Leading stripping below is comma-free spoken order
   // only ("Michigan Spring Lake Michigan").
-  if (trimmed.includes(",")) return splitPlacePhrase(trimmed);
+  if (answer.includes(",")) return splitPlacePhrase(answer);
 
-  const zip = trimmed.match(/\b(\d{5})(?:-\d{4})?\b/);
-  const words = trimmed
+  const zip = answer.match(/\b(\d{5})(?:-\d{4})?\b/);
+  const words = answer
     .replace(/\b\d{5}(?:-\d{4})?\b/g, " ")
     .split(/\s+/)
     .filter(Boolean);

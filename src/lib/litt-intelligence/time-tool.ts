@@ -31,6 +31,7 @@ import {
   countryMatches,
   regionMatchesAdmin1,
   splitPlacePhrase,
+  stripLeadingSentenceWords,
 } from "./place-region";
 
 /* ── Place → IANA timezone table ────────────────────────────────── */
@@ -177,13 +178,17 @@ const PLACE_TIMEZONES: Record<string, string> = {
 const TIME_QUESTION_EXCLUSIONS =
   /\bwhat time (?:does|do|did|will|would|should|can|is the|is there|are|was)\b|\bhow (?:much|long) time\b|\btime (?:zone|frame|period|limit|management)\b/i;
 
+// The preposition before a place stacks in speech ("what time
+// is it for in Spring Lake Michigan", "over in Grand Haven"):
+// the whole stack belongs to the sentence, never the place
+// (R18, same rule as the weather door).
 const PLACE_PATTERNS: RegExp[] = [
-  /\bwhat(?:'s| is) the (?:current |local )?(?:time|date|day)(?: and date)?\s+(?:in|for)\s+(.+)/i,
-  /\bwhat time is it\s+(?:in|for)\s+(.+)/i,
-  /\bwhat day is it\s+(?:in|for)\s+(.+)/i,
-  /\bcurrent (?:time|date)(?: and date)?\s+in\s+(.+)/i,
-  /\blocal time\s+in\s+(.+)/i,
-  /\btime\s+(?:in|for)\s+(.+?)\s*(?:right now|now)\s*[?.!]*\s*$/i,
+  /\bwhat(?:'s| is) the (?:current |local )?(?:time|date|day)(?: and date)?(?:\s+(?:in|for|at|near|around|over))+\s+(.+)/i,
+  /\bwhat time is it(?:\s+(?:in|for|at|near|around|over))+\s+(.+)/i,
+  /\bwhat day is it(?:\s+(?:in|for|at|near|around|over))+\s+(.+)/i,
+  /\bcurrent (?:time|date)(?: and date)?(?:\s+(?:in|for|at|near|around|over))+\s+(.+)/i,
+  /\blocal time(?:\s+(?:in|for|at|near|around|over))+\s+(.+)/i,
+  /\btime(?:\s+(?:in|for|at|near|around|over))+\s+(.+?)\s*(?:right now|now)\s*[?.!]*\s*$/i,
 ];
 
 const NO_PLACE_PATTERNS: RegExp[] = [
@@ -195,7 +200,7 @@ const NO_PLACE_PATTERNS: RegExp[] = [
 
 /** Clean a captured place phrase: drop trailing punctuation and time filler. */
 function cleanPlace(raw: string): string {
-  return raw
+  return stripLeadingSentenceWords(raw)
     .replace(/[?.!,;:]+\s*$/, "")
     .replace(/\s+(?:right now|now|today|please)\s*$/i, "")
     .replace(/[?.!,;:]+\s*$/, "")
