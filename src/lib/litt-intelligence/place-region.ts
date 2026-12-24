@@ -311,6 +311,19 @@
  *    anyway/though/as well/also/too/actually after
  *    a stated place belong to the sentence at
  *    every door, never assert as a city.
+ * Convergence round 11 rules (full text in
+ * tool-executor-place.test.ts):
+ * R87 WELL IS NAME-FINAL UNLESS DISCOURSE PAIR:
+ *    "Jacobs Well, Queensland" keeps its name; only
+ *    the "as well" pair pops as trailing filler.
+ * R88 ON/FOR PLUS THE FULL HOLIDAY CLASS IS A DATE
+ *    at every door ("London on Valentine's Day",
+ *    "for Independence Day" state London; the
+ *    holiday never asserts as the city).
+ * R89 DISCOURSE FILLER IS SINGLE-SOURCED: anyway/
+ *    though/also/too/actually strip leading, trail
+ *    trailing, and reject alone at every door from
+ *    one vocabulary, never enter the city.
  */
 
 import "server-only";
@@ -781,7 +794,19 @@ export function knownRegionPhrase(
   };
 }
 
+/**
+ * Discourse filler vocabulary (R86/R89), single-sourced:
+ * the same words strip leading a stated place, pop
+ * trailing it, and reject alone at every door. "as well"
+ * is the pair form; a lone name-final "well" is a name
+ * word (R87), never this class.
+ */
+export const DISCOURSE_FILLER_WORDS = [
+  "anyway", "though", "also", "too", "actually",
+] as const;
+
 const NON_CITY_WORDS = new Set([
+  ...DISCOURSE_FILLER_WORDS,
   "the", "this", "that", "my", "your", "our", "a", "an",
   "morning", "afternoon", "evening", "night", "day", "week", "month", "year",
   "forecast", "weather", "general", "particular", "future", "past",
@@ -841,6 +866,8 @@ const NON_PLACE_STARTERS = new Set([
   "lightning", "tornado", "hurricane", "rainy", "snowy",
   "windy", "downtown", "uptown", "later",
   "well", "hey", "okay", "ok", "alright",
+  // R89 discourse filler never starts a city name.
+  ...DISCOURSE_FILLER_WORDS,
   // R26: filler never starts a city name; the doors strip it
   // before the split, and this is the safety net for any
   // phrase that reaches the split unstripped.
@@ -858,11 +885,13 @@ const PLACE_TRAILING_FILLER = new Set([
   // words the same way ("thank you very much", "thanks
   // a lot", "thanks so much" pop whole).
   "thanks", "thank", "you", "very", "much", "lot", "so",
-  // R86 trailing discourse filler pops the same way
-  // ("Grand Haven anyway" / "though" / "as well"
-  // state Grand Haven at every door).
-  "anyway", "though", "also", "too", "actually",
-  "as", "well",
+  // R86/R89 trailing discourse filler pops the same
+  // way ("Grand Haven anyway" / "though" state Grand
+  // Haven at every door). R87: "well" is NOT here —
+  // name-final well keeps its name ("Jacobs Well");
+  // only the "as well" pair pops, in tokenizeSegment.
+  ...DISCOURSE_FILLER_WORDS,
+  "as",
 ]);
 
 /**
@@ -915,13 +944,45 @@ const MONTH_NAMES = new Set([
   "july", "august", "september", "october", "november",
   "december",
 ]);
-const HOLIDAY_NAMES = new Set([
-  "christmas", "thanksgiving", "halloween", "easter",
-  "hanukkah", "kwanzaa", "diwali", "ramadan",
-]);
+// R88: no single-word holiday set beside the pattern —
+// every door reads the full HOLIDAY_PATTERN class.
 const MONTH_PATTERN = String.raw`(?:january|february|march|april|may|june|july|august|september|october|november|december)`;
-const HOLIDAY_PATTERN = String.raw`(?:(?:christmas|thanksgiving|halloween|easter|hanukkah|kwanzaa|diwali|ramadan)(?:\s+(?:day|eve))?|new year'?s(?: day| eve)?|valentine'?s day|independence day|memorial day|labor day|mother'?s day|father'?s day)`;
+const HOLIDAY_PATTERN = String.raw`(?:(?:christmas|thanksgiving|halloween|easter|hanukkah|kwanzaa|diwali|ramadan)(?:\s+(?:day|eve))?|new year['’]?s(?: day| eve)?|valentine['’]?s day|independence day|memorial day|labor day|mother['’]?s day|father['’]?s day)`;
 const DATE_PATTERN = String.raw`(?:${MONTH_PATTERN}\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)\s+of\s+${MONTH_PATTERN}(?:,?\s+\d{4})?|\d{4}-\d{2}-\d{2})`;
+
+/**
+ * True when a capture is exactly a date/holiday phrase
+ * (R88): "Valentine's Day", "Christmas", "July 4" after
+ * "for" is the date the ask is for, never the place it
+ * asks about. A holiday carrying its region is a name
+ * and is not exact ("Christmas Florida" reads).
+ */
+const DATE_PHRASE_RE = new RegExp(
+  `^(?:${HOLIDAY_PATTERN}|${DATE_PATTERN})$`,
+  "i",
+);
+export function isDatePhraseCapture(phrase: string): boolean {
+  return DATE_PHRASE_RE.test(phrase.trim());
+}
+
+const DATE_PHRASE_START_RE = new RegExp(
+  `^(?:${HOLIDAY_PATTERN}|${DATE_PATTERN})(?:\\s|$|[,.;:!?])`,
+  "i",
+);
+/**
+ * True when text starts with a date/holiday phrase
+ * (R88) — the scan capture grammar truncates "July 4"
+ * to "July", so the capture alone cannot tell.
+ */
+export function startsWithDatePhrase(text: string): boolean {
+  return DATE_PHRASE_START_RE.test(text.trim());
+}
+
+/** True when the words start with a full holiday phrase (R88). */
+const HOLIDAY_START_RE = new RegExp(`^${HOLIDAY_PATTERN}(?:\\s|$)`, "i");
+function startsWithHoliday(words: string[]): boolean {
+  return HOLIDAY_START_RE.test(words.join(" "));
+}
 
 /**
  * Purpose nouns (R78/R80): the activity a weather ask is
@@ -1085,6 +1146,10 @@ const SENTENCE_WORDS = new Set([
   // of inventing a contraction city. Code form still
   // wins ("Rome IT" is Italy, never the pronoun).
   "it", "that",
+  // R89 discourse filler strips leading a stated
+  // place exactly as it trails one ("Actually Grand
+  // Haven weather" states Grand Haven).
+  ...DISCOURSE_FILLER_WORDS,
 ]);
 
 /**
@@ -1178,6 +1243,11 @@ export function isSentenceWord(word: string): boolean {
  * location, device timezone, or the city ask (R20).
  */
 export function isSentenceOnlyPhrase(phrase: string): boolean {
+  // An exact date/holiday phrase states no place (R88):
+  // "Valentine's Day" alone is the date, never a city;
+  // carrying its region it is a name ("Christmas
+  // Florida" is not exact and reads).
+  if (isDatePhraseCapture(phrase)) return true;
   // A whole filler/greeting phrase states no place (R26):
   // "good morning", "I wonder", "thank you" reject at every
   // door instead of capturing as the city.
@@ -1555,7 +1625,9 @@ const TRAILING_FURNITURE_PATTERNS: RegExp[] = [
   // place; the date never rides in the city. R84:
   // holiday-Day forms are the same date ("London on
   // Christmas Day" / "on Thanksgiving Day").
-  new RegExp(String.raw`\s+on\s+(?:${DATE_PATTERN}|${HOLIDAY_PATTERN})\s*$`, "i"),
+  // R88: "for" introduces the same date ("London for
+  // Valentine's Day" / "for Christmas" state London).
+  new RegExp(String.raw`\s+(?:on|for)\s+(?:${DATE_PATTERN}|${HOLIDAY_PATTERN})\s*$`, "i"),
   new RegExp(String.raw`\s+${DATE_PATTERN}\s*$`, "i"),
   // R80 trailing purpose/locality phrases terminate
   // the stated place: "Grand Haven for a run" / "near
@@ -1865,10 +1937,10 @@ const FILLER_SENTENCES = new Set([
   "good day", "sorry", "thanks a lot", "thanks so much",
   "thank you very much",
   "thank you so much",
-  // R86 discourse filler alone states no place and
-  // never captures as the city ("weather anyway").
-  "anyway", "though", "as well", "also", "too",
-  "actually",
+  // R86/R89 discourse filler alone states no place
+  // and never captures as the city ("weather anyway").
+  ...DISCOURSE_FILLER_WORDS,
+  "as well",
 ]);
 
 export function isFillerSentence(segment: string): boolean {
@@ -2130,7 +2202,12 @@ function tokenizeSegment(segment: string, regionFollows = false): string[] {
         // May" keep their name words.
         (/^on$/i.test(w) &&
           (MONTH_NAMES.has((words[i + 1] ?? "").toLowerCase()) ||
-            HOLIDAY_NAMES.has((words[i + 1] ?? "").toLowerCase()) ||
+            // R88: the full holiday class terminates at
+            // "on", multiword forms included ("London
+            // on Valentine's Day" / "on Independence
+            // Day" / "on New Year's Eve" state London,
+            // never "London on Valentine's").
+            startsWithHoliday(words.slice(i + 1)) ||
             /^\d{4}-\d{2}-\d{2}$/.test(words[i + 1] ?? "") ||
             // R84: "on the 4th of July" / "on the
             // weekend" / "on the holiday" / "on the
@@ -2138,9 +2215,7 @@ function tokenizeSegment(segment: string, regionFollows = false): string[] {
             (/^the$/i.test(words[i + 1] ?? "") &&
               (/^(?:weekend|week|holiday)$/i.test(words[i + 2] ?? "") ||
                 /^\d{1,2}(?:st|nd|rd|th)$/i.test(words[i + 2] ?? "") ||
-                HOLIDAY_NAMES.has(
-                  (words[i + 2] ?? "").toLowerCase(),
-                ))))) ||
+                startsWithHoliday(words.slice(i + 2)))))) ||
         (MONTH_NAMES.has(w.toLowerCase()) &&
           /^\d{1,2}(?:st|nd|rd|th)?$/i.test(words[i + 1] ?? ""))),
   );
@@ -2153,6 +2228,17 @@ function tokenizeSegment(segment: string, regionFollows = false): string[] {
   // a genuine name ("Bay Area California").
   for (;;) {
     if (words.length < 2) break;
+    // R87: only the discourse pair "as well" pops;
+    // a name-final "well" keeps its name ("Jacobs
+    // Well, Queensland" is never amputated to Jacobs).
+    if (
+      furnitureBase(words[words.length - 1]) === "well" &&
+      furnitureBase(words[words.length - 2]) === "as"
+    ) {
+      words.pop();
+      words.pop();
+      continue;
+    }
     const last = furnitureBase(words[words.length - 1]);
     if (
       PLACE_TRAILING_FILLER.has(last) ||

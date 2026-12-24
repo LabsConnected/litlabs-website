@@ -4189,6 +4189,35 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    assert as a city at the keyword-adjacent, bare,
  *    or time doors.
  *
+ * Convergence round 11 (batched class fix 10, 2026-12-24):
+ * three review claims, all outside L1–L8, fixed by class:
+ * R87 WELL IS NAME-FINAL UNLESS DISCOURSE PAIR: only
+ *    "as well" pops as trailing filler; a name-final
+ *    "well" keeps its name at every door ("Weather
+ *    in Jacobs Well, Queensland", bare and place-
+ *    first forms included, never amputated to
+ *    Jacobs). A lone trailing "well" after a stated
+ *    place reads as a name word, never stripped.
+ * R88 ON/FOR PLUS THE FULL HOLIDAY CLASS IS A DATE at
+ *    every door: multiword holidays terminate the
+ *    capture whole ("weather in London on
+ *    Valentine's Day" / "on Independence Day" /
+ *    "for Labor Day" state London, curly apostrophe
+ *    included), a "for" date capture never demotes
+ *    the stated place or asserts as the city, and a
+ *    lone date/holiday states no place. A holiday
+ *    carrying its region is a name ("Christmas
+ *    Florida" reads, R77).
+ * R89 DISCOURSE FILLER IS SINGLE-SOURCED: anyway,
+ *    though, also, too, and actually strip leading a
+ *    stated place exactly as they trail one
+ *    ("Actually Grand Haven weather", bare "also
+ *    Grand Haven Michigan", time "in actually Grand
+ *    Haven" state Grand Haven) and reject alone;
+ *    one vocabulary feeds every door's list, so a
+ *    listed filler can never enter the city at one
+ *    door while stripping at another.
+ *
  * CLOSED LIMITS LIST — input classes deliberately not
  * read, each honest (no place / ask / fall through)
  * rather than wrong. A reviewer claim inside a limit is
@@ -4201,8 +4230,8 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    reading. Titlecase-every-word input likewise.
  *  L2 Finite vocabularies: filler, forecast, request,
  *    tail, and furniture word lists are finite classes,
- *    like R20/R26/R36. An unlisted lead-in ("anyway,",
- *    "quick question,"), forecast form ("this coming
+ *    like R20/R26/R36. An unlisted lead-in ("quick
+ *    question,"), forecast form ("this coming
  *    weekend", holiday forms), or tail noun states no
  *    place-first place and falls through honestly.
  *  L3 Intent scope: weather words the intent detector
@@ -4934,6 +4963,41 @@ describe("convergence audit matrix — whole place parser", () => {
     ["London weather for Work Tomorrow anyway", ["London", null]],
     ["weather for Church Service tomorrow", null],
     ["Grand Haven weather for Golf Tournament", ["Grand Haven", null]],
+    // Convergence round 11, R87 name-final well /
+    // R88 full holiday class / R89 leading filler
+    ["Weather in Jacobs Well, Queensland", ["Jacobs Well", "Queensland", "AU"]],
+    ["Weather in Jacobs Well Queensland", ["Jacobs Well", "Queensland", "AU"]],
+    ["Jacobs Well, Queensland weather", ["Jacobs Well", "Queensland", "AU"]],
+    ["Weather Jacobs Well, Queensland", ["Jacobs Well", "Queensland", "AU"]],
+    ["weather in jacobs well queensland", ["jacobs well", "Queensland", "AU"]],
+    ["weather in Grand Haven as well", ["Grand Haven", null]],
+    ["weather in London on Valentine's Day", ["London", null]],
+    ["weather in London on Valentine’s Day", ["London", null]],
+    ["weather in London on Independence Day", ["London", null]],
+    ["weather in London on Labor Day", ["London", null]],
+    ["weather in London on Memorial Day", ["London", null]],
+    ["weather in London on Mother's Day", ["London", null]],
+    ["weather in London on Father's Day", ["London", null]],
+    ["weather in London on New Year's Day", ["London", null]],
+    ["weather in London on New Year's Eve", ["London", null]],
+    ["weather in London on Christmas Eve", ["London", null]],
+    ["weather in London for Valentine's Day", ["London", null]],
+    ["weather in London for Christmas", ["London", null]],
+    ["weather for Valentine's Day in London", ["London", null]],
+    ["Grand Haven weather on Valentine's Day", ["Grand Haven", null]],
+    ["Grand Haven weather for Valentine's Day", ["Grand Haven", null]],
+    ["Grand Haven weather for July 4", ["Grand Haven", null]],
+    ["weather for Valentine's Day", null],
+    ["weather for Christmas Florida", ["Christmas", "Florida"]],
+    ["Actually Grand Haven weather", ["Grand Haven", null]],
+    ["Actually, Grand Haven Michigan weather", ["Grand Haven", "Michigan"]],
+    ["actually Spring Lake Michigan what's the weather like", ["Spring Lake", "Michigan"]],
+    ["weather in Actually Grand Haven", ["Grand Haven", null]],
+    ["Anyway Grand Haven weather", ["Grand Haven", null]],
+    ["Also Grand Haven weather", ["Grand Haven", null]],
+    ["Though Grand Haven weather", ["Grand Haven", null]],
+    ["Too Grand Haven weather", ["Grand Haven", null]],
+    ["weather in actually", null],
   ];
   it("extract door matrix", () => {
     for (const [input, expected] of extractCases) {
@@ -5340,6 +5404,19 @@ describe("convergence audit matrix — whole place parser", () => {
     ["as well", null],
     ["Church Service", null],
     ["Work Tomorrow", null],
+    // Convergence round 11, R87/R88/R89 bare door
+    ["Jacobs Well, Queensland", ["Jacobs Well", "Queensland", "AU"]],
+    ["Jacobs Well Queensland", ["Jacobs Well", "Queensland", "AU"]],
+    ["London on Valentine's Day", ["London", null]],
+    ["London on Independence Day", ["London", null]],
+    ["London for Labor Day", ["London", null]],
+    ["Valentine's Day", null],
+    ["Actually Grand Haven", ["Grand Haven", null]],
+    ["Anyway Grand Haven", ["Grand Haven", null]],
+    ["also Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["Though Grand Haven", ["Grand Haven", null]],
+    ["Too Grand Haven", ["Grand Haven", null]],
+    ["actually", null],
   ];
   it("bare-answer door matrix", () => {
     for (const [input, expected] of bareCases) {
@@ -5459,6 +5536,13 @@ describe("convergence audit matrix — whole place parser", () => {
       ["what time is it in Grand Haven though", "Grand Haven"],
       ["what time is it in Grand Haven as well", "Grand Haven"],
       ["what time is it anyway", null],
+      // Convergence round 11, R87/R88/R89 time door
+      ["what time is it in Jacobs Well, Queensland", "Jacobs Well, Queensland"],
+      ["what time is it in London on Valentine's Day", "London"],
+      ["what time is it in London on Independence Day", "London"],
+      ["what time is it in London for Labor Day", "London"],
+      ["what time is it in Actually Grand Haven", "Grand Haven"],
+      ["what time is it actually", null],
     ];
     for (const [input, place] of timeCases) {
       expect(detectTimeIntent(input)).toEqual({ place });
