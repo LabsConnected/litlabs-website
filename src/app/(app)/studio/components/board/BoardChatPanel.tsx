@@ -185,8 +185,12 @@ export default function BoardChatPanel({
   // run's verdict card persists (events rehydrate from the server, so
   // the card survives reload instead of vanishing with client state).
   const failedChecks = events
-    .map((e) => e.summary ?? "")
-    .filter((t) => /check failed|quality gate failed|thin image coverage/i.test(t));
+    .filter(
+      (e) =>
+        (e.type === "build_result" && e.success === false) ||
+        /check failed|quality gate failed|thin image coverage|: failed\b/i.test(e.summary ?? ""),
+    )
+    .map((e) => e.summary ?? "Check failed");
   const runFinished = (phase === "done" || phase === "failed") && !isRunning;
   const showResultCard = runFinished && (planSteps.length > 0 || checkpoint !== null || failedChecks.length > 0);
   const resultOk = phase === "done" && failedChecks.length === 0;

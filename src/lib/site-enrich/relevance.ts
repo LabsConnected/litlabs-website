@@ -260,8 +260,15 @@ export function scoreRelevance(
   // ending in the trade, or a location-archive host, is premises
   // imagery — rejected unless the topic asks for premises/signage.
   const titleText = (signals.title ?? "").trim();
+  const businessTitleMatch = titleText.match(
+    /^([A-Z][\w'&-]*(?:\s+[A-Z][\w'&-]*)*)\s+(?:Dog\s+)?(?:Grooming|Salon|Parlour|Parlor|Studio|Shop)$/,
+  );
+  // A generic description ("Dog Grooming") is not a business name:
+  // the name part must carry a non-generic proper word.
+  const GENERIC_TITLE_WORDS = new Set(["dog", "cat", "pet", "puppy", "grooming", "salon", "studio", "shop", "parlour", "parlor"]);
   const businessNameTitle =
-    /^[A-Z][\w'&-]*(?:\s+[A-Z][\w'&-]*)*\s+(?:Dog\s+)?(?:Grooming|Salon|Parlour|Parlor|Studio|Shop)$/.test(titleText) &&
+    businessTitleMatch !== null &&
+    businessTitleMatch[1].split(/\s+/).some((w) => !GENERIC_TITLE_WORDS.has(w.toLowerCase())) &&
     !/\b(dog|puppy|cat)\b.*\b(bath|brush|trim|groomed|being|enjoying|soapy|wet|fluffy)\b/i.test(titleText);
   const locationArchiveHost = /(?:^|\.)(geograph\.org\.uk)(?:[/:]|$)/i.test(
     (() => { try { return new URL(signals.url ?? "").hostname; } catch { return ""; } })(),

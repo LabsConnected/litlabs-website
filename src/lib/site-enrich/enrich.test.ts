@@ -325,7 +325,7 @@ describe("resolveSlotImage", () => {
         if (isOpenverse(u)) return openverseDog();
         return fakeImageResponse(u);
       }));
-      const attempts: Array<{ provider: string; status: string }> = [];
+      const attempts: Array<{ provider: string; status: "resolved" | "failed" | "unconfigured" }> = [];
       const resolved = await resolveSlotImage("dog grooming bath", 0, undefined, attempts);
       expect(seen.some(isPexels)).toBe(true);
       expect(seen.some(isOpenverse)).toBe(true);
@@ -362,7 +362,7 @@ describe("resolveSlotImage", () => {
       if (isOpenverse(u)) return httpError(429);
       return httpError(401);
     }));
-    const attempts: Array<{ provider: string; status: string }> = [];
+    const attempts: Array<{ provider: string; status: "resolved" | "failed" | "unconfigured" }> = [];
     const resolved = await resolveSlotImage("dog grooming bath", 0, undefined, attempts);
     expect(resolved).toBeNull();
     expect(attempts).toContainEqual({ provider: "pexels", status: "failed" });
@@ -380,7 +380,7 @@ describe("resolveSlotImage", () => {
       if (isOpenverse(u)) return openverseDog();
       return fakeImageResponse(u);
     }));
-    const attempts: Array<{ provider: string; status: string }> = [];
+    const attempts: Array<{ provider: string; status: "resolved" | "failed" | "unconfigured" }> = [];
     const resolved = await resolveSlotImage("dog grooming bath", 0, undefined, attempts);
     expect(seen.some(isPexels)).toBe(false);
     expect(resolved?.provider).toBe("openverse");

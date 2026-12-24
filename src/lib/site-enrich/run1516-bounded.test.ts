@@ -28,6 +28,18 @@ describe("run 15 storefront rejection", () => {
     );
     expect(v.verdict).toBe("mismatch");
   });
+  it("generic title Dog Grooming is not a storefront (PR #1369 review)", () => {
+    const v = verifyImageForSubject(
+      "dog grooming bath",
+      {
+        title: "Dog Grooming",
+        tags: ["dog", "bath", "shampoo"],
+        url: "https://upload.wikimedia.org/wikipedia/commons/x/dog-bath.jpg",
+      },
+      { pageSubject: "dog grooming" },
+    );
+    expect(v.verdict).not.toBe("mismatch");
+  });
   it("still verifies a real groomed-dog photo", () => {
     const v = verifyImageForSubject(
       "dog grooming bath",

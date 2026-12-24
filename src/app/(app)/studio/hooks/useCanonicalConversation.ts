@@ -547,6 +547,49 @@ export function useCanonicalConversation({
           inputs: lastAssistant.pendingApproval.inputs,
         });
       }
+      // Verdict persistence (Runs 15/16): a hard reload starts the
+      // execution store empty, so the result card vanished even when
+      // the latest saved run was terminal. Seed the terminal phase
+      // and check events from the persisted message (status,
+      // toolActivity, failureReason) bound to this conversation, so
+      // the verdict card survives reload. Never clobber a live run
+      // or events this session already recorded for the task.
+      if (
+        lastAssistant
+        && (lastAssistant.status === "completed" || lastAssistant.status === "failed")
+        && !exec.isRunning
+      ) {
+        const taskId = exec.taskConversationIndex[conversationId]
+          ?? `rehydrated:${conversationId}`;
+        const alreadySeeded = exec.events.some((e) => e.taskId === taskId);
+        if (!alreadySeeded) {
+          if (!exec.taskConversationIndex[conversationId]) {
+            useExecutionStore.setState((s) => ({
+              taskConversationIndex: { ...s.taskConversationIndex, [conversationId]: taskId },
+            }));
+          }
+          for (const activity of lastAssistant.toolActivity ?? []) {
+            exec.addEvent({
+              type: activity.success === false ? "build_result" : "tool_result",
+              summary: activity.summary,
+              success: activity.success,
+              taskId,
+            });
+          }
+          if (lastAssistant.status === "failed" && lastAssistant.failureReason) {
+            exec.addEvent({
+              type: "build_result",
+              summary: lastAssistant.failureReason,
+              success: false,
+              taskId,
+            });
+          }
+          exec.setTaskPhase(
+            taskId,
+            lastAssistant.status === "failed" ? "failed" : "done",
+          );
+        }
+      }
     } catch {
       // Non-fatal
     }
