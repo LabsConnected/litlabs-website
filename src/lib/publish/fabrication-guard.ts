@@ -743,6 +743,17 @@ export interface HoursClaimMatch {
  * own (round 14 coverage stands), and a genuine
  * same-statement mixed claim ("Monday: 9 AM – 5 PM,
  * Closed") still checks both halves.
+ *
+ * Round 16 (quantifiers, boundaries both ways): a
+ * quantifier closure ("Closed on every Sunday", "Every
+ * Sunday: Closed") is a closure claim like the bare form —
+ * the quantifier/adverb words between "closed" and the day
+ * no longer break the matcher and shield a false closure.
+ * And a closure never reaches across a row boundary to
+ * consume the next row's first day: "Sunday: Closed" +
+ * "Monday, Tuesday: 9 AM – 5 PM" is a Sunday closure plus a
+ * Monday–Tuesday row checked whole, never a cross-row
+ * "Closed Monday" that skips Monday's hours.
  */
 export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   const weekday = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?`;
@@ -770,28 +781,43 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     String.raw`|\s+(?:to|through|thru)\s+` + weekday +
     String.raw`|\s*(?:,|&|\/)\s*(?:and\s+)?` + weekday + rowStart +
     String.raw`|\s+and\s+` + weekday + rowStart + String.raw`)*`;
+  // Round 16: quantifier/adverb forms of a closure ("closed
+  // on every Sunday", "closed always on Sundays", "Every
+  // Sunday: Closed") are the same claim as the bare form.
+  const quantifier = String.raw`(?:every\s+(?:single\s+)?|each\s+|all\s+)?`;
+  const closureAdverb = String.raw`(?:always\s+|usually\s+|typically\s+)?`;
   const patterns = [
-    new RegExp(String.raw`\bclosed\s+(?:on\s+)?` + closedDaySpec + String.raw`\b`, "gi"),
     new RegExp(
-      String.raw`\bopen\s+(?:daily|every\s+day|7\s*days|seven\s+days)\b(?:\s*,?\s*:?\s*` +
+      String.raw`\bclosed(?:\s*,\s*|\s+)` + closureAdverb + String.raw`(?:on\s+)?` +
+        quantifier + closedDaySpec + String.raw`\b`,
+      "gi",
+    ),
+    new RegExp(
+      String.raw`\bopen\s+(?:daily|every\s+day|each\s+day|7\s*days|seven\s+days)\b(?:\s*,?\s*:?\s*` +
         ranges + String.raw`)?`,
       "gi",
     ),
     new RegExp(
-      String.raw`\b` + daySpec + String.raw`\s*,?\s*:?\s*` + ranges +
+      String.raw`\b` + quantifier + daySpec + String.raw`\s*,?\s*:?\s*` + ranges +
         // Round 15: the trailing "closed" of a mixed claim binds
         // only when nothing makes it the next statement's
         // closure — a following day, collective, or closure
         // phrase ("on Sundays", "Sundays", "on weekends",
         // "for lunch", "today") means the closure stands alone
         // and is enumerated as its own claim.
-        String.raw`(?:\s*,?\s*closed\b(?!\s+(?:on|for)\b)` +
-        String.raw`(?!\s+(?:` + weekday +
+        String.raw`(?:\s*,?\s*closed\b(?!(?:\s*,\s*|\s+)(?:on|for)\b)` +
+        // Round 16: "…5 PM Closed every Sunday" is the same
+        // next-statement closure with a quantifier in it, and
+        // "…5 PM Closed, Sundays" the same with a comma.
+        String.raw`(?!(?:\s*,\s*|\s+)(?:(?:every\s+(?:single\s+)?|each\s+|all\s+)` + weekday +
+        String.raw`|(?:always|usually|typically)\s+(?:on\s+)?(?:every\s+(?:single\s+)?|each\s+|all\s+)?` +
+        weekday + String.raw`))` +
+        String.raw`(?!(?:\s*,\s*|\s+)(?:` + weekday +
         String.raw`|weekends?|weekdays?|holidays?|today|tomorrow)\b))?`,
       "gi",
     ),
     new RegExp(
-      String.raw`\b` + daySpec + String.raw`\s*,?\s*:?\s*closed\b(?:\s*,?\s*` +
+      String.raw`\b` + quantifier + daySpec + String.raw`\s*,?\s*:?\s*closed\b(?:\s*,?\s*` +
         ranges + String.raw`)?`,
       "gi",
     ),
@@ -807,15 +833,28 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
       // are enumerated on their own. The bridge shape is exact:
       // no "on", a weekday label immediately before, and a row
       // shape (colon, "closed", or a range) right after the day.
+      // Round 16: the row shape includes a day-list/day-range
+      // row ("Sunday: Closed" + "Monday, Tuesday: 9 AM –
+      // 5 PM"): the bridge consumed Monday and the row claim
+      // shrank to Tuesday, so Monday's hours were never
+      // checked. A genuine closure list with no row predicate
+      // after it ("Sunday: Closed, Monday, Tuesday") keeps
+      // its claim — every listed day is still checked.
       if (
         patternIndex === 0 &&
-        /^closed\s+(?!on\b)/i.test(m[0]) &&
+        /^closed(?:\s*,\s*|\s+)(?!on\b)/i.test(m[0]) &&
         new RegExp(weekday + String.raw`\s*,?\s*:?\s*$`, "i").test(
           text.slice(0, index),
         ) &&
-        new RegExp(String.raw`^\s*(?::|closed\b|` + range + String.raw`)`, "i").test(
-          text.slice(index + m[0].length),
-        )
+        new RegExp(
+          String.raw`^\s*(?::|closed\b|` + range +
+            String.raw`|(?:\s*(?:,|&|\/)\s*(?:and\s+)?` + weekday +
+            String.raw`|\s+and\s+` + weekday +
+            String.raw`|\s*[-\u2013\u2014]\s*` + weekday +
+            String.raw`|\s+(?:to|through|thru)\s+` + weekday +
+            String.raw`)+\s*,?\s*:?\s*(?:closed\b|` + range + String.raw`))`,
+          "i",
+        ).test(text.slice(index + m[0].length))
       ) {
         continue;
       }
@@ -827,11 +866,27 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
       // The closure claim and the row claim are enumerated on
       // their own; a genuine list row is never preceded by
       // "closed (on)".
+      // Round 16: that holds only when "closed" heads its own
+      // closure statement. When it is the predicate of the
+      // row before ("Sunday: Closed" + "Monday, Tuesday:
+      // 9 AM – 5 PM"), the list row is a genuine row and is
+      // kept whole — splitting it to Tuesday is exactly how
+      // Monday's hours went unchecked.
+      const beforeClaim = text.slice(0, index);
+      const closedTail = beforeClaim.match(
+        /\bclosed(?:\s*,\s*|\s+)(?:(?:always|usually|typically)\s+)?(?:on\s+)?(?:(?:every\s+(?:single\s+)?|each|all)\s+)?$/i,
+      );
+      const closedIsRowPredicate =
+        closedTail !== null &&
+        new RegExp(weekday + String.raw`\s*,?\s*:?\s*$`, "i").test(
+          beforeClaim.slice(0, beforeClaim.length - closedTail[0].length),
+        );
       if (
         (patternIndex === 2 || patternIndex === 3) &&
-        /\bclosed\s+(?:on\s+)?$/i.test(text.slice(0, index)) &&
+        closedTail !== null &&
+        !closedIsRowPredicate &&
         new RegExp(
-          String.raw`^` + weekday +
+          String.raw`^(?:every\s+(?:single\s+)?|each\s+|all\s+)?` + weekday +
             String.raw`\s*(?:,|&|\/|\band\b)\s*(?:and\s+)?` + weekday + String.raw`\b`,
           "i",
         ).test(m[0])

@@ -192,3 +192,40 @@ describe("round 15 — settlement leaves valid hours plus closure untouched", ()
     expect(files[0].content).not.toMatch(/Closed on Tuesdays/i);
   });
 });
+
+describe("round 16 — settlement shares the quantifier and cross-row grammar", () => {
+  it("a false quantifier closure is substituted, the tracing row stands", () => {
+    const facts = "Monday 9 AM to 5 PM. Sunday 10 AM to 2 PM.";
+    const page =
+      "<html><body><p>Monday: 9 AM – 5 PM</p><p>Closed on every Sunday</p></body></html>";
+    const { files, substitutions } = sub(page, facts);
+    expect(substitutions.filter((s) => s.kind === "hours")).toHaveLength(1);
+    expect(files[0].content).toContain("Monday: 9 AM – 5 PM");
+    expect(files[0].content).not.toMatch(/Closed on every Sunday/i);
+  });
+  it("a stated quantifier closure is untouched", () => {
+    const facts = "Monday 9 AM to 5 PM. Closed on Sundays.";
+    const page =
+      "<html><body><p>Monday: 9 AM – 5 PM</p><p>Closed on every Sunday</p></body></html>";
+    const { files, substitutions } = sub(page, facts);
+    expect(substitutions).toEqual([]);
+    expect(files[0].content).toBe(page);
+  });
+  it("wrong Monday hours after a closure row are substituted, the closure row stands", () => {
+    const facts = "Closed Monday. Tuesday 9 AM to 5 PM. Closed Sunday.";
+    const page =
+      "<html><body><p>Sunday: Closed</p><p>Monday, Tuesday: 9 AM – 5 PM</p></body></html>";
+    const { files, substitutions } = sub(page, facts);
+    expect(substitutions.filter((s) => s.kind === "hours")).toHaveLength(1);
+    expect(files[0].content).toContain("Sunday: Closed");
+    expect(files[0].content).not.toContain("9 AM");
+  });
+  it("a fully tracing closure row + list row is byte-identical", () => {
+    const facts = "Closed Sunday. Monday 9 AM to 5 PM. Tuesday 9 AM to 5 PM.";
+    const page =
+      "<html><body><p>Sunday: Closed</p><p>Monday, Tuesday: 9 AM – 5 PM</p></body></html>";
+    const { files, substitutions } = sub(page, facts);
+    expect(substitutions).toEqual([]);
+    expect(files[0].content).toBe(page);
+  });
+});

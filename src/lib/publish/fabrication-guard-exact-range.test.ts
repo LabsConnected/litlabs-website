@@ -386,3 +386,158 @@ describe("round 15 — sibling doors: no claim bridges into the next row", () =>
     ).toBe(true);
   });
 });
+
+/**
+ * PR #1362 round 16 (Larry order, 2026-12-23): quantifier
+ * closures and boundaries binding both ways. Rules, stated
+ * before the fix:
+ *  R1 A quantifier closure is a closure claim like the bare
+ *     form. Accepted grammar: "closed" + optional adverb
+ *     (always/usually/typically) + optional "on" + optional
+ *     quantifier (every / every single / each / all) + the
+ *     closed-day spec — and the day-first form with the
+ *     quantifier leading ("Every Sunday: Closed"). A false
+ *     closure in any accepted form is checked, in the guard
+ *     and in settlement alike (shared enumeration); a stated
+ *     one passes. Limit: collective closures ("closed on
+ *     weekends") remain outside the claim grammar, as round
+ *     15 left them.
+ *  R2 Boundaries bind both ways. A closure never reaches
+ *     across a row boundary to consume the next row's first
+ *     day: "Sunday: Closed" + "Monday, Tuesday: 9 AM – 5 PM"
+ *     is a Sunday closure plus a Monday–Tuesday row, never a
+ *     "Closed Monday" claim — and no day named on the page is
+ *     silently skipped: the row is checked whole, every day
+ *     in it. A genuine closure list with no row predicate
+ *     after it ("Sunday: Closed, Monday, Tuesday") is still
+ *     a closure list and still checks every listed day.
+ *  R3 (agent-loop-v2.internal-provenance.test.ts) The
+ *     provenance source is the owner's words only: internal
+ *     continuation/repair prompts never replace the customer
+ *     request as the trace source.
+ */
+describe("round 16 claim 1 — quantifier closures are checked like bare ones", () => {
+  const openSunday = "Monday 9 AM to 5 PM. Sunday 10 AM to 2 PM.";
+  it("the claim itself: 'Closed on every Sunday' beside a tracing row flags", () => {
+    expect(
+      flaggedHtml("<p>Monday: 9 AM – 5 PM</p><p>Closed on every Sunday</p>", openSunday),
+    ).toBe(true);
+  });
+  it("every quantifier form flags when the day is open in the facts", () => {
+    for (const page of [
+      "Closed every Sunday",
+      "Closed on each Sunday",
+      "Closed each Sunday",
+      "Closed on all Sundays",
+      "Closed all Sundays",
+      "Closed on every single Sunday",
+      "Closed always on Sundays",
+      "Every Sunday: Closed",
+      "Each Sunday: Closed",
+      "All Sundays: Closed",
+    ]) {
+      expect(flagged(page, openSunday), page).toBe(true);
+    }
+  });
+  it("a quantifier over a closure list checks every listed day", () => {
+    expect(flagged("Closed on every Saturday and Sunday", openSunday)).toBe(true);
+    expect(flagged("Closed every Saturday, Sunday", openSunday)).toBe(true);
+  });
+  it("controls: stated quantifier closures pass, bare forms unchanged", () => {
+    const closedSunday = "Monday 9 AM to 5 PM. Closed on Sundays.";
+    expect(flagged("Closed on every Sunday", closedSunday)).toBe(false);
+    expect(flagged("Closed on all Sundays", closedSunday)).toBe(false);
+    expect(flagged("Every Sunday: Closed", closedSunday)).toBe(false);
+    expect(flagged("Closed on Sundays", openSunday)).toBe(true);
+    expect(flagged("Closed on Sundays", closedSunday)).toBe(false);
+  });
+  it("a quantifier closure statement after a range row is its own claim (round 15 stands)", () => {
+    const closedSunday = "Monday 9 AM to 5 PM. Closed on Sundays.";
+    expect(
+      flaggedHtml("<p>Monday: 9 AM – 5 PM</p><p>Closed every Sunday</p>", closedSunday),
+    ).toBe(false);
+    expect(
+      flaggedHtml("<p>Monday: 9 AM – 5 PM</p><p>Closed every Sunday</p>", openSunday),
+    ).toBe(true);
+  });
+  it("sibling quantifier break: 'open each day' carries its times like 'open daily'", () => {
+    const facts = "Open daily 9 AM to 5 PM";
+    expect(flagged("Open each day 9 AM – 5 PM", facts)).toBe(false);
+    expect(flagged("Open each day 8 AM – 8 PM", facts)).toBe(true);
+  });
+});
+
+describe("round 16 claim 2 — a closure never consumes the next row's first day", () => {
+  const facts = "Closed Monday. Tuesday 9 AM to 5 PM. Closed Sunday.";
+  it("the claim itself: wrong Monday hours in a list row after a closure row flag", () => {
+    expect(
+      flaggedHtml("<p>Sunday: Closed</p><p>Monday, Tuesday: 9 AM – 5 PM</p>", facts),
+    ).toBe(true);
+  });
+  it("control: the same list row without the closure row flags; the closure row alone passes", () => {
+    expect(flagged("Monday, Tuesday: 9 AM – 5 PM", facts)).toBe(true);
+    expect(flaggedHtml("<p>Sunday: Closed</p>", facts)).toBe(false);
+  });
+  it("the reverse order flags too (list row first, closure row after)", () => {
+    expect(
+      flaggedHtml("<p>Monday, Tuesday: 9 AM – 5 PM</p><p>Sunday: Closed</p>", facts),
+    ).toBe(true);
+  });
+  it("a fully tracing closure row + list row passes (no cross-row 'Closed Monday')", () => {
+    const open = "Closed Sunday. Monday 9 AM to 5 PM. Tuesday 9 AM to 5 PM.";
+    expect(
+      flaggedHtml("<p>Sunday: Closed</p><p>Monday, Tuesday: 9 AM – 5 PM</p>", open),
+    ).toBe(false);
+  });
+  it("every list/range join shape keeps the row whole after a closure row", () => {
+    for (const row of [
+      "Monday and Tuesday: 9 AM – 5 PM",
+      "Monday – Tuesday: 9 AM – 5 PM",
+      "Monday to Tuesday: 9 AM – 5 PM",
+      "Monday through Tuesday: 9 AM – 5 PM",
+      "Monday, Tuesday, Wednesday: 9 AM – 5 PM",
+    ]) {
+      expect(flaggedHtml(`<p>Sunday: Closed</p><p>${row}</p>`, facts), row).toBe(true);
+    }
+  });
+  it("a closure-list row before a list row does not consume its first day either", () => {
+    const weekend = "Closed on Saturday, Sunday. Tuesday 9 AM to 5 PM. Closed Monday.";
+    expect(
+      flaggedHtml(
+        "<p>Saturday, Sunday: Closed</p><p>Monday, Tuesday: 9 AM – 5 PM</p>",
+        weekend,
+      ),
+    ).toBe(true);
+  });
+  it("a genuine closure list with no row predicate after it still checks every day", () => {
+    const sundayOnly = "Monday 9 AM to 5 PM. Tuesday 9 AM to 5 PM. Closed Sunday.";
+    expect(flagged("Sunday: Closed, Monday, Tuesday", sundayOnly)).toBe(true);
+    const allClosed = "Closed Sunday. Closed Monday. Closed Tuesday.";
+    expect(flagged("Sunday: Closed, Monday, Tuesday", allClosed)).toBe(false);
+  });
+});
+
+describe("round 16 — sibling doors of the same grammar", () => {
+  it("a quantifier row after a closure row is checked whole", () => {
+    const facts = "Closed Sunday. Closed Monday.";
+    expect(
+      flaggedHtml("<p>Sunday: Closed</p><p>Every Monday: 9 AM – 5 PM</p>", facts),
+    ).toBe(true);
+    const openMonday = "Closed Sunday. Monday 9 AM to 5 PM.";
+    expect(
+      flaggedHtml("<p>Sunday: Closed</p><p>Every Monday: 9 AM – 5 PM</p>", openMonday),
+    ).toBe(false);
+  });
+  it("a quantifier closure list does not absorb the row after it", () => {
+    const facts = "Monday 9 AM to 5 PM. Sunday 10 AM to 2 PM.";
+    expect(flagged("Closed on every Sunday, Monday: 9 AM – 5 PM", facts)).toBe(true);
+    const stated = "Monday 9 AM to 5 PM. Closed on Sundays.";
+    expect(flagged("Closed on every Sunday, Monday: 9 AM – 5 PM", stated)).toBe(false);
+  });
+  it("a comma closure statement after a row is its own claim", () => {
+    const openSunday = "Monday 9 AM to 5 PM. Sunday 10 AM to 2 PM.";
+    expect(flagged("Monday: 9 AM – 5 PM Closed, Sundays", openSunday)).toBe(true);
+    const closedSunday = "Monday 9 AM to 5 PM. Closed on Sundays.";
+    expect(flagged("Monday: 9 AM – 5 PM Closed, Sundays", closedSunday)).toBe(false);
+  });
+});

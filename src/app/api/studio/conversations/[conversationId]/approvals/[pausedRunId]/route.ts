@@ -1084,7 +1084,9 @@ export async function POST(
           projectId: resolved.projectId,
           userId,
           userRequest: String(
-            resolved.pausedMessages.find((m) => m.role === "user")?.content ?? "",
+            resolved.pausedMessages.find(
+              (m) => m.role === "user" && m.origin === undefined,
+            )?.content ?? "",
           ).slice(0, 2000),
           state: resolved.qualityLoopState,
           // Explicit scope (see resumeTaskScope above): a restored

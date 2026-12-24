@@ -2206,7 +2206,14 @@ export function deterministicComposeResponse(
   tools: ToolDefinition[],
 ): LLMToolCallResponse | null {
   const composeTool = tools.find((t) => t.id === "site.compose");
-  const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+  // Round 16: the deterministic shortcut fires only on the
+  // owner's own words — a loop-injected internal nudge
+  // (origin:"internal") never supplies the build intent, and
+  // never shadows the owner's brief either.
+  const lastUser =
+    [...messages]
+      .reverse()
+      .find((m) => m.role === "user" && m.origin === undefined)?.content ?? "";
   const alreadyComposed = messages.some((m) => m.role === "tool" && /site\.compose|Compose Site/i.test(m.content ?? ""));
   // The deterministic shortcut may fire only on the user's OWN words.
   // The turn resolver annotates referential follow-ups with prior-turn

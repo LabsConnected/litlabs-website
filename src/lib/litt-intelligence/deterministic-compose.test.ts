@@ -271,3 +271,24 @@ describe("instant approval plan (Larry 2026-12-13)", () => {
     expect(fields.find((f) => f.name === "breed")?.label).toBe("Breed");
   });
 });
+
+describe("round 16 — internal prompts never supply the build intent", () => {
+  it("a loop-injected nudge after a non-build owner message does not precompute a compose", () => {
+    const messages = [
+      { role: "user", content: "hello there, what are your hours?" },
+      {
+        role: "user",
+        origin: "internal",
+        content: "Continue now: build the website page and finish writing the project files.",
+      },
+    ] as never[];
+    expect(deterministicComposeResponse(messages, tools)).toBeNull();
+  });
+  it("control: the owner's own build brief still precomputes after an internal nudge", () => {
+    const messages = [
+      ...ask,
+      { role: "user", origin: "internal", content: "Continue now." },
+    ] as never[];
+    expect(deterministicComposeResponse(messages, tools)).not.toBeNull();
+  });
+});
