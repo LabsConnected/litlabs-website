@@ -46,6 +46,7 @@ import {
 import {
   countryNameFor,
   knownRegionPhrase,
+  leadingStripEarnsPlace,
   splitPlacePhrase,
   type ExplicitPlace,
 } from "./place-region";
@@ -119,14 +120,22 @@ const NON_PLACE_ANSWERS = new Set([
 ]);
 
 /**
- * Generic suffixes that are never a whole city name on their own.
- * "<state> City" is a city name, not city + region (claim 5): a
- * leading state strips only when the remainder is a real place,
- * never when it is one of these alone ("New York City" must not
- * become city "City", region "New York").
+ * Generic place words that are never the whole remainder city
+ * on their own (R17). "<state> City" is a city name, not city
+ * + region (claim 5): a leading label strips only when the
+ * remainder is a real place, never when its city reduces to
+ * one of these alone ("New York City" must not become city
+ * "City"; "Virginia Beach Virginia" must not become city
+ * "Beach"; "Malta Bend" must not become a Malta search for
+ * "Bend"). Heuristic, not a gazetteer: a real lone-generic
+ * city spoken region-first ("Oregon Bend") also reads
+ * city-first, and the fuller name goes to the geocoder.
  */
 const GENERIC_PLACE_SUFFIXES = new Set([
   "city", "town", "village", "county", "township", "borough",
+  "beach", "bend", "falls", "springs", "harbor", "harbour",
+  "point", "grove", "rapids", "heights", "valley", "creek",
+  "cove", "landing", "crossing", "junction", "worth",
 ]);
 
 function remainderIsRealPlace(words: string[]): boolean {
@@ -139,6 +148,16 @@ function remainderIsRealPlace(words: string[]): boolean {
   }
   const place = splitPlacePhrase(words.join(" "));
   if (!place) return false;
+  // A generic word is never the whole remainder city (R17):
+  // "Beach Virginia" after "Virginia", "City Texas" after
+  // "Texas" — the generic word belongs to the city name in
+  // front of it, so the phrase reads city-first.
+  if (
+    !place.city.includes(" ") &&
+    GENERIC_PLACE_SUFFIXES.has(place.city.toLowerCase())
+  ) {
+    return false;
+  }
   // A label never eats a label (R14): when the remainder is
   // itself only a region/country label — "BC" after
   // "Victoria", "Indiana" after "Peru", "Missouri" after
@@ -213,9 +232,14 @@ export function parsePlaceAnswer(message: string): ExplicitPlace | null {
   // when the remainder is a real place (round-1 claim 5): "New
   // York City" keeps its name whole, with no region asserted —
   // the phrase states none, and asserting one would misdirect
-  // "Michigan City" (Indiana) to Michigan. A bare region answer
-  // ("Michigan") is handled by splitPlacePhrase below as
-  // city=Michigan, which the geocoder resolves.
+  // "Michigan City" (Indiana) to Michigan. And only when the
+  // strip earns its place against the city-first reading
+  // (R16): when a recognized trailing region/country already
+  // accounts for every word, an inconsistent leading word
+  // belongs to the city name ("Malta Bend Missouri", "FT
+  // Worth Texas"). A bare region answer ("Michigan") is
+  // handled by splitPlacePhrase below as city=Michigan, which
+  // the geocoder resolves.
   let region: string | null = null;
   let country: string | null = null;
   // A leading country name strips the same way ("Canada
@@ -223,8 +247,18 @@ export function parsePlaceAnswer(message: string): ExplicitPlace | null {
   // remaining region reads.
   for (const len of [2, 1]) {
     if (words.length <= len) continue;
-    const stated = countryNameFor(words.slice(0, len).join(" "));
-    if (stated && remainderIsRealPlace(words.slice(len))) {
+    const phrase = words.slice(0, len).join(" ");
+    const stated = countryNameFor(phrase);
+    if (
+      stated &&
+      remainderIsRealPlace(words.slice(len)) &&
+      leadingStripEarnsPlace(words, {
+        kind: "country",
+        phrase,
+        value: stated,
+        country: stated,
+      })
+    ) {
       country = stated;
       words.splice(0, len);
       break;
@@ -242,8 +276,24 @@ export function parsePlaceAnswer(message: string): ExplicitPlace | null {
     ) {
       continue;
     }
-    const known = knownRegionPhrase(phrase);
-    if (known && remainderIsRealPlace(words.slice(len))) {
+    // A stripped country governs how the leading region reads
+    // (R8): "Canada Victoria …" never strips an Australian
+    // region out from under a stated Canada.
+    const known = knownRegionPhrase(phrase, country);
+    if (
+      known &&
+      remainderIsRealPlace(words.slice(len)) &&
+      leadingStripEarnsPlace(
+        words,
+        {
+          kind: "region",
+          phrase,
+          value: known.region,
+          country: known.country,
+        },
+        country,
+      )
+    ) {
       region = known.region;
       country = known.country;
       words.splice(0, len);

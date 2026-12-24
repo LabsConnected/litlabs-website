@@ -1351,3 +1351,306 @@ describe("PR #1364 review round 3 — city names are not labels", () => {
     expect(pristina.text).not.toContain("couldn't find");
   });
 });
+
+/**
+ * PR #1364 review round 4 — leading strips still over-accept in
+ * comma-free spoken order. Claims (both executed against the
+ * round-3 head):
+ *  1. parsePlaceAnswer("FT Worth Texas") became city
+ *     "Worth Texas", country "FT": FT is not a country code,
+ *     but the unknown-uppercase fallback accepted it as one,
+ *     so Texas was never recognized as the region.
+ *  2. parsePlaceAnswer("Malta Bend Missouri") became city
+ *     "Bend Missouri", country "MT": the leading country-name
+ *     strip ate the Missouri town's first word because the
+ *     remainder "Bend Missouri" parses as city + state.
+ * Controls correct: "Fort Worth Texas", "Ft Worth Texas",
+ * "Malta Bend, Missouri" (R12), "Michigan Spring Lake
+ * Michigan", "De Pere", "Victoria, BC", "Perth, WA, AU".
+ * Rules as written before the fix:
+ *
+ * R16 A LEADING STRIP MUST EARN ITS PLACE (accounting).
+ *    Comma-free spoken order only (R12). Before stripping a
+ *    leading region/country label, read the whole phrase
+ *    city-first. If that reading already places a recognized
+ *    trailing region/country, every word is accounted, and
+ *    the leading label strips only when it is consistent
+ *    with the trailing label: it duplicates it ("Michigan
+ *    Spring Lake Michigan"), governs it (a country over its
+ *    own region: "Australia Perth WA", "Canada Toronto
+ *    Ontario"), or is governed by it (a region under its
+ *    country: "Ontario Windsor Canada", "Michigan Spring
+ *    Lake US"). Otherwise the city-first reading wins and
+ *    the leading word belongs to the city name ("Malta Bend
+ *    Missouri", "FT Worth Texas", "Delaware Water Gap
+ *    Pennsylvania", "Kansas City Missouri"). If the
+ *    city-first reading places no trailing label, the strip
+ *    fires as before when the remainder is a real place
+ *    ("Texas Austin", "Canada Toronto", "DE Berlin") — and
+ *    that is the only door for the unknown-code fallback: an
+ *    unknown uppercase token reads as a country code only
+ *    when the remainder carries no recognized trailing
+ *    region/country structure of its own ("XK Pristina"
+ *    strips; "FT Worth Texas" does not).
+ * R17 A GENERIC WORD IS NEVER THE WHOLE REMAINDER CITY.
+ *    Extends the claim-5/R14 guard: the remainder after a
+ *    strip must not reduce to a lone generic place word as
+ *    its city ("City" in "Texas City Texas", "Beach" in
+ *    "Virginia Beach Virginia", "Bend" in "Malta Bend") —
+ *    that word belongs to the city name in front of it, so
+ *    the phrase reads city-first. Limit: the generic list
+ *    is a heuristic, not a gazetteer — a real lone-generic
+ *    city spoken region-first ("Oregon Bend") also reads
+ *    city-first; the fuller name goes to the geocoder
+ *    instead of a shortened one.
+ */
+describe("PR #1364 review round 4 — a leading strip must earn its place", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(makeCtx());
+    stubProviderFetch();
+  });
+
+  it("claim 1/R16: a city abbreviation is not a country when a trailing region accounts for the phrase", () => {
+    expect(parsePlaceAnswer("FT Worth Texas")).toEqual({
+      city: "FT Worth",
+      region: "Texas",
+    });
+    // Controls: the spelled-out and capitalized forms already
+    // parsed city-first.
+    expect(parsePlaceAnswer("Fort Worth Texas")).toEqual({
+      city: "Fort Worth",
+      region: "Texas",
+    });
+    expect(parsePlaceAnswer("Ft Worth Texas")).toEqual({
+      city: "Ft Worth",
+      region: "Texas",
+    });
+    // Same door, saint abbreviation: "ST" is no country code
+    // either, and Missouri already accounts for the phrase.
+    expect(parsePlaceAnswer("ST Louis Missouri")).toEqual({
+      city: "ST Louis",
+      region: "Missouri",
+    });
+    // No trailing structure: "Worth" alone is a generic word,
+    // never the whole remainder city (R17), so nothing strips.
+    expect(parsePlaceAnswer("FT Worth")).toEqual({
+      city: "FT Worth",
+      region: null,
+    });
+    expect(extractExplicitPlace("weather in FT Worth Texas")).toEqual({
+      city: "FT Worth",
+      region: "Texas",
+    });
+    // The unknown-code fallback still fires where it should:
+    // no recognized trailing structure of its own (R16).
+    expect(parsePlaceAnswer("XK Pristina")).toEqual({
+      city: "Pristina",
+      region: null,
+      country: "XK",
+    });
+    expect(parsePlaceAnswer("AT Vienna")).toEqual({
+      city: "Vienna",
+      region: null,
+      country: "AT",
+    });
+    expect(parsePlaceAnswer("DE Berlin")).toEqual({
+      city: "Berlin",
+      region: null,
+      country: "DE",
+    });
+  });
+
+  it("claim 2/R16: a town first-word that is also a country name stays in the city", () => {
+    expect(parsePlaceAnswer("Malta Bend Missouri")).toEqual({
+      city: "Malta Bend",
+      region: "Missouri",
+    });
+    // Controls: comma structure already won (R12), and the
+    // standard-order reading needs no strip at all.
+    expect(parsePlaceAnswer("Malta Bend, Missouri")).toEqual({
+      city: "Malta Bend",
+      region: "Missouri",
+    });
+    expect(extractExplicitPlace("weather in Malta Bend Missouri")).toEqual({
+      city: "Malta Bend",
+      region: "Missouri",
+    });
+    // No trailing state: "Bend" alone is generic (R17), so
+    // the town name stays whole instead of becoming a Malta
+    // search.
+    expect(parsePlaceAnswer("Malta Bend")).toEqual({
+      city: "Malta Bend",
+      region: null,
+    });
+    // Round-3 label+label shapes still read city-first.
+    expect(parsePlaceAnswer("Peru Indiana")).toEqual({
+      city: "Peru",
+      region: "Indiana",
+    });
+    expect(parsePlaceAnswer("Mexico Missouri")).toEqual({
+      city: "Mexico",
+      region: "Missouri",
+    });
+    expect(parsePlaceAnswer("Victoria Texas")).toEqual({
+      city: "Victoria",
+      region: "Texas",
+    });
+  });
+
+  it("R16 sibling doors: an inconsistent leading label never eats the city", () => {
+    // Region name as town first-word, different trailing
+    // state: the city-first reading accounts for every word.
+    expect(parsePlaceAnswer("Delaware Water Gap Pennsylvania")).toEqual({
+      city: "Delaware Water Gap",
+      region: "Pennsylvania",
+    });
+    expect(parsePlaceAnswer("Kansas City Missouri")).toEqual({
+      city: "Kansas City",
+      region: "Missouri",
+    });
+    expect(parsePlaceAnswer("Michigan City Indiana")).toEqual({
+      city: "Michigan City",
+      region: "Indiana",
+    });
+    expect(parsePlaceAnswer("Georgia Bend Oregon")).toEqual({
+      city: "Georgia Bend",
+      region: "Oregon",
+    });
+    expect(parsePlaceAnswer("Ontario Windsor Michigan")).toEqual({
+      city: "Ontario Windsor",
+      region: "Michigan",
+    });
+  });
+
+  it("R16: consistent leading labels still strip — duplicate, governing, governed", () => {
+    // Duplicate trailing label (Larry's exact shape).
+    expect(parsePlaceAnswer("Michigan Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("49456 Spring Lake Michigan")).toEqual({
+      city: "49456",
+      region: "Michigan",
+    });
+    // Country governing its own trailing region.
+    expect(parsePlaceAnswer("Australia Perth WA")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+    expect(parsePlaceAnswer("Canada Toronto Ontario")).toEqual({
+      city: "Toronto",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("US Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+      country: "US",
+    });
+    // Region governed by its trailing country.
+    expect(parsePlaceAnswer("Ontario Windsor Canada")).toEqual({
+      city: "Windsor",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Michigan Spring Lake US")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+      country: "US",
+    });
+    // Duplicate country, code then name.
+    expect(parsePlaceAnswer("DE Berlin Germany")).toEqual({
+      city: "Berlin",
+      region: null,
+      country: "DE",
+    });
+    // Region repeated as its code: the trailing code reads
+    // inside the leading region's country.
+    expect(parsePlaceAnswer("Western Australia Perth WA")).toEqual({
+      city: "Perth",
+      region: "Western Australia",
+      country: "AU",
+    });
+    // No trailing structure: genuine spoken strips unchanged.
+    expect(parsePlaceAnswer("Texas Austin")).toEqual({
+      city: "Austin",
+      region: "Texas",
+    });
+    expect(parsePlaceAnswer("Canada Toronto")).toEqual({
+      city: "Toronto",
+      region: null,
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Ontario Windsor")).toEqual({
+      city: "Windsor",
+      region: "Ontario",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("New York Albany")).toEqual({
+      city: "Albany",
+      region: "New York",
+    });
+    expect(parsePlaceAnswer("Victoria Melbourne")).toEqual({
+      city: "Melbourne",
+      region: "Victoria",
+      country: "AU",
+    });
+    expect(parsePlaceAnswer("Peru Lima")).toEqual({
+      city: "Lima",
+      region: null,
+      country: "PE",
+    });
+    // Controls that never strip.
+    expect(parsePlaceAnswer("Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("De Pere")).toEqual({
+      city: "De Pere",
+      region: null,
+    });
+    expect(parsePlaceAnswer("Victoria, BC")).toEqual({
+      city: "Victoria",
+      region: "British Columbia",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Perth, WA, AU")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+  });
+
+  it("R17: a generic word is never the whole remainder city", () => {
+    expect(parsePlaceAnswer("Virginia Beach Virginia")).toEqual({
+      city: "Virginia Beach",
+      region: "Virginia",
+    });
+    expect(parsePlaceAnswer("Virginia Beach")).toEqual({
+      city: "Virginia Beach",
+      region: null,
+    });
+    expect(parsePlaceAnswer("Texas City Texas")).toEqual({
+      city: "Texas City",
+      region: "Texas",
+    });
+    // Region-first with the full city name still strips.
+    expect(parsePlaceAnswer("Virginia Virginia Beach")).toEqual({
+      city: "Virginia Beach",
+      region: "Virginia",
+    });
+    expect(parsePlaceAnswer("Florida Miami Beach")).toEqual({
+      city: "Miami Beach",
+      region: "Florida",
+    });
+    // Documented limit (R17): Bend, Oregon is a real
+    // lone-generic city; spoken region-first it reads
+    // city-first and the fuller name goes to the geocoder.
+    expect(parsePlaceAnswer("Oregon Bend")).toEqual({
+      city: "Oregon Bend",
+      region: null,
+    });
+  });
+});

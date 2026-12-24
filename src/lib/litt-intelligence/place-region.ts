@@ -44,6 +44,19 @@
  * R15 CODE-TO-CODE: the geocoder's country_code is carried
  *    through and matched code-to-code; the country name
  *    table is only the name-form fallback, never load-bearing.
+ * Round 4 rules (full text in tool-executor-place.test.ts):
+ * R16 A LEADING STRIP MUST EARN ITS PLACE: when the
+ *    city-first reading already places a recognized trailing
+ *    region/country, a leading label strips only when it is
+ *    consistent with that trailing label (duplicates it,
+ *    governs it, or is governed by it); otherwise the
+ *    leading word belongs to the city name ("Malta Bend
+ *    Missouri", "FT Worth Texas"). The unknown-code fallback
+ *    fires only with no recognized trailing structure.
+ * R17 A GENERIC WORD IS NEVER THE WHOLE REMAINDER CITY:
+ *    "Beach" in "Virginia Beach Virginia" belongs to the
+ *    city name in front of it, so the phrase reads
+ *    city-first.
  */
 
 import "server-only";
@@ -723,16 +736,47 @@ export function splitPlacePhrase(
     return makePlace(cityWords.join(" "), region, country);
   }
 
-  // Single segment: trailing country, then trailing region,
-  // longest phrase first. A short code reads as a region code
-  // only when written as one (uppercase) — "in" / "or" / "on" as
-  // ordinary words must not become Indiana / Oregon / Ontario.
-  // The comma slot above is the other place a lowercase code
-  // reads as a code ("Spring Lake, mi").
   const words = segments[0];
   if (words.length > 7) return null;
+  const split = splitSingleSegment(words, country);
+  if (!split) return null;
+  return makePlace(split.cityWords.join(" "), split.region, split.country);
+}
 
-  if (!country && words.length >= 2) {
+/** The recognized trailing label a city-first reading placed. */
+interface TrailingLabel {
+  kind: "country" | "region";
+  /** The words as stated ("WA", "Ontario", "Canada"). */
+  phrase: string;
+  /** Country code, or normalized region value. */
+  value: string;
+  /** Country the region belongs to, when known. */
+  country: string | null;
+}
+
+/**
+ * Single segment, city-first: trailing country, then trailing
+ * region, longest phrase first. A short code reads as a region
+ * code only when written as one (uppercase) — "in" / "or" /
+ * "on" as ordinary words must not become Indiana / Oregon /
+ * Ontario. The comma slot is the other place a lowercase code
+ * reads as a code ("Spring Lake, mi"). Reports the outermost
+ * trailing label placed, for the R16 accounting check.
+ */
+function splitSingleSegment(
+  wordsIn: string[],
+  countryIn: string | null,
+): {
+  cityWords: string[];
+  region: string | null;
+  country: string | null;
+  trailing: TrailingLabel | null;
+} | null {
+  const words = [...wordsIn];
+  let country = countryIn;
+  let trailing: TrailingLabel | null = null;
+
+  if (words.length >= 2) {
     for (const len of [2, 1]) {
       if (words.length <= len) continue;
       const phrase = words.slice(-len).join(" ");
@@ -746,9 +790,19 @@ export function splitPlacePhrase(
       // WA AU") splits; a lone lowercase word that merely matches
       // a country name in a longer city name does not get to
       // amputate it unless a place remains — isPlaceWords below
-      // is the guard, and the geocoder match is the proof.
-      if (stated && isPlaceWords(words.slice(0, -len))) {
+      // is the guard, and the geocoder match is the proof. With
+      // a country already stated as context, only that same
+      // country splits off the end ("Windsor Canada" under CA):
+      // the word is country context repeated, never city name,
+      // and a different trailing country never overrides the
+      // stated context.
+      if (
+        stated &&
+        (!country || stated === country) &&
+        isPlaceWords(words.slice(0, -len))
+      ) {
         country = stated;
+        trailing = { kind: "country", phrase, value: stated, country: stated };
         words.splice(-len);
         break;
       }
@@ -778,12 +832,87 @@ export function splitPlacePhrase(
     // split off; knownRegionPhrase already enforces the table.
     region = known.region;
     if (!country) country = known.country;
+    if (!trailing) {
+      trailing = {
+        kind: "region",
+        phrase,
+        value: known.region,
+        country: known.country,
+      };
+    }
     cityWords = words.slice(0, -len);
     break;
   }
 
   if (!isPlaceWords(cityWords)) return null;
-  return makePlace(cityWords.join(" "), region, country);
+  return { cityWords, region, country, trailing };
+}
+
+/** A leading region/country label candidate for stripping. */
+export interface LeadingLabel {
+  kind: "country" | "region";
+  /** The words as stated ("Malta", "FT", "Western Australia"). */
+  phrase: string;
+  /** Country code, or normalized region value. */
+  value: string;
+  /** Country the region belongs to / governs, when known. */
+  country: string | null;
+}
+
+/**
+ * R16 accounting: does stripping this leading label earn its
+ * place against the city-first reading of the whole phrase?
+ * When the city-first reading places no recognized trailing
+ * region/country (or fails outright), the strip is the only
+ * accounting and earns its place. When it does place one,
+ * every word is already accounted, and the leading label
+ * strips only when consistent with the trailing label:
+ * duplicates it, governs it (country over its own region),
+ * or is governed by it (region under its country). An
+ * inconsistent leading word belongs to the city name.
+ */
+export function leadingStripEarnsPlace(
+  words: string[],
+  label: LeadingLabel,
+  countryContext?: string | null,
+): boolean {
+  const reading = splitSingleSegment(
+    tokenizeSegment(words.join(" ")),
+    normalizeCountry(countryContext),
+  );
+  if (!reading || !reading.trailing) return true;
+  const trailing = reading.trailing;
+  if (label.kind === "country" && trailing.kind === "country") {
+    return label.value === trailing.value;
+  }
+  if (label.kind === "country") {
+    // Governs only its own regions: Australia over WA,
+    // Canada over Ontario — never Malta over Missouri, and
+    // never an unknown code ("FT") over Texas.
+    return knownRegionPhrase(trailing.phrase, label.value) !== null;
+  }
+  if (trailing.kind === "country") {
+    // Governed only by its own country: Ontario under
+    // Canada, Michigan under US — never Texas under Canada.
+    return knownRegionPhrase(label.phrase, trailing.value) !== null;
+  }
+  if (label.value === trailing.value) return true;
+  // The same region repeated in another form: "Western
+  // Australia Perth WA" — the trailing code expands inside
+  // the leading region's country to the leading region.
+  if (
+    label.country &&
+    regionMatchesAdmin1(trailing.phrase, label.value, label.country)
+  ) {
+    return true;
+  }
+  if (
+    trailing.country &&
+    regionMatchesAdmin1(label.phrase, trailing.value, trailing.country)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /** State-name lookup for leading-strip parsing in tool-executor. */
