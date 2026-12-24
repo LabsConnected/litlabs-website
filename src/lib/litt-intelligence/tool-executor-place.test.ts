@@ -44,6 +44,7 @@ vi.mock("@/lib/litt-intelligence/user-context", () => ({
 import {
   detectAndExecuteTool,
   detectToolIntent,
+  detectWeatherIntent,
   extractExplicitPlace,
   parsePlaceAnswer,
 } from "@/lib/litt-intelligence/tool-executor";
@@ -3955,6 +3956,59 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    it in Grand Haven, thanks a lot" state Grand
  *    Haven), exactly like "please" and "thanks".
  *
+ * Convergence round 5 (batched class fix 4, 2026-12-24):
+ * five review claims, all outside L1–L8, fixed by class:
+ * R63 FORECAST TAILS NEVER AMPUTATE A COMMA-FORM NAME:
+ *    a region segment carrying forecast, weather, or
+ *    polite furniture ("Sea Level, North Carolina
+ *    tomorrow", "Last Chance, Colorado please") still
+ *    states its region slot, so the city segment keeps
+ *    its furniture name word exactly as without the
+ *    tail (R53). Forecast furniture leading the region
+ *    segment ("Sea Level, tomorrow North Carolina")
+ *    is sentence furniture, never part of the region.
+ *    A fuller city keeps the R57 reading ("Grand Haven
+ *    rain, Michigan tomorrow" states Grand Haven).
+ * R64 WEATHER INTENT REQUIRES A WEATHER TOPIC WORD: a
+ *    keyword fires only standing as a word (plural
+ *    topic nouns included — "rains", "forecasts"),
+ *    never as the stem of a compound noun sharing it
+ *    ("How humidifiers work", "raincoats",
+ *    "snowboards", "windmills", "weatherproof" state
+ *    no weather intent and no fast-lane place).
+ * R65 QUESTION FURNITURE NEVER REPLACES A STATED
+ *    PLACE: predicate tails ("Spring Lake Michigan,
+ *    is the weather nice?", "Spring Lake Michigan
+ *    wind chill?", "Spring Lake Michigan weather
+ *    outside") read the place stated first (R19/L6),
+ *    and a predicate-only keyword-adjacent remainder
+ *    ("is the weather nice?", "wind chill", "is rain
+ *    expected") states no place — no furniture word
+ *    asserts as a city. A predicate word carrying its
+ *    region is a genuine name ("Weather Nice France"
+ *    states Nice, France).
+ * R66 TIME-DOOR LOCALITY AND TIME FURNITURE FALL
+ *    THROUGH: the time door returns a place only when
+ *    the shared splitter reads the capture as one;
+ *    region-less locality phrases ("the Detroit
+ *    area", "Detroit area", "the Bay Area", "the
+ *    Upper Peninsula", "the suburbs") and determiner
+ *    time/generic furniture ("the morning", "the
+ *    city", "the region") state no place and fall
+ *    through to saved/device time (L4). A region-
+ *    carried area still reads ("the Grand Haven
+ *    Michigan area", "Bay Area California").
+ * R67 CONTRACTION AND LEAD-IN BARE ANSWERS READ THE
+ *    STATED PLACE: a pronoun-be, live-in, or city-is
+ *    lead-in ("I'm in Spring Lake Michigan", "we're
+ *    in Grand Haven", "I am in …", "we live in …",
+ *    "my city is …", spoken "Im in …" / "were in …")
+ *    strips whole with its preposition at every door;
+ *    the contraction never enters the city. A lead-in
+ *    with no stated place ("I'm home", "we're in the
+ *    morning", "I'm in the Detroit area") rejects
+ *    honestly and completes no ask.
+ *
  * CLOSED LIMITS LIST — input classes deliberately not
  * read, each honest (no place / ask / fall through)
  * rather than wrong. A reviewer claim inside a limit is
@@ -4453,6 +4507,59 @@ describe("convergence audit matrix — whole place parser", () => {
     ["Spring Lake Michigan weather thank you very much", ["Spring Lake", "Michigan"]],
     ["Spring Lake Michigan weather, thanks a lot", ["Spring Lake", "Michigan"]],
     ["thank you very much, Grand Haven Michigan weather", ["Grand Haven", "Michigan"]],
+    // Convergence round 5, R63 forecast tails on comma names
+    ["Weather in Sea Level, North Carolina tomorrow", ["Sea Level", "North Carolina"]],
+    ["Weather in Sea Level, North Carolina on Friday", ["Sea Level", "North Carolina"]],
+    ["Weather in Sea Level, North Carolina this weekend", ["Sea Level", "North Carolina"]],
+    ["Weather in Sea Level, North Carolina at noon", ["Sea Level", "North Carolina"]],
+    ["Weather in Sea Level, North Carolina rain", ["Sea Level", "North Carolina"]],
+    ["Weather in Sea Level, North Carolina weather", ["Sea Level", "North Carolina"]],
+    ["Weather in Last Chance, Colorado tomorrow", ["Last Chance", "Colorado"]],
+    ["Weather in Last Chance, Colorado please", ["Last Chance", "Colorado"]],
+    ["Weather in Mount Snow, Vermont Friday morning", ["Mount Snow", "Vermont"]],
+    ["Weather in Hurricane, Utah tomorrow", ["Hurricane", "Utah"]],
+    ["Weather in Storm Lake, Iowa next week", ["Storm Lake", "Iowa"]],
+    ["Weather in Sea Level, NC tomorrow", ["Sea Level", "North Carolina"]],
+    ["Weather in Sea Level, tomorrow North Carolina", ["Sea Level", "North Carolina"]],
+    ["Weather in Sea Level, tomorrow morning North Carolina", ["Sea Level", "North Carolina"]],
+    ["Weather in Sea Level, next week North Carolina", ["Sea Level", "North Carolina"]],
+    ["Weather in Sea Level, North Carolina tomorrow morning", ["Sea Level", "North Carolina"]],
+    ["Weather in Grand Haven rain, Michigan tomorrow", ["Grand Haven", "Michigan"]],
+    ["Sea Level, North Carolina tomorrow weather", ["Sea Level", "North Carolina"]],
+    // R64 stem-sharing compounds state no place
+    ["raincoat in Spring Lake Michigan", null],
+    ["snowboard in Spring Lake Michigan", null],
+    ["windmill in Spring Lake Michigan", null],
+    ["weatherproof in Spring Lake Michigan", null],
+    ["humidifiers in Spring Lake Michigan", null],
+    // R65 predicate furniture never replaces a stated place
+    ["Spring Lake Michigan, is the weather nice?", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan wind chill?", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, is the weather good?", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, is the weather bad?", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, is the weather pleasant?", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan weather outside", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan, is rain expected?", ["Spring Lake", "Michigan"]],
+    ["is rain expected", null],
+    ["is snow expected", null],
+    ["is rain likely", null],
+    ["is the weather nice?", null],
+    ["weather nice", null],
+    ["weather good", null],
+    ["weather chill", null],
+    ["wind chill", null],
+    ["rain expected tomorrow", null],
+    ["wind expected", null],
+    ["temperature expected", null],
+    ["forecast expected", null],
+    ["humidity expected", null],
+    ["snow expected in Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["Weather Nice France", ["Nice", null, "FR"]],
+    ["weather in Nice France", ["Nice", null, "FR"]],
+    ["Weather Chilliwack British Columbia", ["Chilliwack", "British Columbia", "CA"]],
+    // R67 lead-ins at the extract door
+    ["I'm in Spring Lake Michigan, what's the weather?", ["Spring Lake", "Michigan"]],
+    ["we're in Grand Haven Michigan weather", ["Grand Haven", "Michigan"]],
   ];
   it("extract door matrix", () => {
     for (const [input, expected] of extractCases) {
@@ -4683,6 +4790,43 @@ describe("convergence audit matrix — whole place parser", () => {
     ["Grand Haven, MI, thanks a lot", ["Grand Haven", "Michigan"]],
     ["Grand Haven thank you so much", ["Grand Haven", null]],
     ["Grand Haven, thanks so much", ["Grand Haven", null]],
+    // Convergence round 5, R63 comma name with forecast tail
+    ["Sea Level, North Carolina tomorrow", ["Sea Level", "North Carolina"]],
+    ["Last Chance, Colorado tomorrow", ["Last Chance", "Colorado"]],
+    // R67 contraction and lead-in bare answers
+    ["I'm in Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["we're in Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["I am in Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["we are in Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["I'm at Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["we're near Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["I'm from Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["we're from Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["I live in Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["we live in Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["it's Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["it is Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["this is Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["that is Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["I'm over in Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["we're over in Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["I'm currently in Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["we are currently in Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["my city is Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["the city is Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["I’m in Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["we’re in Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["Im in Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["were in Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["I'm in Spring Lake", ["Spring Lake", null]],
+    ["we're in Grand Haven", ["Grand Haven", null]],
+    ["I'm in Michigan", ["Michigan", null]],
+    ["we're in Michigan", ["Michigan", null]],
+    ["I'm home", null],
+    ["we're home", null],
+    ["it's home", null],
+    ["I'm in the Detroit area", null],
+    ["we're in the morning", null],
   ];
   it("bare-answer door matrix", () => {
     for (const [input, expected] of bareCases) {
@@ -4726,9 +4870,60 @@ describe("convergence audit matrix — whole place parser", () => {
       ["what time is it in Grand Haven thank you so much", "Grand Haven"],
       ["what time is it in Grand Haven, MI, thank you very much", "Grand Haven, MI"],
       ["what time is it in Grand Haven, thanks so much", "Grand Haven"],
+      // Convergence round 5, R66 locality/time furniture
+      ["what time is it in the Detroit area?", null],
+      ["what time is it in the morning?", null],
+      ["what time is it in the Bay Area?", null],
+      ["what time is it in Detroit area?", null],
+      ["what time is it in the Upper Peninsula?", null],
+      ["what time is it in the Grand Haven area?", null],
+      ["what time is it in Grand Haven area?", null],
+      ["what time is it in the afternoon?", null],
+      ["what time is it in the evening?", null],
+      ["what time is it in the city?", null],
+      ["what time is it in the area?", null],
+      ["what time is it in the region?", null],
+      ["what time is it in the suburbs?", null],
+      ["what time is it in the neighborhood?", null],
+      ["what time is it in the metro area?", null],
+      ["what time is it in the north side?", null],
+      ["what time is it in the downtown?", null],
+      ["what time is it in the Grand Haven Michigan area?", "Grand Haven Michigan area"],
+      ["what time is it in Bay Area California?", "Bay Area California"],
+      ["what time is it in eastern time?", "eastern time"],
+      ["what time is it in Europe/London?", "Europe/London"],
     ];
     for (const [input, place] of timeCases) {
       expect(detectTimeIntent(input)).toEqual({ place });
+    }
+  });
+
+  it("weather intent matrix (R64)", () => {
+    const intentCases: Array<[string, "current" | "hourly" | "daily" | null]> = [
+      ["How humidifiers work", null],
+      ["How does a humidifier work", null],
+      ["dehumidifiers explained", null],
+      ["How raincoats work", null],
+      ["snowboard sizes", null],
+      ["windmill history", null],
+      ["weatherproof jackets", null],
+      ["How humid is it", "current"],
+      ["humidity today", "current"],
+      ["rain today", "current"],
+      ["rains today", "current"],
+      ["snow today", "current"],
+      ["wind today", "current"],
+      ["forecast today", "daily"],
+      ["forecasts today", "daily"],
+      ["temperature today", "current"],
+      ["temperatures today", "current"],
+      ["umbrella today", "current"],
+      ["how hot is it", "current"],
+      ["hotdogs near me", null],
+      ["coldplay tickets", null],
+    ];
+    for (const [input, expected] of intentCases) {
+      expect(detectWeatherIntent(input), input).toBe(expected);
     }
   });
 

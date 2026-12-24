@@ -283,11 +283,30 @@ export function detectTimeIntent(
       // Michigan") states no place at this door either
       // (R36); genuine verb-led names ("Tell City Indiana")
       // carry no furniture and read.
+      // R66: the capture returns as a place only when the
+      // shared splitter reads it as one. Region-less
+      // locality phrases ("the Detroit area", "Detroit
+      // area", "the Bay Area", "the Upper Peninsula")
+      // and determiner time/generic furniture ("the
+      // morning", "the city", "the suburbs") state no
+      // place and fall through honestly (L4); a region-
+      // carried area still reads ("the Grand Haven
+      // Michigan area", "Bay Area California").
       const split = splitPlacePhrase(place);
+      const localityPhrase =
+        /(?:^|\s)area$/i.test(place) &&
+        !(split && (split.region || split.country));
+      const determinerGeneric =
+        /^the\s+(?:city|town|village|borough|area|region|suburbs|neighborhood|neighbourhood|morning|afternoon|evening|night|day|week|weekend|downtown|uptown|midtown|(?:north|south|east|west)\s+side)$/i.test(
+          place,
+        );
       if (
         place.length >= 2 &&
+        split &&
+        !localityPhrase &&
+        !determinerGeneric &&
         !isSentenceOnlyPhrase(place) &&
-        !(split && isRequestPhrasePlace(split))
+        !isRequestPhrasePlace(split)
       ) {
         return { place };
       }

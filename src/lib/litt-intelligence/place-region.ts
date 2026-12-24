@@ -252,6 +252,16 @@
  * R62 LONG POLITE ENDINGS STRIP AT EVERY DOOR ("thank
  *    you very much", "thanks a lot" strip like
  *    "please"/"thanks", time door included).
+ * Convergence round 5 rules (full text in
+ * tool-executor-place.test.ts):
+ * R63 FORECAST TAILS NEVER AMPUTATE A COMMA-FORM NAME:
+ *    a region segment carrying forecast/weather/polite
+ *    furniture still states its slot ("Sea Level,
+ *    North Carolina tomorrow" states Sea Level).
+ * R67 CONTRACTION AND LEAD-IN ANSWERS READ THE STATED
+ *    PLACE: "I'm in …", "we're in …", "I live in …",
+ *    "my city is …" strip whole with the preposition;
+ *    the contraction never enters the city.
  */
 
 import "server-only";
@@ -1019,9 +1029,16 @@ export function isSentenceOnlyPhrase(phrase: string): boolean {
  * wonder, Grand Haven weather". Stripped only while a
  * remainder survives; a phrase that is nothing but filler
  * is returned unchanged for the caller's rejection path.
+ * R67 lead-ins are the same class: a pronoun-be, live-in,
+ * or city-is statement ("I'm in Spring Lake Michigan",
+ * "we live in Grand Haven", "my city is …", spoken
+ * "Im in …" / "were in …") strips whole with its
+ * preposition, so the contraction never enters the city
+ * at any door; with no place after it ("I'm home") the
+ * remainder rejects at the door as sentence-only.
  */
 const LEADING_FILLER_PHRASES =
-  /^(?:the\s+(?:city|town|village|borough)\s+of|all\s+right|thank\s+you(?:\s+(?:very\s+much|so\s+much))?|thanks\s+(?:a\s+lot|so\s+much)|good\s+(?:morning|afternoon|evening|day)|i\s+(?:was\s+)?wonder(?:ing)?|just\s+wondering|(?:hey|hello|hi)\s+(?:there|everyone|everybody|all)|excuse\s+me|pardon\s+me|by\s+the\s+way)(?:\s*[,;:])?\s+(?=\S)/i;
+  /^(?:the\s+(?:city|town|village|borough)\s+of|all\s+right|thank\s+you(?:\s+(?:very\s+much|so\s+much))?|thanks\s+(?:a\s+lot|so\s+much)|good\s+(?:morning|afternoon|evening|day)|i\s+(?:was\s+)?wonder(?:ing)?|just\s+wondering|(?:hey|hello|hi)\s+(?:there|everyone|everybody|all)|excuse\s+me|pardon\s+me|by\s+the\s+way|(?:i(?:['’]m|\s+am)|we(?:['’]re|\s+are)|it(?:['’]s|\s+is)|this\s+is|that\s+is|i\s+live|we\s+live|my\s+city\s+is|the\s+city\s+is|im|were)(?:\s+currently)?(?:\s+(?:over\s+)?(?:in|at|near|around|from))?)(?:\s*[,;:])?\s+(?=\S)/i;
 
 /**
  * Multi-word forecast phrases that may precede a stated
@@ -1942,23 +1959,75 @@ const FURNITURE_SEGMENT =
   /^(?:please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)(?:\s+of(?:\s+(?:rain|snow|storms?|thunderstorms?))?)?|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|supposed to be like)$/i;
 
 /**
- * Does this raw comma segment state a region/country slot
- * (R57)? Only such a segment sets the R53 region-follows
- * reading for the city segment before it; a furniture
- * segment ("tomorrow", "please", "chance of rain") never
- * makes a trailing weather word a name word.
+ * The region/country label words a raw comma segment
+ * states, or null (R57/R63). Forecast, weather, and
+ * polite furniture around the label belongs to the
+ * sentence, never to the slot reading: "North Carolina
+ * tomorrow", "Colorado please", "tomorrow North
+ * Carolina", and "NC tomorrow" all state their slot, so
+ * the city segment before them keeps its furniture name
+ * word ("Sea Level, North Carolina tomorrow" states
+ * Sea Level, never Sea). A furniture segment alone
+ * ("tomorrow", "please", "chance of rain") states no
+ * slot and never makes a trailing weather word a name
+ * word.
  */
-function segmentStatesRegionSlot(segment: string): boolean {
-  const words = segment.split(/\s+/).map(cleanToken).filter(Boolean);
-  if (words.length === 0 || words.length > 3) return false;
-  if (FURNITURE_SEGMENT.test(segment.trim())) return false;
-  if (words.every((w) => PLACE_TERMINATORS.has(w.toLowerCase()))) {
-    return false;
-  }
-  if (remainderIsRegionLabel(words)) return true;
-  return (
-    words.length === 1 && isKnownPlaceCode(words[0].toLowerCase())
+function regionSlotWords(segment: string): string[] | null {
+  if (FURNITURE_SEGMENT.test(segment.trim())) return null;
+  const cleaned = stripTrailingPlaceFurniture(
+    stripLeadingSentenceWords(
+      stripTrailingPlaceFurniture(segment.trim()),
+    ),
   );
+  const words = cleaned.split(/\s+/).map(cleanToken).filter(Boolean);
+  while (words.length > 1) {
+    const last = furnitureBase(words[words.length - 1]);
+    if (
+      PLACE_TERMINATORS.has(last) ||
+      PLACE_TRAILING_FILLER.has(last)
+    ) {
+      words.pop();
+      continue;
+    }
+    break;
+  }
+  // Forecast furniture leading the label strips whole
+  // ("tomorrow morning North Carolina", "next week
+  // North Carolina"): the shortest furniture prefix
+  // leaving a stated label is sentence furniture.
+  for (let i = 1; i < words.length; i++) {
+    const prefix = words.slice(0, i);
+    const rest = words.slice(i);
+    if (
+      prefix.every((w) => {
+        const base = furnitureBase(w);
+        return (
+          PLACE_TERMINATORS.has(base) ||
+          SENTENCE_WORDS.has(base) ||
+          FORECAST_WORDS.has(base)
+        );
+      }) &&
+      (remainderIsRegionLabel(rest) ||
+        (rest.length === 1 &&
+          isKnownPlaceCode(rest[0].toLowerCase())))
+    ) {
+      words.splice(0, i);
+      break;
+    }
+  }
+  if (words.length === 0 || words.length > 3) return null;
+  if (words.every((w) => PLACE_TERMINATORS.has(w.toLowerCase()))) {
+    return null;
+  }
+  if (remainderIsRegionLabel(words)) return words;
+  return words.length === 1 &&
+    isKnownPlaceCode(words[0].toLowerCase())
+    ? words
+    : null;
+}
+
+function segmentStatesRegionSlot(segment: string): boolean {
+  return regionSlotWords(segment) !== null;
 }
 
 export function splitPlacePhrase(
@@ -1980,18 +2049,23 @@ export function splitPlacePhrase(
     rawSegments.pop();
   }
   const segments = rawSegments
-    .map((segment, i) =>
-      // R53/R57: an actual stated region/country segment
-      // after the city segment makes a trailing furniture
-      // name word a name word, exactly as the comma-free
-      // form reads; a furniture segment never does.
-      tokenizeSegment(
-        segment,
+    .map((segment, i) => {
+      // R53/R57/R63: an actual stated region/country
+      // segment after the city segment makes a trailing
+      // furniture name word a name word, exactly as the
+      // comma-free form reads; a furniture segment never
+      // does. A later segment that states its slot
+      // through forecast/weather/polite furniture reads
+      // as the label alone, so the furniture never
+      // enters the region value either.
+      const slotWords = i > 0 ? regionSlotWords(segment) : null;
+      return tokenizeSegment(
+        slotWords ? slotWords.join(" ") : segment,
         rawSegments
           .slice(i + 1)
           .some((later) => segmentStatesRegionSlot(later)),
-      ),
-    )
+      );
+    })
     .filter((words) => words.length > 0)
     // A segment that is only forecast-time words ("New York,
     // this week") is time context, not a region slot.

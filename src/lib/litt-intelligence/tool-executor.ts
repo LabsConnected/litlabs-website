@@ -113,8 +113,7 @@ function bareCaptureIsOwnRegion(
  * Spring Lake Michigan", "temperature in 49456".
  */
 export function extractExplicitPlace(message: string): ExplicitPlace | null {
-  const lower = message.toLowerCase();
-  if (!WEATHER_KEYWORDS.some((kw) => lower.includes(kw))) return null;
+  if (!hasWeatherKeyword(message)) return null;
 
   // The scan tries EVERY preposition after the weather keyword,
   // in order (R21): the lazy first-preposition match swallowed
@@ -260,10 +259,17 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
       fallback ??= place;
     }
     if (fallback) return fallback;
-    // Keyword-adjacent place (R46): "Weather Spring Lake
-    // Michigan", "Weather tomorrow Spring Lake Michigan",
-    // "Weather report Spring Lake Michigan" state their
-    // place with no preposition for the scan to anchor on.
+    // R65: a place stated first outranks keyword-adjacent
+    // furniture ("Spring Lake Michigan, is the weather
+    // nice?" states Spring Lake, never city "nice" —
+    // R19/L6). Only when no leading place reads does the
+    // keyword-adjacent place (R46) state its place:
+    // "Weather Spring Lake Michigan", "Weather tomorrow
+    // Spring Lake Michigan", "Weather report Spring
+    // Lake Michigan" carry no preposition for the scan
+    // to anchor on.
+    const leading = extractLeadingPlace(message);
+    if (leading) return leading;
     const adjacent = extractKeywordAdjacentPlace(sentence);
     if (adjacent) return adjacent;
   }
@@ -404,6 +410,26 @@ function extractKeywordAdjacentPlace(
   ) {
     return null;
   }
+  // R65: a predicate-only remainder is question
+  // furniture, never a city ("is the weather nice?",
+  // "wind chill", "is rain expected" state no place).
+  // Carrying a stated region/country the word is a
+  // genuine name and reads ("Weather Nice France").
+  const PREDICATE_FURNITURE = new Set([
+    "nice", "good", "bad", "pleasant", "unpleasant",
+    "terrible", "awful", "great", "fine", "okay", "ok",
+    "chill", "expected", "likely", "outside", "out",
+    "sunny", "cloudy", "foggy",
+  ]);
+  if (
+    !place.region &&
+    !place.country &&
+    tokens.every((t) =>
+      PREDICATE_FURNITURE.has(t.toLowerCase()),
+    )
+  ) {
+    return null;
+  }
   const offending = tokens.filter(
     (t, i) =>
       (LEADING_SENTENCE_WORDS.has(t.toLowerCase()) &&
@@ -528,13 +554,17 @@ function findWeatherTails(message: string): number[] {
   // intent detector fires on ("rainy", "snowy", "windy")
   // tail like their nouns.
   const candidate =
-    /\b(?:what(?:['’]s|s| is)|how(?:['’]s|s| is)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|is it|will it|gonna|how hot|how cold|how windy|how humid|any (?:rain|snow)|(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index)|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|weather|temperature|forecast|rain|snow|wind|humidity|umbrella|rainy|snowy|windy)\b/giu;
+    /\b(?:what(?:['’]s|s| is)|how(?:['’]s|s| is)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|is the weather|is (?:rain|snow) (?:expected|likely)|is it|will it|gonna|how hot|how cold|how windy|how humid|any (?:rain|snow)|(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index)|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|weather|temperature|forecast|rain|snow|wind|humidity|umbrella|rainy|snowy|windy)\b/giu;
   // R61: interrogative adjective tails are tail forms
   // exactly like the rain forms ("is it windy/humid",
   // "will it be windy", "is it going to be windy" after
   // a stated place read the place, comma form included).
+  // R65: predicate tails are tail forms the same way
+  // ("is the weather nice?", "wind chill", "is rain
+  // expected", "weather outside" after a stated place
+  // read the place, never the predicate as a city).
   const interrogative =
-    /^(?:(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|any\s+(?:rain|snow)|(?:rain|snow)\s+coming|(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|(?:is it\s+)?gonna\s+(?:rain|snow)|how(?:['’]s|s| is)(?:\s+it)?\s+going to\s+(?:rain|snow)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?)\b/iu;
+    /^(?:(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast)|is the weather(?:\s+(?:nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|outside|out|sunny|cloudy|foggy))?|is\s+(?:rain|snow)\s+(?:expected|likely)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|any\s+(?:rain|snow)|(?:rain|snow)\s+coming|(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|(?:is it\s+)?gonna\s+(?:rain|snow)|how(?:['’]s|s| is)(?:\s+it)?\s+going to\s+(?:rain|snow)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?)\b/iu;
   // Polite suffixes end a bare tail with or without their
   // comma (R27): "weather, please" and "weather, thanks"
   // read like "weather please". Time phrases are tail forms
@@ -550,7 +580,7 @@ function findWeatherTails(message: string): number[] {
   // tail like the plain day forms.
   const timePhrase = String.raw`(?:(?:today|tomorrow|tonight)(?: ${dayPart})?|later (?:today|tonight)|this (?:week|weekend|${dayPart}|${dayName}(?: ${dayPart})?)|next (?:week|weekend|month|${dayName}(?: ${dayPart})?)|the weekend|${dayName}(?: ${dayPart})?)`;
   const bareTail = new RegExp(
-    String.raw`^(?:(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))?|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|rainy|snowy|windy)(?:[\s,;]+(?:forecast|weather|temperature|report|conditions|outlook|update|advisory|warning|watch|speed|level|index|like|looking like|supposed to be like|(?:for|on|over)\s+${timePhrase}|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|(?:at|around) \d{1,2}(?::\d{2})?\s*(?:am|pm)?|right now|now|please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast))\b.*)?\s*[?.!]*\s*$`,
+    String.raw`^(?:(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))?|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|rainy|snowy|windy)(?:[\s,;]+(?:forecast|weather|temperature|report|conditions|outlook|update|advisory|warning|watch|speed|level|index|like|looking like|supposed to be like|nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|chill|expected|likely|outside|out|sunny|cloudy|foggy|(?:for|on|over)\s+${timePhrase}|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|(?:at|around) \d{1,2}(?::\d{2})?\s*(?:am|pm)?|right now|now|please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast))\b.*)?\s*[?.!]*\s*$`,
     "iu",
   );
   const tails: number[] = [];
@@ -821,6 +851,14 @@ function parsePlaceAnswerInner(message: string): ExplicitPlace | null {
     if (stripped === trimmed) break;
     trimmed = stripped;
   }
+  // R67: a contraction/lead-in statement strips whole
+  // before the furniture filters read it ("I'm in
+  // Spring Lake Michigan", "I am in …", "we live in
+  // …", "my city is …" complete the ask with their
+  // stated place; the contraction never enters the
+  // city, and "I'm home" leaves only the sentence-only
+  // remainder to reject below).
+  trimmed = stripLeadingSentenceWords(trimmed);
   // R59: a request-shaped answer is a new request, never
   // the pending weather/time answer. A request verb leads
   // it ("Find the airport in Michigan", "Search for jobs
@@ -1253,29 +1291,24 @@ export interface ToolExecutionResult {
 
 /* ── Intent detection ───────────────────────────────────────────── */
 
-const WEATHER_KEYWORDS = [
-  "weather",
-  "temperature",
-  "forecast",
-  "rain",
-  "snow",
-  "wind",
-  "humidity",
-  "what should i wear",
-  "how hot",
-  "how cold",
-  "is it hot",
-  "is it cold",
-  // R61: interrogative adjective forms gate the extract
-  // door like their anchor forms ("Spring Lake Michigan
-  // is it humid?" states its place); "humid" alone stays
-  // out of scope (closed limit L3).
-  "how windy",
-  "how humid",
-  "is it windy",
-  "is it humid",
-  "umbrella",
-];
+/**
+ * Weather topic words (R64): a keyword fires only
+ * standing as a word — plural topic nouns included
+ * ("rains", "forecasts", "temperatures") — never as
+ * the stem of a compound noun sharing it ("How
+ * humidifiers work", "raincoats", "snowboards",
+ * "windmills", "weatherproof" state no weather
+ * intent). R61 interrogative adjective forms gate the
+ * extract door like their anchor forms ("Spring Lake
+ * Michigan is it humid?" states its place); "humid"
+ * alone stays out of scope (closed limit L3).
+ */
+const WEATHER_KEYWORD_PATTERN =
+  /\b(?:weather|temperatures?|forecasts?|rains?|raining|rainy|snows?|snowing|snowy|winds?|windy|humidity|what should i wear|how hot|how cold|is it hot|is it cold|how windy|how humid|is it windy|is it humid|umbrellas?)\b/iu;
+
+function hasWeatherKeyword(message: string): boolean {
+  return WEATHER_KEYWORD_PATTERN.test(message);
+}
 
 const WEB_SEARCH_KEYWORDS = [
   "search for",
@@ -1319,15 +1352,14 @@ const WEB_SEARCH_KEYWORDS = [
  * Returns the weather request type, or null if no weather intent.
  */
 export function detectWeatherIntent(message: string): "current" | "hourly" | "daily" | null {
-  const lower = message.toLowerCase();
-  if (!WEATHER_KEYWORDS.some((kw) => lower.includes(kw))) return null;
+  if (!hasWeatherKeyword(message)) return null;
 
   // Refine: "forecast" or "tomorrow" or "this week" → daily
-  if (lower.includes("forecast") || lower.includes("tomorrow") || lower.includes("this week") || lower.includes("week")) {
+  if (/\b(?:forecasts?|tomorrow|week|weekend)\b/i.test(message)) {
     return "daily";
   }
   // "hourly" or "next few hours" → hourly
-  if (lower.includes("hourly") || lower.includes("next few hours") || lower.includes("rest of the day")) {
+  if (/\b(?:hourly|next few hours|rest of the day)\b/i.test(message)) {
     return "hourly";
   }
   return "current";
@@ -1405,7 +1437,7 @@ export function extractWeatherDayOffset(message: string): number {
 export function detectWebSearchIntent(message: string): boolean {
   const lower = message.toLowerCase();
   // Don't fire for weather queries (those are handled by weather tool)
-  if (WEATHER_KEYWORDS.some((kw) => lower.includes(kw))) return false;
+  if (hasWeatherKeyword(message)) return false;
   // Don't fire for coding/project queries
   if (/\b(code|function|bug|error|build|deploy|component|typescript|python|node)\b/i.test(lower)) return false;
   return WEB_SEARCH_KEYWORDS.some((kw) => lower.includes(kw));
@@ -1695,12 +1727,12 @@ export function detectToolIntent(
     const lower = message.toLowerCase();
     const isTemporalFollowup =
       /\b(tomorrow|today|this week|next week|hourly|rest of the day|next few hours|forecast)\b/i.test(lower) &&
-      !WEATHER_KEYWORDS.some((kw) => lower.includes(kw));
+      !hasWeatherKeyword(message);
 
     if (isTemporalFollowup) {
       const recent = history.slice(-6);
       const hasWeatherContext = recent.some(
-        (t) => t.role === "user" && WEATHER_KEYWORDS.some((kw) => t.content.toLowerCase().includes(kw)),
+        (t) => t.role === "user" && hasWeatherKeyword(t.content),
       );
 
       if (hasWeatherContext) {
