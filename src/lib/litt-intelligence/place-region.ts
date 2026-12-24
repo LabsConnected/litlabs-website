@@ -324,6 +324,24 @@
  *    though/also/too/actually strip leading, trail
  *    trailing, and reject alone at every door from
  *    one vocabulary, never enter the city.
+ * Convergence round 12 rules (full text in
+ * tool-executor-place.test.ts):
+ * R90 A HOLIDAY TOWN CARRYING ITS REGION READS AT
+ *    THE FOR DOOR ("Weather for Christmas FL" /
+ *    "for Christmas in Florida" state Christmas,
+ *    Florida); the date skip fires only when the
+ *    capture states no region/country.
+ * R91 A REGION-PLUS-COUNTRY SLOT SURVIVES TRAILING
+ *    FILLER ("Columbus, IN US as well" keeps
+ *    Indiana at every door, adjacent included).
+ * R92 FORECAST-TIME PHRASES ARE NEVER CITIES, FULL
+ *    CLASS: next/coming/following few days/weeks,
+ *    this coming weekend, and into/after forecast
+ *    forms are sentence furniture at every door.
+ * R93 PLACE-FIRST FORECAST TAILS READ THE STATED
+ *    PLACE ("Spring Lake Michigan weather for/
+ *    over the next few days" / "this coming
+ *    weekend" state Spring Lake, R19).
  */
 
 import "server-only";
@@ -812,6 +830,10 @@ const NON_CITY_WORDS = new Set([
   "forecast", "weather", "general", "particular", "future", "past",
   "summer", "winter", "spring", "fall", "autumn",
   "today", "tomorrow", "yesterday",
+  // R92 forecast-phrase words are never a lone city
+  // ("into", "after", "few days" state no place).
+  "into", "after", "few", "days", "weeks", "coming",
+  "following",
   "celsius", "fahrenheit",
   "here", "there", "everywhere",
   // R20 full sentence-word class: a lone such word, or a phrase
@@ -866,6 +888,8 @@ const NON_PLACE_STARTERS = new Set([
   "lightning", "tornado", "hurricane", "rainy", "snowy",
   "windy", "downtown", "uptown", "later",
   "well", "hey", "okay", "ok", "alright",
+  // R92 forecast-phrase words never start a city.
+  "into", "after", "few", "coming", "following",
   // R89 discourse filler never starts a city name.
   ...DISCOURSE_FILLER_WORDS,
   // R26: filler never starts a city name; the doors strip it
@@ -982,6 +1006,26 @@ export function startsWithDatePhrase(text: string): boolean {
 const HOLIDAY_START_RE = new RegExp(`^${HOLIDAY_PATTERN}(?:\\s|$)`, "i");
 function startsWithHoliday(words: string[]): boolean {
   return HOLIDAY_START_RE.test(words.join(" "));
+}
+
+/**
+ * Forecast-time phrases (R92): the multiword forms are
+ * one sentence unit exactly like the R39 next/this
+ * week forms — "next few days", "coming weekend",
+ * "this coming weekend", "into next week", "after
+ * today" state when, never where. A capture that is
+ * exactly one states no place at any door; trailing
+ * a stated place it terminates the capture; leading
+ * one it strips whole before the stated place.
+ */
+const FORECAST_PHRASE_PATTERN = String.raw`(?:(?:the\s+)?(?:next|coming|following)\s+(?:few\s+)?(?:days|weeks|months|week|weekend)|this\s+coming\s+(?:weekend|week|days?)|coming\s+(?:weekend|week)|few\s+(?:days|weeks|months)|(?:next|this)\s+(?:week|weekend|month|year))`;
+const FORECAST_PHRASE_RE = new RegExp(
+  `^(?:(?:for|over|into|after|in|on)\\s+)?(?:${FORECAST_PHRASE_PATTERN}|(?:after|into)\\s+(?:today|tomorrow|tonight))$`,
+  "i",
+);
+/** True when a capture is exactly a forecast-time phrase (R92). */
+export function isForecastPhraseCapture(phrase: string): boolean {
+  return FORECAST_PHRASE_RE.test(phrase.trim());
 }
 
 /**
@@ -1121,6 +1165,11 @@ export function furnitureBase(word: string): string {
  */
 const SENTENCE_WORDS = new Set([
   "in", "for", "at", "near", "nearby", "around", "over", "like",
+  // R92 forecast prepositions belong to the sentence
+  // ("weather into next week" / "after today" state
+  // no place; the words never enter or assert as a
+  // city, and strip before a stated place).
+  "into", "after",
   "on", "to", "of", "from", "with", "by", "during", "outside",
   "hey", "so", "okay", "ok", "well", "alright",
   // R26 filler/greeting words strip like the rest of the
@@ -1248,6 +1297,10 @@ export function isSentenceOnlyPhrase(phrase: string): boolean {
   // carrying its region it is a name ("Christmas
   // Florida" is not exact and reads).
   if (isDatePhraseCapture(phrase)) return true;
+  // An exact forecast-time phrase states no place
+  // (R92): "next few days" / "into next week" /
+  // "after today" are when, never where.
+  if (isForecastPhraseCapture(phrase)) return true;
   // A whole filler/greeting phrase states no place (R26):
   // "good morning", "I wonder", "thank you" reject at every
   // door instead of capturing as the city.
@@ -1314,8 +1367,10 @@ const LEADING_FILLER_PHRASES =
  * while a remainder survives; a lone day name is not a
  * unit, so "Friday Harbor" keeps its name.
  */
-const LEADING_FORECAST_PHRASES =
-  /^(?:(?:next|this)\s+(?:week|weekend|month|year|morning|afternoon|evening|night|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?)|(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:morning|afternoon|evening|night))(?:['’]s)?(?:\s*[,;:])?\s+(?=\S)/i;
+const LEADING_FORECAST_PHRASES = new RegExp(
+  String.raw`^(?:${FORECAST_PHRASE_PATTERN}|(?:into|after)\s+(?:today|tomorrow|tonight|(?:next|this)\s+(?:week|weekend|month))|(?:next|this)\s+(?:week|weekend|month|year|morning|afternoon|evening|night|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?)|(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:morning|afternoon|evening|night))(?:['’]s)?(?:\s*[,;:])?\s+(?=\S)`,
+  "i",
+);
 
 const LEADING_DATE_PHRASE = new RegExp(
   String.raw`^(?:on\s+)?(${DATE_PATTERN}|${HOLIDAY_PATTERN})\s+(?:in|at|near|around)\s+(?=\S)`,
@@ -1583,6 +1638,17 @@ export function dropPrepositionBeforeRegion(phrase: string): string {
  * strips while a remainder survives.
  */
 const TRAILING_FURNITURE_PATTERNS: RegExp[] = [
+  // R92/R93 forecast-time phrases terminate a stated
+  // place whole, preposition included: "Spring Lake
+  // Michigan for/over the next few days", "into next
+  // week", "after today", "this coming weekend"
+  // state Spring Lake at every door.
+  /\s+(?:for|over|into|after)\s+(?:the\s+)?(?:next|coming|following)\s+(?:few\s+)?(?:days|weeks|months|week|weekend)\s*$/i,
+  /\s+(?:for|over|into|after)\s+(?:this\s+coming|coming)\s+(?:weekend|week)\s*$/i,
+  /\s+(?:this\s+coming|coming)\s+(?:weekend|week)\s*$/i,
+  /\s+(?:the\s+)?(?:next|coming|following)\s+(?:few\s+)?(?:days|weeks|months)\s*$/i,
+  /\s+(?:after|into)\s+(?:today|tomorrow|tonight)\s*$/i,
+  /\s+in\s+(?:a\s+)?few\s+(?:days|weeks|months)\s*$/i,
   // R51 forecast stacks strip whole, preposition included:
   // "Grand Haven on Friday" / "for tomorrow" / "on Monday
   // morning" / "for the weekend" state Grand Haven, never
@@ -1997,6 +2063,10 @@ function makePlace(
   // Oklahoma"); "Looking Glass" without one still reads —
   // only the furniture shapes reject.
   if (!region && !country) {
+    // R92: an exact forecast-time phrase is never a
+    // city ("next few days" / "into next week"
+    // state no place at any door).
+    if (isForecastPhraseCapture(city)) return null;
     const tokens = city.toLowerCase().split(/[\s,]+/).filter(Boolean);
     const furniture =
       tokens.some((t) =>
@@ -2493,6 +2563,19 @@ function regionSlotWords(segment: string): string[] | null {
     .map(cleanToken)
     .filter(Boolean);
   while (rawWords.length > 2) {
+    // R91: the discourse pair pops whole before the
+    // region-plus-country reading, exactly as in
+    // tokenizeSegment ("IN US as well" is Indiana,
+    // US — the pair never strands the code to be
+    // read as the preposition it spells).
+    if (
+      furnitureBase(rawWords[rawWords.length - 1]) === "well" &&
+      furnitureBase(rawWords[rawWords.length - 2]) === "as"
+    ) {
+      rawWords.pop();
+      rawWords.pop();
+      continue;
+    }
     const last = furnitureBase(rawWords[rawWords.length - 1]);
     if (PLACE_TERMINATORS.has(last) || PLACE_TRAILING_FILLER.has(last)) {
       rawWords.pop();

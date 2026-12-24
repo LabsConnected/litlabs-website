@@ -200,8 +200,15 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
         .trim();
       if (
         isCodeFormPlaceCode(prepWord) &&
-        countryNameFor(stripped) !== null &&
-        knownRegionPhrase(stripped) === null &&
+        // R91: trailing filler after the country label
+        // never resurrects the code as a preposition
+        // ("Weather Columbus, IN US as well" states
+        // Columbus, Indiana, US at the adjacent door,
+        // never city "US").
+        countryNameFor(stripTrailingPlaceFurniture(stripped)) !==
+          null &&
+        knownRegionPhrase(stripTrailingPlaceFurniture(stripped)) ===
+          null &&
         sentence
           .slice(0, match.index)
           .split(/[^\p{L}\p{M}'’-]+/u)
@@ -251,13 +258,30 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
       // "for" must not demote it to the holiday). A
       // holiday carrying its region is a name and is
       // not exact ("for Christmas Florida" reads).
+      // R90: that region may be a code or follow its
+      // own preposition ("Weather for Christmas FL" /
+      // "for Christmas in Florida" state Christmas,
+      // Florida) — the date skip fires only when the
+      // capture states no region/country at all.
       if (
         /^for$/i.test(prepWord) &&
         startsWithDatePhrase(
           sentence.slice(match.index).replace(/^\S+\s+/, ""),
         )
       ) {
-        continue;
+        if (!place.region && !place.country) continue;
+        // A date-led "for" capture never demotes a
+        // place already stated ("weather in London
+        // for Christmas Florida" / "Grand Haven
+        // weather for Christmas in Florida" keep
+        // their stated place, L6); it reads only as
+        // the ask's own stated place. The leading
+        // place returns whole, so the retry at its
+        // region preposition ("in Florida") cannot
+        // demote it to the bare region either.
+        if (fallback) continue;
+        const leading = extractLeadingPlace(message);
+        if (leading) return leading;
       }
       // "umbrella to Spring Lake Michigan" states its
       // place (R46); "weather to wear" states none — a
@@ -696,9 +720,19 @@ function findWeatherTails(message: string): number[] {
   // Friday morning", "weather on Monday morning", "weather
   // this Friday morning", "weather later today" end the
   // tail like the plain day forms.
-  const timePhrase = String.raw`(?:(?:today|tomorrow|tonight)(?: ${dayPart})?|later (?:today|tonight)|this (?:week|weekend|${dayPart}|${dayName}(?: ${dayPart})?)|next (?:week|weekend|month|${dayName}(?: ${dayPart})?)|the weekend|${dayName}(?: ${dayPart})?)`;
+  // R90: a holiday suffix may carry its region label
+  // ("Grand Haven weather for Christmas Florida" /
+  // "for Christmas in Florida" tail whole, so the
+  // place stated first reads).
+  // R92/R93: forecast-time phrases are tail forms
+  // whole ("weather for/over the next few days",
+  // "weather this coming weekend", "weather into
+  // next week", "weather after today" end the tail
+  // exactly like "weather tomorrow", so the place
+  // stated first reads, R19).
+  const timePhrase = String.raw`(?:(?:today|tomorrow|tonight)(?: ${dayPart})?|later (?:today|tonight)|(?:the )?(?:next|coming|following) (?:few )?(?:days|weeks|months|week|weekend)|this coming (?:weekend|week)|coming (?:weekend|week)|few (?:days|weeks|months)|this (?:week|weekend|${dayPart}|${dayName}(?: ${dayPart})?)|next (?:week|weekend|month|${dayName}(?: ${dayPart})?)|the weekend|${dayName}(?: ${dayPart})?)`;
   const bareTail = new RegExp(
-    String.raw`^(?:(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))?|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|rainy|snowy|windy)(?:[\s,;]+(?:forecast|weather|temperature|report|conditions|outlook|update|advisory|warning|watch|speed|level|index|like|looking like|supposed to be like|nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|chill|expected|likely|outside|out|sunny|cloudy|foggy|(?:for|on|over)\s+${timePhrase}|(?:for|near|by)\s+(?:a|an|the)\s+[\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*)?|for\s+(?:work|school|driving|exercise|fishing|golf|dinner|lunch|breakfast|brunch|church|vacation|holiday|shopping|errands|running|jogging|walking|hiking|biking|swimming|camping|practice|rehearsal|class|classes|appointment|meeting|party|wedding|funeral|graduation|concert|festival|commute)(?:\s+(?:service|services|tournament|game|games|trip|event|events|reception|ceremony|parade|picnic|outing|tomorrow|today|tonight|yesterday|morning|afternoon|evening|night|weekend|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday))?|(?:on|for)\s+(?:the\s+)?(?:(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)(?:\s+of\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)(?:,?\s+\d{4})?)?|\d{4}-\d{2}-\d{2}|(?:christmas|thanksgiving|halloween|easter|hanukkah|kwanzaa|diwali|ramadan)(?:\s+(?:day|eve))?|new year['’]?s(?: day| eve)?|valentine['’]?s day|independence day|memorial day|labor day|mother['’]?s day|father['’]?s day|weekend|week|holiday)|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|(?:at|around) \d{1,2}(?::\d{2})?\s*(?:am|pm)?|right now|now|please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?|anyway|though|as well|also|too|actually))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+(?:going|about|expected|supposed)\s+to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast|humidity|wind|rain|snow|umbrella|(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow)|(?:rain|snow)\s+chance|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))|(?:going|about|expected|supposed)\s+to\s+(?:rain|snow))\b.*)?\s*[?.!]*\s*$`,
+    String.raw`^(?:(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))?|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|rainy|snowy|windy)(?:[\s,;]+(?:forecast|weather|temperature|report|conditions|outlook|update|advisory|warning|watch|speed|level|index|like|looking like|supposed to be like|nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|chill|expected|likely|outside|out|sunny|cloudy|foggy|(?:for|on|over|into|after)\s+${timePhrase}|in\s+(?:a\s+)?few\s+(?:days|weeks|months)|(?:for|near|by)\s+(?:a|an|the)\s+[\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*)?|for\s+(?:work|school|driving|exercise|fishing|golf|dinner|lunch|breakfast|brunch|church|vacation|holiday|shopping|errands|running|jogging|walking|hiking|biking|swimming|camping|practice|rehearsal|class|classes|appointment|meeting|party|wedding|funeral|graduation|concert|festival|commute)(?:\s+(?:service|services|tournament|game|games|trip|event|events|reception|ceremony|parade|picnic|outing|tomorrow|today|tonight|yesterday|morning|afternoon|evening|night|weekend|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday))?|(?:on|for)\s+(?:the\s+)?(?:(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)(?:\s+of\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)(?:,?\s+\d{4})?)?|\d{4}-\d{2}-\d{2}|(?:christmas|thanksgiving|halloween|easter|hanukkah|kwanzaa|diwali|ramadan)(?:\s+(?:day|eve))?|new year['’]?s(?: day| eve)?|valentine['’]?s day|independence day|memorial day|labor day|mother['’]?s day|father['’]?s day|weekend|week|holiday)(?:\s+(?:in\s+)?(?:[A-Z]{2}|[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?))?|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|(?:at|around) \d{1,2}(?::\d{2})?\s*(?:am|pm)?|right now|now|please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?|anyway|though|as well|also|too|actually))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+(?:going|about|expected|supposed)\s+to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast|humidity|wind|rain|snow|umbrella|(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow)|(?:rain|snow)\s+chance|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))|(?:going|about|expected|supposed)\s+to\s+(?:rain|snow))\b.*)?\s*[?.!]*\s*$`,
     "iu",
   );
   const tails: number[] = [];

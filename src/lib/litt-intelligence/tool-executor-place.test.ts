@@ -4218,6 +4218,38 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    listed filler can never enter the city at one
  *    door while stripping at another.
  *
+ * Convergence round 12 (batched class fix 11, 2026-12-24):
+ * four review claims, all outside L1–L8, fixed by class:
+ * R90 A HOLIDAY TOWN CARRYING ITS REGION READS AT
+ *    THE FOR DOOR: "Weather for Christmas FL" and
+ *    "for Christmas in Florida" state Christmas,
+ *    Florida; the R88 date skip fires only when the
+ *    capture states no region/country, and a date-led
+ *    "for" capture never demotes a place already
+ *    stated ("weather in London for Christmas
+ *    Florida" keeps London, L6).
+ * R91 A REGION-PLUS-COUNTRY SLOT SURVIVES TRAILING
+ *    FILLER: "Columbus, IN US as well" keeps Indiana
+ *    at extract, adjacent, bare, and time doors —
+ *    the as-well pair pops before the slot reading
+ *    and the code-preposition scan guard sees
+ *    through trailing filler, so IN never reads as
+ *    the preposition it spells.
+ * R92 FORECAST-TIME PHRASES ARE NEVER CITIES, FULL
+ *    CLASS: next/coming/following few days/weeks,
+ *    this coming weekend, and into/after forecast
+ *    forms ("weather into next week", "weather
+ *    after today") are sentence furniture at every
+ *    door — exact phrases state no place, trailing
+ *    ones terminate a stated place, leading ones
+ *    strip whole before it.
+ * R93 PLACE-FIRST FORECAST TAILS READ THE STATED
+ *    PLACE: "Spring Lake Michigan weather for/over
+ *    the next few days", "…this coming weekend",
+ *    "…into next week", and "…after today" state
+ *    Spring Lake, Michigan (R19), never null to
+ *    history and never the forecast words as city.
+ *
  * CLOSED LIMITS LIST — input classes deliberately not
  * read, each honest (no place / ask / fall through)
  * rather than wrong. A reviewer claim inside a limit is
@@ -4231,8 +4263,8 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *  L2 Finite vocabularies: filler, forecast, request,
  *    tail, and furniture word lists are finite classes,
  *    like R20/R26/R36. An unlisted lead-in ("quick
- *    question,"), forecast form ("this coming
- *    weekend", holiday forms), or tail noun states no
+ *    question,"), forecast form ("in a while",
+ *    holiday forms), or tail noun states no
  *    place-first place and falls through honestly.
  *  L3 Intent scope: weather words the intent detector
  *    does not fire on ("storm", "sunny", "heat index",
@@ -4998,6 +5030,48 @@ describe("convergence audit matrix — whole place parser", () => {
     ["Though Grand Haven weather", ["Grand Haven", null]],
     ["Too Grand Haven weather", ["Grand Haven", null]],
     ["weather in actually", null],
+    // Convergence round 12, R90 holiday towns /
+    // R91 region-plus-country filler / R92-R93
+    // forecast-time phrases
+    ["Weather for Christmas FL", ["Christmas", "Florida"]],
+    ["Weather for Christmas in Florida", ["Christmas", "Florida"]],
+    ["Weather for Christmas Florida", ["Christmas", "Florida"]],
+    ["Weather for Thanksgiving Texas", ["Thanksgiving", "Texas"]],
+    ["Weather for Easter Pennsylvania", ["Easter", "Pennsylvania"]],
+    ["weather in London for Christmas Florida", ["London", null]],
+    ["Grand Haven weather for Christmas Florida", ["Grand Haven", null]],
+    ["Grand Haven weather for Christmas in Florida", ["Grand Haven", null]],
+    ["Weather for Christmas", null],
+    ["weather in London for Christmas", ["London", null]],
+    ["Weather in Columbus, IN US as well", ["Columbus", "Indiana", "US"]],
+    ["Weather Columbus, IN US as well", ["Columbus", "Indiana", "US"]],
+    ["Weather in Toronto, ON CA as well", ["Toronto", "ON", "CA"]],
+    ["Weather in Columbus, Indiana US as well", ["Columbus", "Indiana", "US"]],
+    ["Columbus, IN US as well weather", ["Columbus", "Indiana", "US"]],
+    ["what's the weather next few days", null],
+    ["what's the weather next few weeks", null],
+    ["weather few days", null],
+    ["weather coming weekend", null],
+    ["weather this coming week", null],
+    ["weather into next week", null],
+    ["weather after today", null],
+    ["weather over the next few days", null],
+    ["weather for the next few days", null],
+    ["Spring Lake Michigan weather into next week", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan weather after today", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan weather for the next few days", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan weather over the next few days", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan weather this coming weekend", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan weather next few days", ["Spring Lake", "Michigan"]],
+    ["Grand Haven weather over the next few days", ["Grand Haven", null]],
+    ["Grand Haven weather this coming weekend", ["Grand Haven", null]],
+    ["weather next few days in Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["weather for the next few days in Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["weather in Spring Lake Michigan over the next few days", ["Spring Lake", "Michigan"]],
+    ["weather in Spring Lake Michigan this coming weekend", ["Spring Lake", "Michigan"]],
+    ["next few days Spring Lake Michigan weather", ["Spring Lake", "Michigan"]],
+    ["Grand Haven weather in a few days", ["Grand Haven", null]],
+    ["weather in Grand Haven in a few days", ["Grand Haven", null]],
   ];
   it("extract door matrix", () => {
     for (const [input, expected] of extractCases) {
@@ -5417,6 +5491,19 @@ describe("convergence audit matrix — whole place parser", () => {
     ["Though Grand Haven", ["Grand Haven", null]],
     ["Too Grand Haven", ["Grand Haven", null]],
     ["actually", null],
+    // Convergence round 12, R90/R91/R92 bare door
+    ["Christmas FL", ["Christmas", "Florida"]],
+    ["Christmas in Florida", ["Christmas", "Florida"]],
+    ["Columbus, IN US as well", ["Columbus", "Indiana", "US"]],
+    ["Toronto, ON CA as well", ["Toronto", "ON", "CA"]],
+    ["next few days", null],
+    ["into next week", null],
+    ["after today", null],
+    ["into", null],
+    ["after", null],
+    ["Spring Lake Michigan next few days", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan this coming weekend", ["Spring Lake", "Michigan"]],
+    ["next few days Spring Lake Michigan", ["Spring Lake", "Michigan"]],
   ];
   it("bare-answer door matrix", () => {
     for (const [input, expected] of bareCases) {
@@ -5543,6 +5630,15 @@ describe("convergence audit matrix — whole place parser", () => {
       ["what time is it in London for Labor Day", "London"],
       ["what time is it in Actually Grand Haven", "Grand Haven"],
       ["what time is it actually", null],
+      // Convergence round 12, R90/R91/R92 time door
+      ["what time is it in Christmas FL", "Christmas FL"],
+      ["what time is it in Columbus, IN US as well", "Columbus, IN US"],
+      ["what time is it in Toronto, ON CA as well", "Toronto, ON CA"],
+      ["what time is it in Spring Lake Michigan next few days", "Spring Lake Michigan"],
+      ["what time is it in Spring Lake Michigan this coming weekend", "Spring Lake Michigan"],
+      ["what time is it next few days in Grand Haven", "Grand Haven"],
+      ["what time is it this coming weekend in Grand Haven", "Grand Haven"],
+      ["what time is it next few days", null],
     ];
     for (const [input, place] of timeCases) {
       expect(detectTimeIntent(input)).toEqual({ place });

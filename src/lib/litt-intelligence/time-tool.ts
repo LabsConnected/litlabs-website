@@ -198,7 +198,10 @@ const TIME_QUESTION_EXCLUSIONS =
 // week in Grand Haven", R39 door parity); cleanPlace strips
 // it when it rides inside the capture instead ("for next
 // week Grand Haven").
-const FORECAST_PHRASE = String.raw`(?:\s+(?:(?:next|this)\s+(?:week|weekend|month|year|morning|afternoon|evening|night|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?)|(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:morning|afternoon|evening|night)))?`;
+// R92: the multiword forecast forms ride before the
+// stack the same way ("what time is it next few days
+// in Grand Haven" / "this coming weekend in …").
+const FORECAST_PHRASE = String.raw`(?:\s+(?:(?:the\s+)?(?:next|coming|following)\s+(?:few\s+)?(?:days|weeks|months|week|weekend)|this\s+coming\s+(?:weekend|week)|few\s+(?:days|weeks|months)|(?:next|this)\s+(?:week|weekend|month|year|morning|afternoon|evening|night|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?)|(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:morning|afternoon|evening|night)))?`;
 // R70: an intensifier/directional stack before its
 // preposition ("right in", "all in", "down in", "right
 // now in") belongs to the sentence at the time door
