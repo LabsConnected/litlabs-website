@@ -121,7 +121,11 @@ function stubProviderFetch() {
                       { name: "Perth", latitude: 56.4, longitude: -3.43, country: "United Kingdom", admin1: "Scotland", timezone: "Europe/London" },
                       { name: "Perth", latitude: -31.95, longitude: 115.86, country: "Australia", admin1: "Western Australia", timezone: "Australia/Perth" },
                     ]
-                  : lowerName === "toronto"
+                  : lowerName === "combe"
+                  ? [{ name: "Combe", latitude: 51.8, longitude: -1.4, country: "United Kingdom", admin1: "England", timezone: "Europe/London" }]
+                  : lowerName === "alert"
+                    ? [{ name: "Alert", latitude: 82.5, longitude: -62.3, country: "Canada", admin1: "Nunavut", timezone: "America/Iqaluit" }]
+                    : lowerName === "toronto"
                     ? [{ name: "Toronto", latitude: 43.7, longitude: -79.42, country: "Canada", admin1: "Ontario", timezone: "America/Toronto" }]
                     : lowerName === "tromsø"
                       ? [{ name: "Tromsø", latitude: 69.65, longitude: 18.96, country: "Norway", admin1: "Troms", timezone: "Europe/Oslo" }]
@@ -303,6 +307,46 @@ describe("detectAndExecuteTool — stated place is honored", () => {
       history: ASK_HISTORY,
     });
     expect(result.toolId).not.toBe("weather");
+  });
+});
+
+describe("detectAndExecuteTool — uncertain place asks, never confident wrong weather (Larry Dec 24)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(makeCtx());
+    stubProviderFetch();
+  });
+
+  it.each([
+    "weather in Combe Down England",
+    "yes, Spring Lake Michigan weather",
+    "Spring Lake Michigan weather alert",
+    "weather in two days",
+    "weather in Zzzville Michigan",
+  ])("residual/invalid shape clarifies instead of answering: %s", async (q) => {
+    const result = await detectAndExecuteTool("user_test1", q);
+    expect(result.executed).toBe(true);
+    expect(result.text).not.toMatch(/°F/);
+    expect(result.text.toLowerCase()).toMatch(/which|what city|clarify|confirm/);
+  });
+
+  it("ambiguous same-name city without a region asks which one", async () => {
+    const result = await detectAndExecuteTool("user_test1", "weather in Spring Lake");
+    expect(result.text).not.toMatch(/°F/);
+    expect(result.text).toContain("Michigan");
+    expect(result.text).toContain("North Carolina");
+  });
+
+  it("Larry's exact sentences still answer Spring Lake, Michigan", async () => {
+    for (const q of [
+      "all right what is the weather like for in Spring Lake Michigan",
+      "Spring Lake Michigan what's the weather like",
+    ]) {
+      const result = await detectAndExecuteTool("user_test1", q);
+      expect(result.text).toContain("Spring Lake");
+      expect(result.text).toContain("Michigan");
+      expect(result.text).toMatch(/°F/);
+    }
   });
 });
 
@@ -4340,6 +4384,20 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    and bare answers over six words (after furniture
  *    stripping) state no place; longer statements belong
  *    to the model lane, never a truncated guess.
+ *  L9 Accepted residual extraction class (Larry bound
+ *    decision Dec 24, 2026): directional-final town names
+ *    may shorten ("Combe Down, England" extracts Combe);
+ *    unlisted discourse filler may enter captures ("yes,
+ *    Spring Lake Michigan", "as well Spring Lake
+ *    Michigan"); unlisted forecast/alert nouns may assert
+ *    or drop a stated place ("Spring Lake Michigan
+ *    weather alert", "weather in two days"). Extraction
+ *    limits stand; answer-time validation owns safety —
+ *    an uncertain or invalid asserted location asks for
+ *    clarification and never produces confident
+ *    wrong-location weather or time. A gazetteer-backed
+ *    rewrite is the scoped remedy if revisited; no
+ *    further vocabulary patch rounds.
  */
 describe("convergence audit matrix — whole place parser", () => {
   type Expected = [string, string | null, (string | null)?] | null;

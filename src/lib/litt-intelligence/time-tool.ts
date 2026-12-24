@@ -378,6 +378,7 @@ type Geocoder = (
   count?: number,
 ) => Promise<
   Array<{
+    name?: string;
     timezone: string | null;
     admin1?: string | null;
     country?: string | null;
@@ -434,7 +435,27 @@ export async function resolveTimeZoneForPlace(
     const region = split?.region ?? null;
     const country = split?.country ?? null;
     const cityPart = split?.city ?? place.split(",")[0].trim();
-    const results = await geocode(cityPart, region || country ? 10 : 1);
+    const results = await geocode(cityPart, 10);
+    // Answer-time certainty (Larry, Dec 24, 2026): a bare
+    // same-name place geocoding to several timezones is
+    // uncertain — return null so the caller asks, never
+    // the first result's zone confidently. Curated exact
+    // keys above still answer; a stated region/country
+    // still narrows below.
+    if (!region && !country && !/^\d+$/.test(cityPart.trim())) {
+      const exact = results.filter(
+        (r) =>
+          !r.name ||
+          r.name.localeCompare(cityPart, undefined, {
+            sensitivity: "base",
+          }) === 0,
+      );
+      const considered = exact.length > 0 ? exact : results;
+      const zones = new Set(
+        considered.map((r) => r.timezone).filter(Boolean),
+      );
+      if (zones.size > 1) return null;
+    }
     const match =
       region || country
         ? results.find(

@@ -172,6 +172,15 @@
  *    and "weather Friday morning" end a bare tail like
  *    the plain forms, so a place stated first keeps its
  *    place (R19/R33).
+ * Closed limit L9 (Larry accepted Dec 24, 2026): the
+ * residual extraction class — directional-final names may
+ * shorten, unlisted discourse filler may enter captures,
+ * unlisted forecast/alert nouns may assert or drop a
+ * stated place. Answer-time validation in tool-executor
+ * asks for clarification on uncertain asserted locations
+ * instead of confident wrong-location answers; a
+ * gazetteer-backed rewrite is the scoped remedy if
+ * revisited. Full text in tool-executor-place.test.ts.
  * Convergence audit rules (full text + closed limits list
  * in tool-executor-place.test.ts):
  * R41 A CAPITALIZED DAY-PART-LED NAME IS NEVER AMPUTATED

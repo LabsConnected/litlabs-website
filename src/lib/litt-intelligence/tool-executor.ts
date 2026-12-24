@@ -38,6 +38,7 @@ import {
   isValidTimeZone,
 } from "./time-tool";
 import { checkPermission, recordToolCall } from "./permission-gate";
+import { geocodeCity } from "./weather-provider";
 import type { ConversationTurn } from "./turn-resolver";
 import {
   detectIncompleteSearchAsk,
@@ -45,6 +46,10 @@ import {
 } from "./search-intent";
 import {
   countryNameFor,
+  regionMatchesAdmin1,
+  normalizeRegion,
+  isForecastPhraseCapture,
+  countryMatches,
   DISCOURSE_FILLER_WORDS,
   isDatePhraseCapture,
   startsWithDatePhrase,
@@ -2170,6 +2175,144 @@ export async function detectAndExecuteTool(
   };
 }
 
+
+/**
+ * Answer-time place validation (Larry, Dec 24, 2026): an
+ * uncertain or invalid asserted location must ask for
+ * clarification, never produce confident wrong-location
+ * weather. Extraction may assert a residual-class shape
+ * (closed limit L9); this gate is the last check before an
+ * answer. Deterministic, existing vocabularies only — no
+ * new word lists. Returns a clarification question, or
+ * null when the place may answer.
+ */
+function uncertainPlaceClarification(
+  place: ExplicitPlace,
+  message: string,
+): string | null {
+  const ask = (what: string) =>
+    `I want to get the right place — ${what} Which city and state or country should I use?`;
+  if (!validateAssertedPlace(place)) {
+    return ask(`"${place.city}" does not read as a place name.`);
+  }
+  if (isDatePhraseCapture(place.city) || isForecastPhraseCapture(place.city)) {
+    return ask(`"${place.city}" reads as when, not where.`);
+  }
+  const cityTokens = place.city.split(/[\s,]+/).filter(Boolean);
+  if (
+    cityTokens.some(
+      (t) =>
+        isSentenceWord(t) ||
+        (DISCOURSE_FILLER_WORDS as readonly string[]).includes(
+          t.toLowerCase(),
+        ),
+    )
+  ) {
+    return ask(`"${place.city}" has sentence words in it.`);
+  }
+  // A region slot carrying a whole place before the region
+  // ("yes" + region "Spring Lake Michigan") is a residual
+  // capture, not a stated region.
+  if (place.region) {
+    const regionTokens = place.region.split(/\s+/).filter(Boolean);
+    for (let i = 1; i < regionTokens.length; i++) {
+      if (knownRegionPhrase(regionTokens.slice(i).join(" "), place.country)) {
+        return ask(
+          `"${place.city}, ${place.region}" does not split cleanly into a city and region.`,
+        );
+      }
+    }
+  }
+  const lowerMessage = message.toLowerCase();
+  const lowerCity = place.city.toLowerCase();
+  // Directional-final town shortened by extraction ("Combe
+  // Down, England" asserted as Combe): the message carries
+  // a longer name than the asserted city.
+  const escapedCity = lowerCity.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const directional = new RegExp(
+    "\\b" + escapedCity + "\\s+(?:down|up|over|out|back)\\b",
+  );
+  if (directional.test(lowerMessage)) {
+    return ask(
+      `the name in your message looks longer than "${place.city}".`,
+    );
+  }
+  // A lowercase noun right after the weather keyword, with
+  // no place preposition ("Spring Lake Michigan weather
+  // alert" asserted as city "alert"), is a topic word.
+  const topic = new RegExp(
+    "\\b(?:weather|forecast|temperature)\\s+" + escapedCity + "\\b",
+  );
+  const titleCity = place.city.replace(/\b\p{L}/gu, (c) =>
+    c.toUpperCase(),
+  );
+  const capitalizedTopic = new RegExp(
+    "\\b(?:weather|forecast|temperature)\\s+" +
+      titleCity.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") +
+      "\\b",
+  );
+  if (topic.test(lowerMessage) && !capitalizedTopic.test(message)) {
+    return ask(`"${place.city}" reads as a weather topic, not a place.`);
+  }
+  return null;
+}
+
+/**
+ * Geocoder certainty for an asserted place: no exact match
+ * in the stated region/country, or several same-name places
+ * with no region to choose between them, asks instead of
+ * serving the first result's weather (Larry, Dec 24, 2026).
+ */
+async function geocodeCertaintyClarification(
+  place: ExplicitPlace,
+): Promise<string | null> {
+  const ask = (what: string) =>
+    `I want to get the right place — ${what} Which city and state or country should I use?`;
+  let results;
+  try {
+    results = await geocodeCity(place.city, 10);
+  } catch {
+    return ask(`I could not verify "${place.city}" just now.`);
+  }
+  if (/^\d+$/.test(place.city.trim())) {
+    return results.length > 0
+      ? null
+      : ask(`I could not find "${place.city}".`);
+  }
+  const exact = results.filter(
+    (r) =>
+      r.name.localeCompare(place.city, undefined, {
+        sensitivity: "base",
+      }) === 0,
+  );
+  const region = normalizeRegion(place.region, place.country);
+  const matching = exact.filter(
+    (r) =>
+      (!region || regionMatchesAdmin1(region, r.admin1, place.country)) &&
+      countryMatches(place.country, r.country, r.countryCode),
+  );
+  if (matching.length === 0) {
+    const where = [place.region, place.country].filter(Boolean).join(", ");
+    return ask(
+      where
+        ? `I could not find "${place.city}" in ${where}.`
+        : `I could not find "${place.city}".`,
+    );
+  }
+  if (!region && !place.country) {
+    const distinct = new Map<string, string>();
+    for (const r of matching) {
+      const label = r.admin1 ? `${r.name}, ${r.admin1}` : r.name;
+      distinct.set(`${r.admin1 ?? ""}|${r.country}`, label);
+    }
+    if (distinct.size > 1) {
+      const options = [...distinct.values()].slice(0, 4).join(", or ");
+      return `There is more than one ${place.city} — did you mean ${options}? Tell me the state or country and I will check that one.`;
+    }
+  }
+  return null;
+}
+
 /**
  * Executes the weather tool for a user.
  * Handles all failure modes honestly:
@@ -2199,8 +2342,29 @@ async function executeWeatherTool(
     headers,
   });
 
-  // 4. Override location if explicit or history city found (this request only)
+  // 4. Answer-time validation: an uncertain asserted place
+  //    asks for clarification, never confident wrong weather.
   const overridePlace = explicitPlace ?? historyPlace;
+  if (overridePlace) {
+    const clarification =
+      uncertainPlaceClarification(overridePlace, message) ??
+      (await geocodeCertaintyClarification(overridePlace));
+    if (clarification) {
+      return {
+        executed: true,
+        toolId: "weather",
+        text: clarification,
+        metadata: {
+          tool: "weather",
+          provider: "open_meteo",
+          realtime: true,
+          location: null,
+        },
+      };
+    }
+  }
+
+  // 5. Override location if explicit or history city found (this request only)
   if (overridePlace) {
     ctx.location = {
       city: overridePlace.city,
