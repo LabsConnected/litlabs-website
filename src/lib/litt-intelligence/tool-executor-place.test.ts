@@ -3792,6 +3792,51 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    Marie Michigan" keeps its name whole at every door,
  *    extending R28.
  *
+ * Convergence round 2 (batched class fix, 2026-12-24):
+ * eight review claims, all outside L1–L8, fixed by class:
+ * R48 BARE-DOOR STRUCTURE BEFORE FURNITURE FILTERS: a
+ *    code-form trailing region ("Columbus IN", "Toronto
+ *    ON"), a comma-slot code in any case ("Portland, me",
+ *    "Columbus, in"), and a modal word inside a name
+ *    carrying its stated region ("Cape May, NJ", "May
+ *    Oklahoma") are read as place structure before the
+ *    modal/pronoun/ending-preposition filters; a filter
+ *    never rejects a token the splitter places as the
+ *    region/country. Region-less shapes keep rejecting
+ *    ("May" alone, request phrases, questions).
+ * R49 WEATHER-WORD NAMES CARRYING THEIR REGION READ:
+ *    hurricane/tornado/storm/lightning/rainy/snowy/windy/
+ *    rain/snow/wind/level/speed heading or forming a name
+ *    with a stated region/country read at every door
+ *    ("Hurricane, Utah", "Storm Lake Iowa", "Speed
+ *    Indiana"); without a region they remain topic words
+ *    stating no place. A terminator word followed by a
+ *    stated region/country label is a name word and never
+ *    amputates ("Sea Level North Carolina", "Mount Snow
+ *    Vermont"); trailing weather nouns after a stated
+ *    place still terminate (R42).
+ * R50 A SUB-COUNTRY REGION IS KEPT: Wales, Scotland,
+ *    England, and Northern Ireland stated after a city
+ *    are the region constraint with country GB, never
+ *    collapsed to country alone ("Newport, Wales" cannot
+ *    resolve to Newport, England). As city names carrying
+ *    another region they stay the city ("England
+ *    Arkansas", "Wales Alaska").
+ * R51 TRAILING FORECAST STACKS STRIP WHOLE AT EVERY
+ *    DOOR: "on Friday", "for tomorrow", "on Monday
+ *    morning", "for the weekend", "for next week" after
+ *    a stated place are trailing furniture exactly like
+ *    the plain forms, bare-answer and time doors included
+ *    (R33/R42 parity).
+ * R52 QUESTION/FORECAST FURNITURE STATES NO PLACE:
+ *    "looking like", "supposed to be like", and chance
+ *    forms ("chance/likelihood/probability/risk of rain",
+ *    "rain chance", percent-chance) never enter or invent
+ *    a city; they terminate a capture or tail a stated
+ *    place. Genuine names carrying their region keep
+ *    their words ("Looking Glass Michigan", "Chance
+ *    Oklahoma").
+ *
  * CLOSED LIMITS LIST — input classes deliberately not
  * read, each honest (no place / ask / fall through)
  * rather than wrong. A reviewer claim inside a limit is
@@ -3822,10 +3867,12 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    and region-less locality phrases ("the Bay Area",
  *    "the Detroit area", "the Upper Peninsula") fall
  *    through.
- *  L5 Verb/question-led names without a stated region
- *    ("Tell City weather", bare "Show Low") reject at
- *    place-first/bare doors (R34): region-less verb
- *    phrases are indistinguishable from commands.
+ *  L5 Verb/question/weather-word-led names without a
+ *    stated region ("Tell City weather", bare "Show
+ *    Low", "weather in Hurricane", bare "Storm") reject
+ *    or state no place (R34/R49): region-less, they are
+ *    indistinguishable from commands and weather topics.
+ *    Carrying a stated region they read at every door.
  *  L6 First stated place wins; an earlier non-filler
  *    sentence between place and tail reads no place;
  *    region-first order outside the bare-answer door is
@@ -4068,7 +4115,72 @@ describe("convergence audit matrix — whole place parser", () => {
     ["Spring Texas weather", ["Spring", "Texas"]],
     ["Fall River Massachusetts weather", ["Fall River", "Massachusetts"]],
     ["weather outside Detroit Michigan", ["Detroit", "Michigan"]],
-    ["weather in London England", ["London", null, "GB"]],
+    ["weather in London England", ["London", "England", "GB"]],
+    // Convergence round 2, R52 question/forecast furniture
+    ["What's the weather looking like?", null],
+    ["what is the weather looking like", null],
+    ["What's the weather supposed to be like?", null],
+    ["how's the weather looking", null],
+    ["weather looking like tomorrow", null],
+    ["What's the weather gonna be like?", null],
+    ["Weather in Looking Glass Michigan", ["Looking Glass", "Michigan"]],
+    ["Looking Glass Michigan weather", ["Looking Glass", "Michigan"]],
+    ["Weather in Chance Oklahoma", ["Chance", "Oklahoma"]],
+    ["Spring Lake Michigan chance of rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan chance of snow", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan likelihood of rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan probability of rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan risk of rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan rain chance", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan 50 percent chance of rain", ["Spring Lake", "Michigan"]],
+    ["Weather in Spring Lake Michigan chance of rain", ["Spring Lake", "Michigan"]],
+    ["chance of rain in Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    // R49 weather-word names carrying their region
+    ["Weather in Hurricane, Utah", ["Hurricane", "Utah"]],
+    ["Hurricane Utah weather", ["Hurricane", "Utah"]],
+    ["Weather in Tornado, West Virginia", ["Tornado", "West Virginia"]],
+    ["Weather in Storm Lake Iowa", ["Storm Lake", "Iowa"]],
+    ["Storm Lake Iowa weather", ["Storm Lake", "Iowa"]],
+    ["Weather in Lightning Ridge Australia", ["Lightning Ridge", null, "AU"]],
+    ["Weather in Rainy River Minnesota", ["Rainy River", "Minnesota"]],
+    ["Rainy River Minnesota weather", ["Rainy River", "Minnesota"]],
+    ["Weather in Speed Indiana", ["Speed", "Indiana"]],
+    ["Speed Indiana weather", ["Speed", "Indiana"]],
+    ["Weather in Level Plains Alabama", ["Level Plains", "Alabama"]],
+    ["Weather in Level Ohio", ["Level", "Ohio"]],
+    ["Weather in Snow Vermont", ["Snow", "Vermont"]],
+    ["Weather in Rain Oregon", ["Rain", "Oregon"]],
+    ["Weather in Wind Pennsylvania", ["Wind", "Pennsylvania"]],
+    ["Weather in Sea Level North Carolina", ["Sea Level", "North Carolina"]],
+    ["Sea Level North Carolina weather", ["Sea Level", "North Carolina"]],
+    ["Weather in Mount Snow Vermont", ["Mount Snow", "Vermont"]],
+    ["Mount Snow Vermont weather", ["Mount Snow", "Vermont"]],
+    ["Weather in Storm", null],
+    ["Weather in Hurricane", null],
+    // R50 sub-country region kept
+    ["Weather in Newport, Wales", ["Newport", "Wales", "GB"]],
+    ["Weather in Newport Wales", ["Newport", "Wales", "GB"]],
+    ["Weather in Cardiff, Wales", ["Cardiff", "Wales", "GB"]],
+    ["Weather in Edinburgh, Scotland", ["Edinburgh", "Scotland", "GB"]],
+    ["Weather in Edinburgh Scotland", ["Edinburgh", "Scotland", "GB"]],
+    ["Weather in Belfast, Northern Ireland", ["Belfast", "Northern Ireland", "GB"]],
+    ["Weather in Belfast Northern Ireland", ["Belfast", "Northern Ireland", "GB"]],
+    ["Newport Wales weather", ["Newport", "Wales", "GB"]],
+    ["Weather in Newport, Wales, UK", ["Newport", "Wales", "GB"]],
+    ["Weather in England Arkansas", ["England", "Arkansas"]],
+    ["Weather in Wales Alaska", ["Wales", "Alaska"]],
+    ["Weather in Scotland South Dakota", ["Scotland", "South Dakota"]],
+    // R48/R51 extract-door parity controls
+    ["Weather in Columbus IN", ["Columbus", "Indiana"]],
+    ["Weather in Toronto ON", ["Toronto", "Ontario", "CA"]],
+    ["Weather in Portland, me", ["Portland", "Maine"]],
+    ["Weather in Cape May, NJ", ["Cape May", "New Jersey"]],
+    ["Weather in Grand Haven on Friday", ["Grand Haven", null]],
+    ["Weather in Grand Haven for tomorrow", ["Grand Haven", null]],
+    ["wind speed Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["humidity level Spring Lake Michigan", ["Spring Lake", "Michigan"]],
+    ["May Oklahoma weather", ["May", "Oklahoma"]],
+    ["Cape May New Jersey weather", ["Cape May", "New Jersey"]],
   ];
   it("extract door matrix", () => {
     for (const [input, expected] of extractCases) {
@@ -4194,6 +4306,63 @@ describe("convergence audit matrix — whole place parser", () => {
     ["home", null],
     ["around here", null],
     ["local", null],
+    // Convergence round 2, R48 bare-door structure first
+    ["Columbus IN", ["Columbus", "Indiana"]],
+    ["Toronto ON", ["Toronto", "Ontario", "CA"]],
+    ["Columbus, IN", ["Columbus", "Indiana"]],
+    ["Toronto, ON", ["Toronto", "Ontario", "CA"]],
+    ["Columbus, in", ["Columbus", "Indiana"]],
+    ["Toronto, on", ["Toronto", "Ontario", "CA"]],
+    ["Portland, me", ["Portland", "Maine"]],
+    ["Augusta, me", ["Augusta", "Maine"]],
+    ["Bangor, me", ["Bangor", "Maine"]],
+    ["Cape May, NJ", ["Cape May", "New Jersey"]],
+    ["Cape May New Jersey", ["Cape May", "New Jersey"]],
+    ["May, Oklahoma", ["May", "Oklahoma"]],
+    ["May Oklahoma", ["May", "Oklahoma"]],
+    ["May", null],
+    ["Cape May", null],
+    // R49 weather-word names, bare door
+    ["Hurricane, Utah", ["Hurricane", "Utah"]],
+    ["Hurricane Utah", ["Hurricane", "Utah"]],
+    ["Tornado, West Virginia", ["Tornado", "West Virginia"]],
+    ["Rainy River Minnesota", ["Rainy River", "Minnesota"]],
+    ["Speed Indiana", ["Speed", "Indiana"]],
+    ["Level Plains Alabama", ["Level Plains", "Alabama"]],
+    ["Sea Level North Carolina", ["Sea Level", "North Carolina"]],
+    ["Mount Snow Vermont", ["Mount Snow", "Vermont"]],
+    ["Storm", null],
+    ["Hurricane", null],
+    // R50 sub-country region, bare door
+    ["Newport, Wales", ["Newport", "Wales", "GB"]],
+    ["Newport Wales", ["Newport", "Wales", "GB"]],
+    ["Cardiff Wales", ["Cardiff", "Wales", "GB"]],
+    ["Edinburgh, Scotland", ["Edinburgh", "Scotland", "GB"]],
+    ["Aberdeen Scotland", ["Aberdeen", "Scotland", "GB"]],
+    ["London, England", ["London", "England", "GB"]],
+    ["York England", ["York", "England", "GB"]],
+    ["Belfast, Northern Ireland", ["Belfast", "Northern Ireland", "GB"]],
+    ["Derry Northern Ireland", ["Derry", "Northern Ireland", "GB"]],
+    ["Wales Newport", ["Newport", "Wales", "GB"]],
+    ["Scotland Edinburgh", ["Edinburgh", "Scotland", "GB"]],
+    ["England Arkansas", ["England", "Arkansas"]],
+    ["Wales Alaska", ["Wales", "Alaska"]],
+    // R51 trailing forecast stacks, bare door
+    ["Grand Haven on Friday", ["Grand Haven", null]],
+    ["Grand Haven on Monday", ["Grand Haven", null]],
+    ["Spring Lake Michigan on Monday morning", ["Spring Lake", "Michigan"]],
+    ["Grand Haven for tomorrow", ["Grand Haven", null]],
+    ["Grand Haven for Friday morning", ["Grand Haven", null]],
+    ["Grand Haven for next week", ["Grand Haven", null]],
+    ["Grand Haven for the weekend", ["Grand Haven", null]],
+    ["Spring Lake Michigan for tomorrow morning", ["Spring Lake", "Michigan"]],
+    // R52 furniture, bare door
+    ["looking like", null],
+    ["supposed to be like", null],
+    ["chance of rain", null],
+    ["Looking Glass Michigan", ["Looking Glass", "Michigan"]],
+    ["Spring Lake Michigan chance of rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan looking like", ["Spring Lake", "Michigan"]],
   ];
   it("bare-answer door matrix", () => {
     for (const [input, expected] of bareCases) {
@@ -4222,6 +4391,12 @@ describe("convergence audit matrix — whole place parser", () => {
       ["what time is it around here", null],
       ["what time is it at home", null],
       ["what time is it", null],
+      ["what time is it in Hurricane, Utah", "Hurricane, Utah"],
+      ["what time is it in Newport, Wales", "Newport, Wales"],
+      ["what time is it in Sea Level North Carolina", "Sea Level North Carolina"],
+      ["what time is it in Columbus IN", "Columbus IN"],
+      ["what time is it in Grand Haven on Friday", "Grand Haven"],
+      ["what time is it in Grand Haven for tomorrow", "Grand Haven"],
     ];
     for (const [input, place] of timeCases) {
       expect(detectTimeIntent(input)).toEqual({ place });
@@ -4249,6 +4424,21 @@ describe("convergence audit matrix — whole place parser", () => {
       ["Ft. Worth Texas", ["Ft Worth", "Texas"]],
       ["Sunday River Maine", ["Sunday River", "Maine"]],
       ["Christmas Florida", ["Christmas", "Florida"]],
+      ["Hurricane Utah", ["Hurricane", "Utah"]],
+      ["Storm Lake Iowa", ["Storm Lake", "Iowa"]],
+      ["Rainy River Minnesota", ["Rainy River", "Minnesota"]],
+      ["Speed Indiana", ["Speed", "Indiana"]],
+      ["Level Plains Alabama", ["Level Plains", "Alabama"]],
+      ["Sea Level North Carolina", ["Sea Level", "North Carolina"]],
+      ["Mount Snow Vermont", ["Mount Snow", "Vermont"]],
+      ["Cape May New Jersey", ["Cape May", "New Jersey"]],
+      ["May Oklahoma", ["May", "Oklahoma"]],
+      ["Newport Wales", ["Newport", "Wales", "GB"]],
+      ["Edinburgh Scotland", ["Edinburgh", "Scotland", "GB"]],
+      ["London England", ["London", "England", "GB"]],
+      ["Belfast Northern Ireland", ["Belfast", "Northern Ireland", "GB"]],
+      ["Looking Glass Michigan", ["Looking Glass", "Michigan"]],
+      ["Chance Oklahoma", ["Chance", "Oklahoma"]],
     ];
     for (const [name, expected] of names) {
       check(extractExplicitPlace(`Weather in ${name}`), expected, name);

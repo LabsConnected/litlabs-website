@@ -61,6 +61,7 @@ import {
   normalizeCountry,
   sentenceSegments,
   splitPlacePhrase,
+  subcountryRegionFor,
   stripLeadingSentenceWords,
   stripTrailingPlaceFurniture,
   type ExplicitPlace,
@@ -288,7 +289,30 @@ function extractKeywordAdjacentPlace(
     .replace(/^[,;:\s]+/, "")
     .trim();
   for (;;) {
-    const stripped = stripLeadingSentenceWords(rest)
+    const leadStripped = stripLeadingSentenceWords(rest).trim();
+    // R49: suffix furniture never amputates a name already
+    // carrying its region ("Weather Speed Indiana" states
+    // Speed, Indiana — never bare Indiana). Sentence-word
+    // stripping above still runs ("weather outside Detroit
+    // Michigan" states Detroit).
+    const stated = splitPlacePhrase(
+      dropPrepositionBeforeRegion(leadStripped),
+    );
+    if (
+      stated &&
+      (stated.region || stated.country) &&
+      // Capitalized suffix word is the name ("Speed
+      // Indiana", "Level Plains Alabama"); lowercase is
+      // tail furniture ("wind speed Spring Lake Michigan"
+      // states Spring Lake, R44).
+      /^(?:Report|Conditions|Outlook|Update|Advisory|Warning|Watch|Speed|Level|Index)\s/.test(
+        leadStripped,
+      )
+    ) {
+      rest = leadStripped;
+      break;
+    }
+    const stripped = leadStripped
       .replace(
         /^(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index)\s+/i,
         "",
@@ -352,7 +376,10 @@ function extractKeywordAdjacentPlace(
   const offending = tokens.filter(
     (t, i) =>
       (LEADING_SENTENCE_WORDS.has(t.toLowerCase()) &&
-        !isCodeFormPlaceCode(t)) ||
+        !isCodeFormPlaceCode(t) &&
+        // R48: "may" inside a name carrying its region is
+        // the name ("Cape May New Jersey").
+        !(t.toLowerCase() === "may" && (place.region || place.country))) ||
       (t.toLowerCase() === "the" && i > 0),
   );
   if (
@@ -400,6 +427,7 @@ const LEADING_SENTENCE_WORDS = new Set([
   // "will" is here too; a genuine Will-led name carrying
   // its region reads through verbLedNameReads (R34).
   "should", "will", "would", "shall", "may", "might",
+  "supposed",
   "must", "do", "does", "did", "are", "was", "were", "am",
   "i", "you", "we", "they", "he", "she", "me", "us", "him",
   "her", "them", "bring", "pack", "need", "needs", "wear",
@@ -469,7 +497,7 @@ function findWeatherTails(message: string): number[] {
   // intent detector fires on ("rainy", "snowy", "windy")
   // tail like their nouns.
   const candidate =
-    /\b(?:what(?:['’]s|s| is)|how(?:['’]s|s| is)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|is it|will it|gonna|how hot|how cold|how windy|how humid|any (?:rain|snow)|(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index)|weather|temperature|forecast|rain|snow|wind|humidity|umbrella|rainy|snowy|windy)\b/giu;
+    /\b(?:what(?:['’]s|s| is)|how(?:['’]s|s| is)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|is it|will it|gonna|how hot|how cold|how windy|how humid|any (?:rain|snow)|(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index)|(?:\d+\s+)?(?:percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:rain|snow)\s+chance|looking like|weather|temperature|forecast|rain|snow|wind|humidity|umbrella|rainy|snowy|windy)\b/giu;
   const interrogative =
     /^(?:(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|any\s+(?:rain|snow)|(?:rain|snow)\s+coming|(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold)|(?:is it\s+)?gonna\s+(?:rain|snow)|how(?:['’]s|s| is)(?:\s+it)?\s+going to\s+(?:rain|snow)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?)\b/iu;
   // Polite suffixes end a bare tail with or without their
@@ -487,7 +515,7 @@ function findWeatherTails(message: string): number[] {
   // tail like the plain day forms.
   const timePhrase = String.raw`(?:(?:today|tomorrow|tonight)(?: ${dayPart})?|later (?:today|tonight)|this (?:week|weekend|${dayPart}|${dayName}(?: ${dayPart})?)|next (?:week|weekend|month|${dayName}(?: ${dayPart})?)|the weekend|${dayName}(?: ${dayPart})?)`;
   const bareTail = new RegExp(
-    String.raw`^(?:(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))?|rainy|snowy|windy)(?:[\s,;]+(?:forecast|weather|temperature|report|conditions|outlook|update|advisory|warning|watch|speed|level|index|like|(?:for|on|over)\s+${timePhrase}|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|(?:at|around) \d{1,2}(?::\d{2})?\s*(?:am|pm)?|right now|now|please|thanks|thank you))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast))\b.*)?\s*[?.!]*\s*$`,
+    String.raw`^(?:(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))?|(?:\d+\s+)?(?:percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:rain|snow)\s+chance|looking like|rainy|snowy|windy)(?:[\s,;]+(?:forecast|weather|temperature|report|conditions|outlook|update|advisory|warning|watch|speed|level|index|like|looking like|supposed to be like|(?:for|on|over)\s+${timePhrase}|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|(?:at|around) \d{1,2}(?::\d{2})?\s*(?:am|pm)?|right now|now|please|thanks|thank you))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast))\b.*)?\s*[?.!]*\s*$`,
     "iu",
   );
   const tails: number[] = [];
@@ -590,6 +618,7 @@ function leadingPlaceBeforeTail(
       ({ t, i }) =>
         (LEADING_SENTENCE_WORDS.has(t.toLowerCase()) &&
           !isCodeFormPlaceCode(t) &&
+          !(t.toLowerCase() === "may" && (place.region || place.country)) &&
           !(i >= firstSegmentTokens && isKnownPlaceCode(t.toLowerCase()))) ||
         // R45: "the" heads a genuine name only at the
         // start ("The Dalles Oregon"); inside the phrase
@@ -707,9 +736,22 @@ export function parsePlaceAnswer(message: string): ExplicitPlace | null {
     .split(/[^\p{L}'’-]+/u)
     .filter((t) => NAME_LEADING_WORDS.has(t));
   if (deferrable.length === 0) return place;
-  const cityFirst = place.city.split(/[\s,]+/).filter(Boolean)[0] ?? "";
-  return verbLedNameReads(place) &&
-    deferrable.every((t) => t === cityFirst.toLowerCase())
+  const cityTokens = place.city.split(/[\s,]+/).filter(Boolean);
+  const cityFirst = cityTokens[0] ?? "";
+  // R48: "may" inside a name carrying its region is the
+  // name wherever it stands ("Cape May, NJ"); imperative
+  // verbs inside the city still reject ("Grand Haven
+  // tell Michigan").
+  const mayInsideName =
+    Boolean(place.region || place.country) &&
+    deferrable.every(
+      (t) =>
+        t === "may" &&
+        cityTokens.some((c) => c.toLowerCase() === "may"),
+    );
+  return mayInsideName ||
+    (verbLedNameReads(place) &&
+      deferrable.every((t) => t === cityFirst.toLowerCase()))
     ? place
     : null;
 }
@@ -753,6 +795,7 @@ function parsePlaceAnswerInner(message: string): ExplicitPlace | null {
         /\s+(?:(?:current|local|hourly|daily)\s+)?(?:weather|temperature|forecast|conditions|rain|snow|wind|humidity|umbrella|rainy|snowy|windy)(?:\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))?\s*$/i,
         "",
       )
+      .replace(/\s+(?:looking like|supposed to be like)\s*$/i, "")
       .trim();
     if (stripped === trimmed) break;
     // Residue after a lone label completes no ask:
@@ -772,9 +815,32 @@ function parsePlaceAnswerInner(message: string): ExplicitPlace | null {
     trimmed = stripped;
   }
   if (!trimmed) return null;
+  // R48: place structure is read before furniture
+  // filters. A code-form trailing region ("Columbus IN",
+  // "Toronto ON") or a comma-slot code in any case
+  // ("Columbus, in") is the stated region, never the
+  // preposition it lowercases to; a modal word inside a
+  // name carrying its stated region ("Cape May, NJ",
+  // "May Oklahoma") is the name. The candidate parse
+  // decides; region-less shapes keep every filter.
+  const structured = splitPlacePhrase(
+    dropPrepositionBeforeRegion(stripLeadingSentenceWords(trimmed)),
+  );
+  const carriesRegion = Boolean(
+    structured && (structured.region || structured.country),
+  );
+  const finalToken = trimmed.match(/(?:^|[\s,])([A-Za-z]{2,3})\s*$/)?.[1];
+  const commaSlotCode =
+    finalToken !== undefined &&
+    /,\s*[A-Za-z]{2,3}\s*$/.test(trimmed) &&
+    isKnownPlaceCode(finalToken.toLowerCase());
   // A bare answer ending in a preposition is residue, not
   // a place ("Michigan in", "Florida near" — R37).
-  if (/\s(?:in|for|at|near|around|over|on|to)\s*$/i.test(trimmed)) {
+  if (
+    /\s(?:in|for|at|near|around|over|on|to)\s*$/i.test(trimmed) &&
+    !(finalToken && isCodeFormPlaceCode(finalToken)) &&
+    !commaSlotCode
+  ) {
     return null;
   }
   // Code form wins (R29): "OK" is Oklahoma and "NO" is
@@ -800,14 +866,29 @@ function parsePlaceAnswerInner(message: string): ExplicitPlace | null {
   // Hill Maryland", "Wind Gap Pennsylvania" — rain/snow/
   // wind are not in this set), and "the" heads a genuine
   // name only at the start ("The Dalles Oregon").
+  // Comma-slot tokens sit in the region slot (R9/R25): a
+  // lowercase code there ("Portland, me") is Maine, never
+  // the pronoun it spells (R48).
+  const commaSlotTokens = new Set(
+    trimmed
+      .split(",")
+      .slice(1)
+      .flatMap((seg) => seg.split(/[^\p{L}'’-]+/u))
+      .filter(Boolean)
+      .map((t) => t.toLowerCase()),
+  );
   if (
     !isCodeFormPlaceCode(trimmed) &&
-    (/\b(should|would|shall|may|might|must|do|does|did|is|are|was|were|am|bring|pack|need|needs|wear|grab|coming|needed|any|gonna|later|weather|forecast|temperature|humidity|umbrella|conditions|report|outlook|advisory|warning|watch)\b/i.test(
+    (/\b(should|would|shall|might|must|do|does|did|is|are|was|were|am|bring|pack|need|needs|wear|grab|coming|needed|any|gonna|later|weather|forecast|temperature|humidity|umbrella|conditions|report|outlook|advisory|warning|watch|supposed)\b/i.test(
       trimmed,
     ) ||
-      // Pronoun/determiner furniture, code form exempt:
-      // "Columbus IN US" and bare "ME" are codes, never
-      // the pronouns they lowercase to (R29).
+      // "may" is modal furniture only without a stated
+      // region; carrying one it is the name (R48).
+      (!carriesRegion && /\bmay\b/i.test(trimmed)) ||
+      // Pronoun/determiner furniture, code form and
+      // comma-slot codes exempt: "Columbus IN US", bare
+      // "ME", and "Portland, me" are codes, never the
+      // pronouns they lowercase to (R29/R48).
       trimmed
         .split(/[^\p{L}'’-]+/u)
         .filter(Boolean)
@@ -815,7 +896,12 @@ function parsePlaceAnswerInner(message: string): ExplicitPlace | null {
           (t) =>
             /^(?:i|you|we|they|he|she|me|us|him|her|them|an|a)$/i.test(
               t,
-            ) && !isCodeFormPlaceCode(t),
+            ) &&
+            !isCodeFormPlaceCode(t) &&
+            !(
+              commaSlotTokens.has(t.toLowerCase()) &&
+              isKnownPlaceCode(t.toLowerCase())
+            ),
         ) ||
       (/\bthe\b/i.test(trimmed) && !/^the\s/i.test(trimmed)))
   ) {
@@ -886,7 +972,13 @@ function parsePlaceAnswerInner(message: string): ExplicitPlace | null {
   for (const len of [2, 1]) {
     if (words.length <= len) continue;
     const phrase = words.slice(0, len).join(" ");
-    const stated = countryNameFor(phrase);
+    // R50: a leading sub-country name is the region
+    // ("Wales Newport" states Newport, Wales), never
+    // country context alone; the region strip below
+    // reads it.
+    const stated = subcountryRegionFor(phrase)
+      ? null
+      : countryNameFor(phrase);
     if (
       stated &&
       remainderIsRealPlace(words.slice(len)) &&

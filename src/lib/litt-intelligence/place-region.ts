@@ -192,6 +192,23 @@
  *    Michigan", "what should I wear in …").
  * R47 MID-NAME ABBREVIATIONS INCLUDE STE. ("Sault Ste.
  *    Marie"), extending R28.
+ * Convergence round 2 rules (full text in
+ * tool-executor-place.test.ts):
+ * R48 BARE-DOOR STRUCTURE BEFORE FURNITURE FILTERS:
+ *    code-form/comma-slot regions and a modal word inside
+ *    a name carrying its region read before the bare
+ *    door's sentence-furniture filters.
+ * R49 WEATHER-WORD NAMES CARRYING THEIR REGION READ
+ *    ("Hurricane, Utah", "Sea Level North Carolina");
+ *    without a region they state no place.
+ * R50 A SUB-COUNTRY REGION IS KEPT: Wales/Scotland/
+ *    England/Northern Ireland after a city is the region
+ *    constraint with country GB, never country alone.
+ * R51 TRAILING FORECAST STACKS STRIP WHOLE ("on Friday",
+ *    "for tomorrow") at every door.
+ * R52 QUESTION/FORECAST FURNITURE STATES NO PLACE
+ *    ("looking like", "chance of rain" never invent or
+ *    enter a city; region-carried names keep words).
  */
 
 import "server-only";
@@ -261,6 +278,27 @@ const AU_REGIONS: Record<string, string> = {
   sa: "South Australia", wa: "Western Australia", tas: "Tasmania",
   act: "Australian Capital Territory", nt: "Northern Territory",
 };
+
+/**
+ * GB constituent countries (R50): stated after a city they
+ * are the region constraint, not country context alone —
+ * "Newport, Wales" must never resolve to Newport, England.
+ * As city names carrying another region they stay the city
+ * ("England Arkansas", "Wales Alaska").
+ */
+const SUBCOUNTRY_REGIONS: Record<string, { region: string; country: string }> = {
+  wales: { region: "Wales", country: "GB" },
+  scotland: { region: "Scotland", country: "GB" },
+  england: { region: "England", country: "GB" },
+  "northern ireland": { region: "Northern Ireland", country: "GB" },
+};
+
+/** Sub-country region a phrase names (R50), or null. */
+export function subcountryRegionFor(
+  phrase: string,
+): { region: string; country: string } | null {
+  return SUBCOUNTRY_REGIONS[phrase.trim().toLowerCase()] ?? null;
+}
 
 /**
  * Known countries: stated code/name → canonical code + the country
@@ -592,6 +630,8 @@ export function regionMatchesAdmin1(
 
 /** Country a region phrase uniquely belongs to, or null. */
 function regionPhraseCountry(lower: string): string | null {
+  // A sub-country region belongs to GB (R50).
+  if (SUBCOUNTRY_REGIONS[lower]) return SUBCOUNTRY_REGIONS[lower].country;
   // A phrase that also reads as a US state ("WA") infers no
   // country — R8 precedence reads it as the state.
   if (US_STATES[lower]) return null;
@@ -615,6 +655,13 @@ export function knownRegionPhrase(
   const lower = phrase.trim().toLowerCase();
   if (!lower) return null;
   const code = normalizeCountry(country);
+  // A sub-country region reads in GB or unstated context
+  // (R50); under a stated other country it is not a region
+  // there ("Newport Wales" under US context states none).
+  const subcountry = SUBCOUNTRY_REGIONS[lower];
+  if (subcountry && (!code || code === subcountry.country)) {
+    return { region: subcountry.region, country: subcountry.country };
+  }
   const known =
     code === "AU"
       ? AU_REGIONS[lower]
@@ -656,6 +703,12 @@ const NON_CITY_WORDS = new Set([
   "watch", "speed", "level", "storm", "thunderstorm",
   "lightning", "tornado", "hurricane", "rainy", "snowy",
   "windy", "rain", "snow", "wind",
+  // R52 question/forecast furniture is never a lone city
+  // or a region slot ("looking like", "chance of rain");
+  // a name carrying its region keeps its words through
+  // the R49/R52 region-carried reading, not this set.
+  "chance", "likelihood", "probability", "risk", "percent",
+  "looking", "looks", "supposed", "like",
   "me",
   "well", "hey", "so", "okay", "ok", "alright", "all", "right",
   // R26 filler/greeting words: never a city, alone or as the
@@ -731,6 +784,9 @@ const PLACE_TERMINATORS = new Set([
   "rain", "snow", "wind", "storm", "thunderstorm",
   "lightning", "tornado", "hurricane", "rainy", "snowy",
   "windy", "day", "month", "year",
+  // R52 chance forms terminate a capture ("Spring Lake
+  // Michigan chance of rain" states Spring Lake).
+  "chance", "likelihood", "probability", "risk", "percent",
 ]);
 
 /**
@@ -1156,6 +1212,16 @@ export function dropPrepositionBeforeRegion(phrase: string): string {
  * strips while a remainder survives.
  */
 const TRAILING_FURNITURE_PATTERNS: RegExp[] = [
+  // R51 forecast stacks strip whole, preposition included:
+  // "Grand Haven on Friday" / "for tomorrow" / "on Monday
+  // morning" / "for the weekend" state Grand Haven, never
+  // a stranded "Grand Haven on".
+  /\s+(?:on|for)\s+(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?\s*$/i,
+  /\s+(?:on|for)\s+(?:this|next)\s+(?:week|weekend|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?\s*$/i,
+  /\s+for\s+(?:the\s+)?(?:weekend|week)\s*$/i,
+  // R52 chance tails end a stated place like weather tails.
+  /\s+(?:\d+\s+)?(?:percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storms?|thunderstorms?)\s*$/i,
+  /\s+(?:rain|snow)\s+chance\s*$/i,
   /\s+(?:at|around)\s+(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*$/i,
   /\s+all\s+(?:day|weekend|week|morning|afternoon|evening|night)\s*$/i,
   /\s+(?:during|over)\s+the\s+(?:weekend|week|day)\s*$/i,
@@ -1444,7 +1510,27 @@ function makePlace(
   city: string,
   region: string | null,
   country: string | null,
-): ExplicitPlace {
+): ExplicitPlace | null {
+  // R52: question/forecast furniture with no stated
+  // region/country states no place, never an invented
+  // city ("looking like", "supposed to be like", "chance
+  // of rain"). Carrying a region the words are a genuine
+  // name and read ("Looking Glass Michigan", "Chance
+  // Oklahoma"); "Looking Glass" without one still reads —
+  // only the furniture shapes reject.
+  if (!region && !country) {
+    const tokens = city.toLowerCase().split(/[\s,]+/).filter(Boolean);
+    const furniture =
+      tokens.some((t) =>
+        ["supposed", "like", "chance", "likelihood",
+          "probability", "risk", "percent"].includes(t),
+      ) ||
+      (tokens.length === 1 && tokens[0] === "looking") ||
+      tokens.some(
+        (t, i) => t === "looking" && tokens[i + 1] === "like",
+      );
+    if (furniture) return null;
+  }
   return country ? { city, region, country } : { city, region };
 }
 
@@ -1462,6 +1548,9 @@ export function isPrepositionWord(word: string): boolean {
  */
 export const NAME_LEADING_WORDS = new Set([
   "tell", "show", "build", "make", "change", "read", "why",
+  // R48: "May Oklahoma" is a name carrying its region;
+  // region-less "may" stays modal furniture at the doors.
+  "may",
   // R43: "Will County Illinois" is a name carrying its
   // region; "Will I need an umbrella" carries none and
   // rejects as the question it is.
@@ -1512,6 +1601,26 @@ function cleanToken(word: string): string {
 }
 
 /**
+ * True when words are exactly a stated region/country label
+ * ("North Carolina", "Vermont", "Wales", "Ontario Canada") —
+ * the label a terminator name word precedes (R49).
+ */
+function remainderIsRegionLabel(words: string[]): boolean {
+  if (words.length === 0 || words.length > 3) return false;
+  const phrase = words.join(" ");
+  if (knownRegionPhrase(phrase) !== null) return true;
+  if (countryNameFor(phrase) !== null) return true;
+  if (words.length >= 2) {
+    const head = words.slice(0, -1).join(" ");
+    return (
+      knownRegionPhrase(head) !== null &&
+      countryNameFor(words[words.length - 1]) !== null
+    );
+  }
+  return false;
+}
+
+/**
  * Tokenize one comma segment, applying the forecast-terminator
  * cut (only after at least one place word, so a segment STARTING
  * with one — "this week" — is dropped by the caller, not
@@ -1522,6 +1631,18 @@ function tokenizeSegment(segment: string): string[] {
   const cut = words.findIndex(
     (w, i) =>
       i > 0 &&
+      // R49: a terminator word followed by exactly a
+      // stated region/country label is a name word, never
+      // an amputation ("Sea Level North Carolina", "Mount
+      // Snow Vermont") — unless the words before it
+      // already state a region, where it is trailing
+      // weather furniture after a stated place (R42).
+      !(
+        PLACE_TERMINATORS.has(furnitureBase(w)) &&
+        remainderIsRegionLabel(words.slice(i + 1)) &&
+        !remainderIsRegionLabel(words.slice(0, i).slice(-2)) &&
+        !remainderIsRegionLabel(words.slice(0, i).slice(-1))
+      ) &&
       (PLACE_TERMINATORS.has(furnitureBase(w)) ||
         // Clock furniture terminates too (R42): "Spring Lake
         // Michigan at five" / "at 5pm" state Spring Lake.
@@ -1588,7 +1709,22 @@ function tokenizeSegment(segment: string): string[] {
   return words;
 }
 
-function isPlaceWords(words: string[]): boolean {
+/**
+ * Name words that read only carrying a stated region/
+ * country (R49, extending the season-led reading): weather
+ * words and seasons heading or forming a genuine name
+ * ("Hurricane Utah", "Storm Lake Iowa", "Speed Indiana",
+ * "Spring Texas"). Without a region they are topic words
+ * stating no place (closed limit L5).
+ */
+const REGION_CARRIED_NAME_WORDS = new Set([
+  "hurricane", "tornado", "storm", "thunderstorm",
+  "lightning", "rainy", "snowy", "windy", "rain", "snow",
+  "wind", "level", "speed", "chance",
+  "spring", "summer", "fall", "autumn", "winter",
+]);
+
+function isPlaceWords(words: string[], regionStated = false): boolean {
   if (words.length === 0 || words.length > 5) return false;
   // A bare number is not a city (a 5-digit ZIP is handled before
   // this; "123" alone must not parse as a place).
@@ -1598,6 +1734,12 @@ function isPlaceWords(words: string[]): boolean {
   if (
     NON_PLACE_STARTERS.has(words[0].toLowerCase()) &&
     !isCodeFormPlaceCode(words[0]) &&
+    // R49: a weather-word name carrying its region reads
+    // ("Storm Lake Iowa", "Level Plains Alabama").
+    !(
+      regionStated &&
+      REGION_CARRIED_NAME_WORDS.has(words[0].toLowerCase())
+    ) &&
     // R45: a determiner-led genuine name carrying more
     // name words reads ("The Dalles", "The Hague", "The
     // Bronx"); determiner furniture does not ("the city",
@@ -1619,6 +1761,14 @@ function isPlaceWords(words: string[]): boolean {
     words.every(
       (w) =>
         NON_CITY_WORDS.has(furnitureBase(w)) && !isCodeFormPlaceCode(w),
+    ) &&
+    // R49: a lone weather/season word carrying its region
+    // is the name ("Hurricane Utah", "Spring Texas").
+    !(
+      regionStated &&
+      words.every((w) =>
+        REGION_CARRIED_NAME_WORDS.has(furnitureBase(w)),
+      )
     )
   ) {
     return false;
@@ -1644,6 +1794,11 @@ function segmentCountry(
   codeSlot = false,
 ): string | null {
   const lower = phrase.trim().toLowerCase();
+  // R50: a sub-country name in a segment slot is the
+  // region, never country context alone ("Newport,
+  // Wales" keeps Wales; the comma logic reads it as the
+  // region slot and infers GB).
+  if (SUBCOUNTRY_REGIONS[lower]) return null;
   const known = COUNTRIES[lower];
   if (known) {
     // Code form (R13): a short country code reads only
@@ -1762,7 +1917,7 @@ export function splitPlacePhrase(
     // part of the city name the geocoder is asked for.
     const cityWords =
       segments.length >= 3 ? segments[0] : segments.slice(0, -1).flat();
-    if (regionWords.length > 4 || !isPlaceWords(cityWords)) return null;
+    if (regionWords.length > 4 || !isPlaceWords(cityWords, true)) return null;
     // Code form wins in the region slot too (R29):
     // "Portland, ME" and "Tulsa, OK" state their region;
     // the slot is an explicit code slot, so a lowercase
@@ -1857,7 +2012,7 @@ function splitSingleSegment(
         stated &&
         !regionNameWins &&
         (!country || stated === country) &&
-        isPlaceWords(words.slice(0, -len))
+        isPlaceWords(words.slice(0, -len), true)
       ) {
         country = stated;
         trailing = { kind: "country", phrase, value: stated, country: stated };
@@ -1902,14 +2057,12 @@ function splitSingleSegment(
     break;
   }
 
-  // A lone season word carrying its region is a genuine
-  // name ("Spring Texas"); without the region it states
-  // no place (R34 season-led class).
-  const seasonCity =
-    cityWords.length === 1 &&
-    /^(?:spring|summer|fall|autumn|winter)$/i.test(cityWords[0]) &&
-    (region !== null || country !== null);
-  if (!seasonCity && !isPlaceWords(cityWords)) return null;
+  // A weather/season word carrying its region is a
+  // genuine name ("Hurricane Utah", "Spring Texas");
+  // without the region it states no place (R49/L5).
+  if (!isPlaceWords(cityWords, region !== null || country !== null)) {
+    return null;
+  }
   return { cityWords, region, country, trailing };
 }
 
