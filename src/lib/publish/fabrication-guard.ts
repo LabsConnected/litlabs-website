@@ -930,6 +930,16 @@ export interface HoursClaimMatch {
  * forms; placeholder phrases read across markup
  * boundaries. A pipe separates a table row's label from
  * its ranges ("Monday | 9 AM – 8 PM").
+ *
+ * Convergence follow-up (matrix rules R13–R15): framing
+ * inside a claim defeats list inheritance — only a bare
+ * row inherits; a noun-phrase heading with a trailing
+ * relative clause ("Workshops We Offer") still governs,
+ * while a genuine sentence never does; a singular
+ * "… Time" label ("Story Time:") names an activity
+ * period at both doors, framing/business/seasonal heads
+ * excepted, and plural "… Times"/"Schedule" still
+ * require an activity noun (L4).
  */
 export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   const weekday = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?`;
@@ -1318,8 +1328,25 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
       }
       return "label";
     }
-    // A schedule/times segment naming no activity noun
-    // is checked (closed limit L4).
+    // R15: a singular "… Time" segment names an activity
+    // period ("Story Time", "Craft Time", "Toddler
+    // Time") and assigns its row to that activity, at
+    // both doors. Framing, availability, and
+    // business/seasonal heads ("Closing Time",
+    // "Business Time", "Holiday Time") are the business's
+    // hours and stay checked; a business noun with its
+    // time was already returned checked above.
+    const timeLabel = trimmed.match(/^(.+?)\s+time$/i);
+    if (timeLabel) {
+      return /\b(?:closing|business|store|shop|office|local|current|summer|winter|holiday|seasonal|delivery)\b/i.test(
+        timeLabel[1],
+      )
+        ? null
+        : "label";
+    }
+    // A schedule or plural-times segment naming no
+    // activity noun is checked (closed limit L4); a bare
+    // "Time" segment names nothing and is checked too.
     if (/\b(?:schedule|times?)\b/i.test(trimmed)) return null;
     return colon ? "label" : null;
   };
@@ -1486,11 +1513,38 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
       // ("We offer classes for all ages.", "Our classes
       // are fun."). A prior section's sentence therefore
       // never labels the next section's hours.
+      // R14: shape, not verb presence — a noun phrase
+      // with a trailing relative clause ("Workshops We
+      // Offer", "Classes You Can Take") is still a
+      // label. Strip that clause (head noun phrase, then
+      // relative pronoun, optional modal, one finite
+      // verb, and no second finite verb after it) and
+      // read what remains: a pronoun-first head or a
+      // verb left in the head is a sentence ("Classes
+      // we offer are fun" keeps its second verb and
+      // never governs).
+      const finiteVerb =
+        String.raw`(?:is|are|was|were|has|have|offers?|runs?|meets?|starts?|begins?|holds?|takes?|happens?|includes?|features?|provides?|welcomes?)`;
+      const relativeClause = segment?.match(
+        new RegExp(
+          String.raw`^(.+?)\s+(?:that|which|who|we|you|they|he|she|it|i|(?:our|your|their|the|this)\s+\w+)(?:\s+(?:can|could|will|would|may|might|do|does|did|have|has|had))?\s+` +
+            finiteVerb +
+            String.raw`\b(.*)$`,
+          "i",
+        ),
+      );
+      const labelHead =
+        relativeClause &&
+        !new RegExp(String.raw`\b` + finiteVerb + String.raw`\b`, "i").test(
+          relativeClause[2],
+        )
+          ? relativeClause[1]
+          : segment;
       const clauseSegment =
-        segment !== undefined &&
-        (/^(?:we|you|they|he|she|it|i)\b/i.test(segment) ||
-          /\b(?:is|are|was|were|has|have|offers?|runs?|meets?|starts?|begins?|holds?|takes?|happens?|includes?|features?|provides?|welcomes?)\b/i.test(
-            segment,
+        labelHead !== undefined &&
+        (/^(?:we|you|they|he|she|it|i)\b/i.test(labelHead) ||
+          new RegExp(String.raw`\b` + finiteVerb + String.raw`\b`, "i").test(
+            labelHead,
           ));
       if (
         segment !== undefined &&
@@ -1517,8 +1571,14 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
     // row; after a sentence-form event it needs a list
     // joiner in the same block.
     const gapWords = gap.match(/[A-Za-z][A-Za-z'’-]*/g) ?? [];
+    // R13: framing inside the claim defeats inheritance.
+    // Inheritance assigns only a bare row; a row carrying
+    // its own explicit opening framing ("Open weekdays
+    // 9 AM – 8 PM" after an open-house row) is read on
+    // its own statement (R2/R7), at any boundary shape.
     const inherited: boolean =
       prevForm !== null &&
+      !/^\s*open\b/i.test(claim.text) &&
       !/[.!?;\f]/.test(gap) &&
       gapWords.every((w) => /^(?:and|or)$/i.test(w)) &&
       (prevForm === "label" ||

@@ -79,6 +79,35 @@ import { substituteUnverifiedFacts } from "./placeholder-settlement";
  *     carries no day, time, hours framing, or comma
  *     clause — those end the activity statement as
  *     before (R7).
+ *  R13 Framing inside the claim defeats inheritance.
+ *     List inheritance (R3/R4/R7) assigns only a bare
+ *     row. A row carrying its own explicit opening
+ *     framing ("Open weekdays 9 AM – 8 PM" after an
+ *     open-house row, at any boundary shape) is checked
+ *     on its own statement, exactly as R2/R7/R11 state;
+ *     inheritance never overrides framing the row
+ *     itself carries.
+ *  R14 R10 reads sentence shape, not verb presence. A
+ *     noun-phrase heading with a trailing relative
+ *     clause ("Workshops We Offer", "Classes You Can
+ *     Take", "Workshops Our Staff Offers") is still a
+ *     label and governs its row; a
+ *     genuine sentence — pronoun-first ("We offer
+ *     classes"), copula main clause ("Classes are
+ *     fun"), a second finite verb after the relative
+ *     clause ("Classes we offer are fun"), or a
+ *     question — never governs.
+ *  R15 A singular "… Time" label names an activity
+ *     period. "Story Time:", "Craft Time:", "Toddler
+ *     Time:" assign their row to the named activity at
+ *     both doors, as L4's activity reading states;
+ *     the schedule/times check no longer returns null
+ *     before that reading. Framing, availability, and
+ *     business/seasonal/availability heads ("Closing
+ *     Time", "Business Time", "Holiday Time",
+ *     "Delivery Time") stay checked,
+ *     and plural "… Times" / "… Schedule" still
+ *     require an activity noun (L4).
  *
  * CLOSED LIMITS — input classes deliberately not read or
  * not checked, and why each is honest rather than wrong.
@@ -98,12 +127,15 @@ import { substituteUnverifiedFacts } from "./placeholder-settlement";
  *     label colon and no scheduling verb, can still be
  *     read as hours and checked — flagged or
  *     substituted, never silently passed.
- *  L4 A schedule/times heading governs only when it
- *     names an activity noun ("Class Schedule").
- *     "Yoga Schedule", "Grooming Schedule", and kin are
+ *  L4 A schedule or plural-times heading governs only
+ *     when it names an activity noun ("Class
+ *     Schedule", "Class Times"). "Yoga Schedule",
+ *     "Grooming Schedule", "Story Times", and kin are
  *     checked: a named schedule is as likely the
  *     business's availability as an activity's, and
- *     checking is the honest reading.
+ *     checking is the honest reading. The singular
+ *     "… Time" form names the activity period itself
+ *     and is R15, not this limit.
  *  L5 Qualified business nouns keep the session reading
  *     ("Dental clinic: Monday …", "Vaccination clinic:
  *     …") and gathering-noun closures keep the activity
@@ -119,7 +151,8 @@ import { substituteUnverifiedFacts } from "./placeholder-settlement";
  *     after a label-form activity row with only list
  *     furniture between reads as that label's next row,
  *     including across block markup. A heading, section
- *     break, framing, statement boundary, or gap words
+ *     break, framing — in the gap or inside the row
+ *     itself (R13) — statement boundary, or gap words
  *     return it to the hours grammar (R4).
  *  L8 Non-hours fact patterns (contact details, ratings,
  *     years, review counts) read contiguous text. A
@@ -251,6 +284,10 @@ describe("matrix C — headings and labels classify one way at both doors", () =
     "Bookings", "Schedule", "Clinic Schedule", "Practice Schedule",
     "Opening Times", "Hours of Operation", "When We Are Open",
     "Visit Us", "Visit the Shop", "Location", "Services", "Note",
+    // R15 exceptions: framing/business/seasonal "… Time"
+    // heads stay checked at both doors.
+    "Closing Time", "Business Time", "Holiday Time", "Clinic Time",
+    "Delivery Time",
   ];
   for (const h of checked) {
     it(`heading "${h}" keeps its row checked`, () => {
@@ -270,6 +307,12 @@ describe("matrix C — headings and labels classify one way at both doors", () =
     "Classes", "Puppy Class", "Yoga Classes", "Class Schedule",
     "Session Times", "Class Times", "Open House", "Grand Opening",
     "Happy Hour", "Happy Hours", "Class Appointments",
+    // R15: singular "… Time" names the activity period.
+    "Story Time", "Craft Time", "Toddler Time", "Nap Time", "Tea Time",
+    // R14: noun phrase + trailing relative clause governs.
+    "Workshops We Offer", "Classes We Offer", "Workshops That We Offer",
+    "Classes You Can Take", "Workshops We Offer Weekly",
+    "Lessons We Provide", "Tours We Run", "Workshops Our Staff Offers",
   ];
   for (const h of activity) {
     it(`heading "${h}" assigns its row to the activity`, () => {
@@ -397,6 +440,25 @@ describe("matrix E — list inheritance and governing segments", () => {
     "<p>Puppy class: Saturday 10 AM – 11 AM</p><section><p>Monday: 9 AM – 8 PM</p></section>",
     // Sentence-form event lends nothing across a row break.
     "<ul><li>Join us for an open house Saturday 10 AM – 11 AM</li><li>Sunday: 10 AM – 11 AM</li></ul>",
+    // R13: framing inside the row defeats inheritance at
+    // every boundary shape — the framed row is checked
+    // on its own statement.
+    "<div>Open house: Saturday 10 AM – 11 AM</div><div>Open weekdays 9 AM – 8 PM</div>",
+    "<ul><li>Open house: Saturday 10 AM – 11 AM</li><li>Open weekdays 9 AM – 8 PM</li></ul>",
+    "<div>Puppy class: Saturday 10 AM – 11 AM</div><div>Open daily 9 AM – 8 PM</div>",
+    "<h2>Classes</h2><ul><li>Saturday: 10 AM – 11 AM</li><li>Open weekdays 9 AM – 8 PM</li></ul>",
+    "<table><tr><td>Open house</td><td>Saturday 10 AM – 11 AM</td></tr><tr><td>Open weekdays 9 AM – 8 PM</td></tr></table>",
+    "<p>Our free class runs 10 AM – 11 AM on Saturday, Open weekdays 9 AM – 8 PM</p>",
+    "<div>Open house: Saturday 10 AM – 11 AM</div><div>Open each day 9 AM – 8 PM</div>",
+    "<div>Open house: Saturday 10 AM – 11 AM</div><div>Open on weekends</div>",
+    "<h2>Classes</h2><p>Open weekdays 9 AM – 8 PM</p>",
+    // R14: genuine sentences still never govern, in
+    // every sentence shape.
+    "<h2>We Offer Classes</h2><p>Saturday: 10 AM – 11 AM</p>",
+    "<h2>Classes Are Fun</h2><p>Saturday: 10 AM – 11 AM</p>",
+    "<h2>Classes We Offer Are Fun</h2><p>Saturday: 10 AM – 11 AM</p>",
+    "<h2>What Classes Do We Offer?</h2><p>Saturday: 10 AM – 11 AM</p>",
+    "<h2>Services We Offer</h2><p>Monday: 9 AM – 8 PM</p>",
   ];
   for (const html of checkedAfter) {
     it(`checks row after ${html.slice(0, 60)}…`, () => {
@@ -458,6 +520,29 @@ describe("matrix G — settlement substitutes exactly the flagged claims", () =>
     for (const html of [
       "<ul><li>Open house: Saturday 10 AM – 11 AM</li><li>Sunday: 10 AM – 11 AM</li></ul>",
       P("Join us Saturday 10 AM – 11 AM for puppy class at our studio."),
+    ]) {
+      const { files, substitutions } = settled(html);
+      expect(substitutions, html).toEqual([]);
+      expect(files[0].content).toBe(html);
+    }
+  });
+
+  it("R13: a framed row after an event row substitutes, event row stands", () => {
+    const html =
+      "<div>Open house: Saturday 10 AM – 11 AM</div><div>Open weekdays 9 AM – 8 PM</div>";
+    const { files, substitutions } = settled(html);
+    expect(substitutions).toHaveLength(1);
+    expect(files[0].content).toContain("Open house: Saturday 10 AM – 11 AM");
+    expect(files[0].content).toContain("[Your opening hours]");
+    expect(files[0].content).not.toContain("9 AM – 8 PM");
+  });
+
+  it("R14/R15: activity headings and Time labels are byte-identical", () => {
+    for (const html of [
+      "<h2>Workshops We Offer</h2><p>Saturday: 10 AM – 11 AM</p>",
+      P("Story Time: Saturday 10 AM – 11 AM"),
+      P("Craft Time: Saturday 10 AM – 11 AM"),
+      P("Toddler Time: Saturday 10 AM – 11 AM"),
     ]) {
       const { files, substitutions } = settled(html);
       expect(substitutions, html).toEqual([]);
@@ -618,6 +703,11 @@ describe("matrix J — stated limits behave as stated", () => {
   it("L4 schedule headings without an activity noun are checked", () => {
     expect(hoursFlagged("<h2>Yoga Schedule</h2><p>Saturday: 10 AM – 11 AM</p>")).toBe(true);
     expect(hoursFlagged("<h2>Grooming Schedule</h2><p>Monday: 9 AM – 8 PM</p>")).toBe(true);
+    // Plural "… Times" is a schedule listing (L4); the
+    // singular "… Time" names the period itself (R15).
+    expect(hoursFlagged(P("Story Times: Saturday 10 AM – 11 AM"))).toBe(true);
+    expect(hoursFlagged(P("Story Time: Saturday 10 AM – 11 AM"))).toBe(false);
+    expect(hoursFlagged(P("Closing Time: Monday 9 AM – 8 PM"))).toBe(true);
   });
 
   it("L5 qualified business nouns and gathering nouns keep session reading", () => {
