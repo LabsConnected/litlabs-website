@@ -58,10 +58,32 @@ describe("BoardPanel chrome", () => {
     expect(screen.getByText("panel body")).toBeInTheDocument();
   });
 
-  it("pointer down anywhere on the panel brings it to the front", () => {
+  it("pointer down anywhere on the panel brings it to the front (desktop)", () => {
     const handlers = renderPanel();
     fireEvent.pointerDown(screen.getByTestId("board-panel-preview"), { pointerId: 1 });
     expect(handlers.onBringToFront).toHaveBeenCalledWith("preview");
+  });
+
+  it("stacked (phone) mode never brings a panel to front on pointer down — switching is the nav's job, not a scroll-start side effect", () => {
+    const handlers = renderPanel({ stacked: true });
+    fireEvent.pointerDown(screen.getByTestId("board-panel-preview"), { pointerId: 1 });
+    expect(handlers.onBringToFront).not.toHaveBeenCalled();
+  });
+
+  it("stacked + hidden renders display:none but keeps the panel's content mounted", () => {
+    renderPanel({ stacked: true, hidden: true });
+    const panel = screen.getByTestId("board-panel-preview");
+    expect(panel.style.display).toBe("none");
+    // State-preserving: the child content is still in the DOM, just
+    // not visible — never unmounted by going out of front.
+    expect(screen.getByText("panel body")).toBeInTheDocument();
+  });
+
+  it("stacked + front (visible) fills the available sheet height instead of a clamped band", () => {
+    renderPanel({ stacked: true, hidden: false, front: true });
+    const panel = screen.getByTestId("board-panel-preview");
+    expect(panel.style.display).toBe("flex");
+    expect(panel.style.flex).toBe("1 1 auto");
   });
 
   it("dragging the header moves the panel by the pointer delta", () => {

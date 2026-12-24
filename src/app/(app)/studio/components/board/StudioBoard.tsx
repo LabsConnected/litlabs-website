@@ -518,17 +518,15 @@ export default function StudioBoard({
     else store.getState().bringToFront(scope, id);
   };
 
-  /** Phone bottom-nav jump: summon the panel if needed, then scroll
-   *  it into view in the stack. Panels are never unmounted by a jump,
-   *  so their internal state (composer draft, preview, scroll inside
-   *  the panel) survives. */
+  /** Phone bottom-nav jump: summon the panel, making it the front
+   *  (and therefore the only visible) one. No scrolling is involved —
+   *  the panel that isn't front renders display:none rather than
+   *  sitting somewhere else to scroll to, so panels are never
+   *  unmounted by a jump and their internal state (composer draft,
+   *  preview, scroll inside the panel) survives. */
   const jumpToPanel = (id: BoardPanelId) => {
     summon(id);
     setMobileSheetOpen(false);
-    window.setTimeout(() => {
-      const el = containerRef.current?.querySelector(`[data-panel-id="${id}"]`);
-      el?.scrollIntoView({ block: "start", behavior: "smooth" });
-    }, 60);
   };
 
   const setScale = (nextScale: number) => {
@@ -567,19 +565,6 @@ export default function StudioBoard({
     visibleNow.length > 0
       ? visibleNow.reduce((front, p) => (p.z > front.z ? p : front), visibleNow[0]).id
       : null;
-  // Phone no-project stack (walk fix, 2026-12-18): in the narrow
-  // stack with NO project selected, every open panel renders the
-  // same "Select or start a project" placeholder, so the phone
-  // showed a tower of identical empty boxes (the QA scan counted 8).
-  // The Board Tools Contract's no-project state is ONE compact,
-  // honest starting point — so the stack renders only the front
-  // panel's placeholder. The phone bottom nav still works: summoning
-  // a panel brings it to front, and the front panel is the one that
-  // renders. Desktop, and the phone WITH a project, are unchanged.
-  const stackPanels =
-    narrow && noProject
-      ? visibleNow.filter((p) => p.id === frontPanelId)
-      : visibleNow;
   const presetNames = Object.keys(layout.presets).sort();
   const zoomPercent = Math.round((viewport.scale || 1) * 100);
   const menuButton =
@@ -667,13 +652,16 @@ export default function StudioBoard({
       }}
     >
       {/* World layer — panels live in board coordinates under pan/zoom.
-          On the phone the same panels render as one full-width stack
-          in a scroll column (no transform, no absolute geometry). */}
+          On the phone, exactly one panel (the front one) fills this
+          area edge to edge; every other open panel stays mounted
+          (state preserved) but renders display:none via BoardPanel's
+          `hidden` prop — never a scroll stack, never a partial
+          preview (no transform, no absolute geometry either). */}
       <div
         ref={worldRef}
         className={
           narrow
-            ? "absolute inset-0 flex flex-col gap-3 overflow-y-auto p-3 pb-24"
+            ? "absolute inset-0 flex flex-col p-3 pb-24"
             : "absolute left-0 top-0 h-full w-full"
         }
         style={
@@ -685,7 +673,7 @@ export default function StudioBoard({
               }
         }
       >
-        {stackPanels.map((panel) => {
+        {visibleNow.map((panel) => {
           const PanelIcon = PANEL_ICONS[panel.id];
           return (
           <BoardPanel
@@ -696,6 +684,7 @@ export default function StudioBoard({
             zIndex={panel.z}
             maximized={panel.maximized}
             stacked={narrow}
+            hidden={narrow && panel.id !== frontPanelId}
             icon={<PanelIcon size={13} />}
             status={statusForPanel(panel.id)}
             front={panel.id === frontPanelId}

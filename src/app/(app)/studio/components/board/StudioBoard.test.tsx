@@ -536,10 +536,16 @@ describe("StudioBoard phone layout (Finish Spec)", () => {
       </ThemeProvider>,
     );
     // Three panels are open by default (preview, files, media) and
-    // each would render the "Select or start a project" placeholder —
-    // on the phone only the front one renders.
+    // each would render the "Select or start a project" placeholder.
+    // All three stay mounted (state-preserving), but on the phone
+    // only the front one is actually visible — the rest render
+    // display:none, never a partial/peeking tower of empty boxes.
     const placeholders = screen.getAllByText("Select or start a project");
-    expect(placeholders).toHaveLength(1);
+    expect(placeholders).toHaveLength(3);
+    const visible = placeholders.filter(
+      (el) => !el.closest("[data-panel-id]")?.getAttribute("style")?.includes("display: none"),
+    );
+    expect(visible).toHaveLength(1);
     vi.unstubAllGlobals();
   });
 
@@ -597,6 +603,74 @@ describe("StudioBoard phone layout (Finish Spec)", () => {
     // and no chat panel mounts.
     expect(store.getState().scopes[SCOPE].panels.chat.open).toBe(false);
     expect(screen.queryByTestId("board-panel-chat")).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
+  function panelIsHidden(id: string): boolean {
+    return (
+      document.querySelector(`[data-panel-id="${id}"]`)?.getAttribute("style")?.includes("display: none") ?? false
+    );
+  }
+
+  it("with a project selected, only the front panel is visible — others stay mounted but hidden, never a partial preview", () => {
+    mockPhoneViewport();
+    renderBoard();
+    // Default z order (BOARD_PANEL_INVENTORY) makes "media" the
+    // frontmost of the three default-open website panels.
+    expect(panelIsHidden("media")).toBe(false);
+    expect(panelIsHidden("preview")).toBe(true);
+    expect(panelIsHidden("files")).toBe(true);
+    // All three stay mounted — state-preserving, not torn down just
+    // because they aren't the one currently shown.
+    expect(screen.getByTestId("board-panel-preview")).toBeInTheDocument();
+    expect(screen.getByTestId("board-panel-files")).toBeInTheDocument();
+    expect(screen.getByTestId("board-panel-media")).toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
+
+  it("switching via the bottom nav tool strip shows the tapped panel and hides the previous front panel, without unmounting either", () => {
+    mockPhoneViewport();
+    renderBoard();
+    expect(panelIsHidden("media")).toBe(false);
+    expect(panelIsHidden("files")).toBe(true);
+    fireEvent.click(screen.getByTestId("board-mobile-nav-files"));
+    expect(panelIsHidden("files")).toBe(false);
+    expect(panelIsHidden("media")).toBe(true);
+    // Still mounted — switching hides, it never unmounts.
+    expect(screen.getByTestId("board-panel-media")).toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
+
+  it("closing the front panel selects the next open panel as the new front", () => {
+    mockPhoneViewport();
+    renderBoard();
+    expect(panelIsHidden("media")).toBe(false); // media starts front
+    fireEvent.click(screen.getByTestId("board-panel-close-media"));
+    // Closed is a different lifecycle state than hidden — it leaves
+    // visiblePanels entirely, so it unmounts (same as before this fix).
+    expect(screen.queryByTestId("board-panel-media")).toBeNull();
+    // files has the next-highest z among what remains open.
+    expect(panelIsHidden("files")).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it("minimizing the front panel selects the next open panel as the new front", () => {
+    mockPhoneViewport();
+    renderBoard();
+    expect(panelIsHidden("media")).toBe(false);
+    fireEvent.click(screen.getByTestId("board-panel-minimize-media"));
+    expect(screen.queryByTestId("board-panel-media")).toBeNull();
+    expect(panelIsHidden("files")).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it("touching the visible front panel never reorders the stack — scrolling inside it must not trigger panel switching", () => {
+    mockPhoneViewport();
+    renderBoard();
+    const before = store.getState().scopes[SCOPE].panels.media.z;
+    fireEvent.pointerDown(screen.getByTestId("board-panel-media"), { pointerId: 9 });
+    expect(store.getState().scopes[SCOPE].panels.media.z).toBe(before);
+    expect(panelIsHidden("media")).toBe(false);
     vi.unstubAllGlobals();
   });
 });

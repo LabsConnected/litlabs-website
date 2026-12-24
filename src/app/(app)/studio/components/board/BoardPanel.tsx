@@ -148,10 +148,15 @@ export interface BoardPanelProps {
    *  tracks the cursor 1:1 in board coordinates while zoomed out. */
   scale?: number;
   /** Phone layout (Studio Finish Spec): the panel renders in normal
-   *  flow, full width, at a touch height — no absolute geometry, no
-   *  drag, no resize handles. The board stacks panels vertically and
-   *  the user scrolls between them. */
+   *  flow, full width, filling the sheet — no absolute geometry, no
+   *  drag, no resize handles. Exactly one panel is visible at a time
+   *  (the front one); switching happens via the bottom nav, not by
+   *  scrolling or tapping a panel into focus. */
   stacked?: boolean;
+  /** Phone layout only: this panel is open but not the front one, so
+   *  it stays mounted (state, iframes, scroll position all survive)
+   *  but renders display:none — never a partial/peeking sliver. */
+  hidden?: boolean;
   /** Panel icon for the header (Kimi wiring item 2): the same glyph the
    *  toolbar summons this panel with, so headers and toolbar read as
    *  one system. */
@@ -180,6 +185,7 @@ export default function BoardPanel({
   maximized,
   scale = 1,
   stacked = false,
+  hidden = false,
   icon,
   status,
   front = false,
@@ -335,7 +341,14 @@ export default function BoardPanel({
       style={
         stacked
           ? {
-              height: Math.min(Math.max(rect.height, 340), 620),
+              // The front panel fills the whole sheet; a hidden one
+              // (open but not front) is never a partial preview — it
+              // stays mounted at display:none instead of being given
+              // a sliver of height, so no stacked/peeking panels ever
+              // show on the phone layout.
+              display: hidden ? "none" : "flex",
+              flex: hidden ? undefined : "1 1 auto",
+              minHeight: 0,
               zIndex,
               backgroundColor: tokens.surface,
               borderColor: front ? BOARD_ACCENT_VIOLET : tokens.border,
@@ -356,7 +369,12 @@ export default function BoardPanel({
             }
       }
       onPointerDown={(event) => {
-        onBringToFront(id);
+        // Phone layout: switching is the bottom nav's job, never a
+        // side effect of touching the panel. Without this gate, the
+        // pointerdown that begins an ordinary scroll gesture inside
+        // the panel's own content would call onBringToFront on every
+        // touch — scrolling must not trigger panel switching.
+        if (!stacked) onBringToFront(id);
         // A body strip marked as a drag handle can also start a move
         // (the Chat panel's tab bar: its chrome header sits under the
         // board's pill toolbar, so the strip users actually grab must
