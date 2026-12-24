@@ -285,6 +285,14 @@ export function settleRunOutcome(input: RunSettlementInput): RunSettlement {
   if (input.deploymentRequired && !input.deploymentVerified) {
     return { outcome: "failed", failureContributors };
   }
+  // A failed quality verdict defeats completion (Run 13: settlement
+  // completed over qualityVerdictOk:false while failed gallery /
+  // completeness checks rode as notes — "Done / Site ready!" over a
+  // page the gate had judged not ready). Cancellation above still
+  // wins; a passed or absent verdict settles as before.
+  if (input.qualityVerdictOk === false) {
+    return { outcome: "failed", failureContributors };
+  }
   if (input.modelFailed && !input.failedHonestly && deliverableSucceeded(input)) {
     return {
       outcome: "completed",

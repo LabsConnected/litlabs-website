@@ -32,6 +32,7 @@ import { ProgressEmitter } from "./progress-events";
 import { buildPreviewProxyUrl } from "@/lib/terminal-internal-client";
 import {
   buildRedesignPrompt,
+  finalizeQualityLoop,
   noteBuildArtifacts,
   notePreviewReady,
   restoreQualityLoopSession,
@@ -1399,6 +1400,81 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
           status: "failed",
           finalText: `${verificationMessage} The preview is not verified; no completion claim was made.`,
           error: "VISUAL_VERIFICATION_INCOMPLETE",
+          repairAttempts: agentResult.buildFixResult?.repairAttempts ?? 0,
+          runtimeRepairAttempts,
+        });
+      }
+    }
+
+    // A failed quality verdict defeats success on every settlement
+    // path, not only the approvals boundary (PR #1366 round 1: a
+    // non-paused build whose gallery failure lived only in the
+    // quality ledger settled failed in the loop, yet this flow
+    // returned success after preview verification and the messages
+    // route saved "completed"). The verdict is re-finalized here,
+    // after preview evidence and the bounded repair loop have had
+    // their chance to change it; a still-failed verdict fails the
+    // run honestly. Paused runs keep the approvals boundary.
+    if (!pausedApproval && (agentResult.qualityLoopState || agentResult.qualityLoop)) {
+      // deployRequested stays false here: Phase 3 has not run, so
+      // deploy/verify cannot have passed — demanding them before the
+      // publish-approval card that enables them deadlocked every
+      // verified-but-undeployed build into QUALITY_VERDICT_FAILED
+      // (PR #1366 round 2). The gate blocks on failure evidence — a
+      // failed stage or a visual-audit blocker (placeholder/broken/
+      // thin-coverage gallery) in the post-inspection snapshot —
+      // never on pending bookkeeping stages alone, which is what
+      // flipped the passing-inspection path to success:false in CI.
+      const gateSession = agentResult.qualityLoopState
+        ? restoreQualityLoopSession(agentResult.qualityLoopState)
+        : null;
+      const finale = gateSession
+        ? finalizeQualityLoop(gateSession, { deployRequested: false })
+        : null;
+      const audit = gateSession?.state.visualAudit;
+      // A stage can carry explicit failure evidence while its status
+      // stays pending: the finalizer records TEST detail
+      // {passed:false, executedChecks:true} and names the stage
+      // blocked/missing in the verdict, but never flips it to failed
+      // (PR #1366 round 3). That is failure evidence, not pending
+      // bookkeeping — the latest executed evidence on any non-deploy
+      // stage reporting passed:false blocks. A later passing
+      // observation clears it (latest wins, mirroring blockedReason).
+      // Skipped checks record {passed:false, executedChecks:false}
+      // and are not failures (noteBuildFix contract, PR #1366 round
+      // 4): they are transparent here — they neither block nor erase
+      // an earlier executed failure. Deploy/verify stay excluded:
+      // Phase 3 has not run, so demanding them here re-creates the
+      // round-2 approval deadlock.
+      const hasBlockedEvidence = gateSession
+        ? Object.entries(gateSession.state.stages).some(([stage, s]) => {
+            if (stage === "deploy" || stage === "verify") return false;
+            for (let i = s.evidence.length - 1; i >= 0; i--) {
+              const detail = s.evidence[i]?.detail as
+                | { passed?: boolean; executedChecks?: boolean }
+                | undefined;
+              if (detail?.passed === true) return false;
+              if (detail?.passed === false && detail.executedChecks !== false) return true;
+            }
+            return false;
+          })
+        : false;
+      const hasFailureEvidence = finale
+        ? finale.stages.some((stage) => stage.status === "failed") ||
+          hasBlockedEvidence ||
+          (audit?.placeholderRefs.length ?? 0) > 0 ||
+          (audit?.brokenRefs?.length ?? 0) > 0 ||
+          (audit?.coverageFindings?.length ?? 0) > 0
+        : !agentResult.qualityLoop!.verdict.ok;
+      const verdictOk = !hasFailureEvidence;
+      if (!verdictOk) {
+        return baseResult({
+          success: false,
+          status: "failed",
+          previewUrl,
+          finalText: agentResult.finalText || "The build did not pass its quality checks; it is not complete.",
+          error: "QUALITY_VERDICT_FAILED",
+          buildFixResult: agentResult.buildFixResult,
           repairAttempts: agentResult.buildFixResult?.repairAttempts ?? 0,
           runtimeRepairAttempts,
         });

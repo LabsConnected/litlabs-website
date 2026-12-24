@@ -937,6 +937,12 @@ export async function enrichStaticSiteVisuals(
      * gallery up behind it.
      */
     placementScope?: "full" | "authored";
+    /** Public origin of the site when known (e.g. https://example.com).
+     *  og:image is stamped only as an absolute URL: a placed local
+     *  photo joined to this origin, or an already-absolute ref.
+     *  Without an origin the stamp is honestly absent — scrapers
+     *  cannot use a relative og:image (PR #1366 round 1). */
+    siteOrigin?: string;
   } = {},
 ): Promise<EnrichReport> {
   const report: EnrichReport = {
@@ -2444,6 +2450,53 @@ export async function enrichStaticSiteVisuals(
       if (!seenFailed.has(label)) {
         seenFailed.add(label);
         report.providersFailed.push(label);
+      }
+    }
+
+    // og:image stamp (Runs 13/14 completeness): the composer cannot
+    // declare og:image before a real photo exists; once placement
+    // has landed one, point og:image at the first placed local
+    // photo so shared links carry the picture. No photo placed →
+    // no stamp, and completeness keeps flagging it honestly.
+    if (report.imagesResolved > 0 || report.filesChanged.includes(entry)) {
+      const { content: preAuditHtml } = await transport.readFile(entry);
+      if (!/property\s*=\s*["']og:image["']/i.test(preAuditHtml)) {
+        const origin = (opts.siteOrigin ?? "").trim().replace(/\/+$/, "");
+        // Decode one entity pass: a src copied out of HTML may
+        // already carry "&amp;", and re-escaping it stamps
+        // "&amp;amp;" — scrapers then request the wrong query
+        // (PR #1366 round 3, sibling of the publish stamp).
+        const decodeEntities = (value: string) =>
+          value.replace(/&(amp|quot|apos|lt|gt|#39|#x27);/gi, (whole, name: string) => {
+            switch (name.toLowerCase()) {
+              case "amp": return "&";
+              case "quot": return '"';
+              case "apos": case "#39": case "#x27": return "'";
+              case "lt": return "<";
+              case "gt": return ">";
+              default: return whole;
+            }
+          });
+        const firstPlaced = extractImageRefs(preAuditHtml)
+          .map((r) => decodeEntities(r.src?.trim() ?? ""))
+          .find((src) => src && !/^(data:|blob:)/i.test(src) && !/\.svg($|[?#])/i.test(src));
+        const ogAbsolute = firstPlaced
+          ? /^https?:\/\//i.test(firstPlaced)
+            ? firstPlaced
+            : /^https?:\/\//i.test(origin)
+              ? `${origin}/${firstPlaced.replace(/^\/+/, "")}`
+              : undefined
+          : undefined;
+        if (ogAbsolute && /<\/head>/i.test(preAuditHtml)) {
+          const escaped = ogAbsolute.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+          const stamped = preAuditHtml.replace(
+            /<\/head>/i,
+            `<meta property="og:image" content="${escaped}">\n</head>`,
+          );
+          await transport.writeFile(entry, stamped);
+          report.finalContentHashes[entry] = createHash("sha256").update(stamped).digest("hex");
+          if (!report.filesChanged.includes(entry)) report.filesChanged.push(entry);
+        }
       }
     }
 
