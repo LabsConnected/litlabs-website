@@ -1510,14 +1510,28 @@ const WEATHER_CLARIFY_ASKS = [
 /**
  * A reply that is only a state/region or only a country
  * ("Michigan", "Ontario", "Canada", "England") — the answer
- * shape the ambiguous-city clarification asks for. Null for
- * anything carrying its own city ("Grand Haven, Michigan"
- * is a full replacement, never this shape).
+ * shape the ambiguous-city clarification asks for. Polite
+ * suffixes are furniture, never part of the label
+ * ("Michigan, thanks" is still Michigan). Null for anything
+ * carrying its own city ("Grand Haven, Michigan" is a full
+ * replacement, never this shape).
  */
 function regionOrCountryOnlyReply(
   message: string,
 ): { region: string | null; country: string | null } | null {
-  const clean = message.trim().replace(/[.!?]+$/, "").trim();
+  let clean = message.trim().replace(/[.!?]+$/, "").trim();
+  // Existing polite-suffix vocabulary (R27/R56/R62), stripped
+  // at this door like every other door.
+  for (;;) {
+    const stripped = clean
+      .replace(
+        /[,\s]+(?:thanks a lot|thank you very much|thank you so much|thanks so much|thank you|thanks|please)$/i,
+        "",
+      )
+      .trim();
+    if (stripped === clean) break;
+    clean = stripped;
+  }
   if (!clean) return null;
   const region = knownRegionPhrase(clean);
   if (region) return { region: region.region, country: region.country };
@@ -1527,54 +1541,125 @@ function regionOrCountryOnlyReply(
 }
 
 /**
- * The pending city a clarification is about: the ambiguous
- * prompt names it ("There is more than one Spring Lake —"),
- * else the original weather question stated it. Null when
- * neither carries one (a plain "what city?" ask).
+ * One explicit pending-clarification state (Larry, Dec 24,
+ * 2026), bound to the prompt that created it: the original
+ * city, intent, forecast type/duration. Permission status is
+ * revalidated at execution before any location leaves the
+ * building, so a permission change across turns is honored.
+ * Derived deterministically from history: the last assistant
+ * prompt is the state; the originating request is found by
+ * walking back only through clarification prompt/reply pairs.
+ * A completed answer, a cancellation, or any new request
+ * breaks the chain — stale cities never recombine. State and
+ * country replies refine the pending city; corrections
+ * replace only the relevant fields; a full place reply
+ * replaces the location whole.
  */
-function pendingClarificationCity(
-  history: ConversationTurn[],
-  assistantContent: string,
-): string | null {
-  const named = assistantContent.match(/more than one (.+?) —/);
-  if (named) return named[1].trim();
-  for (let i = history.length - 1; i >= 0; i--) {
-    const turn = history[i];
-    if (turn.role !== "user") continue;
-    if (!detectWeatherIntent(turn.content)) continue;
-    const explicit = extractExplicitPlace(turn.content);
-    if (explicit) return explicit.city;
+interface PendingClarification {
+  tool: "weather" | "time";
+  /** City the prompt is about; null for a plain city ask. */
+  city: string | null;
+  weatherType: "current" | "hourly" | "daily";
+  weatherDayOffset: number;
+}
+
+function clarificationPromptTool(content: string): "weather" | "time" | null {
+  if (
+    content.includes(WEATHER_CITY_ASK) ||
+    WEATHER_CLARIFY_ASKS.some((ask) => content.includes(ask))
+  ) {
+    return "weather";
+  }
+  if (content.includes(TIME_CITY_ASK)) return "time";
+  return null;
+}
+
+/** The city a clarification prompt itself names, if any:
+ * ambiguous ("more than one Spring Lake —") and no-match /
+ * uncertain prompts quote the asserted city. A plain city
+ * ask names none — history must never supply one. */
+function promptNamedCity(content: string): string | null {
+  const ambiguous = content.match(/more than one (.+?) —/);
+  if (ambiguous) return ambiguous[1].trim();
+  const quoted = content.match(/"([^"]+)"/);
+  if (quoted && WEATHER_CLARIFY_ASKS.some((ask) => content.includes(ask))) {
+    return quoted[1].trim();
   }
   return null;
 }
 
+function derivePendingClarification(
+  history: ConversationTurn[],
+): PendingClarification | null {
+  if (history.length === 0) return null;
+  const last = history[history.length - 1];
+  if (last.role !== "assistant") return null;
+  const tool = clarificationPromptTool(last.content);
+  if (!tool) return null;
+  // Walk back through clarification prompt/reply pairs to the
+  // originating request. The first user turn that is not a
+  // bare place reply to a clarification prompt is the origin;
+  // anything older is stale and never consulted.
+  let originText = "";
+  for (let i = history.length - 2; i >= 0; i--) {
+    const turn = history[i];
+    if (turn.role !== "user") continue;
+    const before = history[i - 1];
+    const isClarificationReply =
+      before?.role === "assistant" &&
+      clarificationPromptTool(before.content) !== null &&
+      parsePlaceAnswer(turn.content) !== null &&
+      !detectWeatherIntent(turn.content);
+    if (isClarificationReply) continue;
+    originText = turn.content;
+    break;
+  }
+  const namedCity = promptNamedCity(last.content);
+  // The originating weather request may state the city when
+  // the prompt does not name it; a city ask (weather or time)
+  // has no pending city by construction.
+  const isCityAsk =
+    last.content.includes(WEATHER_CITY_ASK) ||
+    last.content.includes(TIME_CITY_ASK);
+  const originPlace =
+    !isCityAsk && detectWeatherIntent(originText)
+      ? extractExplicitPlace(originText)
+      : null;
+  return {
+    tool,
+    city: namedCity ?? originPlace?.city ?? null,
+    weatherType: detectWeatherIntent(originText) ?? "current",
+    weatherDayOffset: extractWeatherDayOffset(originText),
+  };
+}
+
 /**
- * Resolve a bare place reply against its clarification
- * context (Larry, Dec 24, 2026): a state/country-only reply
- * recombines with the pending city — "weather in Spring
- * Lake" + "Michigan" is Spring Lake, Michigan, never a city
- * named Michigan. A full place reply wins as stated; a
- * city-only reply to a city ask is unchanged.
+ * Resolve a bare place reply against its pending
+ * clarification state: a state/country-only reply refines
+ * the pending city — "weather in Spring Lake" + "Michigan"
+ * is Spring Lake, Michigan, never a city named Michigan,
+ * and never a stale city from an older exchange. With no
+ * pending city there is nothing to refine, so the reply
+ * completes nothing and clarification stands. A full place
+ * reply wins as stated; a city-only reply is unchanged and
+ * ambiguity-checked downstream, never first-match served.
  */
 function resolveClarificationPlace(
   message: string,
-  historyBeforePrompt: ConversationTurn[],
-  assistantContent: string,
+  pending: PendingClarification,
 ): ExplicitPlace | null {
   const parsed = parsePlaceAnswer(message);
   if (!parsed) return null;
   if (parsed.region) return parsed;
   const regionOnly = regionOrCountryOnlyReply(message);
   if (!regionOnly) return parsed;
-  const pendingCity = pendingClarificationCity(
-    historyBeforePrompt,
-    assistantContent,
-  );
-  if (!pendingCity) return parsed;
-  if (pendingCity.toLowerCase() === parsed.city.toLowerCase()) return parsed;
+  if (!pending.city) return null;
+  if (pending.city.toLowerCase() === parsed.city.toLowerCase()) {
+    return parsed;
+  }
   return regionOnly.country
-    ? { city: pendingCity, region: regionOnly.region, country: regionOnly.country }
-    : { city: pendingCity, region: regionOnly.region };
+    ? { city: pending.city, region: regionOnly.region, country: regionOnly.country }
+    : { city: pending.city, region: regionOnly.region };
 }
 
 /**
@@ -1593,42 +1678,15 @@ export function detectPlaceAnswerFollowUp(
   weatherDayOffset: number;
 } | null {
   if (!history || history.length === 0) return null;
-  const last = history[history.length - 1];
-  if (last.role !== "assistant") return null;
-  const tool =
-    last.content.includes(WEATHER_CITY_ASK) ||
-    WEATHER_CLARIFY_ASKS.some((ask) => last.content.includes(ask))
-      ? "weather"
-      : last.content.includes(TIME_CITY_ASK)
-        ? "time"
-        : null;
-  if (!tool) return null;
-  const place = resolveClarificationPlace(
-    message,
-    history.slice(0, -1),
-    last.content,
-  );
+  const pending = derivePendingClarification(history);
+  if (!pending) return null;
+  const place = resolveClarificationPlace(message, pending);
   if (!place) return null;
-  // Completing the ask answers the question that was asked
-  // (claim 2): the pending user question's weather type and day
-  // offset ride along — "weather tomorrow?" + a city is tomorrow's
-  // forecast, never current weather. A clarification chain walks
-  // back to the original weather question, not the last reply.
-  let pendingText = "";
-  for (let i = history.length - 2; i >= 0; i--) {
-    const turn = history[i];
-    if (turn.role !== "user") continue;
-    if (!pendingText) pendingText = turn.content;
-    if (detectWeatherIntent(turn.content)) {
-      pendingText = turn.content;
-      break;
-    }
-  }
   return {
-    tool,
+    tool: pending.tool,
     place,
-    weatherType: detectWeatherIntent(pendingText) ?? "current",
-    weatherDayOffset: extractWeatherDayOffset(pendingText),
+    weatherType: pending.weatherType,
+    weatherDayOffset: pending.weatherDayOffset,
   };
 }
 
@@ -1637,6 +1695,8 @@ export function detectPlaceAnswerFollowUp(
  * user messages for explicit city mentions in weather context, and
  * for bare place answers to a city ask. Used for follow-ups like
  * "What about tomorrow?" after "weather in Grand Haven".
+ * Clarification replies resolve only against the pending state
+ * bound to their own prompt — never a stale city.
  */
 function extractPlaceFromHistory(history: ConversationTurn[]): ExplicitPlace | null {
   const recent = history.slice(-6);
@@ -1646,17 +1706,12 @@ function extractPlaceFromHistory(history: ConversationTurn[]): ExplicitPlace | n
     const explicit = extractExplicitPlace(turn.content);
     if (explicit) return explicit;
     const prev = recent[i - 1];
-    if (
-      prev?.role === "assistant" &&
-      (prev.content.includes(WEATHER_CITY_ASK) ||
-        WEATHER_CLARIFY_ASKS.some((ask) => prev.content.includes(ask)))
-    ) {
-      const answered = resolveClarificationPlace(
-        turn.content,
-        recent.slice(0, i - 1),
-        prev.content,
-      );
-      if (answered) return answered;
+    if (prev?.role === "assistant" && clarificationPromptTool(prev.content)) {
+      const pending = derivePendingClarification(recent.slice(0, i));
+      if (pending) {
+        const answered = resolveClarificationPlace(turn.content, pending);
+        if (answered) return answered;
+      }
     }
   }
   return null;
@@ -2397,7 +2452,10 @@ async function geocodeCertaintyClarification(
         : `I could not find "${place.city}".`,
     );
   }
-  if (!region && !place.country) {
+  // No region to choose between same-name places: clarify,
+  // never serve the first geographic match — a country reply
+  // ("United States") narrows the country, not the city.
+  if (!region) {
     const distinct = new Map<string, string>();
     for (const r of matching) {
       const label = r.admin1 ? `${r.name}, ${r.admin1}` : r.name;

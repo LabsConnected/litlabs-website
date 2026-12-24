@@ -503,6 +503,213 @@ describe("detectAndExecuteTool — uncertain place asks, never confident wrong w
   });
 });
 
+/**
+ * Clarification hostile matrix (Larry, Dec 24, 2026): one
+ * explicit pending-clarification state bound to its prompt —
+ * original city, intent, forecast duration, permission status.
+ * Prompt types (ambiguous city, uncertain/no-match, city ask,
+ * time ask) × reply types (state, country, full place, city,
+ * polite suffix, correction) × history shapes (stale cities,
+ * completed exchanges, cancellation, multi-turn chains).
+ * Stale history never recombines; ambiguity never resolves by
+ * first geographic match.
+ */
+describe("clarification hostile matrix — pending state bound to its prompt", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(makeCtx());
+    stubProviderFetch();
+  });
+
+  const AMBIGUOUS = [
+    { role: "user" as const, content: "weather forecast tomorrow in Spring Lake" },
+    {
+      role: "assistant" as const,
+      content:
+        "There is more than one Spring Lake — did you mean Spring Lake, North Carolina, or Spring Lake, Michigan? Tell me the state or country and I will check that one.",
+    },
+  ];
+  const WINDSOR = [
+    { role: "user" as const, content: "weather forecast tomorrow in Windsor" },
+    {
+      role: "assistant" as const,
+      content:
+        "There is more than one Windsor — did you mean Windsor, England, or Windsor, Ontario? Tell me the state or country and I will check that one.",
+    },
+  ];
+
+  it("defect 1: time reply never reuses a stale weather city", async () => {
+    const result = await detectAndExecuteTool("user_test1", "France", {
+      history: [
+        { role: "user" as const, content: "weather in Grand Haven Michigan" },
+        { role: "assistant" as const, content: "Grand Haven, Michigan is 34°F." },
+        { role: "user" as const, content: "what time is it" },
+        {
+          role: "assistant" as const,
+          content: "Sure — which city should I use? I compute the time from the server clock, so I need a place to pin it to.",
+        },
+      ],
+    });
+    expect(result.text).not.toContain("Grand Haven");
+    expect(result.toolId).not.toBe("time");
+  });
+
+  it("defect 2: polite state reply keeps the pending city", async () => {
+    for (const reply of ["Michigan, thanks", "Michigan, thank you", "Michigan thanks a lot"]) {
+      const result = await detectAndExecuteTool("user_test1", reply, {
+        history: AMBIGUOUS,
+      });
+      expect(result.text).toContain("Spring Lake");
+      expect(result.text).toContain("Michigan");
+      expect(result.text).toMatch(/°F/);
+    }
+  });
+
+  it("defect 3: state correction replaces only the region, never restores an old city", async () => {
+    const result = await detectAndExecuteTool("user_test1", "Michigan", {
+      history: [
+        { role: "user" as const, content: "weather in Spring Lake Michigan" },
+        { role: "assistant" as const, content: "Spring Lake, Michigan is 34°F." },
+        { role: "user" as const, content: "weather in Grand Haven, Wisconsin" },
+        {
+          role: "assistant" as const,
+          content:
+            'I want to get the right place — I could not find "Grand Haven" in Wisconsin. Which city and state or country should I use?',
+        },
+      ],
+    });
+    expect(result.text).toContain("Grand Haven");
+    expect(result.text).toContain("Michigan");
+    expect(result.text).not.toContain("Spring Lake");
+    expect(result.text).toMatch(/°F/);
+  });
+
+  it("defect 4: country reply never picks the first ambiguous match", async () => {
+    const result = await detectAndExecuteTool("user_test1", "United States", {
+      history: AMBIGUOUS,
+    });
+    expect(result.text).toMatch(/more than one Spring Lake/i);
+    expect(result.text).not.toMatch(/°F/);
+  });
+
+  it("multi-turn chain: country clarification then state completes the original forecast", async () => {
+    const result = await detectAndExecuteTool("user_test1", "Michigan", {
+      history: [
+        ...AMBIGUOUS,
+        { role: "user" as const, content: "United States" },
+        {
+          role: "assistant" as const,
+          content:
+            "There is more than one Spring Lake — did you mean Spring Lake, North Carolina, or Spring Lake, Michigan? Tell me the state or country and I will check that one.",
+        },
+      ],
+    });
+    expect(result.text).toContain("Spring Lake");
+    expect(result.text).toContain("Michigan");
+    expect(result.text).toContain("39");
+  });
+
+  it("completed clarification clears pending state; a new city ask has no city to refine", async () => {
+    const result = await detectAndExecuteTool("user_test1", "North Carolina", {
+      history: [
+        ...AMBIGUOUS,
+        { role: "user" as const, content: "Michigan" },
+        { role: "assistant" as const, content: "Spring Lake, Michigan tomorrow: 39°F." },
+        { role: "user" as const, content: "how is the weather today" },
+        { role: "assistant" as const, content: "Sure — what city should I check?" },
+      ],
+    });
+    expect(result.text).not.toContain("Spring Lake");
+    expect(result.text).not.toMatch(/°F/);
+  });
+
+  it("cancellation/new request invalidates stale clarification state", async () => {
+    const result = await detectAndExecuteTool("user_test1", "Michigan", {
+      history: [
+        ...AMBIGUOUS,
+        { role: "user" as const, content: "never mind, what time is it" },
+        {
+          role: "assistant" as const,
+          content: "Sure — which city should I use? I compute the time from the server clock, so I need a place to pin it to.",
+        },
+      ],
+    });
+    expect(result.text).not.toContain("Spring Lake");
+    expect(result.toolId).not.toBe("time");
+    expect(result.text).not.toMatch(/°F/);
+  });
+
+  it("polite country reply refines the pending city", async () => {
+    const result = await detectAndExecuteTool("user_test1", "Canada, thanks", {
+      history: WINDSOR,
+    });
+    expect(result.text).toContain("Windsor");
+    expect(result.text).toContain("Ontario");
+    expect(result.text).toMatch(/°F/);
+  });
+
+  it("polite full replacement wins over the pending city", async () => {
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "Grand Haven, Michigan, thanks",
+      { history: AMBIGUOUS },
+    );
+    expect(result.text).toContain("Grand Haven");
+    expect(result.text).not.toContain("Spring Lake");
+    expect(result.text).toMatch(/°F/);
+  });
+
+  it("city reply to a fresh city ask is ambiguity-checked, never the stale city", async () => {
+    const result = await detectAndExecuteTool("user_test1", "Spring Lake", {
+      history: [
+        { role: "user" as const, content: "weather in Grand Haven Michigan" },
+        { role: "assistant" as const, content: "Grand Haven, Michigan is 34°F." },
+        { role: "user" as const, content: "how is the weather tomorrow" },
+        { role: "assistant" as const, content: "Sure — what city should I check?" },
+      ],
+    });
+    expect(result.text).toMatch(/more than one Spring Lake/i);
+    expect(result.text).not.toMatch(/°F/);
+  });
+
+  it("state-only reply to a plain weather city ask asserts no city", async () => {
+    const result = await detectAndExecuteTool("user_test1", "Michigan", {
+      history: ASK_HISTORY,
+    });
+    expect(result.text).not.toMatch(/°F/);
+  });
+
+  it("state-only reply to a plain time city ask asserts no city", async () => {
+    const result = await detectAndExecuteTool("user_test1", "Michigan", {
+      history: [
+        { role: "user" as const, content: "what time is it" },
+        {
+          role: "assistant" as const,
+          content: "Sure — which city should I use? I compute the time from the server clock, so I need a place to pin it to.",
+        },
+      ],
+    });
+    expect(result.toolId).not.toBe("time");
+  });
+
+  it("correction after no-match keeps the corrected city and forecast day", async () => {
+    const result = await detectAndExecuteTool("user_test1", "Michigan", {
+      history: [
+        { role: "user" as const, content: "weather forecast tomorrow in Spring Lake, Wisconsin" },
+        {
+          role: "assistant" as const,
+          content:
+            'I want to get the right place — I could not find "Spring Lake" in Wisconsin. Which city and state or country should I use?',
+        },
+      ],
+    });
+    expect(result.text).toContain("Spring Lake");
+    expect(result.text).toContain("Michigan");
+    expect(result.text).toContain("39");
+    expect(result.text).not.toContain("Wisconsin");
+  });
+});
+
 describe("detectAndExecuteTool — bare time question", () => {
   beforeEach(() => {
     vi.clearAllMocks();
