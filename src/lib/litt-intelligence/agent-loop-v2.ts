@@ -3593,10 +3593,29 @@ function isStrongBuildRequest(text: string): boolean {
   return verbSite.test(text) || newSite.test(text);
 }
 
+/**
+ * "make PART value" style values (P0-4, 2026-12-2x): makePart already
+ * recognized a length/quality comparative after a text part ("make
+ * the headline shorter") but not a color/style value ("make the
+ * header blue"), so the latter fell through isEditShapedRequest
+ * entirely and reached the model's site.compose call with no guard —
+ * the Run 13 edit-recompose bounce never fired, and a one-word style
+ * edit against an already-built page could trigger a full recompose.
+ * Deliberately scoped to the SAME part nouns (PLACEMENT_TEXT_PARTS)
+ * the comparative form already covers — it does not extend to
+ * whole-site nouns ("site", "website", "homepage", "page"). "Make
+ * the site dark" still does not classify as edit-shaped: whether a
+ * whole-site style request is a small theme tweak or a full redesign
+ * is genuinely ambiguous and stays unclassified pending Larry's word,
+ * rather than guessed either way here.
+ */
+const MAKE_PART_STYLE_VALUE =
+  "(?:blue|red|green|black|white|grey|gray|orange|purple|pink|yellow|brown|gold|silver|teal|navy|maroon|beige|cream|ivory|charcoal|magenta|cyan|turquoise|lavender|olive|coral|salmon|indigo|violet|dark|darker|light|lighter|bright|brighter|pale|pastel)";
+
 /** Edit-shaped phrasing (item 2): an edit verb working on a text
- *  part, or a part named with a comparative edit ("headline
- *  shorter"). Any headline/text edit phrasing lands here,
- *  regardless of the page it names. */
+ *  part, or a part named with a comparative or style-value edit
+ *  ("headline shorter", "header blue"). Any headline/text edit
+ *  phrasing lands here, regardless of the page it names. */
 function isEditShapedRequest(text: string): boolean {
   const verbPart = new RegExp(
     `\\b(?:change|fix|update|edit|adjust|correct|shorten|lengthen|rewrite|reword|rename|revise|tweak|replace|remove|delete)\\b[^.!?]{0,60}?\\b(?:${PLACEMENT_TEXT_PARTS})\\b`,
@@ -3605,7 +3624,7 @@ function isEditShapedRequest(text: string): boolean {
   const partAdjective =
     /\b(?:headline|title|heading|tagline)\b[^.!?]{0,40}?\b(?:shorter|longer|bigger|smaller|punchier|clearer|better)\b/i;
   const makePart = new RegExp(
-    `\\bmake\\b[^.!?]{0,40}?\\b(?:${PLACEMENT_TEXT_PARTS})\\b[^.!?]{0,30}?\\b(?:shorter|longer|better|punchier|clearer|bigger|smaller)\\b`,
+    `\\bmake\\b[^.!?]{0,40}?\\b(?:${PLACEMENT_TEXT_PARTS})\\b[^.!?]{0,30}?\\b(?:shorter|longer|better|punchier|clearer|bigger|smaller|${MAKE_PART_STYLE_VALUE})\\b`,
     "i",
   );
   return verbPart.test(text) || partAdjective.test(text) || makePart.test(text);

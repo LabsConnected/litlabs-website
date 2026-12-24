@@ -122,6 +122,22 @@ describe("item 2 — headline/text edits stay text-only", () => {
     expect(enrichPlacementScopeForRequest("Rewrite the landing page headline")).toBe("authored");
     expect(enrichPlacementScopeForRequest("Change the website title text")).toBe("authored");
   });
+
+  it("P0-4: a 'make PART color/style' request is edit-shaped, same as the comparative form", () => {
+    expect(enrichPlacementScopeForRequest("Make the header blue")).toBe("authored");
+    expect(enrichPlacementScopeForRequest("make the footer dark")).toBe("authored");
+    expect(enrichPlacementScopeForRequest("Make the nav lighter")).toBe("authored");
+  });
+
+  it("P0-4 control: 'make the site dark' still does NOT classify as edit-shaped — whole-site nouns are deliberately out of scope", () => {
+    // Unlike a page-part target, a whole-site style request is
+    // genuinely ambiguous between a small theme tweak and a full
+    // redesign, and isStrongBuildRequest already treats a bare
+    // "make the site/website ___" as build-shaped. Left as-is,
+    // flagged rather than reclassified either way.
+    expect(enrichPlacementScopeForRequest("Make the site dark")).toBe("full");
+    expect(enrichPlacementScopeForRequest("Make the website dark")).toBe("full");
+  });
 });
 
 describe("item 3 — existing projects default to targeted edits", () => {

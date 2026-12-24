@@ -181,6 +181,31 @@ describe("run 13 — edit-shaped recompose bounce", () => {
     expect(files.get("index.html")).not.toContain("Teeth brushing");
   });
 
+  it("P0-4: 'make the header blue' on a built page is bounced pre-approval, same as the mixed edit", async () => {
+    const { transport, files } = memoryTransport({ "index.html": BUILT_PAGE });
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(toolCallReply("tc-compose", "site.compose", COMPOSE_PLAN))
+      .mockResolvedValueOnce(doneReply);
+
+    const result = await runAgentLoopV2("Make the header blue", transport, actConfig);
+
+    expect(result.pendingApproval).toBeUndefined();
+    const bounce = result.toolCalls.find((t) => t.toolId === "site.compose");
+    expect(bounce?.success).toBe(false);
+    expect(bounce?.summary).toContain("edit-shaped request on an existing page");
+    expect(files.get("index.html")).toBe(BUILT_PAGE);
+  });
+
+  it("control: 'make the site dark' is NOT bounced — a whole-site style request still reaches the compose approval gate (flagged, not reclassified)", async () => {
+    const { transport } = memoryTransport({ "index.html": BUILT_PAGE });
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(toolCallReply("tc-compose", "site.compose", COMPOSE_PLAN))
+      .mockResolvedValueOnce(doneReply);
+
+    const result = await runAgentLoopV2("Make the site dark", transport, actConfig);
+    expect(result.pendingApproval?.toolId).toBe("site.compose");
+  });
+
   it("control: a genuine rebuild request on a built page still reaches the compose approval gate", async () => {
     const { transport } = memoryTransport({ "index.html": BUILT_PAGE });
     vi.mocked(callLLMWithTools)
