@@ -31,6 +31,7 @@ import {
   countryMatches,
   dropPrepositionBeforeRegion,
   firstSentenceSegment,
+  isRequestPhrasePlace,
   isSentenceOnlyPhrase,
   regionMatchesAdmin1,
   splitPlacePhrase,
@@ -259,8 +260,17 @@ export function detectTimeIntent(
       // A deictic/sentence-word capture ("around here", "at
       // home", "near me") states no place (R20): fall through
       // to the placeless reading — saved/device timezone —
-      // instead of geocoding a city named here/home.
-      if (place.length >= 2 && !isSentenceOnlyPhrase(place)) {
+      // instead of geocoding a city named here/home. A
+      // request phrase wearing a region ("Show the
+      // Michigan") states no place at this door either
+      // (R36); genuine verb-led names ("Tell City Indiana")
+      // carry no furniture and read.
+      const split = splitPlacePhrase(place);
+      if (
+        place.length >= 2 &&
+        !isSentenceOnlyPhrase(place) &&
+        !(split && isRequestPhrasePlace(split))
+      ) {
         return { place };
       }
     }

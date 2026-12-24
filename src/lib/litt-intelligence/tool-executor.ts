@@ -50,11 +50,14 @@ import {
   isCodeFormPlaceCode,
   isFillerSentence,
   isKnownPlaceCode,
+  isPrepositionWord,
+  isRequestPhrasePlace,
   isSentenceOnlyPhrase,
   isSentenceWord,
   knownRegionPhrase,
   lastSentenceSegment,
   leadingStripEarnsPlace,
+  NAME_LEADING_WORDS,
   normalizeCountry,
   sentenceSegments,
   splitPlacePhrase,
@@ -157,12 +160,33 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
         stripLeadingSentenceWords(capture),
       );
       if (isSentenceOnlyPhrase(stripped)) continue;
+      // Code form is never the scan preposition either
+      // (R35): "weather Columbus IN US" matched IN as the
+      // preposition and served the bare country as the
+      // city. A code-form preposition whose capture is only
+      // a country label states no city capture; an all-caps
+      // stated place ("WEATHER IN SPRING LAKE MICHIGAN")
+      // captures a city and still reads.
+      const prepWord = match[0]
+        .slice(0, match[0].length - capture.length)
+        .trim();
+      if (
+        isCodeFormPlaceCode(prepWord) &&
+        countryNameFor(stripped) !== null &&
+        knownRegionPhrase(stripped) === null
+      ) {
+        continue;
+      }
       const place = splitPlacePhrase(stripped);
       // A sentence-word city with no stated region/country is
       // furniture ("noon"); with one, it is a genuine name
-      // ("Home Pennsylvania") and stands as fallback.
+      // ("Home Pennsylvania") and stands as fallback. A
+      // request phrase wearing a region ("Build a website"
+      // + Michigan) states no place at this door either
+      // (R36).
       if (
         !place ||
+        isRequestPhrasePlace(place) ||
         (isSentenceOnlyPhrase(place.city) && !place.region && !place.country)
       ) {
         continue;
@@ -235,26 +259,18 @@ const LEADING_SENTENCE_WORDS = new Set([
 ]);
 
 /**
- * Imperative-verb / question words that can head a genuine
- * place name (R34): Tell City, Show Low, Why. They reject a
- * leading phrase or bare answer only when no region/country
- * is stated — carrying one, the name reads at every door
- * (R25 parity with the extract and time doors).
- */
-const NAME_LEADING_WORDS = new Set([
-  "tell", "show", "build", "make", "change", "read", "why",
-]);
-
-/**
  * True when a parsed place is a verb/question-led genuine
  * name (R34): the leading word heads the city, a region or
  * country is stated, and the rest of the city is name words
  * only — "Tell City Indiana" and "Why Arizona" read, "show
  * me Grand Haven Michigan" (sentence word inside the city)
- * and region-less "tell me" do not.
+ * and region-less "tell me" do not. A request phrase
+ * wearing a region ("Build a website" + Michigan, "Show
+ * the" + Indiana) is never a name (R36).
  */
 function verbLedNameReads(place: ExplicitPlace): boolean {
   if (!place.region && !place.country) return false;
+  if (isRequestPhrasePlace(place)) return false;
   const cityTokens = place.city.split(/[\s,]+/).filter(Boolean);
   if (!NAME_LEADING_WORDS.has(cityTokens[0]?.toLowerCase() ?? "")) {
     return false;
@@ -681,6 +697,22 @@ function parsePlaceAnswerInner(message: string): ExplicitPlace | null {
       words.splice(0, len);
       break;
     }
+  }
+
+  // Label removal leaves no preposition residue (R37):
+  // "Michigan in Spring Lake" and "Florida near Miami"
+  // state the city after the preposition, never a city
+  // named "in Spring Lake". A remainder that is only
+  // prepositions states no city and completes no ask
+  // ("Florida near"); genuine remainders keep their names
+  // ("Pennsylvania Home", "Iowa Morning Sun" — the strip
+  // leaves conditional-word names whole, R20).
+  if (region || country) {
+    const rest = stripLeadingSentenceWords(words.join(" "))
+      .split(/\s+/)
+      .filter(Boolean);
+    if (rest.length === 0 || rest.every(isPrepositionWord)) return null;
+    words.splice(0, words.length, ...rest);
   }
 
   if (zip) {

@@ -3194,6 +3194,250 @@ describe("PR #1365 review round 5 — regions, time tails, verb-led names", () =
   });
 });
 
+/**
+ * PR #1365 review round 6 (three claims, triaged by execution).
+ * A shared helper dropped a code-form state before the
+ * splitter, request phrases captured as places after a city
+ * prompt, and a leading preposition survived label removal
+ * in bare answers.
+ *
+ * R35 CODE FORM IS NEVER A PREPOSITION. No helper or scan
+ *    consumes an all-uppercase known code as "in"/"at"
+ *    (R29 at the last lowercase-first check):
+ *    dropPrepositionBeforeRegion keeps a code that is the
+ *    region assertion under a trailing country ("Columbus
+ *    IN US" reads Columbus, Indiana, US at every door) and
+ *    keeps a foreign code rather than guessing ("Columbus
+ *    IN Canada" never becomes Columbus, Canada). The code
+ *    drops only when it asserts nothing the trailing label
+ *    does not already place — a trailing region ("Columbus
+ *    IN Indiana", "Spring Lake IN Michigan") or its own
+ *    country ("Vienna AT Austria"). Lowercase "in" still
+ *    drops ("Spring Lake in Michigan", R18). The weather
+ *    scan likewise never takes a code-form preposition
+ *    whose capture is only a country label ("weather
+ *    Columbus IN US" states no city capture, never city
+ *    "US"); an all-caps stated place still reads ("WEATHER
+ *    IN SPRING LAKE MICHIGAN").
+ * R36 REQUEST PHRASES ARE NEVER PLACES. A verb-led city
+ *    carrying determiner or request-noun furniture ("Build
+ *    a website", "Build website", "Make an app", "Show
+ *    the", "Change the") is a request, not a name: it
+ *    states no place at the bare-answer, place-first,
+ *    extract, and time doors and falls through honestly,
+ *    so a build request after a city prompt never triggers
+ *    the pending lookup. Genuine verb-led names carrying
+ *    their region still read at every door (R34: Tell City
+ *    Indiana, Show Low Arizona, Why Arizona), and a lone
+ *    noun city keeps reading ("Page Arizona") — the
+ *    furniture list is finite, like the filler class.
+ * R37 LABEL REMOVAL LEAVES NO PREPOSITION RESIDUE. A bare
+ *    answer strips the preposition stack left after a
+ *    leading region/country label is removed ("Michigan
+ *    in Spring Lake" reads Spring Lake, Michigan;
+ *    "Florida near Miami" reads Miami, Florida; "Canada
+ *    in Toronto" reads Toronto, CA), and a remainder that
+ *    is only sentence words states no place ("Michigan
+ *    in the morning", "Florida near" complete no ask).
+ *    Genuine remainders keep their names ("Pennsylvania
+ *    Home", "Iowa Morning Sun").
+ */
+describe("PR #1365 review round 6 — state codes, requests, label residue", () => {
+  it("claim 1: a code-form state survives a trailing country at every door", () => {
+    const columbus = { city: "Columbus", region: "Indiana", country: "US" };
+    expect(extractExplicitPlace("Weather in Columbus IN US")).toEqual(columbus);
+    expect(extractExplicitPlace("Weather in Columbus IN USA")).toEqual(columbus);
+    expect(extractExplicitPlace("Columbus IN US weather")).toEqual(columbus);
+    expect(detectTimeIntent("what time is it in Columbus IN US")).toEqual({
+      place: "Columbus IN US",
+    });
+    expect(detectTimeIntent("what time is it in Columbus IN USA")).toEqual({
+      place: "Columbus IN USA",
+    });
+    expect(parsePlaceAnswer("Columbus IN US")).toEqual(columbus);
+    expect(parsePlaceAnswer("Columbus IN USA")).toEqual(columbus);
+    // Comma forms already read whole; bare forms now match.
+    expect(extractExplicitPlace("Weather in Columbus, IN, US")).toEqual(columbus);
+    expect(extractExplicitPlace("Weather in Columbus IN, US")).toEqual(columbus);
+    expect(extractExplicitPlace("Weather in Columbus, Indiana, US")).toEqual(columbus);
+    // Sibling code-plus-country shapes already read; they stand.
+    expect(parsePlaceAnswer("Toronto ON CA")).toEqual({
+      city: "Toronto",
+      region: "ON",
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Perth WA AU")).toEqual({
+      city: "Perth",
+      region: "WA",
+      country: "AU",
+    });
+    expect(parsePlaceAnswer("Austin TX US")).toEqual({
+      city: "Austin",
+      region: "Texas",
+      country: "US",
+    });
+    // Controls: the code alone, lowercase preposition drops,
+    // a redundant code before its own label drops clean.
+    expect(extractExplicitPlace("Weather in Columbus IN")).toEqual({
+      city: "Columbus",
+      region: "Indiana",
+    });
+    expect(extractExplicitPlace("Weather in Spring Lake in Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(extractExplicitPlace("Weather in Columbus in US")).toEqual({
+      city: "Columbus",
+      region: null,
+      country: "US",
+    });
+    expect(parsePlaceAnswer("Columbus IN Indiana")).toEqual({
+      city: "Columbus",
+      region: "Indiana",
+    });
+    expect(parsePlaceAnswer("Vienna AT Austria")).toEqual({
+      city: "Vienna",
+      region: null,
+      country: "AT",
+    });
+    // The scan never eats the code as its preposition and
+    // serves the bare country as the city; all-caps stated
+    // places still read.
+    expect(extractExplicitPlace("weather Columbus IN US")).toBeNull();
+    expect(extractExplicitPlace("WEATHER IN SPRING LAKE MICHIGAN")).toEqual({
+      city: "SPRING LAKE",
+      region: "Michigan",
+    });
+  });
+
+  it("claim 2: request phrases state no place at any door", () => {
+    // Bare answers after a city prompt: a build request is a
+    // new topic, never the pending lookup's city.
+    expect(parsePlaceAnswer("Build a website for Michigan")).toBeNull();
+    expect(parsePlaceAnswer("Build a website in Michigan")).toBeNull();
+    expect(parsePlaceAnswer("Build a site for Michigan")).toBeNull();
+    expect(parsePlaceAnswer("Make an app for Michigan")).toBeNull();
+    expect(parsePlaceAnswer("Build website for Michigan")).toBeNull();
+    expect(parsePlaceAnswer("Change the Michigan")).toBeNull();
+    expect(parsePlaceAnswer("Read the Michigan")).toBeNull();
+    expect(parsePlaceAnswer("A website for Michigan")).toBeNull();
+    // Place-first and extract doors reject the same shape.
+    expect(extractExplicitPlace("Show the Indiana weather")).toBeNull();
+    expect(extractExplicitPlace("Show the Michigan weather")).toBeNull();
+    expect(
+      extractExplicitPlace("Build a website for Michigan weather"),
+    ).toBeNull();
+    expect(
+      extractExplicitPlace("weather in Build a website Michigan"),
+    ).toBeNull();
+    // Time door falls through to the placeless reading.
+    expect(detectTimeIntent("what time is it in Show the Michigan")).toEqual({
+      place: null,
+    });
+    // Controls: genuine verb-led names carrying their region
+    // still read everywhere (R34); a lone noun city reads.
+    expect(parsePlaceAnswer("Tell City Indiana")).toEqual({
+      city: "Tell City",
+      region: "Indiana",
+    });
+    expect(parsePlaceAnswer("Show Low Arizona")).toEqual({
+      city: "Show Low",
+      region: "Arizona",
+    });
+    expect(parsePlaceAnswer("Why Arizona")).toEqual({
+      city: "Why",
+      region: "Arizona",
+    });
+    expect(extractExplicitPlace("Tell City Indiana weather")).toEqual({
+      city: "Tell City",
+      region: "Indiana",
+    });
+    expect(extractExplicitPlace("Show Low Arizona weather")).toEqual({
+      city: "Show Low",
+      region: "Arizona",
+    });
+    expect(parsePlaceAnswer("Page Arizona")).toEqual({
+      city: "Page",
+      region: "Arizona",
+    });
+  });
+
+  it("claim 3: label removal leaves no preposition residue", () => {
+    expect(parsePlaceAnswer("Michigan in Spring Lake")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("Florida near Miami")).toEqual({
+      city: "Miami",
+      region: "Florida",
+    });
+    // Sibling prepositions, country label, repeated region.
+    expect(parsePlaceAnswer("Michigan near Spring Lake")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("Michigan around Spring Lake")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("Canada in Toronto")).toEqual({
+      city: "Toronto",
+      region: null,
+      country: "CA",
+    });
+    expect(parsePlaceAnswer("Michigan in Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    // Residue with no city stated completes no ask.
+    expect(parsePlaceAnswer("Michigan in the morning")).toBeNull();
+    expect(parsePlaceAnswer("Florida near")).toBeNull();
+    // Controls: genuine remainders keep their names, plain
+    // and repeated-region answers stand.
+    expect(parsePlaceAnswer("Pennsylvania Home")).toEqual({
+      city: "Home",
+      region: "Pennsylvania",
+    });
+    expect(parsePlaceAnswer("Iowa Morning Sun")).toEqual({
+      city: "Morning Sun",
+      region: "Iowa",
+    });
+    expect(parsePlaceAnswer("Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+    expect(parsePlaceAnswer("Michigan Spring Lake Michigan")).toEqual({
+      city: "Spring Lake",
+      region: "Michigan",
+    });
+  });
+
+  it("preserved shapes stand", () => {
+    expect(
+      extractExplicitPlace(
+        "all right what is the weather like for in Spring Lake Michigan",
+      ),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(
+      extractExplicitPlace("Spring Lake Michigan what's the weather like"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(extractExplicitPlace("Weather in Friday Harbor in Washington")).toEqual(
+      { city: "Friday Harbor", region: "Washington" },
+    );
+    expect(extractExplicitPlace("North St. Paul, Minnesota weather")).toEqual({
+      city: "North St Paul",
+      region: "Minnesota",
+    });
+    expect(extractExplicitPlace("Weather in Columbus IN")).toEqual({
+      city: "Columbus",
+      region: "Indiana",
+    });
+    expect(
+      extractExplicitPlace("Weather in Helena, MT. Could you bring a jacket?"),
+    ).toEqual({ city: "Helena", region: "Montana" });
+  });
+});
+
 describe("PR #1365 review — execute-level fallthrough", () => {
   beforeEach(() => {
     vi.clearAllMocks();

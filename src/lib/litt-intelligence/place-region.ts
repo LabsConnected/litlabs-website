@@ -136,6 +136,24 @@
  *    ("Tell City Indiana", "Show Low Arizona", "Why
  *    Arizona") reads place-first and as a bare answer;
  *    without a region the word stays sentence furniture.
+ * PR #1365 review round 6 rules (full text in
+ * tool-executor-place.test.ts):
+ * R35 CODE FORM IS NEVER A PREPOSITION: no helper or scan
+ *    consumes an all-uppercase known code as "in"/"at";
+ *    a code that is the region assertion under a trailing
+ *    country survives ("Columbus IN US" reads Columbus,
+ *    Indiana, US at every door), and drops only when it
+ *    asserts nothing the trailing label does not already
+ *    place. Lowercase "in" still drops (R18).
+ * R36 REQUEST PHRASES ARE NEVER PLACES: a verb-led city
+ *    carrying determiner or request-noun furniture
+ *    ("Build a website", "Show the") states no place at
+ *    any door; genuine verb-led names carrying their
+ *    region still read (R34).
+ * R37 LABEL REMOVAL LEAVES NO PREPOSITION RESIDUE: a bare
+ *    answer strips the preposition stack left after a
+ *    leading region/country label ("Michigan in Spring
+ *    Lake" reads Spring Lake, Michigan).
  */
 
 import "server-only";
@@ -882,6 +900,18 @@ export function stripLeadingSentenceWords(phrase: string): string {
  * or country ("Friday Harbor in Canada", R32), so a genuine
  * city word before a non-region stays. Shared by the weather,
  * time, and bare-answer doors.
+ *
+ * Code form is never a preposition (R35): an all-uppercase
+ * known code before a trailing country is the region
+ * assertion under that country and survives to the splitter
+ * ("Columbus IN US" is Columbus, Indiana, US — dropping IN
+ * geocoded Columbus, Ohio), and a foreign code survives
+ * rather than guessing ("Columbus IN Canada" never becomes
+ * Columbus, Canada). The code drops only when it asserts
+ * nothing the trailing label does not already place: a
+ * trailing region ("Columbus IN Indiana", "Spring Lake IN
+ * Michigan") or its own country stated twice ("Vienna AT
+ * Austria").
  */
 export function dropPrepositionBeforeRegion(phrase: string): string {
   const tokens = phrase.split(/\s+/).filter(Boolean);
@@ -890,10 +920,17 @@ export function dropPrepositionBeforeRegion(phrase: string): string {
     const prep = tokens[tokens.length - len - 1];
     if (!/^(?:in|for|at|near|around)$/i.test(prep)) continue;
     const trailing = tokens.slice(-len).join(" ");
-    if (
-      knownRegionPhrase(trailing) !== null ||
-      countryNameFor(trailing) !== null
-    ) {
+    const trailingRegion = knownRegionPhrase(trailing);
+    const trailingCountry = countryNameFor(trailing);
+    if (trailingRegion !== null || trailingCountry !== null) {
+      if (
+        isCodeFormPlaceCode(prep) &&
+        trailingCountry !== null &&
+        trailingRegion === null &&
+        countryNameFor(prep) !== trailingCountry
+      ) {
+        continue;
+      }
       tokens.splice(tokens.length - len - 1, 1);
       return tokens.join(" ");
     }
@@ -1178,6 +1215,54 @@ function makePlace(
   country: string | null,
 ): ExplicitPlace {
   return country ? { city, region, country } : { city, region };
+}
+
+/** True when a word is a place preposition ("in", "near", …). */
+export function isPrepositionWord(word: string): boolean {
+  return PREPOSITIONS.has(word.toLowerCase());
+}
+
+/**
+ * Imperative-verb / question words that can head a genuine
+ * place name (R34): Tell City, Show Low, Why. They reject a
+ * leading phrase or bare answer only when no region/country
+ * is stated — carrying one, the name reads at every door
+ * (R25 parity with the extract and time doors).
+ */
+export const NAME_LEADING_WORDS = new Set([
+  "tell", "show", "build", "make", "change", "read", "why",
+]);
+
+/**
+ * Determiner and request-noun furniture (R36): words a
+ * request carries and a genuine verb-led name never does.
+ * Finite vocabulary, like the filler class — a lone noun
+ * city still reads ("Page Arizona"); only a verb-led city
+ * carrying this furniture is a request phrase.
+ */
+const REQUEST_FURNITURE = new Set([
+  "a", "an", "the", "this", "that", "my", "your", "our",
+  "website", "site", "webpage", "page", "app", "application",
+  "store", "shop", "business",
+]);
+
+/**
+ * True when a parsed place is a request phrase wearing a
+ * region (R36): "Build a website" + Michigan, "Show the" +
+ * Indiana, "Make an app" + Michigan state no place at any
+ * door, so a build request after a city prompt never
+ * triggers the pending lookup. Genuine verb-led names
+ * carrying their region ("Tell City Indiana", "Show Low
+ * Arizona", "Why Arizona") carry no furniture and read.
+ */
+export function isRequestPhrasePlace(place: ExplicitPlace): boolean {
+  const tokens = place.city.split(/[\s,]+/).filter(Boolean);
+  if (!NAME_LEADING_WORDS.has(tokens[0]?.toLowerCase() ?? "")) {
+    return false;
+  }
+  return tokens
+    .slice(1)
+    .some((t) => REQUEST_FURNITURE.has(t.toLowerCase()));
 }
 
 /**
