@@ -404,6 +404,92 @@ describe("detectAndExecuteTool — uncertain place asks, never confident wrong w
     expect(result.text).toContain("39");
   });
 
+  const AMBIGUOUS_SPRING_LAKE_HISTORY = [
+    {
+      role: "user" as const,
+      content: "weather forecast tomorrow in Spring Lake",
+    },
+    {
+      role: "assistant" as const,
+      content:
+        "There is more than one Spring Lake — did you mean Spring Lake, North Carolina, or Spring Lake, Michigan? Tell me the state or country and I will check that one.",
+    },
+  ];
+
+  it("city followed by state: state-only reply recombines with pending city", async () => {
+    const result = await detectAndExecuteTool("user_test1", "Michigan", {
+      history: AMBIGUOUS_SPRING_LAKE_HISTORY,
+    });
+    expect(result.toolId).toBe("weather");
+    expect(result.text).toContain("Spring Lake");
+    expect(result.text).toContain("Michigan");
+    expect(result.text).toMatch(/°F/);
+  });
+
+  it("city followed by country: country-only reply recombines with pending city", async () => {
+    const result = await detectAndExecuteTool("user_test1", "Canada", {
+      history: [
+        {
+          role: "user" as const,
+          content: "weather forecast tomorrow in Windsor",
+        },
+        {
+          role: "assistant" as const,
+          content:
+            "There is more than one Windsor — did you mean Windsor, England, or Windsor, Ontario? Tell me the state or country and I will check that one.",
+        },
+      ],
+    });
+    expect(result.toolId).toBe("weather");
+    expect(result.text).toContain("Windsor");
+    expect(result.text).toContain("Ontario");
+    expect(result.text).toMatch(/°F/);
+  });
+
+  it("full location replacement wins over the pending city", async () => {
+    const result = await detectAndExecuteTool(
+      "user_test1",
+      "Grand Haven, Michigan",
+      { history: AMBIGUOUS_SPRING_LAKE_HISTORY },
+    );
+    expect(result.toolId).toBe("weather");
+    expect(result.text).toContain("Grand Haven");
+    expect(result.text).not.toContain("Spring Lake");
+    expect(result.text).toMatch(/°F/);
+  });
+
+  it("forecast duration retained across the clarification reply", async () => {
+    const result = await detectAndExecuteTool("user_test1", "Michigan", {
+      history: [
+        {
+          role: "user" as const,
+          content: "weather forecast day after tomorrow in Spring Lake",
+        },
+        AMBIGUOUS_SPRING_LAKE_HISTORY[1],
+      ],
+    });
+    expect(result.toolId).toBe("weather");
+    // Day-offset 2 daily high (0C = 32F), never tomorrow (39F)
+    // or today's current reading (34F).
+    expect(result.text).toContain("32");
+    expect(result.text).not.toContain("39");
+    expect(result.text).not.toContain("34");
+  });
+
+  it("permissions preserved across turns: disabled weather sends no location", async () => {
+    (getUserContext as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeCtx({
+        capabilities: { "weather.daily": "disabled" } as UserContext["capabilities"],
+      }),
+    );
+    const result = await detectAndExecuteTool("user_test1", "Michigan", {
+      history: AMBIGUOUS_SPRING_LAKE_HISTORY,
+    });
+    expect(result.text).toContain("disabled");
+    expect(result.text).not.toMatch(/°F/);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it("Larry's exact sentences still answer Spring Lake, Michigan", async () => {
     for (const q of [
       "all right what is the weather like for in Spring Lake Michigan",

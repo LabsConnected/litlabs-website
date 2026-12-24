@@ -1508,6 +1508,76 @@ const WEATHER_CLARIFY_ASKS = [
 ];
 
 /**
+ * A reply that is only a state/region or only a country
+ * ("Michigan", "Ontario", "Canada", "England") — the answer
+ * shape the ambiguous-city clarification asks for. Null for
+ * anything carrying its own city ("Grand Haven, Michigan"
+ * is a full replacement, never this shape).
+ */
+function regionOrCountryOnlyReply(
+  message: string,
+): { region: string | null; country: string | null } | null {
+  const clean = message.trim().replace(/[.!?]+$/, "").trim();
+  if (!clean) return null;
+  const region = knownRegionPhrase(clean);
+  if (region) return { region: region.region, country: region.country };
+  const country = countryNameFor(clean);
+  if (country) return { region: null, country };
+  return null;
+}
+
+/**
+ * The pending city a clarification is about: the ambiguous
+ * prompt names it ("There is more than one Spring Lake —"),
+ * else the original weather question stated it. Null when
+ * neither carries one (a plain "what city?" ask).
+ */
+function pendingClarificationCity(
+  history: ConversationTurn[],
+  assistantContent: string,
+): string | null {
+  const named = assistantContent.match(/more than one (.+?) —/);
+  if (named) return named[1].trim();
+  for (let i = history.length - 1; i >= 0; i--) {
+    const turn = history[i];
+    if (turn.role !== "user") continue;
+    if (!detectWeatherIntent(turn.content)) continue;
+    const explicit = extractExplicitPlace(turn.content);
+    if (explicit) return explicit.city;
+  }
+  return null;
+}
+
+/**
+ * Resolve a bare place reply against its clarification
+ * context (Larry, Dec 24, 2026): a state/country-only reply
+ * recombines with the pending city — "weather in Spring
+ * Lake" + "Michigan" is Spring Lake, Michigan, never a city
+ * named Michigan. A full place reply wins as stated; a
+ * city-only reply to a city ask is unchanged.
+ */
+function resolveClarificationPlace(
+  message: string,
+  historyBeforePrompt: ConversationTurn[],
+  assistantContent: string,
+): ExplicitPlace | null {
+  const parsed = parsePlaceAnswer(message);
+  if (!parsed) return null;
+  if (parsed.region) return parsed;
+  const regionOnly = regionOrCountryOnlyReply(message);
+  if (!regionOnly) return parsed;
+  const pendingCity = pendingClarificationCity(
+    historyBeforePrompt,
+    assistantContent,
+  );
+  if (!pendingCity) return parsed;
+  if (pendingCity.toLowerCase() === parsed.city.toLowerCase()) return parsed;
+  return regionOnly.country
+    ? { city: pendingCity, region: regionOnly.region, country: regionOnly.country }
+    : { city: pendingCity, region: regionOnly.region };
+}
+
+/**
  * When the immediately preceding assistant turn asked which city
  * (weather or time) and the current message is a bare place, the
  * pending ask completes with that place — it does not start over
@@ -1533,7 +1603,11 @@ export function detectPlaceAnswerFollowUp(
         ? "time"
         : null;
   if (!tool) return null;
-  const place = parsePlaceAnswer(message);
+  const place = resolveClarificationPlace(
+    message,
+    history.slice(0, -1),
+    last.content,
+  );
   if (!place) return null;
   // Completing the ask answers the question that was asked
   // (claim 2): the pending user question's weather type and day
@@ -1577,7 +1651,11 @@ function extractPlaceFromHistory(history: ConversationTurn[]): ExplicitPlace | n
       (prev.content.includes(WEATHER_CITY_ASK) ||
         WEATHER_CLARIFY_ASKS.some((ask) => prev.content.includes(ask)))
     ) {
-      const answered = parsePlaceAnswer(turn.content);
+      const answered = resolveClarificationPlace(
+        turn.content,
+        recent.slice(0, i - 1),
+        prev.content,
+      );
       if (answered) return answered;
     }
   }
