@@ -759,6 +759,31 @@ export default function StudioTranscript({
     }
   }, [messages, busy]);
 
+  // Container-resize follow (PR #1368 round 2): layout around the
+  // transcript can shrink its height without any message arriving —
+  // the expanded voice orb reserves in-flow space in the composer
+  // column, so opening/restoring it at the bottom of an idle
+  // conversation left the reply's ending below the fold with no
+  // New-messages pill (the follow effect above only fires on
+  // [messages, busy]). When the reader was pinned to the bottom,
+  // keep the tail in view across the resize; an unpinned reader is
+  // never yanked. Instant, not smooth: this is the same position
+  // re-asserted, not a jump to new content.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let lastClientHeight = el.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const heightChanged = el.clientHeight !== lastClientHeight;
+      lastClientHeight = el.clientHeight;
+      if (heightChanged && scrollPinnedRef.current) {
+        el.scrollTop = el.scrollHeight - el.clientHeight;
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   const handleTranscriptScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
