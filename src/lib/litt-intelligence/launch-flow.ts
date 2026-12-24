@@ -1416,12 +1416,29 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
     // their chance to change it; a still-failed verdict fails the
     // run honestly. Paused runs keep the approvals boundary.
     if (!pausedApproval && (agentResult.qualityLoopState || agentResult.qualityLoop)) {
-      const finale = agentResult.qualityLoopState
-        ? finalizeQualityLoop(restoreQualityLoopSession(agentResult.qualityLoopState), {
-            deployRequested: Boolean(options.enableDeploy),
-          })
+      // deployRequested stays false here: Phase 3 has not run, so
+      // deploy/verify cannot have passed — demanding them before the
+      // publish-approval card that enables them deadlocked every
+      // verified-but-undeployed build into QUALITY_VERDICT_FAILED
+      // (PR #1366 round 2). The gate blocks on failure evidence — a
+      // failed stage or a visual-audit blocker (placeholder/broken/
+      // thin-coverage gallery) in the post-inspection snapshot —
+      // never on pending bookkeeping stages alone, which is what
+      // flipped the passing-inspection path to success:false in CI.
+      const gateSession = agentResult.qualityLoopState
+        ? restoreQualityLoopSession(agentResult.qualityLoopState)
         : null;
-      const verdictOk = finale ? finale.verdict.ok : agentResult.qualityLoop!.verdict.ok;
+      const finale = gateSession
+        ? finalizeQualityLoop(gateSession, { deployRequested: false })
+        : null;
+      const audit = gateSession?.state.visualAudit;
+      const hasFailureEvidence = finale
+        ? finale.stages.some((stage) => stage.status === "failed") ||
+          (audit?.placeholderRefs.length ?? 0) > 0 ||
+          (audit?.brokenRefs?.length ?? 0) > 0 ||
+          (audit?.coverageFindings?.length ?? 0) > 0
+        : !agentResult.qualityLoop!.verdict.ok;
+      const verdictOk = !hasFailureEvidence;
       if (!verdictOk) {
         return baseResult({
           success: false,

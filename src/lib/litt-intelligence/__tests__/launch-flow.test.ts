@@ -809,6 +809,54 @@ describe("Launch Flow: deploy approval gate", () => {
     expect(result.finalText).not.toContain("Deployed and verified");
   });
 
+  it("R2-2 verified-but-undeployed build reaches publish approval, not QUALITY_VERDICT_FAILED", async () => {
+    const { startQualityLoopSession, snapshotQualityLoopSession } = await import("@/lib/litt-intelligence/quality-loop-flow");
+    const session = startQualityLoopSession({
+      runId: "run-r2", projectId: "proj-test", userId: "user-test",
+      userRequest: "Build a simple site",
+    });
+    session.mutationSeen = true;
+    session.inspectionRan = true;
+    session.inspectionResult = { ran: true, needsRedesign: false, fixes: [] } as never;
+    for (const stage of Object.values(session.state.stages)) {
+      stage.status = "passed";
+    }
+    session.state.stages.deploy.status = "pending";
+    session.state.stages.verify.status = "pending";
+    const runAgentLoop = vi.fn().mockResolvedValue(successAgentResult({
+      qualityLoopState: snapshotQualityLoopSession(session),
+    } as never));
+    const options = makeOptions({ enableDeploy: true, runAgentLoop });
+    const result = await runLaunchFlow(options);
+    expect(result.error).not.toBe("QUALITY_VERDICT_FAILED");
+    expect(result.pendingApproval?.toolId).toBe("project.deploy");
+  });
+
+  it("R2-2 failed gallery verdict still settles failed before publish approval", async () => {
+    const { startQualityLoopSession, snapshotQualityLoopSession } = await import("@/lib/litt-intelligence/quality-loop-flow");
+    const session = startQualityLoopSession({
+      runId: "run-r2b", projectId: "proj-test", userId: "user-test",
+      userRequest: "Build a simple site",
+    });
+    session.mutationSeen = true;
+    session.inspectionRan = true;
+    session.inspectionResult = { ran: true, needsRedesign: false, fixes: [] } as never;
+    for (const stage of Object.values(session.state.stages)) {
+      stage.status = "passed";
+    }
+    session.state.stages.deploy.status = "pending";
+    session.state.stages.verify.status = "pending";
+    session.state.stages.test.status = "failed";
+    const runAgentLoop = vi.fn().mockResolvedValue(successAgentResult({
+      qualityLoopState: snapshotQualityLoopSession(session),
+    } as never));
+    const options = makeOptions({ enableDeploy: true, runAgentLoop });
+    const result = await runLaunchFlow(options);
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("QUALITY_VERDICT_FAILED");
+    expect(result.pendingApproval).toBeUndefined();
+  });
+
   it("does not pause for deploy when enableDeploy is off", async () => {
     const options = makeOptions({ enableDeploy: false });
 

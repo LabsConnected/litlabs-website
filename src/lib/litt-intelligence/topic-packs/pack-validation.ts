@@ -115,6 +115,17 @@ function collectImageKeywords(plan: SitePlan): string[] {
   return out;
 }
 
+/** Gallery-section subjects only — hero/other-section images never
+ *  count toward the full-gallery exception (PR #1366 round 2: a
+ *  3-image gallery plus a hero image owed no required subjects). */
+function collectGalleryKeywords(plan: SitePlan): string[] {
+  const out: string[] = [];
+  for (const sec of plan.sections) {
+    if (kindOf(sec) === "gallery") out.push(...galleryImages(sec));
+  }
+  return out;
+}
+
 function collectCopy(plan: SitePlan): string {
   const parts: string[] = [plan.title, plan.description ?? "", plan.seoTitle ?? ""];
   const pushSection = (sec: SitePlanSection | undefined) => {
@@ -336,6 +347,7 @@ export function validatePlanAgainstPack(plan: SitePlan, pack: TopicPack): string
   // Distinct subjects count toward coverage; duplicates never do
   // (PR #1366 round 1: four copies of "dog grooming bath" satisfied
   // the full-gallery exception and owed no required subjects).
+  const galleryKeywords = new Set(collectGalleryKeywords(plan).map(normText));
   const distinctOnTopic = new Set<string>();
   for (const kw of keywords) {
     const banned = pack.images.banned.find((b) => subjectMatches(kw, b));
@@ -343,7 +355,7 @@ export function validatePlanAgainstPack(plan: SitePlan, pack: TopicPack): string
       errors.push(`${pack.id} pack: image subject "${kw}" is banned for this topic (matches "${banned}")`);
     } else if (!onTopic(kw)) {
       errors.push(`${pack.id} pack: image subject "${kw}" is not in the ${pack.id} allowed subjects`);
-    } else {
+    } else if (galleryKeywords.has(normText(kw))) {
       distinctOnTopic.add(normText(kw));
     }
   }

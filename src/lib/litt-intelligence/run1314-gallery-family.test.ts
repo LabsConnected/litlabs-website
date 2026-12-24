@@ -165,3 +165,46 @@ describe("PR #1366 round-1 claims", () => {
     expect(absHtml).toContain('property="og:image" content="https://example.com/hero.jpg?a=1&amp;b=2"');
   });
 });
+
+describe("PR #1366 round-2 claims", () => {
+  it("R2-1 hero/other-section images do not inflate the full-gallery exception", () => {
+    const plan = repairSitePlan(planFor(BRIEF), PETS_ANIMALS_PACK as never, { userBrief: BRIEF } as never) as Record<string, unknown>;
+    const gallery = (plan.sections as Array<Record<string, unknown>>).find((s) => s.kind === "gallery")!;
+    gallery.images = ["dog grooming bath", "happy groomed dog", "groomer brushing fluffy dog"];
+    (plan.hero as Record<string, unknown>).image = "dog portrait studio";
+    const errors = validatePlanAgainstPack(plan as never, PETS_ANIMALS_PACK as never);
+    expect(errors.join("\n")).toMatch(/required subject/);
+  });
+
+  it("R2-1 four distinct gallery subjects still satisfy the exception without hero help", () => {
+    const plan = repairSitePlan(planFor(BRIEF), PETS_ANIMALS_PACK as never, { userBrief: BRIEF } as never) as Record<string, unknown>;
+    const gallery = (plan.sections as Array<Record<string, unknown>>).find((s) => s.kind === "gallery")!;
+    gallery.images = ["dog grooming bath", "happy groomed dog", "groomer brushing fluffy dog", "puppy first groom"];
+    (plan.hero as Record<string, unknown>).image = "dog portrait studio";
+    const errors = validatePlanAgainstPack(plan as never, PETS_ANIMALS_PACK as never);
+    expect(errors.join("\n")).not.toMatch(/required subject/);
+  });
+
+  it("R2-3 publish stamp writes absolute og:image from first placed local photo", async () => {
+    const { stampOgImageForPublish } = await import("../deployments/deploy-service");
+    const files = [
+      { path: "index.html", content: '<html><head><title>Happy Paws</title></head><body><img src="assets/images/hero.jpg?a=1&b=2"></body></html>' },
+      { path: "assets/images/hero.jpg", content: "binary" },
+    ];
+    const stamped = stampOgImageForPublish(files as never, "https://www.litlabs.net/sites/dep-1/");
+    expect(stamped[0].content).toContain(
+      'property="og:image" content="https://www.litlabs.net/sites/dep-1/assets/images/hero.jpg?a=1&amp;b=2"',
+    );
+    expect(stamped[1].content).toBe("binary");
+  });
+
+  it("R2-3 publish stamp never overwrites an existing og:image and never emits relative", async () => {
+    const { stampOgImageForPublish } = await import("../deployments/deploy-service");
+    const existing = [{ path: "index.html", content: '<html><head><meta property="og:image" content="https://example.com/x.jpg"></head><body><img src="assets/a.jpg"></body></html>' }];
+    expect(stampOgImageForPublish(existing as never, "https://www.litlabs.net/sites/dep-1/")[0].content)
+      .toContain("https://example.com/x.jpg");
+    const noPhoto = [{ path: "index.html", content: "<html><head></head><body>hi</body></html>" }];
+    expect(stampOgImageForPublish(noPhoto as never, "https://www.litlabs.net/sites/dep-1/")[0].content)
+      .not.toContain("og:image");
+  });
+});
