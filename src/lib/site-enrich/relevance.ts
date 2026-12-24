@@ -252,7 +252,21 @@ export function scoreRelevance(
   // signage/branding even when no sign token is tagged (Larry 2026-12-13).
   const otherBusinessName = /\b(?:grooming|salon|studio|shop|parlour|parlor)\s+by\s+[a-z]+\b/i.test(rawSignalText)
     || /\bby\s+heidi\b/i.test(rawSignalText);
-  if (!topicAsksSignage && (SIGNAGE_TOKENS.some((t) => weighted.has(t)) || phoneLike || otherBusinessName)) {
+  // Runs 15/16: another business's storefront titled with its trade
+  // name ("Happy Hounds Dog Grooming", Wikimedia/Geograph premises
+  // archives) carries the topic words in its NAME, so coverage and
+  // the animal anchor both pass while the photo shows a building and
+  // signage, no groomed dog. A title that is a proper business name
+  // ending in the trade, or a location-archive host, is premises
+  // imagery — rejected unless the topic asks for premises/signage.
+  const titleText = (signals.title ?? "").trim();
+  const businessNameTitle =
+    /^[A-Z][\w'&-]*(?:\s+[A-Z][\w'&-]*)*\s+(?:Dog\s+)?(?:Grooming|Salon|Parlour|Parlor|Studio|Shop)$/.test(titleText) &&
+    !/\b(dog|puppy|cat)\b.*\b(bath|brush|trim|groomed|being|enjoying|soapy|wet|fluffy)\b/i.test(titleText);
+  const locationArchiveHost = /(?:^|\.)(geograph\.org\.uk)(?:[/:]|$)/i.test(
+    (() => { try { return new URL(signals.url ?? "").hostname; } catch { return ""; } })(),
+  );
+  if (!topicAsksSignage && (SIGNAGE_TOKENS.some((t) => weighted.has(t)) || phoneLike || otherBusinessName || businessNameTitle || locationArchiveHost)) {
     return { score: 0, accept: false, unknown: false, reasons: ["candidate signals signage/storefront text for a non-signage topic"] };
   }
   const GROOMING_TOKENS = ["groom", "grooming", "groomed", "bath", "bathing", "brush", "brushing", "trim", "nail"];

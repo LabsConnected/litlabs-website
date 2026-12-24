@@ -1232,7 +1232,7 @@ export async function enrichStaticSiteVisuals(
             if (!report.galleryRejections.includes(note)) report.galleryRejections.push(note);
           }
         }
-        for (const c of verifiedList.slice(0, 4)) {
+        for (const c of verifiedList.slice(0, 6)) {
           if (signal.aborted) break;
           if (placedImageUrls.has(c.url)) continue;
           // In-flight arbitration (run 9): register the pick
@@ -2480,12 +2480,16 @@ export async function enrichStaticSiteVisuals(
         const firstPlaced = extractImageRefs(preAuditHtml)
           .map((r) => decodeEntities(r.src?.trim() ?? ""))
           .find((src) => src && !/^(data:|blob:)/i.test(src) && !/\.svg($|[?#])/i.test(src));
+        // Runs 15/16: with no known origin the stamp is root-relative
+        // (completeness passes, preview shares resolve); publish
+        // absolutizes it under the public URL. No stamp at all made
+        // every pre-publish build fail completeness on og:image.
         const ogAbsolute = firstPlaced
           ? /^https?:\/\//i.test(firstPlaced)
             ? firstPlaced
             : /^https?:\/\//i.test(origin)
               ? `${origin}/${firstPlaced.replace(/^\/+/, "")}`
-              : undefined
+              : `/${firstPlaced.replace(/^\/+/, "").replace(/^\.\//, "")}`
           : undefined;
         if (ogAbsolute && /<\/head>/i.test(preAuditHtml)) {
           const escaped = ogAbsolute.replace(/&/g, "&amp;").replace(/"/g, "&quot;");

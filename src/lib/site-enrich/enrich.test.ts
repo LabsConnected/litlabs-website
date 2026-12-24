@@ -962,8 +962,10 @@ describe("enrichStaticSiteVisuals", () => {
     // arbitration arithmetic moved the landing ordinals again —
     // g10/g11/g13. The pinned contract is unchanged: past the old
     // cap, every owed photo lands and no resolve is counted failed.
+    // Runs 15/16: candidate lanes merged (Pexels + Openverse), so
+    // arbitration ordinals moved again — g10/g12/g13. Contract same.
     expect(html).toContain('src="assets/images/g10.jpg"');
-    expect(html).toContain('src="assets/images/g11.jpg"');
+    expect(html).toContain('src="assets/images/g12.jpg"');
     expect(html).toContain('src="assets/images/g13.jpg"');
   });
 

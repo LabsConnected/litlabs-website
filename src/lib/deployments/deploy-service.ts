@@ -94,7 +94,17 @@ export function stampOgImageForPublish<T extends { path: string; content: string
   if (!/^https?:\/\//i.test(base)) return files;
   return files.map((file) => {
     if (!/\.html?$/i.test(file.path)) return file;
-    if (/property\s*=\s*["']og:image["']/i.test(file.content)) return file;
+    const existingOg = file.content.match(/<meta\b[^>]*property\s*=\s*["']og:image["'][^>]*content\s*=\s*["']([^"']*)["']/i)
+      ?? file.content.match(/<meta\b[^>]*content\s*=\s*["']([^"']*)["'][^>]*property\s*=\s*["']og:image["']/i);
+    if (existingOg && /^https?:\/\//i.test(decodeHtmlEntities(existingOg[1].trim()))) return file;
+    if (existingOg) {
+      // Build-time root-relative stamp (Runs 15/16): absolutize it
+      // under the public URL; scrapers require an absolute og:image.
+      const rel = decodeHtmlEntities(existingOg[1].trim()).replace(/^\/+/, "");
+      if (!rel || /^(data:|blob:)/i.test(rel)) return file;
+      const escapedRel = `${base}${rel}`.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+      return { ...file, content: file.content.replace(existingOg[0], existingOg[0].replace(existingOg[1], escapedRel)) };
+    }
     if (!/<\/head>/i.test(file.content)) return file;
     const pageDir = file.path.includes("/")
       ? file.path.slice(0, file.path.lastIndexOf("/") + 1)

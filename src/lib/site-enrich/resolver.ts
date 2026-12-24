@@ -608,10 +608,15 @@ export async function resolveSlotCandidates(
   const kw = keywords.trim() || "professional photography";
   if (overall?.aborted) return [];
   try {
+    // Runs 15/16 gallery reliability: merge both metadata providers
+    // (Pexels first) instead of returning the first non-empty lane —
+    // a lane whose candidates all mismatch at placement previously
+    // starved the slot while the other lane was never asked.
     const pexels = await collectPexelsCandidates(kw, overall, attempts, avoidUrls);
-    if (pexels.length > 0 || overall?.aborted) return pexels;
+    if (overall?.aborted) return pexels;
     const openverse = await collectOpenverseCandidates(kw, seed, overall, attempts, avoidUrls);
-    if (openverse.length > 0 || overall?.aborted) return openverse;
+    const merged = [...pexels, ...openverse.filter((c) => !pexels.some((p) => p.url === c.url))];
+    if (merged.length > 0 || overall?.aborted) return merged.slice(0, MAX_SLOT_CANDIDATES + 6);
     return queryVariants(kw)
       .slice(0, 4)
       .map((variant, i) => ({
