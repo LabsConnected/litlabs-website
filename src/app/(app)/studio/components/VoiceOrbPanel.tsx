@@ -18,8 +18,18 @@
  *   error / permission_denied          → Failed: plain words + Retry
  *
  * Controls: mute/unmute, assistant audio on/off, hide (collapses to
- * the mini orb; the session keeps running), end session (releases
- * the mic via exitConversation), and quick voice switching.
+ * the mini orb; the session keeps running), and end session
+ * (releases the mic via exitConversation). Voice preset switching
+ * lives in the voice settings sheet / dropdown, not around the orb
+ * (Larry, 2026-12-24: "just the orb not all the options").
+ *
+ * Placement (Larry, 2026-12-24): the expanded panel rises UPWARD
+ * out of the composer into the chat area — an overlay anchored to
+ * the composer shell's top edge, centered horizontally, orb first
+ * with status and controls underneath it. The composer stays pinned
+ * at the bottom and the mini orb stays in the composer; expanding
+ * never pushes the conversation or the composer around. Layout
+ * only: session handling and controls are unchanged.
  *
  * Single-orb rule (double-orb fix, 2026-12-18): this panel and the
  * mini orb below are rendered ONLY by the composer instance that
@@ -34,18 +44,15 @@ import { EyeOff, Mic, MicOff, RotateCcw, Volume2, VolumeX, X } from "lucide-reac
 import { useVoiceSession } from "@/app/(app)/studio/context/VoiceSessionContext";
 import { LittVoiceOrb, type LittOrbState } from "@/features/voice/components/LittVoiceOrb";
 import { getSpeakingAnalyser } from "@/features/voice/lib/edge-voice-client";
-import { VOICE_PRESETS, type VoicePresetId } from "@/features/voice/lib/browser-voice";
 
 interface VoiceOrbPanelProps {
-  voicePreset: VoicePresetId;
-  onSelectVoicePreset: (presetId: VoicePresetId) => void;
   /** Collapse to the in-flow mini orb (session keeps running). */
   onHide: () => void;
   /** End the session and close the panel. */
   onClose: () => void;
 }
 
-export function VoiceOrbPanel({ voicePreset, onSelectVoicePreset, onHide, onClose }: VoiceOrbPanelProps) {
+export function VoiceOrbPanel({ onHide, onClose }: VoiceOrbPanelProps) {
   const {
     voiceState,
     voiceOutputState,
@@ -102,19 +109,45 @@ export function VoiceOrbPanel({ voicePreset, onSelectVoicePreset, onHide, onClos
   const controlButton =
     "flex min-h-10 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-bold transition hover:bg-black/5";
 
+  // Halo color follows the REAL session state so the orb reads
+  // alive at a glance: green while listening, lime while speaking,
+  // purple while thinking/connecting, quiet otherwise.
+  const haloColor =
+    orbState === "listening"
+      ? "rgba(34,197,94,0.55)"
+      : orbState === "speaking"
+        ? "rgba(168,255,47,0.55)"
+        : orbState === "thinking" || connecting
+          ? "rgba(168,85,247,0.5)"
+          : "rgba(168,85,247,0.28)";
+
   return (
     <div
-      className="relative mx-auto mb-1.5 flex w-full max-w-md flex-col items-center gap-1 rounded-2xl border px-3 pb-2.5 pt-2"
+      className="pointer-events-none absolute inset-x-0 bottom-full z-40 flex justify-center px-3 pb-3"
+      data-testid="voice-orb-panel-anchor"
+    >
+    <div
+      className="voice-orb-rise pointer-events-auto relative flex w-full max-w-xs flex-col items-center gap-1 rounded-3xl border px-3 pb-2.5 pt-3"
       style={{
         borderColor: "var(--studio-border-strong)",
         backgroundColor: "var(--studio-elevated)",
-        boxShadow: "0 12px 32px rgba(14,60,26,0.18)",
+        boxShadow: "0 18px 44px rgba(14,60,26,0.28)",
       }}
       data-testid="voice-orb-panel"
       role="group"
       aria-label="Voice conversation"
     >
       <div className="relative grid place-items-center">
+        <span
+          className="voice-orb-halo absolute rounded-full"
+          style={{
+            width: 156,
+            height: 156,
+            background: `radial-gradient(circle, ${haloColor} 0%, transparent 68%)`,
+          }}
+          aria-hidden
+          data-testid="voice-orb-halo"
+        />
         {connecting && (
           <span
             className="absolute rounded-full border-2 border-transparent animate-spin"
@@ -208,35 +241,7 @@ export function VoiceOrbPanel({ voicePreset, onSelectVoicePreset, onHide, onClos
           <X size={13} className="pointer-events-none" /> End
         </button>
       </div>
-
-      {/* Quick voice switching during a live session (approved
-          settings architecture): the same presets, the same write
-          path as the settings sheet. */}
-      {!failed && (
-        <div className="mt-1 flex flex-wrap items-center justify-center gap-1" role="group" aria-label="Switch voice">
-          {VOICE_PRESETS.map((preset) => {
-            const selected = voicePreset === preset.id;
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => onSelectVoicePreset(preset.id)}
-                aria-pressed={selected}
-                data-testid="voice-orb-preset"
-                data-preset={preset.id}
-                className="rounded-full border px-2 py-1 text-[10px] font-bold transition"
-                style={{
-                  borderColor: selected ? "#177a36" : "var(--studio-border-strong)",
-                  backgroundColor: selected ? "rgba(23,122,54,0.12)" : "transparent",
-                  color: selected ? "#177a36" : "var(--text-muted)",
-                }}
-              >
-                {preset.label}
-              </button>
-            );
-          })}
-        </div>
-      )}
+    </div>
     </div>
   );
 }
