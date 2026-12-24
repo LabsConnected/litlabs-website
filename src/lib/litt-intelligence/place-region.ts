@@ -1286,6 +1286,19 @@ export function isSentenceWord(word: string): boolean {
 }
 
 /**
+ * Lead-in/request phrases (R95, final gate batch): "quick
+ * question", "one question", "just a question" head a
+ * request, never a place. One class, consumed by the
+ * sentence-only check, the leading strip, and the
+ * validation gate — a lead-in alone falls through
+ * honestly, a stated place after one reads clean.
+ */
+const LEAD_IN_PHRASE =
+  /^(?:(?:quick|short|simple|one|just\s+a|a\s+quick|a\s+short)\s+question|question)(?:\s*[,;:])?$/i;
+const LEAD_IN_PREFIX =
+  /^(?:(?:quick|short|simple|one|just\s+a|a\s+quick|a\s+short)\s+question|question(?=\s*[,;:]))(?:\s*[,;:])?\s+(?=\S)/i;
+
+/**
  * True when a phrase is nothing but sentence words ("local",
  * "noon", "all right", "around here" after its stack is read)
  * — it states no place, and the caller falls through to saved
@@ -1305,6 +1318,10 @@ export function isSentenceOnlyPhrase(phrase: string): boolean {
   // "good morning", "I wonder", "thank you" reject at every
   // door instead of capturing as the city.
   if (isFillerSentence(phrase)) return true;
+  // A lead-in/request phrase alone states no place
+  // (R95): "quick question" is the request's head,
+  // never a city.
+  if (LEAD_IN_PHRASE.test(phrase.trim())) return true;
   // Case survives tokenizing (R29): lowercasing first read
   // code-form HI/ME/IN as the sentence words hi/me/in.
   const tokens = phrase
@@ -1353,7 +1370,7 @@ export function isSentenceOnlyPhrase(phrase: string): boolean {
  * listed filler never enters the city.
  */
 const LEADING_FILLER_PHRASES =
-  /^(?:the\s+(?:city|town|village|borough)\s+of|all\s+right|thank\s+you(?:\s+(?:very\s+much|so\s+much))?|thanks\s+(?:a\s+lot|so\s+much)|good\s+(?:morning|afternoon|evening|day)|i\s+(?:was\s+)?wonder(?:ing)?|just\s+wondering|(?:hey|hello|hi)\s+(?:there|everyone|everybody|all)|excuse\s+me|pardon\s+me|by\s+the\s+way|(?:right|all|just|way|close|far)(?:\s+the\s+way)?(?:\s+(?:here|there))?(?:\s+(?:down|up|out|back|over))?\s+(?:in|at|near|around|by|outside|inside|to|over|on)|(?:down|up|out|back)\s+(?:in|at|near|around|by|outside|inside|over|on)|(?:i(?:['’]m|\s+am)|we(?:['’]re|\s+are)|it(?:['’]s|\s+is)|this\s+is|that\s+is|i\s+live|we\s+live|my\s+city\s+is|the\s+city\s+is|im|were)(?:\s+currently)?(?:\s+(?:over\s+)?(?:in|at|near|around|from))?)(?:\s*[,;:])?\s+(?=\S)/i;
+  /^(?:(?:quick|short|simple|one|just\s+a|a\s+quick|a\s+short)\s+question|the\s+(?:city|town|village|borough)\s+of|all\s+right|thank\s+you(?:\s+(?:very\s+much|so\s+much))?|thanks\s+(?:a\s+lot|so\s+much)|good\s+(?:morning|afternoon|evening|day)|i\s+(?:was\s+)?wonder(?:ing)?|just\s+wondering|(?:hey|hello|hi)\s+(?:there|everyone|everybody|all)|excuse\s+me|pardon\s+me|by\s+the\s+way|(?:right|all|just|way|close|far)(?:\s+the\s+way)?(?:\s+(?:here|there))?(?:\s+(?:down|up|out|back|over))?\s+(?:in|at|near|around|by|outside|inside|to|over|on)|(?:down|up|out|back)\s+(?:in|at|near|around|by|outside|inside|over|on)|(?:i(?:['’]m|\s+am)|we(?:['’]re|\s+are)|it(?:['’]s|\s+is)|this\s+is|that\s+is|i\s+live|we\s+live|my\s+city\s+is|the\s+city\s+is|im|were)(?:\s+currently)?(?:\s+(?:over\s+)?(?:in|at|near|around|from))?)(?:\s*[,;:])?\s+(?=\S)/i;
 
 /**
  * Multi-word forecast phrases that may precede a stated
@@ -1609,6 +1626,20 @@ export function dropPrepositionBeforeRegion(phrase: string): string {
         continue;
       }
       tokens.splice(tokens.length - len - 1, 1);
+      // R95: an extra directional before the dropped
+      // preposition is the same stack ("Grand Haven
+      // over in Michigan" states Grand Haven, Michigan
+      // at every door; the directional never rides in
+      // the city). Code form is never the directional.
+      const directional = tokens[tokens.length - len - 1];
+      if (
+        directional &&
+        /^(?:over|up|down|out|back)$/i.test(directional) &&
+        !isCodeFormPlaceCode(directional) &&
+        tokens.length > len + 1
+      ) {
+        tokens.splice(tokens.length - len - 1, 1);
+      }
       return tokens.join(" ");
     }
     // "<region> state" is the stated region with its label
@@ -2179,8 +2210,40 @@ const CITY_PREPOSITIONS = new Set([
  */
 export function validateAssertedPlace(
   place: ExplicitPlace | null,
+  options?: { explicitPlacePreposition?: boolean },
 ): ExplicitPlace | null {
   if (!place || !place.city.trim()) return null;
+  // R95: a lead-in/request phrase never asserts, with
+  // or without a region wearing it ("quick question"
+  // + Michigan states no place); a stated place after
+  // the lead-in asserts clean ("quick question Grand
+  // Haven" states Grand Haven).
+  if (LEAD_IN_PHRASE.test(place.city.trim())) return null;
+  const leadIn = place.city.match(LEAD_IN_PREFIX);
+  if (leadIn) {
+    place = { ...place, city: place.city.slice(leadIn[0].length).trim() };
+    if (!place.city) return null;
+  }
+  // R95: an extra directional/preposition trailing the
+  // city before its stated region terminates the city
+  // ("Grand Haven over" + Michigan states Grand
+  // Haven, Michigan) — the splitter drops the stack
+  // whole; this is the gate backstop for any door
+  // whose candidate still carries it. Genuine names
+  // end on a name word, never a bare directional.
+  if (place.region || place.country) {
+    const cityTokens = place.city.split(/\s+/).filter(Boolean);
+    while (
+      cityTokens.length > 1 &&
+      /^(?:over|up|down|out|back|in|at|near|around)$/i.test(
+        cityTokens[cityTokens.length - 1],
+      ) &&
+      !isCodeFormPlaceCode(cityTokens[cityTokens.length - 1])
+    ) {
+      cityTokens.pop();
+    }
+    place = { ...place, city: cityTokens.join(" ") };
+  }
   if (isRequestPhrasePlace(place)) return null;
   const tokens = place.city.split(/[\s,]+/).filter(Boolean);
   const prepositions = tokens.filter(
@@ -2194,7 +2257,19 @@ export function validateAssertedPlace(
     if (isSentenceOnlyPhrase(place.city)) return null;
     // Code form wins (R29): "OK" is Oklahoma, never
     // the predicate it lowercases to.
+    // R95: a predicate-named town explicitly stated
+    // after in/at reads ("weather in Nice", "what
+    // time is it in Nice?") — one capitalized name
+    // word behind the place preposition is the town,
+    // never the predicate. Bare or lowercase predicate
+    // furniture still rejects ("Nice" alone, "weather
+    // in nice", "be nice" state no place).
+    const explicitPredicateTown =
+      options?.explicitPlacePreposition === true &&
+      tokens.length === 1 &&
+      /^\p{Lu}\p{Ll}+$/u.test(tokens[0]);
     if (
+      !explicitPredicateTown &&
       tokens.every(
         (t) =>
           PREDICATE_WORDS.has(t.toLowerCase()) &&
@@ -2268,7 +2343,17 @@ function tokenizeSegment(segment: string, regionFollows = false): string[] {
       !isCodeFormPlaceCode(words[i]) &&
       remainderIsRegionLabel(words.slice(i + 1))
     ) {
-      words.splice(i, 1);
+      // R95: a directional before that preposition is
+      // the same extra-preposition stack ("Grand Haven
+      // over in Michigan"); both words belong to the
+      // sentence, never to the city.
+      const stackStart =
+        i >= 2 &&
+        /^(?:over|up|down|out|back)$/i.test(words[i - 1]) &&
+        !isCodeFormPlaceCode(words[i - 1])
+          ? i - 1
+          : i;
+      words.splice(stackStart, i - stackStart + 1);
       break;
     }
   }

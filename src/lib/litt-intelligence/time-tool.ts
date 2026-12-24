@@ -326,7 +326,13 @@ export function detectTimeIntent(
         !determinerGeneric &&
         !isSentenceOnlyPhrase(place) &&
         !isRequestPhrasePlace(split) &&
-        validateAssertedPlace(split) !== null
+        // R95: every time pattern anchors its capture
+        // behind a place preposition, so a predicate-
+        // named town reads ("what time is it in Nice?")
+        // exactly as at the weather door.
+        validateAssertedPlace(split, {
+          explicitPlacePreposition: true,
+        }) !== null
       ) {
         return { place };
       }

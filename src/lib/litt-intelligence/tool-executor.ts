@@ -225,7 +225,14 @@ export function extractExplicitPlace(message: string): ExplicitPlace | null {
       ) {
         continue;
       }
-      const place = validateAssertedPlace(splitPlacePhrase(stripped));
+      // R95: an in/at-anchored capture states its place
+      // explicitly, so a predicate-named town behind
+      // the preposition reads at the gate ("weather in
+      // Nice"); other doors propose without the flag
+      // and bare predicate furniture still rejects.
+      const place = validateAssertedPlace(splitPlacePhrase(stripped), {
+        explicitPlacePreposition: /^(?:in|at)$/i.test(prepWord),
+      });
       // A sentence-word city with no stated region/country is
       // furniture ("noon"); with one, it is a genuine name
       // ("Home Pennsylvania") and stands as fallback. A
@@ -993,7 +1000,13 @@ function remainderIsRealPlace(words: string[]): boolean {
  * of web fetch.
  */
 export function parsePlaceAnswer(message: string): ExplicitPlace | null {
-  const place = parsePlaceAnswerInner(message);
+  const inner = parsePlaceAnswerInner(message);
+  if (!inner) return null;
+  // R95: the bare door proposes, the gate asserts —
+  // same as every other door, no explicit-preposition
+  // flag, so a bare predicate ("Nice" alone) and a
+  // bare lead-in ("quick question") reject here too.
+  const place = validateAssertedPlace(inner);
   if (!place) return null;
   // A verb/question word anywhere in the answer rejects it
   // unless it heads a genuine name carrying its region

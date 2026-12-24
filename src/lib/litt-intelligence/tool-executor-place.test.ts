@@ -4265,6 +4265,20 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    and chances-of-rain tails read place-first.
  *    Unlisted forms (L2) fall through honestly at the
  *    gate instead of asserting a wrong place.
+ * R95 FINAL GATE BATCH (Larry bound decision Dec 24):
+ *    lead-in/request phrases never assert ("quick
+ *    question" falls through; a stated place after one
+ *    reads); a predicate-named town explicitly stated
+ *    after in/at reads ("weather in Nice", time door
+ *    alike) while bare/lowercase predicate rejects; an
+ *    extra directional/preposition stack terminates
+ *    the city before its region ("Grand Haven over in
+ *    Michigan" states Grand Haven, Michigan at every
+ *    door). All three live in the gate/consolidated
+ *    layer — no new door grammars. Merge bar stands:
+ *    CI 8/8, threads resolved, new claims inside
+ *    L1-L8 or honest fall-through; a wrong-place
+ *    assertion outside the limits stops for Larry.
  *
  * CLOSED LIMITS LIST — input classes deliberately not
  * read, each honest (no place / ask / fall through)
@@ -5818,5 +5832,80 @@ describe("R94 consolidation — validation gate and door parity", () => {
       city: "OK",
       region: null,
     });
+  });
+});
+
+describe("R95 final gate batch — lead-ins, predicate towns, extra prepositions", () => {
+  it("lead-in/request phrases never assert; stated place after one reads", () => {
+    for (const q of [
+      "Quick question, what are the chances of rain?",
+      "Quick question, will the weather be nice?",
+      "quick question what are the chances of rain?",
+      "One question, will the weather be nice?",
+      "Just a question, what are the chances of rain?",
+    ]) {
+      expect(extractExplicitPlace(q), q).toBeNull();
+    }
+    expect(
+      extractExplicitPlace("Quick question, weather in Grand Haven Michigan?"),
+    ).toEqual({ city: "Grand Haven", region: "Michigan" });
+    expect(
+      extractExplicitPlace("Quick question, Grand Haven Michigan what's the weather like?"),
+    ).toEqual({ city: "Grand Haven", region: "Michigan" });
+    expect(parsePlaceAnswer("Quick question")).toBeNull();
+  });
+  it("predicate-named town reads when explicitly stated after in/at; bare rejects", () => {
+    expect(extractExplicitPlace("Weather in Nice")).toEqual({
+      city: "Nice",
+      region: null,
+    });
+    expect(extractExplicitPlace("Weather at Nice")).toEqual(
+      expect.objectContaining({ city: "Nice" }),
+    );
+    expect(detectTimeIntent("What time is it in Nice?")?.place).toContain("Nice");
+    expect(extractExplicitPlace("Weather in Nice France")).toEqual(
+      expect.objectContaining({ city: "Nice", country: "FR" }),
+    );
+    // Bare predicate and lowercase predicate furniture still reject.
+    expect(parsePlaceAnswer("Nice")).toBeNull();
+    expect(extractExplicitPlace("is the weather nice?")).toBeNull();
+    expect(extractExplicitPlace("weather in nice")).toBeNull();
+  });
+  it("extra preposition terminates city before region at every door", () => {
+    const expected = expect.objectContaining({
+      city: "Grand Haven",
+      region: "Michigan",
+    });
+    expect(extractExplicitPlace("weather in Grand Haven over in Michigan")).toEqual(expected);
+    expect(parsePlaceAnswer("Grand Haven over in Michigan")).toEqual(expected);
+    expect(
+      detectTimeIntent("what time is it in Grand Haven over in Michigan")?.place,
+    ).toContain("Grand Haven");
+    expect(
+      detectTimeIntent("what time is it in Grand Haven over in Michigan")?.place,
+    ).not.toContain("over");
+    for (const q of [
+      "weather in Grand Haven up in Michigan",
+      "weather in Grand Haven down in Michigan",
+      "weather in Grand Haven out in Michigan",
+      "weather in Grand Haven back in Michigan",
+    ]) {
+      expect(extractExplicitPlace(q), q).toEqual(expected);
+    }
+    // Genuine preposition names keep their words.
+    expect(extractExplicitPlace("weather in Lake in the Hills Illinois")).toEqual(
+      expect.objectContaining({ city: "Lake in the Hills", region: "Illinois" }),
+    );
+    expect(extractExplicitPlace("weather in Carmel by the Sea California")).toEqual(
+      expect.objectContaining({ city: "Carmel by the Sea", region: "California" }),
+    );
+  });
+  it("preserved control: Larry's exact sentences", () => {
+    expect(
+      extractExplicitPlace("all right what is the weather like for in Spring Lake Michigan"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
+    expect(
+      extractExplicitPlace("Spring Lake Michigan what's the weather like"),
+    ).toEqual({ city: "Spring Lake", region: "Michigan" });
   });
 });
