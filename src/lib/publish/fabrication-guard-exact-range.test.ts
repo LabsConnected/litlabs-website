@@ -667,3 +667,221 @@ describe("round 17 — collective day phrasings check every day in the group", (
     expect(flagged("Open 9 AM – 5 PM each day, closed Sundays", facts)).toBe(true);
   });
 });
+
+/**
+ * PR #1362 round 18 (Larry order, 2026-12-23): collective
+ * false positives. Rules, stated before the fix:
+ *  R1 A claim never absorbs across a row/statement boundary
+ *     in either direction (round 15, now for collective
+ *     rows): a trailing collective that opens its own row —
+ *     its predicate is "closed", a colon, or its own range —
+ *     is that row's label, never the previous row's trailing
+ *     day group. A semicolon separates schedules like a
+ *     statement boundary: split shifts are comma/and-joined
+ *     within one statement, never semicolon-joined across
+ *     day groups — a semicolon-joined range carrying its
+ *     own trailing day group is its own schedule, checked
+ *     against that group alone.
+ *  R2 Facts and claims read the SAME collective grammar.
+ *     The grammar lives in the shared parser's day-token
+ *     stream (src/lib/business-hours.ts): whatever
+ *     collective phrasing the claim side accepts, the facts
+ *     side recognizes with the same day set, so a
+ *     reformatted-but-identical statement traces. The
+ *     bound's accounting rules and the bare-12 reading do
+ *     not change — the new collective tokens are placed,
+ *     credited, and audited exactly like "daily" always was.
+ *  R3 A timeless day-group statement ("open on weekdays")
+ *     asserts days, not times, and is checked as exactly
+ *     that: it traces when every day in the group carries
+ *     stated hours in the facts, and flags when any day in
+ *     the group is closed or unstated. It vouches for no
+ *     clock time; a timed claim beside it is checked on
+ *     its own.
+ *  Standing limit unchanged: pure collective closures
+ *  ("closed on weekends", "Weekends Closed") remain
+ *  outside the claim grammar — enumerated by no pattern,
+ *  absorbed by no neighbour.
+ */
+describe("round 18 — a collective closure row is never the previous row's trailing group", () => {
+  const facts = "Monday 9 AM to 5 PM. Closed weekends.";
+  const table =
+    "<table><tr><td>Monday</td><td>9 AM – 5 PM</td></tr>" +
+    "<tr><td>Weekends</td><td>Closed</td></tr></table>";
+
+  it("the claim itself: correct table hours stand", () => {
+    expect(flaggedHtml(table, facts)).toBe(false);
+  });
+
+  it("the same rows in the other order stand", () => {
+    const reversed =
+      "<table><tr><td>Weekends</td><td>Closed</td></tr>" +
+      "<tr><td>Monday</td><td>9 AM – 5 PM</td></tr></table>";
+    expect(flaggedHtml(reversed, facts)).toBe(false);
+  });
+
+  it("the paragraph form without a colon stands", () => {
+    expect(
+      flaggedHtml("<p>Monday: 9 AM – 5 PM</p><p>Weekends Closed</p>", facts),
+    ).toBe(false);
+    expect(
+      flaggedHtml("<p>Weekdays: 9 AM – 5 PM</p><p>Weekends Closed</p>",
+        "Open weekdays 9 AM to 5 PM. Closed weekends."),
+    ).toBe(false);
+  });
+
+  it("wrong hours beside a collective closure row still flag", () => {
+    const wrong =
+      "<table><tr><td>Monday</td><td>8 AM – 8 PM</td></tr>" +
+      "<tr><td>Weekends</td><td>Closed</td></tr></table>";
+    expect(flaggedHtml(wrong, facts)).toBe(true);
+  });
+
+  it("a genuine trailing collective still checks its whole group", () => {
+    expect(flagged("9 AM – 5 PM on weekends", facts)).toBe(true);
+    expect(flagged("9 AM – 5 PM weekends", "Open weekends 9 AM to 5 PM")).toBe(false);
+  });
+});
+
+describe("round 18 — facts and claims read the same collective grammar", () => {
+  const allDayForms = [
+    "daily",
+    "every day",
+    "every single day",
+    "each day",
+    "each and every day",
+    "all days",
+    "seven days",
+    "seven days a week",
+    "7 days",
+    "7 days a week",
+    "all seven days",
+    "all 7 days",
+  ];
+
+  it("the claim itself: reformatted daily hours trace", () => {
+    expect(flagged("Open each day 9 AM – 5 PM", "open each day 9 am to 5 pm")).toBe(false);
+  });
+
+  it("every accepted form on the facts side vouches for every form on the page side", () => {
+    for (const factsForm of allDayForms) {
+      const facts = `Open ${factsForm} 9 AM to 5 PM`;
+      expect(flagged("Open each day 9 AM – 5 PM", facts), factsForm).toBe(false);
+      expect(flagged("Open each day 8 AM – 8 PM", facts), factsForm).toBe(true);
+    }
+    for (const pageForm of allDayForms) {
+      expect(
+        flagged(`Open ${pageForm} 9 AM – 5 PM`, "Open each day 9 AM to 5 PM"),
+        pageForm,
+      ).toBe(false);
+    }
+  });
+
+  it("a collective on the facts side still loses its closed day", () => {
+    expect(
+      flagged("Open daily 9 AM – 5 PM", "Open each day 9 AM to 5 PM. Closed Sunday."),
+    ).toBe(true);
+    expect(
+      flagged("Open each day 9 AM – 5 PM", "Open all days 9 AM to 5 PM. Closed Sunday."),
+    ).toBe(true);
+  });
+
+  it("quantified weekday/weekend groups on the facts side trace their group", () => {
+    expect(flagged("Weekdays: 9 AM – 5 PM", "Open every weekday 9 AM to 5 PM")).toBe(false);
+    expect(flagged("Weekends: 9 AM – 5 PM", "Open each weekend 9 AM to 5 PM")).toBe(false);
+    expect(flagged("Weekdays: 9 AM – 5 PM", "Open every weekday 9 AM to 5 PM. Closed Friday.")).toBe(true);
+  });
+
+  it("the bound still refuses a severed collective label", () => {
+    // "Each day opening hours:" severed from its range by a
+    // newline is the round-13 severed-label shape with a
+    // collective label; the schedule is unstated and the
+    // claim cannot trace.
+    expect(
+      flagged("Open each day 9 AM – 5 PM", "Each day opening hours:\n9 AM to 5 PM"),
+    ).toBe(true);
+  });
+});
+
+describe("round 18 — a timeless day-group statement asserts days, not times", () => {
+  it("the claim itself: 'open on weekdays' over weekday hours stands", () => {
+    expect(flagged("We are open on weekdays", "Open weekdays 9 AM to 5 PM")).toBe(false);
+  });
+
+  it("a timeless claim over a closed day in the group flags", () => {
+    expect(
+      flagged("We are open on weekdays", "Open Monday to Thursday 9 AM to 5 PM. Closed Friday."),
+    ).toBe(true);
+    expect(flagged("We are open daily", "Open Monday to Saturday 9 AM to 5 PM. Closed Sunday.")).toBe(true);
+    expect(flagged("We are open on weekends", "Open weekdays 9 AM to 5 PM")).toBe(true);
+  });
+
+  it("timeless daily/weekend/each-day claims trace over stated group hours", () => {
+    expect(flagged("We are open daily", "Open daily 9 AM to 5 PM")).toBe(false);
+    expect(flagged("We are open on weekends", "Open weekends 9 AM to 5 PM")).toBe(false);
+    expect(flagged("We are open each day", "Open each day 9 AM to 5 PM")).toBe(false);
+    expect(flagged("Open weekdays", "Open weekdays 9 AM to 5 PM")).toBe(false);
+  });
+
+  it("a timeless claim vouches for no clock time beside it", () => {
+    expect(
+      flagged("We are open on weekdays. Weekdays: 8 AM – 8 PM", "Open weekdays 9 AM to 5 PM"),
+    ).toBe(true);
+  });
+});
+
+describe("round 18 — a semicolon separates schedules across day groups", () => {
+  const facts = "Weekdays 9 AM to 5 PM. Weekends 10 AM to 2 PM.";
+
+  it("the claim itself: separate schedules are checked against their own groups", () => {
+    expect(flagged("Weekdays: 9 AM – 5 PM; 10 AM – 2 PM on weekends", facts)).toBe(false);
+  });
+
+  it("the same schedules in the other order stand", () => {
+    expect(flagged("Weekends: 10 AM – 2 PM; 9 AM – 5 PM on weekdays", facts)).toBe(false);
+  });
+
+  it("a wrong range on either side of the semicolon still flags", () => {
+    expect(flagged("Weekdays: 9 AM – 5 PM; 8 AM – 8 PM on weekends", facts)).toBe(true);
+    expect(flagged("Weekdays: 8 AM – 8 PM; 10 AM – 2 PM on weekends", facts)).toBe(true);
+  });
+
+  it("a genuine semicolon split shift within one statement still checks both halves", () => {
+    const split = "Monday: 9 AM to 1 PM, 2 PM to 5 PM";
+    expect(flagged("Monday: 9 AM – 1 PM; 2 PM – 5 PM", split)).toBe(false);
+    expect(flagged("Monday: 9 AM – 1 PM; 2 PM – 5 PM", "Monday: 9 AM to 1 PM")).toBe(true);
+    expect(flagged("Monday: 9 AM – 5 PM", split)).toBe(true);
+  });
+
+  it("a comma split shift with a trailing group still checks both halves", () => {
+    const split = "Open weekdays 9 AM to 1 PM, 2 PM to 5 PM";
+    expect(flagged("9 AM – 1 PM, 2 PM – 5 PM on weekdays", split)).toBe(false);
+    expect(flagged("9 AM – 1 PM, 2 PM – 5 PM on weekdays", "Open weekdays 9 AM to 1 PM")).toBe(true);
+  });
+
+  it("semicolon label rows stand as separate claims", () => {
+    expect(flagged("Weekdays: 9 AM – 5 PM; Weekends: 10 AM – 2 PM", facts)).toBe(false);
+    expect(flagged("Weekdays: 9 AM – 5 PM; Weekends: 8 AM – 8 PM", facts)).toBe(true);
+  });
+});
+
+describe("round 18 — sibling doors: comma cross-group and timeless facts", () => {
+  const facts = "Weekdays 9 AM to 5 PM. Weekends 10 AM to 2 PM.";
+
+  it("a comma-joined range with its own trailing group is its own schedule", () => {
+    expect(flagged("Weekdays: 9 AM – 5 PM, 10 AM – 2 PM on weekends", facts)).toBe(false);
+    expect(flagged("Weekdays: 9 AM – 5 PM, 8 AM – 8 PM on weekends", facts)).toBe(true);
+  });
+
+  it("a collective closure row before a list row does not bridge into it", () => {
+    const rowFacts = "Monday 9 AM to 5 PM. Tuesday 9 AM to 5 PM. Closed weekends.";
+    expect(flagged("Weekends: Closed Monday, Tuesday: 9 AM – 5 PM", rowFacts)).toBe(false);
+    expect(flagged("Weekends: Closed Monday, Tuesday: 8 AM – 8 PM", rowFacts)).toBe(true);
+  });
+
+  it("timeless facts vouch for a timeless claim, never over a closed day", () => {
+    expect(flagged("We are open on weekdays", "Open weekdays")).toBe(false);
+    expect(flagged("We are open on weekdays", "Open weekdays. Closed Friday.")).toBe(true);
+    expect(flagged("We are open daily", "Open each day")).toBe(false);
+  });
+});

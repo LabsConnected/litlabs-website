@@ -257,3 +257,47 @@ describe("round 17 — settlement substitutes false collective claims", () => {
     expect(files[0].content).not.toContain("Weekdays");
   });
 });
+
+describe("round 18 — settlement leaves valid collective pages byte-identical", () => {
+  it("the claim itself: correct table hours are untouched", () => {
+    const facts = "Monday 9 AM to 5 PM. Closed weekends.";
+    const page =
+      "<html><body><table><tr><td>Monday</td><td>9 AM – 5 PM</td></tr>" +
+      "<tr><td>Weekends</td><td>Closed</td></tr></table></body></html>";
+    const { files, substitutions } = sub(page, facts);
+    expect(substitutions).toEqual([]);
+    expect(files[0].content).toBe(page);
+  });
+
+  it("reformatted daily hours are untouched", () => {
+    const page = "<html><body><p>Open each day 9 AM – 5 PM</p></body></html>";
+    const { files, substitutions } = sub(page, "open each day 9 am to 5 pm");
+    expect(substitutions).toEqual([]);
+    expect(files[0].content).toBe(page);
+  });
+
+  it("a correct timeless opening-days statement is untouched; a false one is substituted", () => {
+    const page = "<html><body><p>We are open on weekdays</p></body></html>";
+    const ok = sub(page, "Open weekdays 9 AM to 5 PM");
+    expect(ok.substitutions).toEqual([]);
+    expect(ok.files[0].content).toBe(page);
+    const bad = sub(page, "Open Monday to Thursday 9 AM to 5 PM. Closed Friday.");
+    expect(bad.substitutions.filter((s) => s.kind === "hours")).toHaveLength(1);
+    expect(bad.files[0].content).toContain("[Your opening hours]");
+  });
+
+  it("semicolon-separated schedules are untouched; a wrong weekend range is substituted alone", () => {
+    const facts = "Weekdays 9 AM to 5 PM. Weekends 10 AM to 2 PM.";
+    const page =
+      "<html><body><p>Weekdays: 9 AM – 5 PM; 10 AM – 2 PM on weekends</p></body></html>";
+    const ok = sub(page, facts);
+    expect(ok.substitutions).toEqual([]);
+    expect(ok.files[0].content).toBe(page);
+    const wrong =
+      "<html><body><p>Weekdays: 9 AM – 5 PM; 8 AM – 8 PM on weekends</p></body></html>";
+    const bad = sub(wrong, facts);
+    expect(bad.substitutions.filter((s) => s.kind === "hours")).toHaveLength(1);
+    expect(bad.files[0].content).toContain("Weekdays: 9 AM – 5 PM");
+    expect(bad.files[0].content).not.toContain("8 AM");
+  });
+});

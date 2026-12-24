@@ -373,12 +373,23 @@ const WEEKDAY_ABBREV_RE =
 /**
  * A day-spec token in the text: a named weekday mention, or a
  * collective word carrying its whole day set ("weekdays" is
- * Monday–Friday, "weekends" is Saturday–Sunday, "daily" /
- * "every day" / "seven days" / "7 days" is the whole week).
- * Collectives are tokens in the same stream as named mentions
- * — the rebuild's central change: rounds 7–9's defects lived in
- * the span-based side channel that used to read collectives
- * separately from attribution.
+ * Monday–Friday, "weekends" is Saturday–Sunday, and the
+ * all-days forms — "daily", "every day", "every single day",
+ * "each day", "each and every day", "all days", "seven days"
+ * / "7 days" optionally "a week", "all seven days" /
+ * "all 7 days" — are the whole week). Collectives are tokens
+ * in the same stream as named mentions — the rebuild's
+ * central change: rounds 7–9's defects lived in the
+ * span-based side channel that used to read collectives
+ * separately from attribution. Round 18: this token stream
+ * is the ONE collective grammar both doors read — the guard's
+ * claim enumeration accepts exactly these phrasings (plus
+ * quantified weekday/weekend groups, whose collective word
+ * is already a token here), so facts stated in any accepted
+ * form credit the same day set a claim in any accepted form
+ * is checked against. The bound's accounting is unchanged:
+ * the new tokens are placed, credited, and audited exactly
+ * like "daily" always was.
  */
 interface DayToken {
   /** Days this token names (one for a named mention, the set for a collective). */
@@ -404,7 +415,9 @@ function dayTokensIn(text: string, abbreviated: boolean): DayToken[] {
       end: (m.index ?? 0) + m[0].length,
     });
   }
-  for (const m of text.matchAll(/\b(?:daily|every day|seven days|7 days)\b/gi)) {
+  for (const m of text.matchAll(
+    /\b(?:daily|every\s+single\s+day|each\s+and\s+every\s+day|every\s+day|each\s+day|all\s+days|all\s+(?:seven|7)\s+days|(?:seven|7)\s+days(?:\s+a\s+week)?)\b/gi,
+  )) {
     tokens.push({
       days: [0, 1, 2, 3, 4, 5, 6],
       named: false,

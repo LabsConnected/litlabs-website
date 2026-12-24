@@ -256,3 +256,17 @@ describe("round 17 — collective plan rows read their whole day group (composer
     expect(hoursItems(daily)).toEqual(row);
   });
 });
+
+describe("round 18 — the brief reads the same collective grammar as the claim (composer)", () => {
+  it("an 'Each day' row survives over an 'each day' brief and collapses when Sunday is closed", () => {
+    const row = [{ day: "Each day", hours: "9 AM – 5 PM" }];
+    const eachDay = repairSitePlan(planWithHours(row), PACK, {
+      userBrief: `${PREFIX}Open each day 9 AM to 5 PM`,
+    });
+    expect(hoursItems(eachDay)).toEqual(row);
+    const closedSunday = repairSitePlan(planWithHours(row), PACK, {
+      userBrief: `${PREFIX}Open each day 9 AM to 5 PM. Closed Sunday.`,
+    });
+    expect(hoursItems(closedSunday)).toEqual(BY_APPOINTMENT);
+  });
+});
