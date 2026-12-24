@@ -1466,3 +1466,177 @@ describe("round 21 — event times are not opening hours", () => {
     ).toEqual(["Monday: 9 AM – 5 PM"]);
   });
 });
+
+/**
+ * PR #1362 round 22 (Larry order, 2026-12-24): the round-21
+ * activity exclusion was over-broad in four directions —
+ * genuine opening-hours statements were read as activity
+ * times and went unchecked. Rules, stated before the fix,
+ * extending round 21's R1–R3:
+ *  R4 Boundaries keep their strength. The visible-text
+ *     projection preserves markup boundaries: inline and
+ *     list/table-row markup is a space, block markup a line
+ *     break, heading/sectioning markup a section break.
+ *     List inheritance (R3) never crosses a section break,
+ *     a statement boundary, hours framing, or gap words
+ *     that are not list furniture ("Visit the shop"
+ *     between rows ends the list); across a block break it
+ *     continues only from a label-form row, and after a
+ *     sentence-form event it needs a list joiner (comma or
+ *     and/or). A heading or label segment governing the
+ *     first row under it assigns that row: an activity
+ *     heading ("Classes") makes its rows activity rows, an
+ *     hours heading keeps them checked.
+ *  R5 Availability labels stay checked with or without the
+ *     colon (extending R2): appointments, consultations,
+ *     bookings, reservations, walk-ins, drop-offs, and
+ *     pickups assert when customers are served. A label
+ *     naming an activity ("Class appointments:") is still
+ *     that activity's row.
+ *  R6 A bare business noun is the business, not an
+ *     activity: "clinic"/"practice" with only an article
+ *     or possessive before it — as a label ("Clinic:
+ *     Monday …") or a subject ("The clinic is closed on
+ *     Monday") — states opening hours and is checked. A
+ *     qualified form ("Vaccination clinic:", "Yoga
+ *     practice:") names a session and stays excluded.
+ *     Gathering nouns (club, camp, group, program) keep
+ *     the activity reading.
+ *  R7 Opening-hours framing inside the matched claim wins
+ *     over an earlier activity clause ("Classes are
+ *     available by reservation, and we are open weekdays
+ *     …" flags), and a scheduling/booking verb must govern
+ *     the claim directly: only scheduling furniture (held,
+ *     scheduled, on, every, from, …) may stand between the
+ *     verb or booked activity and the claim — a new clause
+ *     ("Book a class today, Monday: …") ends the activity
+ *     statement.
+ */
+describe("round 22 — the activity exclusion never swallows genuine hours", () => {
+  const facts =
+    "Monday 9 AM to 5 PM. Tuesday 9 AM to 5 PM. Wednesday 9 AM to 5 PM. Thursday 9 AM to 5 PM. Friday 9 AM to 5 PM. Closed Saturday. Closed Sunday.";
+  const flaggedHtml = (html: string) =>
+    validateNoFabricatedContent({
+      files: [{ path: "index.html", content: html }],
+      providedFacts: facts,
+    })
+      .violations.map((v) => v.section)
+      .includes("Opening hours");
+
+  it("claim 1: a shop-hours section after a class row is checked", () => {
+    expect(
+      flaggedHtml(
+        "<p>Our free class runs 10 AM – 11 AM on Saturday</p><section><h2>Visit the shop</h2><p>Monday: 9 AM – 8 PM</p></section>",
+      ),
+    ).toBe(true);
+    // The same crossing without the heading or section: a
+    // sentence-form event does not lend its reading across a
+    // block break, or across heading words in the gap.
+    expect(
+      flaggedHtml(
+        "<p>Our free class runs 10 AM – 11 AM on Saturday</p><p>Monday: 9 AM – 8 PM</p>",
+      ),
+    ).toBe(true);
+    expect(
+      flagged(
+        "Puppy class: Saturday 10 AM – 11 AM Visit the shop Monday: 9 AM – 8 PM",
+        facts,
+      ),
+    ).toBe(true);
+    expect(
+      flaggedHtml(
+        "<p>Puppy class: Saturday 10 AM – 11 AM</p><section><p>Monday: 9 AM – 8 PM</p></section>",
+      ),
+    ).toBe(true);
+  });
+
+  it("claim 1 controls: genuine class lists and headings stand", () => {
+    for (const html of [
+      "<ul><li>Classes Monday: 10 AM – 11 AM</li><li>Tuesday: 10 AM – 11 AM</li></ul>",
+      "<div>Classes Monday: 10 AM – 11 AM</div><div>Tuesday: 10 AM – 11 AM</div>",
+      "<h2>Classes</h2><ul><li>Monday: 10 AM – 11 AM</li><li>Tuesday: 10 AM – 11 AM</li></ul>",
+      "<table><tr><td>Classes</td><td>Monday 10 AM – 11 AM</td></tr><tr><td></td><td>Tuesday 10 AM – 11 AM</td></tr></table>",
+    ]) {
+      expect(flaggedHtml(html), html).toBe(false);
+    }
+    expect(
+      flagged("Sessions meet Monday 10 AM – 11 AM and Tuesday 10 AM – 11 AM", facts),
+    ).toBe(false);
+    expect(
+      flaggedHtml("<h2>Visit the shop</h2><p>Monday: 9 AM – 8 PM</p>"),
+    ).toBe(true);
+    expect(
+      flaggedHtml("<h2>Opening Hours</h2><p>Monday: 9 AM – 8 PM</p>"),
+    ).toBe(true);
+  });
+
+  it("claim 2: availability labels stay checked with the colon", () => {
+    for (const page of [
+      "Appointments: Monday 9 AM – 8 PM",
+      "Appointment: Monday 9 AM – 8 PM",
+      "Consultations: Monday 9 AM – 8 PM",
+      "Consultation: Monday 9 AM – 8 PM",
+      "Bookings: Monday 9 AM – 8 PM",
+      "Reservations: Monday 9 AM – 8 PM",
+      "Walk-ins: Monday 9 AM – 8 PM",
+    ]) {
+      expect(flagged(page, facts), page).toBe(true);
+    }
+    // A label naming an activity is still that activity's row.
+    expect(flagged("Class appointments: Saturday 10 AM – 11 AM", facts)).toBe(false);
+    expect(flagged("Puppy class: Saturday 10 AM – 11 AM", facts)).toBe(false);
+  });
+
+  it("claim 3: a bare business noun's closure is opening hours", () => {
+    for (const page of [
+      "The clinic is closed on Monday.",
+      "The practice is closed on Monday.",
+      "Clinic: Closed Monday",
+      "Clinic: Monday 9 AM – 8 PM",
+      "Our clinic: Monday 9 AM – 8 PM",
+    ]) {
+      expect(flagged(page, facts), page).toBe(true);
+    }
+    // Qualified forms name a session; gathering nouns keep
+    // the activity reading (stated limit).
+    for (const page of [
+      "Our free class is closed on Monday.",
+      "Vaccination clinic: Saturday 10 AM – 11 AM",
+      "Yoga practice: Saturday 10 AM – 11 AM",
+      "The vaccination clinic is closed on Monday.",
+      "The club is closed on Monday.",
+    ]) {
+      expect(flagged(page, facts), page).toBe(false);
+    }
+  });
+
+  it("claim 4: framing inside the claim wins; verbs must govern directly", () => {
+    for (const page of [
+      "Classes are available by reservation, and we are open weekdays 9 AM – 8 PM.",
+      "Class sizes are small, and we are open weekdays 9 AM – 8 PM.",
+      "Book a class today, we are open weekdays 9 AM – 8 PM.",
+      "Book a class today, Monday: 9 AM – 8 PM",
+      "Class registration is open weekdays 9 AM – 8 PM.",
+    ]) {
+      expect(flagged(page, facts), page).toBe(true);
+    }
+    // Scheduling furniture between verb and claim stands.
+    for (const page of [
+      "The class is scheduled for Monday 10 AM – 11 AM.",
+      "The workshop is held on Saturday 10 AM – 11 AM.",
+      "Yoga sessions meet every Tuesday 6 PM – 7 PM.",
+      "Our class runs from 10 AM – 11 AM on Monday.",
+      "Book a class 10 AM – 11 AM on Monday.",
+      "Join us Saturday 10 AM – 11 AM for puppy class",
+    ]) {
+      expect(flagged(page, facts), page).toBe(false);
+    }
+    // An activity clause after genuine hours changes nothing.
+    expect(
+      flagged(
+        "We are open weekdays 9 AM – 8 PM, and classes run 10 AM – 11 AM on Saturday.",
+        facts,
+      ),
+    ).toBe(true);
+  });
+});

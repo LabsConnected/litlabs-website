@@ -376,3 +376,43 @@ describe("round 21 — settlement never overwrites an event time", () => {
     expect(files[0].content).toContain("Monday: [Your opening hours]");
   });
 });
+
+/**
+ * PR #1362 round 22 (Larry order, 2026-12-24): settlement
+ * inherits the narrowed activity exclusion through the same
+ * matcher — genuine hours a class row used to hide now
+ * settle, while the class time itself stands byte-identical.
+ */
+describe("round 22 — settlement reaches the hours the exclusion hid", () => {
+  const facts = "Monday 9 AM to 5 PM. Closed Saturday. Closed Sunday.";
+
+  it("claim 1: the shop row settles; the class time stands", () => {
+    const page =
+      "<p>Our free class runs 10 AM – 11 AM on Saturday</p><section><h2>Visit the shop</h2><p>Monday: 9 AM – 8 PM</p></section>";
+    const { files, substitutions } = sub(page, facts);
+    expect(files[0].content).toContain(
+      "Our free class runs 10 AM – 11 AM on Saturday",
+    );
+    expect(files[0].content).toContain("Monday: [Your opening hours]");
+    expect(substitutions.filter((s) => s.kind === "hours")).toHaveLength(1);
+  });
+
+  it("claims 2 and 3: appointment label and clinic closure settle", () => {
+    const appt = sub("<p>Appointments: Monday 9 AM – 8 PM</p>", facts);
+    expect(appt.files[0].content).toContain(
+      "Appointments: Monday [Your opening hours]",
+    );
+    const clinic = sub("<p>The clinic is closed on Monday.</p>", facts);
+    expect(clinic.files[0].content).toContain(
+      "The clinic is [Your opening hours].",
+    );
+  });
+
+  it("a genuine class list stands byte-identical", () => {
+    const page =
+      "<ul><li>Classes Monday: 10 AM – 11 AM</li><li>Tuesday: 10 AM – 11 AM</li></ul>";
+    const { files, substitutions } = sub(page, facts);
+    expect(files[0].content).toBe(page);
+    expect(substitutions.filter((s) => s.kind === "hours")).toHaveLength(0);
+  });
+});

@@ -149,19 +149,51 @@ function countMatches(haystack: string, needles: string[]): number {
 /** Short excerpt around the first occurrence of `needle` in `content`. */
 /**
  * The visible-text projection of a markup file: every tag collapses
- * to a single space, so text split across sibling elements ("<span>
- * Monday – Friday</span><span>9 AM – 5 PM</span>") reads as the
- * continuous phrase a visitor sees. Detection that depends on phrase
- * ADJACENCY (opening-hours claims) must run on this projection — on
- * raw markup the tags sit between the words and the phrase never
- * matches (run 6, 2026-12-20: invented hours shipped as real facts
- * while bare-token prices were caught). Shared with the placeholder
- * settlement, whose locator runs the same patterns over an
- * index-mapped form of this projection so detection and substitution
- * can never drift apart.
+ * to a single whitespace character, so text split across sibling
+ * elements ("<span>Monday – Friday</span><span>9 AM – 5 PM</span>")
+ * reads as the continuous phrase a visitor sees. Detection that
+ * depends on phrase ADJACENCY (opening-hours claims) must run on
+ * this projection — on raw markup the tags sit between the words
+ * and the phrase never matches (run 6, 2026-12-20: invented hours
+ * shipped as real facts while bare-token prices were caught).
+ * Shared with the placeholder settlement, whose locator runs the
+ * same patterns over an index-mapped form of this projection so
+ * detection and substitution can never drift apart.
+ *
+ * Round 22: the collapsed character keeps the boundary's strength.
+ * Inline markup and list/table-row markup collapse to a space (one
+ * phrase, one list); block markup collapses to a line break;
+ * heading and sectioning markup collapses to a form feed, a
+ * section break. Phrase adjacency is unchanged — every claim
+ * pattern reads \s across all three — but statement context can
+ * now tell a shop-hours section after a class row from the next
+ * row of the class list (PR #1362 round 22, claim 1).
  */
+const SECTION_BREAK_TAGS = new Set([
+  "h1", "h2", "h3", "h4", "h5", "h6",
+  "section", "article", "aside", "header", "footer", "main", "nav",
+  "hr", "ul", "ol", "dl", "table",
+]);
+const LINE_BREAK_TAGS = new Set([
+  "p", "div", "blockquote", "figure", "figcaption", "form",
+  "fieldset", "address", "pre", "details", "summary", "caption",
+  "thead", "tbody", "tfoot", "br", "title", "head", "body", "html",
+]);
+
+/** The single whitespace character one tag collapses to in the
+ *  visible-text projection (see above). Shared with the
+ *  placeholder settlement's index-mapped projection. */
+export function projectionBoundaryForTag(tag: string): string {
+  const name = tag.match(/^<\/?([a-zA-Z][\w-]*)/)?.[1]?.toLowerCase();
+  if (name !== undefined && SECTION_BREAK_TAGS.has(name)) return "\f";
+  if (name !== undefined && LINE_BREAK_TAGS.has(name)) return "\n";
+  return " ";
+}
+
 export function visibleTextProjection(content: string): string {
-  return content.replace(/<!--[\s\S]*?-->|<[^>]*>/g, " ");
+  return content.replace(/<!--[\s\S]*?-->|<[^>]*>/g, (tag) =>
+    tag.startsWith("<!--") ? " " : projectionBoundaryForTag(tag),
+  );
 }
 
 function excerpt(content: string, needle: string, radius = 40): string {
@@ -535,7 +567,7 @@ export function validateNoFabricatedContent(input: {
       // 11. Invented opening hours (FR-093): closed-day / open-daily /
       //     weekday time-range claims not traceable to provided facts.
       //     Run-6 correction (2026-12-20): the claims are matched on the
-      //     VISIBLE-TEXT projection (tags collapsed to single spaces),
+      //     VISIBLE-TEXT projection (tags collapsed to single whitespace, boundary strength kept),
       //     not the raw markup. Generated hours rows put the day and
       //     the time in separate elements ("<span>Monday – Friday</span>
       //     <span>9 AM – 5 PM</span>"), so on raw HTML the weekday and
@@ -562,12 +594,16 @@ export function validateNoFabricatedContent(input: {
           ),
       );
       if (hoursMatch) {
+        // Round 22: a claim may span projection boundaries
+        // (line/section breaks); the message and excerpt read
+        // it as the continuous phrase a visitor sees.
+        const claimPhrase = hoursMatch.text.trim().replace(/\s+/g, " ");
         add(
           "Opening hours",
-          `Your site states opening hours ("${hoursMatch.text.trim()}") that were not provided for your business. ` +
+          `Your site states opening hours ("${claimPhrase}") that were not provided for your business. ` +
             `Replace them with your real hours, or mark them [Your opening hours] until you set them.`,
           file.path,
-          excerpt(visibleContent, hoursMatch.text),
+          excerpt(visibleContent, claimPhrase),
         );
       }
     }
@@ -831,6 +867,29 @@ export interface HoursClaimMatch {
  * unbroken list under an activity label belong to that
  * label until a statement boundary or hours framing
  * intervenes.
+ *
+ * Round 22 (the exclusion narrowed): that reading was
+ * over-broad in four directions and genuine hours went
+ * unchecked. Boundaries keep their strength (see
+ * visibleTextProjection): list inheritance never crosses
+ * a section break, a statement boundary, or gap words
+ * that are not list furniture; across a block break it
+ * continues only from a label-form row, and after a
+ * sentence-form event it needs a list joiner. A heading
+ * or label segment governing the first row under it
+ * assigns that row. Availability labels (appointments,
+ * consultations, bookings, reservations, walk-ins,
+ * drop-offs, pickups) stay checked with or without the
+ * colon. A bare business noun ("clinic", "practice"
+ * with only an article or possessive) is the business,
+ * not an activity — its label rows and closures are
+ * opening-hours claims; qualified forms ("Vaccination
+ * clinic:") name a session and stay excluded.
+ * Opening-hours framing inside the matched claim wins
+ * over an earlier activity clause, and a scheduling or
+ * booking verb must govern the claim directly: only
+ * scheduling furniture may stand between the verb or
+ * booked activity and the claim.
  */
 export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   const weekday = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?`;
@@ -1153,12 +1212,60 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
   // statement, so an activity label never reaches past
   // its own row into a genuine hours row, and a dropped
   // event row still bounds what follows it.
+  // Round 22: the form matters. A label-form row heads a
+  // list whose following rows inherit its reading across
+  // block breaks; a sentence-form event lends its reading
+  // only to a list-joined row in the same block. The
+  // exclusion is narrowed at every door (see the doc).
+  type EventForm = "label" | "sentence";
   const activityNoun = String.raw`(?:class|session|lesson|workshop|seminar|clinic|camp|course|training|practice|rehearsal|meeting|tour|demonstration|demo|orientation|event|show|performance|recital|game|match|club|group|program|programme|activity|activities|special|storytime|playdate|lecture|workout)(?:es|s)?`;
   const framingAdjacent =
     /(?:\bopen|\bopening(?:\s+hours)?|\bhours)\s*(?::|are|is)?\s*$/i;
   const discourseLabel =
     /^(?:please\s+)?(?:note|update|announcement|reminder|attention|important|new|now)$/i;
-  const isEventTime = (claim: HoursClaimMatch, prevEnd: number): boolean => {
+  // Round 22 R5: availability labels assert when customers
+  // are served (round 21 R2, colon form included).
+  const availabilityLabel =
+    /\b(?:appointments?|consultations?|bookings?|reservations?|walk[-\s]?ins?|drop[-\s]?offs?|pick[-\s]?ups?)\b/i;
+  // Round 22 R6: a bare business noun — "clinic"/"practice"
+  // with only an article or possessive before it — is the
+  // business, not an activity. A qualifier ("Vaccination
+  // clinic", "Yoga practice") names a session.
+  const bareBusinessNoun = (words: string): boolean =>
+    /^(?:(?:the|our|your|this|a|an)\s+)?(?:clinic|practice)s?$/i.test(
+      words.trim(),
+    );
+  const activityNounRe = new RegExp(
+    String.raw`\b` + activityNoun + String.raw`\b`,
+    "i",
+  );
+  // The label reading of one label segment (colon label, or
+  // a heading/label segment governing the row under it):
+  // "label" when the segment assigns its row to an
+  // activity or named thing, null when it keeps the row
+  // checked. `colon` mirrors the two doors: a named-thing
+  // label owns its row only with the colon ("Yoga:"),
+  // while an activity noun owns it bare ("Classes").
+  const labelFormOf = (words: string, colon: boolean): EventForm | null => {
+    const trimmed = words.trim();
+    if (trimmed === "" || trimmed.split(/\s+/).length > 6) return null;
+    if (activityNounRe.test(trimmed)) {
+      return bareBusinessNoun(trimmed) ? null : "label";
+    }
+    if (/\b(?:hours|opening|open|schedule)\b/i.test(trimmed)) return null;
+    if (availabilityLabel.test(trimmed)) return null;
+    if (discourseLabel.test(trimmed)) return null;
+    if (/\bhappy\s+hour$/i.test(trimmed)) return "label";
+    return colon ? "label" : null;
+  };
+  const isEventTime = (
+    claim: HoursClaimMatch,
+    prevEnd: number,
+  ): EventForm | null => {
+    // Round 22 R7: opening-hours framing inside the matched
+    // claim ("open weekdays 9 AM – 8 PM") wins over an
+    // earlier activity clause in the same statement.
+    if (/^\s*open\b/i.test(claim.text)) return null;
     const before = text.slice(0, claim.index);
     const boundary = Math.max(
       before.lastIndexOf("."),
@@ -1166,97 +1273,156 @@ export function hoursClaimsInText(text: string): HoursClaimMatch[] {
       before.lastIndexOf("?"),
       before.lastIndexOf(";"),
       before.lastIndexOf("\n"),
+      before.lastIndexOf("\f"),
     );
     const prefix = text.slice(Math.max(boundary + 1, prevEnd), claim.index);
     // R1: "open house" and "grand opening" are events, not
     // opening-hours framing, label or bare ("Open house
     // Saturday …", "Grand Opening: Saturday …").
-    if (/\b(?:open\s+house|grand\s+opening)\s*:?\s*$/i.test(prefix)) return true;
-    // R2: opening-hours framing governing the range wins.
-    if (framingAdjacent.test(prefix)) return false;
-    // R1, label form: a named label owns its row. An
-    // activity label, and any named-thing label ("Yoga:"),
-    // assigns the row to that thing; an hours/schedule
-    // label and a discourse label ("Note:") do not.
-    const label = prefix.match(/([A-Za-z][A-Za-z'’&\- ]{0,48}):\s*$/);
-    if (label && label[1].trim().split(/\s+/).length <= 6) {
-      const words = label[1].trim();
-      if (new RegExp(String.raw`\b` + activityNoun + String.raw`\b`, "i").test(words)) {
-        return true;
-      }
-      if (/\b(?:hours|opening|open|schedule)\b/i.test(words)) return false;
-      if (discourseLabel.test(words)) return false;
-      return true;
+    if (/\b(?:open\s+house|grand\s+opening)\s*:?\s*$/i.test(prefix)) {
+      return "sentence";
     }
+    // R2: opening-hours framing governing the range wins.
+    if (framingAdjacent.test(prefix)) return null;
+    // R1, label form: a named label owns its row, subject
+    // to the round-22 narrowings in labelFormOf.
+    const label = prefix.match(/([A-Za-z][A-Za-z'’&\- ]{0,48}):\s*$/);
+    if (label) return labelFormOf(label[1], true);
     // R1, bare label heading the row ("Class weekdays …",
     // "Class on Monday: …", "Happy hour weekdays …",
-    // "Lunch special Monday …").
-    if (
+    // "Lunch special Monday …"). Round 22 R6: a bare
+    // business noun heading the row ("Clinic Monday …",
+    // "Visit our clinic Monday …") is the business.
+    if (/\bhappy\s+hour\s*$/i.test(prefix)) return "label";
+    const bareLabel = prefix.match(
       new RegExp(
-        String.raw`\b` + activityNoun + String.raw`(?:\s+(?:on|every|each))?\s*$`,
+        String.raw`\b(` + activityNoun + String.raw`)(?:\s+(?:on|every|each))?\s*$`,
         "i",
-      ).test(prefix) ||
-      /\bhappy\s+hour\s*$/i.test(prefix)
-    ) {
-      return true;
+      ),
+    );
+    if (bareLabel) {
+      const noun = bareLabel[1].toLowerCase();
+      if (noun === "clinic" || noun === "practice") {
+        const head = prefix.slice(0, bareLabel.index).trim();
+        const qualifier = head.match(/([A-Za-z]+)$/)?.[1]?.toLowerCase();
+        if (
+          qualifier === undefined ||
+          /^(?:the|our|your|this|a|an|visit|at|to)$/.test(qualifier)
+        ) {
+          return null;
+        }
+      }
+      return "label";
     }
     // R1, activity subject of a scheduling verb ("Our free
     // class runs …", "Yoga sessions meet …", "The workshop
     // is held …", "Our free class is closed on Monday").
-    if (
+    // Round 22 R7: the verb governs the claim directly —
+    // only scheduling furniture may stand between verb and
+    // claim, so an earlier clause ("Classes are available
+    // by reservation, and we are open …") never swallows
+    // the statement. R6: a bare business-noun subject
+    // ("The clinic is closed on Monday") is the business.
+    const subject = prefix.match(
       new RegExp(
-        String.raw`\b` + activityNoun +
-          String.raw`(?:\s+\w+){0,3}?\s+(?:runs?|meets?|starts?|begins?|held|takes\s+place|offered|scheduled|happens?|is|are|was|were)\b[^.!?;]*$`,
+        String.raw`\b(` + activityNoun +
+          String.raw`)(?:\s+\w+){0,3}?\s+(?:runs?|meets?|starts?|begins?|held|takes\s+place|offered|scheduled|happens?|is|are|was|were)(?:\s+(?:held|scheduled|offered|available|on|every|each|from|at|for|now|weekly))*\s*$`,
         "i",
-      ).test(prefix)
-    ) {
-      return true;
+      ),
+    );
+    if (subject) {
+      const noun = subject[1].toLowerCase();
+      if (noun === "clinic" || noun === "practice") {
+        const head = prefix.slice(0, subject.index).trim();
+        const qualifier = head.match(/([A-Za-z]+)$/)?.[1]?.toLowerCase();
+        if (
+          qualifier === undefined ||
+          /^(?:the|our|your|this|a|an)$/.test(qualifier)
+        ) {
+          return null;
+        }
+      }
+      return "sentence";
     }
     // R1, activity as the object of a booking ("Book a
-    // class …"). Appointment/consultation availability is
-    // not an activity noun and stays checked (R2).
+    // class …"). Round 22 R7: only scheduling furniture
+    // may stand between the booked activity and the claim
+    // ("Book a class today, Monday: …" is a new statement).
     if (
       new RegExp(
-        String.raw`\b(?:book|reserve|join|try|take|sign\s+up\s+for|register\s+for)\b[^.!?;]{0,40}?\b` +
-          activityNoun + String.raw`\b[^.!?;]*$`,
+        String.raw`\b(?:book|reserve|join|try|take|sign\s+up\s+for|register\s+for)\b[^.!?;\n\f]{0,40}?\b` +
+          activityNoun +
+          String.raw`\b(?:\s+(?:on|every|each|this|next|today|now|online|here|from|at|for))*\s*$`,
         "i",
       ).test(prefix)
     ) {
-      return true;
+      return "sentence";
     }
     // R1, invitation with the activity named after the
     // range ("Join us Saturday 10 AM – 11 AM for puppy
     // class"). Without the activity suffix the same
     // invitation is genuine hours ("Visit us 9 AM – 8 PM
-    // on Monday") and stays checked.
+    // on Monday") and stays checked. Round 22: the
+    // activity ends the invitation — trailing copy
+    // ("… for class schedules") is not the activity.
     const after = text.slice(claim.index + claim.text.length);
-    const suffix = after.split(/[.!?;\n]/, 1)[0];
+    const suffix = after.split(/[.!?;\n\f]/, 1)[0];
     if (
       /\b(?:join|come|visit|stop\s+by)\b/i.test(prefix) &&
       new RegExp(
-        String.raw`^\s*(?:for|to)\b[^.!?;]{0,48}?\b` + activityNoun + String.raw`\b`,
+        String.raw`^\s*(?:for|to)\b[^.!?;\n\f]{0,48}?\b` + activityNoun +
+          String.raw`\b(?:\s+(?:today|tonight|this|next|weekly))*\s*$`,
         "i",
       ).test(suffix)
     ) {
-      return true;
+      return "sentence";
     }
-    return false;
+    // Round 22 R4: a heading or label segment governing
+    // the first row under it assigns that row. The prefix
+    // since the last boundary carries no words of its own;
+    // the last non-empty segment in the gap since the
+    // previous claim is the governing segment ("Classes"
+    // over its list rows, "Visit the shop" over shop
+    // hours, "Opening Hours" over checked rows).
+    if (!/[A-Za-z]/.test(prefix)) {
+      const gap = text.slice(prevEnd, claim.index);
+      const segments = gap
+        .split(/[.!?;\n\f]/)
+        .map((s) => s.trim())
+        .filter((s) => s !== "");
+      const segment = segments[segments.length - 1];
+      if (segment !== undefined && !/\d/.test(segment)) {
+        const colon = /:\s*$/.test(segment);
+        return labelFormOf(segment.replace(/:\s*$/, ""), colon);
+      }
+    }
+    return null;
   };
   const openingHoursClaims: HoursClaimMatch[] = [];
   let prevEnd = 0;
-  let prevWasEvent: boolean = false;
+  let prevForm: EventForm | null = null;
   for (const claim of claims) {
     const gap = text.slice(prevEnd, claim.index);
-    // R3: rows in an unbroken list under an activity label
-    // belong to that label until a boundary or framing.
+    // R3/R4: rows in an unbroken list under an activity
+    // label belong to that label. Inheritance never
+    // crosses a section break, a statement boundary, or
+    // gap words that are not list furniture; across a
+    // block break it continues only from a label-form
+    // row; after a sentence-form event it needs a list
+    // joiner in the same block.
+    const gapWords = gap.match(/[A-Za-z][A-Za-z'’-]*/g) ?? [];
     const inherited: boolean =
-      prevWasEvent &&
-      !/[.!?;\n]/.test(gap) &&
-      !/\b(?:open|opening|hours)\b/i.test(gap);
-    const event: boolean = inherited || isEventTime(claim, prevEnd);
-    if (!event) openingHoursClaims.push(claim);
+      prevForm !== null &&
+      !/[.!?;\f]/.test(gap) &&
+      gapWords.every((w) => /^(?:and|or)$/i.test(w)) &&
+      (prevForm === "label" ||
+        (!/\n/.test(gap) && /(?:[,/&]|\b(?:and|or)\b)/i.test(gap)));
+    const form: EventForm | null = inherited
+      ? prevForm
+      : isEventTime(claim, prevEnd);
+    if (form === null) openingHoursClaims.push(claim);
     prevEnd = claim.index + claim.text.length;
-    prevWasEvent = event;
+    prevForm = form;
   }
   return openingHoursClaims;
 }

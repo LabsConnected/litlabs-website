@@ -36,6 +36,7 @@
 import {
   hoursClaimIsTraceable,
   hoursClaimsInText,
+  projectionBoundaryForTag,
   validateNoFabricatedContent,
   type FabricationCheckFile,
   type FabricationViolation,
@@ -130,11 +131,12 @@ interface LocatedReplacement {
 
 /**
  * The visible-text projection WITH an index map: `text` is exactly
- * the guard's visibleTextProjection of the input (same tag regex —
- * a test pins the equality so the two can never drift), and for each
- * projected character, `starts[i]`/`ends[i]` give the raw span it
- * came from (a collapsed tag maps to the tag's whole span). A match
- * at projected [s, e) therefore splices raw [starts[s], ends[e-1]).
+ * the guard's visibleTextProjection of the input (same tag regex
+ * and the same boundary-strength classifier — a test pins the
+ * equality so the two can never drift), and for each projected
+ * character, `starts[i]`/`ends[i]` give the raw span it came from
+ * (a collapsed tag maps to the tag's whole span). A match at
+ * projected [s, e) therefore splices raw [starts[s], ends[e-1]).
  */
 export function projectionWithIndexMap(content: string): {
   text: string;
@@ -153,7 +155,7 @@ export function projectionWithIndexMap(content: string): {
       starts.push(i);
       ends.push(i + 1);
     }
-    text += " ";
+    text += m[0].startsWith("<!--") ? " " : projectionBoundaryForTag(m[0]);
     starts.push(idx);
     ends.push(idx + m[0].length);
     cursor = idx + m[0].length;
@@ -209,7 +211,7 @@ function locateFactReplacements(
     // Monday 9 AM to 5 PM" passed a page's "Monday: 8 AM –
     // 8 PM" as provided, and settlement left it standing).
     // Run-6 correction (2026-12-20): matched on the visible-text
-    // PROJECTION (tags collapsed to single spaces — the guard's
+    // PROJECTION (tags collapsed to single whitespace, boundary strength kept — the guard's
     // class-11 surface), because generated hours rows split the day
     // and the time across sibling elements and the raw-byte patterns
     // never saw them adjacent. The projection carries an index map
