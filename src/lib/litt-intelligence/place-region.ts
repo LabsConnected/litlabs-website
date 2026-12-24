@@ -172,6 +172,26 @@
  *    and "weather Friday morning" end a bare tail like
  *    the plain forms, so a place stated first keeps its
  *    place (R19/R33).
+ * Convergence audit rules (full text + closed limits list
+ * in tool-executor-place.test.ts):
+ * R41 A CAPITALIZED DAY-PART-LED NAME IS NEVER AMPUTATED
+ *    BY A FORECAST PHRASE ("next Friday Morning Sun
+ *    Iowa"); lowercase day-part is forecast furniture.
+ * R42 TRAILING FURNITURE NEVER ENTERS OR BREAKS A STATED
+ *    PLACE: time furniture, possessive forecast words,
+ *    and weather nouns after the place terminate the
+ *    capture at every door.
+ * R43 PLACELESS QUESTION/IMPERATIVE SHAPES STATE NO
+ *    PLACE; bare answers never steal weather topics.
+ * R44 TAIL-VOCABULARY PARITY WITH INTENT ("weather
+ *    report", "wind speed", "current temperature").
+ * R45 LABEL ACCOUNTING: "New Mexico" is never amputated
+ *    to Mexico; "The Dalles Oregon" reads; locality
+ *    furniture ("downtown", "the city of", "area") strips.
+ * R46 KEYWORD-ADJACENT PLACES READ ("Weather Spring Lake
+ *    Michigan", "what should I wear in …").
+ * R47 MID-NAME ABBREVIATIONS INCLUDE STE. ("Sault Ste.
+ *    Marie"), extending R28.
  */
 
 import "server-only";
@@ -261,6 +281,10 @@ const COUNTRIES: Record<string, { code: string; name: string }> = {
   uk: { code: "GB", name: "United Kingdom" },
   "united kingdom": { code: "GB", name: "United Kingdom" },
   "great britain": { code: "GB", name: "United Kingdom" },
+  england: { code: "GB", name: "United Kingdom" },
+  scotland: { code: "GB", name: "United Kingdom" },
+  wales: { code: "GB", name: "United Kingdom" },
+  "northern ireland": { code: "GB", name: "United Kingdom" },
   fr: { code: "FR", name: "France" },
   france: { code: "FR", name: "France" },
   de: { code: "DE", name: "Germany" },
@@ -624,6 +648,14 @@ const NON_CITY_WORDS = new Set([
   // Pennsylvania are not).
   "local", "hourly", "current", "daily",
   "noon", "midnight", "tonight",
+  // R42/R43 weather nouns are never a lone city ("Weather
+  // report", "Wind speed"); multi-word genuine names keep
+  // their words ("Snow Hill", "Wind Gap").
+  "temperature", "humidity", "umbrella", "report",
+  "conditions", "outlook", "update", "advisory", "warning",
+  "watch", "speed", "level", "storm", "thunderstorm",
+  "lightning", "tornado", "hurricane", "rainy", "snowy",
+  "windy", "rain", "snow", "wind",
   "me",
   "well", "hey", "so", "okay", "ok", "alright", "all", "right",
   // R26 filler/greeting words: never a city, alone or as the
@@ -648,6 +680,11 @@ const NON_PLACE_STARTERS = new Set([
   // preposition.
   "local", "hourly", "current", "daily",
   "noon", "midnight", "tonight",
+  "temperature", "humidity", "umbrella", "report",
+  "conditions", "outlook", "update", "advisory", "warning",
+  "watch", "speed", "level", "storm", "thunderstorm",
+  "lightning", "tornado", "hurricane", "rainy", "snowy",
+  "windy", "downtown", "uptown", "later",
   "well", "hey", "okay", "ok", "alright",
   // R26: filler never starts a city name; the doors strip it
   // before the split, and this is the safety net for any
@@ -658,6 +695,7 @@ const NON_PLACE_STARTERS = new Set([
 /** Trailing filler stripped from a captured place phrase. */
 const PLACE_TRAILING_FILLER = new Set([
   "today", "tomorrow", "yesterday", "now", "please", "right",
+  "all", "during",
   // R26/R27 polite suffixes: "Grand Haven, thanks" and
   // "Grand Haven thank you" state Grand Haven; a comma
   // segment made only of these empties instead of reading
@@ -679,7 +717,42 @@ const PLACE_TERMINATORS = new Set([
   "this", "next", "week", "weekend",
   "monday", "tuesday", "wednesday", "thursday", "friday",
   "saturday", "sunday",
+  // R42 trailing furniture terminates a capture after at
+  // least one place word: time words ("Spring Lake
+  // Michigan at noon" — noon terminates, the stranded
+  // preposition pops below) and weather nouns ("Spring
+  // Lake Michigan storm"). Leading genuine words are
+  // untouched ("Snow Hill", "Morning Sun" — index 0).
+  "morning", "afternoon", "evening", "night", "noon",
+  "midnight", "later", "now",
+  "weather", "forecast", "temperature", "humidity",
+  "umbrella", "report", "conditions", "outlook", "update",
+  "advisory", "warning", "watch", "speed", "level",
+  "rain", "snow", "wind", "storm", "thunderstorm",
+  "lightning", "tornado", "hurricane", "rainy", "snowy",
+  "windy", "day", "month", "year",
 ]);
+
+/**
+ * Furniture base of a token (R42): possessive forecast
+ * words read as their base ("today's"/"today’s" → today,
+ * "Monday's" → monday) and spoken possessives likewise
+ * ("todays" → today). Genuine apostrophe names are not
+ * forecast words and keep their form ("Martha's").
+ */
+const SPOKEN_POSSESSIVES: Record<string, string> = {
+  todays: "today", tonights: "tonight", tomorrows: "tomorrow",
+  yesterdays: "yesterday", weekends: "weekend", weeks: "week",
+  mondays: "monday", tuesdays: "tuesday", wednesdays: "wednesday",
+  thursdays: "thursday", fridays: "friday", saturdays: "saturday",
+  sundays: "sunday", mornings: "morning", evenings: "evening",
+};
+export function furnitureBase(word: string): string {
+  const lower = word.toLowerCase();
+  const unpossessed = lower.replace(/['’]s$/, "");
+  if (unpossessed !== lower) return unpossessed;
+  return SPOKEN_POSSESSIVES[lower] ?? lower;
+}
 
 /**
  * Sentence words that may precede a stated place but are never
@@ -696,6 +769,7 @@ const PLACE_TERMINATORS = new Set([
  */
 const SENTENCE_WORDS = new Set([
   "in", "for", "at", "near", "nearby", "around", "over", "like",
+  "on", "to", "of", "from", "with", "by", "during", "outside",
   "hey", "so", "okay", "ok", "well", "alright",
   // R26 filler/greeting words strip like the rest of the
   // class ("thanks, Grand Haven", "hello Grand Haven");
@@ -709,6 +783,10 @@ const SENTENCE_WORDS = new Set([
   // R20 adjectives: "local/hourly/current/daily weather"
   // states no place; the adjective is never a city.
   "local", "hourly", "current", "daily",
+  // R45 locality furniture and R42 time furniture leading
+  // a capture belong to the sentence ("downtown Grand
+  // Haven Michigan", "later today umbrella").
+  "downtown", "uptown", "later", "now",
 ]);
 
 /**
@@ -785,7 +863,7 @@ export function isCodeFormPlaceCode(word: string): boolean {
 export function isSentenceWord(word: string): boolean {
   // Code form wins at every check (R29).
   if (isCodeFormPlaceCode(word)) return false;
-  const lower = word.toLowerCase();
+  const lower = furnitureBase(word);
   return (
     SENTENCE_WORDS.has(lower) ||
     CONDITIONAL_SENTENCE_WORDS.has(lower) ||
@@ -812,6 +890,16 @@ export function isSentenceOnlyPhrase(phrase: string): boolean {
     .split(/[\s,;:]+/)
     .map((t) => t.replace(/[?.!]+$/, ""))
     .filter(Boolean);
+  // A capitalized day-part heading a capitalized name is a
+  // name, not sentence furniture ("Morning Sun" with no
+  // region stated still reads; R41).
+  if (
+    tokens.length >= 2 &&
+    /^(?:Morning|Afternoon|Evening|Night)$/.test(tokens[0]) &&
+    /^[A-Z]/.test(tokens[1])
+  ) {
+    return false;
+  }
   return tokens.length > 0 && tokens.every((t) => isSentenceWord(t));
 }
 
@@ -832,7 +920,7 @@ export function isSentenceOnlyPhrase(phrase: string): boolean {
  * is returned unchanged for the caller's rejection path.
  */
 const LEADING_FILLER_PHRASES =
-  /^(?:all\s+right|thank\s+you(?:\s+(?:very\s+much|so\s+much))?|thanks\s+(?:a\s+lot|so\s+much)|good\s+(?:morning|afternoon|evening|day)|i\s+(?:was\s+)?wonder(?:ing)?|just\s+wondering|(?:hey|hello|hi)\s+(?:there|everyone|everybody|all)|excuse\s+me|pardon\s+me|by\s+the\s+way)(?:\s*[,;:])?\s+(?=\S)/i;
+  /^(?:the\s+(?:city|town|village|borough)\s+of|all\s+right|thank\s+you(?:\s+(?:very\s+much|so\s+much))?|thanks\s+(?:a\s+lot|so\s+much)|good\s+(?:morning|afternoon|evening|day)|i\s+(?:was\s+)?wonder(?:ing)?|just\s+wondering|(?:hey|hello|hi)\s+(?:there|everyone|everybody|all)|excuse\s+me|pardon\s+me|by\s+the\s+way)(?:\s*[,;:])?\s+(?=\S)/i;
 
 /**
  * Multi-word forecast phrases that may precede a stated
@@ -847,7 +935,7 @@ const LEADING_FILLER_PHRASES =
  * unit, so "Friday Harbor" keeps its name.
  */
 const LEADING_FORECAST_PHRASES =
-  /^(?:(?:next|this)\s+(?:week|weekend|month|year|morning|afternoon|evening|night|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?)|(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:morning|afternoon|evening|night))(?:\s*[,;:])?\s+(?=\S)/i;
+  /^(?:(?:next|this)\s+(?:week|weekend|month|year|morning|afternoon|evening|night|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?)|(?:today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:morning|afternoon|evening|night))(?:['’]s)?(?:\s*[,;:])?\s+(?=\S)/i;
 
 export function stripLeadingSentenceWords(phrase: string): string {
   let rest = phrase.trim();
@@ -859,14 +947,68 @@ export function stripLeadingSentenceWords(phrase: string): string {
     }
     const forecastPhrase = rest.match(LEADING_FORECAST_PHRASES);
     if (forecastPhrase) {
-      rest = rest.slice(forecastPhrase[0].length).trim();
+      // R41: a capitalized day-part heading a capitalized
+      // name after lowercase forecast furniture is the
+      // name, never the phrase's optional day-part ("next
+      // Friday Morning Sun Iowa", "tomorrow Evening Shade
+      // Arkansas", "this Morning Sun Iowa"). Strip the
+      // phrase without the day-part; the name then reads
+      // whole. A lowercase day-part is furniture ("next
+      // Friday morning Spring Lake Michigan"), and
+      // titlecase-every-word input keeps the forecast
+      // reading (closed limit L1).
+      const phraseTokens = forecastPhrase[0]
+        .trim()
+        .replace(/[,;:]$/, "")
+        .split(/\s+/);
+      const dayPart = phraseTokens[phraseTokens.length - 1];
+      const remainder = rest.slice(forecastPhrase[0].length).trim();
+      const remainderFirst = remainder.split(/\s+/)[0] ?? "";
+      const prefix = phraseTokens.slice(0, -1);
+      const dayNames = new Set([
+        "monday", "tuesday", "wednesday", "thursday",
+        "friday", "saturday", "sunday",
+      ]);
+      if (
+        /^(?:Morning|Afternoon|Evening|Night)$/.test(dayPart) &&
+        /^\p{Lu}\p{Ll}/u.test(remainderFirst) &&
+        prefix.length > 0 &&
+        (prefix[0] === prefix[0].toLowerCase() ||
+          (prefix.length === 1 &&
+            dayNames.has(prefix[0].toLowerCase())))
+      ) {
+        rest = `${dayPart} ${remainder}`;
+        continue;
+      }
+      rest = remainder;
       continue;
     }
     const word = rest.match(
       /^([\p{L}][\p{L}\p{M}'’-]*)(?:\s*[,;:])?\s+(?=\S)/iu,
     );
     if (!word) return rest;
-    const lower = word[1].toLowerCase();
+    // R45 determiner furniture: "the Grand Haven Michigan
+    // area" states Grand Haven — "the" strips when the
+    // remainder already states a multiword city with its
+    // region/country. A genuine determiner name keeps it
+    // ("The Dalles Oregon", "The Woodlands Texas": the
+    // remainder city is one word).
+    if (word[1].toLowerCase() === "the") {
+      const remainder = rest.slice(word[0].length).trim();
+      const remainderPlace = splitPlacePhrase(remainder);
+      if (
+        remainderPlace &&
+        (remainderPlace.region || remainderPlace.country) &&
+        remainderPlace.city.includes(" ")
+      ) {
+        rest = remainder;
+        continue;
+      }
+      return rest;
+    }
+    // Possessive forecast words strip as their base (R42):
+    // "today's Spring Lake Michigan" states Spring Lake.
+    const lower = furnitureBase(word[1]);
     const conditional = CONDITIONAL_SENTENCE_WORDS.has(lower);
     const forecast = FORECAST_WORDS.has(lower);
     if (!SENTENCE_WORDS.has(lower) && !conditional && !forecast) {
@@ -1003,9 +1145,45 @@ export function dropPrepositionBeforeRegion(phrase: string): string {
   return phrase;
 }
 
+/**
+ * Strip trailing time furniture from a stated place phrase
+ * (R42): "New York City New York at noon", "Spring Lake
+ * Michigan this weekend's", "Grand Haven today's" state
+ * their place; the furniture never enters the city and
+ * never breaks the capture. Shared by the place-first,
+ * bare-answer, and time doors; splitPlacePhrase applies
+ * the same class word-by-word in tokenizeSegment. Only
+ * strips while a remainder survives.
+ */
+const TRAILING_FURNITURE_PATTERNS: RegExp[] = [
+  /\s+(?:at|around)\s+(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*$/i,
+  /\s+all\s+(?:day|weekend|week|morning|afternoon|evening|night)\s*$/i,
+  /\s+(?:during|over)\s+the\s+(?:weekend|week|day)\s*$/i,
+  /\s+(?:at|around)\s+(?:noon|midnight)\s*$/i,
+  /\s+in\s+the\s+(?:morning|afternoon|evening|night)\s*$/i,
+  /\s+later\s+(?:today|tonight)\s*$/i,
+  /\s+right\s+now\s*$/i,
+  /\s+(?:this|next)\s+(?:week|weekend|month|year|morning|afternoon|evening|night|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?(?:['’]s)?\s*$/i,
+  /\s+(?:today|tomorrow|tonight|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?(?:['’]s)?\s*$/i,
+  /\s+(?:now|noon|midnight|please|thanks|thank you|todays|tonights|tomorrows|yesterdays)\s*$/i,
+  /\s+(?:today|tonight|tomorrow|yesterday|weekend|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|evening)['’]s\s*$/i,
+];
+export function stripTrailingPlaceFurniture(phrase: string): string {
+  let rest = phrase.trim();
+  for (;;) {
+    let stripped = rest;
+    for (const pattern of TRAILING_FURNITURE_PATTERNS) {
+      stripped = stripped.replace(pattern, "").trim();
+      if (stripped !== rest) break;
+    }
+    if (stripped === rest || !stripped) return rest;
+    rest = stripped;
+  }
+}
+
 /** Abbreviations whose period belongs to a place name (R23). */
 const PLACE_ABBREVIATIONS = new Set([
-  "st", "mt", "ft", "dr", "mr", "mrs", "ms", "prof", "sr", "jr",
+  "st", "ste", "mt", "ft", "dr", "mr", "mrs", "ms", "prof", "sr", "jr",
 ]);
 
 /**
@@ -1014,7 +1192,7 @@ const PLACE_ABBREVIATIONS = new Set([
  * "Port St. Lucie", "Lake St. Clair". Their period belongs
  * to the name wherever in it they stand.
  */
-const MID_NAME_ABBREVIATIONS = new Set(["st", "mt", "ft"]);
+const MID_NAME_ABBREVIATIONS = new Set(["st", "ste", "mt", "ft"]);
 
 /** Directional/name prefixes a mid-name abbreviation follows. */
 const NAME_PREFIX_WORDS = new Set([
@@ -1098,7 +1276,7 @@ export function sentenceSegments(text: string): string[] {
       SENTENCE_WORDS.has(immediatePrev.toLowerCase()) ||
       /^(?:the|a|an)$/i.test(immediatePrev);
 
-    if (token.length <= 2) {
+    if (token.length <= 3) {
       // A comma-slot code is never an abbreviation (R30):
       // "Helena, MT. Could you…" — MT sits in the region
       // slot (R9) and its period ends the sentence. An
@@ -1284,6 +1462,10 @@ export function isPrepositionWord(word: string): boolean {
  */
 export const NAME_LEADING_WORDS = new Set([
   "tell", "show", "build", "make", "change", "read", "why",
+  // R43: "Will County Illinois" is a name carrying its
+  // region; "Will I need an umbrella" carries none and
+  // rejects as the question it is.
+  "will",
 ]);
 
 /**
@@ -1338,20 +1520,55 @@ function cleanToken(word: string): string {
 function tokenizeSegment(segment: string): string[] {
   let words = segment.split(/\s+/).map(cleanToken).filter(Boolean);
   const cut = words.findIndex(
-    (w, i) => i > 0 && PLACE_TERMINATORS.has(w.toLowerCase()),
+    (w, i) =>
+      i > 0 &&
+      (PLACE_TERMINATORS.has(furnitureBase(w)) ||
+        // Clock furniture terminates too (R42): "Spring Lake
+        // Michigan at five" / "at 5pm" state Spring Lake.
+        (/^(?:at|around)$/i.test(w) &&
+          /^(?:\d{1,2}(?::\d{2})?(?:am|pm)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)$/i.test(
+            words[i + 1] ?? "",
+          ))),
   );
   if (cut > 0) words = words.slice(0, cut);
-  if (
-    words.length >= 2 &&
-    words[words.length - 1].toLowerCase() === "on"
-  ) {
-    words.pop();
-  }
-  while (
-    words.length > 0 &&
-    PLACE_TRAILING_FILLER.has(words[words.length - 1].toLowerCase())
-  ) {
-    words.pop();
+  // Stranded furniture after the terminator cut pops (R42):
+  // "Spring Lake Michigan in the morning" cuts at morning,
+  // then "in the" pops; "… at noon" cuts at noon, "at"
+  // pops. A trailing "area" pops only when a stated region
+  // precedes it ("Grand Haven Michigan area"), never from
+  // a genuine name ("Bay Area California").
+  for (;;) {
+    if (words.length < 2) break;
+    const last = furnitureBase(words[words.length - 1]);
+    if (
+      PLACE_TRAILING_FILLER.has(last) ||
+      // Code form is never stranded furniture (R29/R35):
+      // "Columbus IN" keeps Indiana, "Portland OR" keeps
+      // Oregon; only lowercase prepositions pop.
+      (/^(?:in|for|at|near|around|over|on|during|the|a|an)$/.test(last) &&
+        !isCodeFormPlaceCode(words[words.length - 1]) &&
+        // Residue after a lone label is not a place:
+        // "Michigan in the morning" never reduces to
+        // Michigan (R37 preserved control).
+        !(
+          words.length === 2 &&
+          (knownRegionPhrase(words[0]) !== null ||
+            countryNameFor(words[0]) !== null)
+        ))
+    ) {
+      words.pop();
+      continue;
+    }
+    if (
+      last === "area" &&
+      words.length >= 3 &&
+      (knownRegionPhrase(words[words.length - 2]) !== null ||
+        knownRegionPhrase(words.slice(-3, -1).join(" ")) !== null)
+    ) {
+      words.pop();
+      continue;
+    }
+    break;
   }
   // An initialism code reads like its code form (R25):
   // "Washington D.C." splits as Washington, District of
@@ -1380,7 +1597,18 @@ function isPlaceWords(words: string[]): boolean {
   // never the non-city words "me"/"ok" they lowercase to.
   if (
     NON_PLACE_STARTERS.has(words[0].toLowerCase()) &&
-    !isCodeFormPlaceCode(words[0])
+    !isCodeFormPlaceCode(words[0]) &&
+    // R45: a determiner-led genuine name carrying more
+    // name words reads ("The Dalles", "The Hague", "The
+    // Bronx"); determiner furniture does not ("the city",
+    // "the morning", "the area" — generic second word).
+    !(
+      words[0].toLowerCase() === "the" &&
+      words.length === 2 &&
+      !/^(?:city|town|village|borough|area|morning|afternoon|evening|night|weather|forecast|temperature|day|week|weekend)$/i.test(
+        words[1],
+      )
+    )
   ) {
     return false;
   }
@@ -1390,7 +1618,7 @@ function isPlaceWords(words: string[]): boolean {
   if (
     words.every(
       (w) =>
-        NON_CITY_WORDS.has(w.toLowerCase()) && !isCodeFormPlaceCode(w),
+        NON_CITY_WORDS.has(furnitureBase(w)) && !isCodeFormPlaceCode(w),
     )
   ) {
     return false;
@@ -1418,6 +1646,17 @@ function segmentCountry(
   const lower = phrase.trim().toLowerCase();
   const known = COUNTRIES[lower];
   if (known) {
+    // Code form (R13): a short country code reads only
+    // uppercase or in its comma slot — lowercase "it" is
+    // the pronoun, never Italy ("Will it rain" must not
+    // parse as Will, Italy).
+    if (
+      lower.length <= 3 &&
+      !codeSlot &&
+      phrase.trim() !== phrase.trim().toUpperCase()
+    ) {
+      return null;
+    }
     if (!regionPrecedes && US_STATES[lower]) return null;
     // A known province/state code in the region slot reads as
     // the region, not a colliding country code ("Charlottetown,
@@ -1604,8 +1843,19 @@ function splitSingleSegment(
       // the word is country context repeated, never city name,
       // and a different trailing country never overrides the
       // stated context.
+      // R45: a multiword region name wins over country
+      // amputation — "Las Cruces New Mexico" is New
+      // Mexico, never city "Las Cruces New" in Mexico.
+      const regionNameWins =
+        len === 1 &&
+        words.length >= 3 &&
+        knownRegionPhrase(
+          `${words[words.length - 2]} ${phrase}`,
+          country,
+        ) !== null;
       if (
         stated &&
+        !regionNameWins &&
         (!country || stated === country) &&
         isPlaceWords(words.slice(0, -len))
       ) {
@@ -1652,7 +1902,14 @@ function splitSingleSegment(
     break;
   }
 
-  if (!isPlaceWords(cityWords)) return null;
+  // A lone season word carrying its region is a genuine
+  // name ("Spring Texas"); without the region it states
+  // no place (R34 season-led class).
+  const seasonCity =
+    cityWords.length === 1 &&
+    /^(?:spring|summer|fall|autumn|winter)$/i.test(cityWords[0]) &&
+    (region !== null || country !== null);
+  if (!seasonCity && !isPlaceWords(cityWords)) return null;
   return { cityWords, region, country, trailing };
 }
 

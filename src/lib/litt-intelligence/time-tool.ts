@@ -36,6 +36,7 @@ import {
   regionMatchesAdmin1,
   splitPlacePhrase,
   stripLeadingSentenceWords,
+  stripTrailingPlaceFurniture,
 } from "./place-region";
 
 /* ── Place → IANA timezone table ────────────────────────────────── */
@@ -219,14 +220,16 @@ function cleanPlace(raw: string): string {
   // A following sentence never joins the place (R23):
   // "what time is it in Portland OR. Thanks" is Portland,
   // Oregon — the sentence-ending code ends the capture.
-  let place = stripLeadingSentenceWords(firstSentenceSegment(raw))
-    .replace(/[?.!,;:]+\s*$/, "")
-    .trim();
+  let place = stripTrailingPlaceFurniture(
+    stripLeadingSentenceWords(firstSentenceSegment(raw))
+      .replace(/[?.!,;:]+\s*$/, "")
+      .trim(),
+  );
   // Polite suffixes end the place with or without their
   // comma (R27), same as the weather door: "Grand Haven,
   // thanks" and "Grand Haven, please" state Grand Haven.
   for (;;) {
-    const stripped = place
+    const stripped = stripTrailingPlaceFurniture(place)
       .replace(
         /(?:\s*,\s*|\s+)(?:right now|now|today|please|thanks|thank you)\s*$/i,
         "",
