@@ -31,6 +31,25 @@ export function normText(value: unknown): string {
     .trim();
 }
 
+/**
+ * Topic evidence tokens for a pack: subject words from its image
+ * subjects and match vocabulary. Function words never count as
+ * evidence (PR #1366 round 1: "astronaut with helmet" passed as
+ * on-topic because "with" appears in "dog walker with group of
+ * dogs"). Shared by validation and repair so both doors agree.
+ */
+export function topicTokenSet(pack: TopicPack): Set<string> {
+  const allowed = [...pack.images.required, ...pack.images.allowed];
+  return new Set(
+    [...allowed, ...pack.match.keywords, ...pack.match.phrases]
+      .flatMap((s) => [...tokenSet(s)]),
+  );
+}
+
+export function sharesTopicToken(subject: string, topicTokens: Set<string>): boolean {
+  return [...tokenSet(subject)].some((w) => topicTokens.has(w));
+}
+
 function tokenSet(value: string): Set<string> {
   return new Set(
     normText(value)
@@ -310,17 +329,14 @@ export function validatePlanAgainstPack(plan: SitePlan, pack: TopicPack): string
   // every required subject.
   const keywords = collectImageKeywords(plan);
   const allowedSubjects = [...pack.images.required, ...pack.images.allowed];
-  const topicTokens = new Set(
-    [...allowedSubjects, ...pack.match.keywords, ...pack.match.phrases]
-      .join(" ")
-      .toLowerCase()
-      .split(/[^a-z]+/)
-      .filter((w) => w.length > 2),
-  );
+  const topicTokens = topicTokenSet(pack);
   const onTopic = (kw: string) =>
     allowedSubjects.some((s) => subjectMatches(kw, s)) ||
-    kw.toLowerCase().split(/[^a-z]+/).some((w) => w.length > 2 && topicTokens.has(w));
-  let onTopicCount = 0;
+    sharesTopicToken(kw, topicTokens);
+  // Distinct subjects count toward coverage; duplicates never do
+  // (PR #1366 round 1: four copies of "dog grooming bath" satisfied
+  // the full-gallery exception and owed no required subjects).
+  const distinctOnTopic = new Set<string>();
   for (const kw of keywords) {
     const banned = pack.images.banned.find((b) => subjectMatches(kw, b));
     if (banned) {
@@ -328,9 +344,10 @@ export function validatePlanAgainstPack(plan: SitePlan, pack: TopicPack): string
     } else if (!onTopic(kw)) {
       errors.push(`${pack.id} pack: image subject "${kw}" is not in the ${pack.id} allowed subjects`);
     } else {
-      onTopicCount += 1;
+      distinctOnTopic.add(normText(kw));
     }
   }
+  const onTopicCount = distinctOnTopic.size;
   const galleryFull = onTopicCount >= Math.max(pack.completeness.galleryMinImages, 4);
   for (const subject of galleryFull ? [] : pack.images.required) {
     // A dog-focused page must not be forced to carry a cat photo

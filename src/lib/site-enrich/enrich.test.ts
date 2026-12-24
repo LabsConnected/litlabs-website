@@ -990,7 +990,7 @@ describe("enrichStaticSiteVisuals", () => {
     const fetchSpy = vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u)));
     vi.stubGlobal("fetch", fetchSpy);
 
-    const report = await enrichStaticSiteVisuals(transport as never, {});
+    const report = await enrichStaticSiteVisuals(transport as never, { siteOrigin: "https://ember.example" });
     const html = transport.files.get("index.html")!;
     // 1 referenced photo + 2 workspace top-ups = the page-wide floor
     // of 3, with zero network resolves/downloads spent on the
@@ -1000,10 +1000,12 @@ describe("enrichStaticSiteVisuals", () => {
     expect(html).toContain('src="assets/images/gen-b.jpg"');
     expect(html).not.toContain("tiny.jpg");
     expect(html).not.toContain("icon.svg");
-    // Runs 13/14: og:image now also references the first placed
-    // photo, so hero.jpg appears in the meta tag plus its <img>.
+    // Runs 13/14 + PR #1366 round 1: og:image references the first
+    // placed photo as an ABSOLUTE URL (scrapers cannot use a
+    // relative path), so hero.jpg appears in the meta tag plus
+    // its <img>.
     expect(html.match(/hero\.jpg/g)).toHaveLength(2);
-    expect(html).toContain('property="og:image"');
+    expect(html).toContain('property="og:image" content="https://ember.example/assets/images/hero.jpg"');
     expect(report.imagesResolved).toBe(0);
     // Run 11 (2026-12-21): the created gallery holds only the 2
     // spares, one short of the 3-photo in-gallery minimum, and the

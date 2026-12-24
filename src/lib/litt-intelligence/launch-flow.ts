@@ -32,6 +32,7 @@ import { ProgressEmitter } from "./progress-events";
 import { buildPreviewProxyUrl } from "@/lib/terminal-internal-client";
 import {
   buildRedesignPrompt,
+  finalizeQualityLoop,
   noteBuildArtifacts,
   notePreviewReady,
   restoreQualityLoopSession,
@@ -1399,6 +1400,36 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
           status: "failed",
           finalText: `${verificationMessage} The preview is not verified; no completion claim was made.`,
           error: "VISUAL_VERIFICATION_INCOMPLETE",
+          repairAttempts: agentResult.buildFixResult?.repairAttempts ?? 0,
+          runtimeRepairAttempts,
+        });
+      }
+    }
+
+    // A failed quality verdict defeats success on every settlement
+    // path, not only the approvals boundary (PR #1366 round 1: a
+    // non-paused build whose gallery failure lived only in the
+    // quality ledger settled failed in the loop, yet this flow
+    // returned success after preview verification and the messages
+    // route saved "completed"). The verdict is re-finalized here,
+    // after preview evidence and the bounded repair loop have had
+    // their chance to change it; a still-failed verdict fails the
+    // run honestly. Paused runs keep the approvals boundary.
+    if (!pausedApproval && (agentResult.qualityLoopState || agentResult.qualityLoop)) {
+      const finale = agentResult.qualityLoopState
+        ? finalizeQualityLoop(restoreQualityLoopSession(agentResult.qualityLoopState), {
+            deployRequested: Boolean(options.enableDeploy),
+          })
+        : null;
+      const verdictOk = finale ? finale.verdict.ok : agentResult.qualityLoop!.verdict.ok;
+      if (!verdictOk) {
+        return baseResult({
+          success: false,
+          status: "failed",
+          previewUrl,
+          finalText: agentResult.finalText || "The build did not pass its quality checks; it is not complete.",
+          error: "QUALITY_VERDICT_FAILED",
+          buildFixResult: agentResult.buildFixResult,
           repairAttempts: agentResult.buildFixResult?.repairAttempts ?? 0,
           runtimeRepairAttempts,
         });

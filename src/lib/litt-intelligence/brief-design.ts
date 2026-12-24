@@ -77,18 +77,22 @@ export function designFromBrief(text: string): BriefDesign {
   const lowered = text.toLowerCase();
   let accentHue = briefAccentHue(lowered);
   let theme: BriefDesign["theme"];
+  // Explicit theme words outrank accent-color families (PR #1366
+  // round 1: "warm theme with blue accents" returned ocean because
+  // the blue hue set the theme before the warm check ran). The
+  // accent color still adjusts the hue; it only chooses the theme
+  // family when the brief states no theme of its own. An explicit
+  // cool/ocean/forest theme likewise outranks warm wording.
   if (/\bdark\b/.test(lowered)) theme = "dark";
   else if (/\blight\b/.test(lowered)) theme = "light";
-  else if (accentHue !== undefined && accentHue >= 130 && accentHue <= 190) theme = "forest";
-  else if (accentHue !== undefined && accentHue >= 195 && accentHue <= 230) theme = "ocean";
-  // Warm wording is design intent (Runs 13/14, 2026-12-24: "warm and
-  // professional" planned ocean/210 both runs because nothing read
-  // the word). An explicit color named in the brief still wins the
-  // accent; warm supplies the theme and, absent a color, a warm hue.
-  if (!theme && /\b(warm|cozy|cosy)\b/.test(lowered)) {
+  else if (/\b(ocean|cool|coastal|nautical)\b/.test(lowered)) theme = "ocean";
+  else if (/\b(forest|woodland)\b/.test(lowered)) theme = "forest";
+  else if (/\b(warm|cozy|cosy)\b/.test(lowered)) {
     theme = "warm";
     if (accentHue === undefined) accentHue = 35;
   }
+  else if (accentHue !== undefined && accentHue >= 130 && accentHue <= 190) theme = "forest";
+  else if (accentHue !== undefined && accentHue >= 195 && accentHue <= 230) theme = "ocean";
   const out: BriefDesign = {};
   if (theme) out.theme = theme;
   if (accentHue !== undefined) out.accentHue = accentHue;

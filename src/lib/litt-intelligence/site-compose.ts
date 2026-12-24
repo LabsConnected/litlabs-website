@@ -1,6 +1,6 @@
 import "server-only";
 
-import { validatePlanAgainstPack } from "./topic-packs/pack-validation";
+import { validatePlanAgainstPack, topicTokenSet, sharesTopicToken } from "./topic-packs/pack-validation";
 import { designFromBrief } from "./brief-design";
 import { sectionsFromBrief } from "./brief-sections";
 import { formFieldsFromBrief } from "./brief-form-fields";
@@ -91,7 +91,10 @@ export interface SitePlanValidation {
 // ─── Escaping ────────────────────────────────────────────────────────
 
 function esc(value: unknown, maxLen = 400): string {
-  const s = String(value ?? "").slice(0, maxLen);
+  // Slice on code points, never code units: a cut through an astral
+  // character leaves a lone surrogate that encodeURIComponent and
+  // strict parsers reject (PR #1366 round 1).
+  const s = [...String(value ?? "")].slice(0, maxLen).join("");
   return s
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -1385,27 +1388,35 @@ export function repairSitePlan(
       // subject-safe and shares a topic token with the pack's own
       // subjects/match vocabulary; top-up prefers pack subjects
       // sharing tokens with the kept subjects and page copy.
-      const topicTokens = new Set(
-        [...allowedSubjects, ...pack.match.keywords, ...pack.match.phrases]
-          .join(" ")
-          .toLowerCase()
-          .split(/[^a-z]+/)
-          .filter((w) => w.length > 2),
-      );
-      const sharesTopic = (s: string) =>
-        s.toLowerCase().split(/[^a-z]+/).some((w) => w.length > 2 && topicTokens.has(w));
+      // Topic evidence is a subject word, never a function word
+      // (PR #1366 round 1: "astronaut with helmet" survived repair
+      // on the strength of "with"). Distinct subjects only:
+      // duplicates never count toward coverage.
+      const topicTokens = topicTokenSet(pack);
+      const seenSubjects = new Set<string>();
       const images = (Array.isArray(sec.images) ? sec.images.filter((x): x is string => typeof x === "string") : [])
-        .filter((x) => subjectOk(x) && sharesTopic(x));
+        .filter((x) => {
+          const key = x.trim().toLowerCase();
+          if (!key || seenSubjects.has(key)) return false;
+          seenSubjects.add(key);
+          return subjectOk(x) && sharesTopicToken(x, topicTokens);
+        });
       const keptTokens = new Set(
-        [...images, copyText].join(" ").toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 2),
+        (images.length ? images.join(" ") : copyText)
+          .toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 2),
       );
-      const topUp = [...allowedSubjects].sort((a, b) => {
-        const score = (s: string) =>
-          s.toLowerCase().split(/[^a-z]+/).filter((w) => keptTokens.has(w)).length;
-        return score(b) - score(a);
-      });
-      for (const s of topUp) {
+      const topUp = [...allowedSubjects]
+        .map((s) => ({
+          s,
+          score: s.toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 2 && keptTokens.has(w)).length,
+        }))
+        .sort((a, b) => b.score - a.score);
+      for (const { s, score } of topUp) {
         if (images.length >= Math.max(min, pack.completeness.galleryMinImages, 4)) break;
+        // Unplaceable subjects never fill above the required
+        // minimum; below it the ranked order still meets the hard
+        // completeness bar, placeable subjects first.
+        if (images.length >= Math.max(min, pack.completeness.galleryMinImages) && score === 0) continue;
         if (!images.some((x) => x.toLowerCase() === s.toLowerCase())) images.push(s);
       }
       sec.images = images.slice(0, 8);
@@ -1744,8 +1755,27 @@ export function repairSitePlan(
     const heroSubj = String((plan.hero as Record<string, unknown>)?.image ?? "").toLowerCase();
     const have = (Array.isArray(gal.images) ? gal.images.filter((x): x is string => typeof x === "string") : [])
       .filter((x) => x.toLowerCase() !== heroSubj);
-    for (const subj of allowedSubjects) {
+    // Fill is relevance-ranked, never raw pack order (PR #1366
+    // round 1: fill-to-six walked allowedSubjects in list order and
+    // added "veterinarian examining puppy" to a grooming gallery).
+    // Rank by subject-token overlap with the kept gallery subjects
+    // (page copy when the gallery starts empty); a subject sharing
+    // nothing with a non-empty gallery is unplaceable and never
+    // fills — a smaller honest gallery beats an off-topic one.
+    const rankTokens = new Set(
+      (have.length ? have.join(" ") : copyText)
+        .toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 2),
+    );
+    const ranked = [...allowedSubjects]
+      .map((subj) => ({
+        subj,
+        score: subj.toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 2 && rankTokens.has(w)).length,
+      }))
+      .sort((a, b) => b.score - a.score);
+    for (const { subj, score } of ranked) {
       if (have.length >= 6) break;
+      // Unplaceable subjects never fill above the required minimum.
+      if (have.length >= pack.completeness.galleryMinImages && score === 0) continue;
       if (subj.toLowerCase() === heroSubj || have.some((x) => x.toLowerCase() === subj.toLowerCase())) continue;
       have.push(subj);
     }
@@ -1986,9 +2016,26 @@ export function composeSiteHtml(
   // picture, and enrichment stamps og:image when a real photo lands.
   // The favicon is the business's own initial on its accent color —
   // never LiTT branding on a customer site.
-  const ogImage = [plan.hero?.image, ...plan.sections.flatMap((s) => s.images ?? [])]
-    .find((v): v is string => typeof v === "string" && /^(https?:\/\/|\/)/.test(v.trim()));
-  const faviconInitial = esc((plan.title.trim().charAt(0) || "•").toUpperCase(), 4);
+  // og:image must be absolute for scrapers (PR #1366 round 1: a
+  // relative path was emitted). Emit it only when an absolute URL
+  // is known — the image itself, or a relative path joined to a
+  // stated site origin — and omit it honestly otherwise.
+  const siteOrigin = typeof (plan as unknown as Record<string, unknown>).siteUrl === "string"
+    ? String((plan as unknown as Record<string, unknown>).siteUrl).trim().replace(/\/+$/, "")
+    : "";
+  const ogCandidate = [plan.hero?.image, ...plan.sections.flatMap((s) => s.images ?? [])]
+    .find((v): v is string => typeof v === "string" && /^(https?:\/\/|\/)/.test(v.trim()))
+    ?.trim();
+  const ogImage = ogCandidate
+    ? /^https?:\/\//.test(ogCandidate)
+      ? ogCandidate
+      : /^https?:\/\//.test(siteOrigin)
+        ? `${siteOrigin}${ogCandidate}`
+        : undefined
+    : undefined;
+  // First code point, not charAt(0): an emoji-led title ("🐶 Happy
+  // Paws") produced a lone surrogate and encodeURIComponent threw.
+  const faviconInitial = esc(([...plan.title.trim()][0] || "•").toUpperCase(), 4);
   const faviconSvg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='hsl(${accentHue} 70% 45%)'/><text x='32' y='44' font-family='Georgia,serif' font-size='36' fill='#ffffff' text-anchor='middle'>${faviconInitial}</text></svg>`;
   const composed = `<!doctype html>
 <html lang="en">

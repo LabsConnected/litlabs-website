@@ -97,3 +97,71 @@ describe("Run 13/14 gallery failure family", () => {
     }
   });
 });
+
+import { validatePlanAgainstPack } from "./topic-packs/pack-validation";
+
+describe("PR #1366 round-1 claims", () => {
+  it("C1 explicit warm theme wins over blue accents; hue still blue", () => {
+    const d = designFromBrief("Use a warm theme with blue accents for my dog grooming site.");
+    expect(d.theme).toBe("warm");
+    expect(d.accentHue).toBe(210);
+  });
+
+  it("C1 explicit ocean/cool theme still wins over warm wording", () => {
+    expect(designFromBrief("Ocean theme, warm and friendly copy.").theme).toBe("ocean");
+    expect(designFromBrief("Cool blue theme with warm photos.").theme).toBe("ocean");
+  });
+
+  it("C4 emoji/astral title composes without throwing", () => {
+    const plan = { ...planFor(BRIEF), title: "🐶 Happy Paws" };
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK as never, { userBrief: BRIEF } as never);
+    expect(() => composeSiteHtml(repaired as never)).not.toThrow();
+    const html = composeSiteHtml(repaired as never);
+    expect(html).toContain("Happy Paws");
+  });
+
+  it("C5 function word is not topic evidence; astronaut subject fails validation", () => {
+    const plan = repairSitePlan(planFor(BRIEF), PETS_ANIMALS_PACK as never, { userBrief: BRIEF } as never) as Record<string, unknown>;
+    const gallery = (plan.sections as Array<Record<string, unknown>>).find((s) => s.kind === "gallery")!;
+    gallery.images = ["astronaut with helmet", "dog grooming bath", "happy groomed dog", "groomer brushing fluffy dog"];
+    const errors = validatePlanAgainstPack(plan as never, PETS_ANIMALS_PACK as never);
+    expect(errors.join("\n")).toMatch(/astronaut with helmet/);
+  });
+
+  it("C5 repair drops off-topic subject instead of keeping it", () => {
+    const base = planFor(BRIEF) as Record<string, unknown>;
+    const sections = base.sections as Array<Record<string, unknown>>;
+    const gallery = sections.find((s) => s.kind === "gallery");
+    if (gallery) gallery.images = ["astronaut with helmet", "dog grooming bath"];
+    const repaired = repairSitePlan(base, PETS_ANIMALS_PACK as never, { userBrief: BRIEF } as never) as Record<string, unknown>;
+    const images = ((repaired.sections as Array<Record<string, unknown>>).find((s) => s.kind === "gallery")?.images ?? []) as string[];
+    expect(images).not.toContain("astronaut with helmet");
+  });
+
+  it("C6 duplicate subjects do not satisfy required coverage", () => {
+    const plan = repairSitePlan(planFor(BRIEF), PETS_ANIMALS_PACK as never, { userBrief: BRIEF } as never) as Record<string, unknown>;
+    const gallery = (plan.sections as Array<Record<string, unknown>>).find((s) => s.kind === "gallery")!;
+    gallery.images = ["dog grooming bath", "dog grooming bath", "dog grooming bath", "dog grooming bath"];
+    const errors = validatePlanAgainstPack(plan as never, PETS_ANIMALS_PACK as never);
+    expect(errors.join("\n")).toMatch(/required subject/);
+  });
+
+  it("C3 ensureKind gallery fill is relevance-ranked, no veterinarian on grooming brief", () => {
+    const repaired = repairSitePlan(planFor(BRIEF), PETS_ANIMALS_PACK as never, { userBrief: BRIEF } as never) as Record<string, unknown>;
+    const images = ((repaired.sections as Array<Record<string, unknown>>).find((s) => s.kind === "gallery")?.images ?? []) as string[];
+    expect(images).not.toContain("veterinarian examining puppy");
+    expect(new Set(images.map((x) => x.toLowerCase())).size).toBe(images.length);
+  });
+
+  it("C7 og:image omitted when only a relative path is known; absolute kept and escaped", () => {
+    const rel = repairSitePlan(planFor(BRIEF), PETS_ANIMALS_PACK as never, { userBrief: BRIEF } as never) as Record<string, unknown>;
+    (rel.hero as Record<string, unknown>).image = "/images/hero.jpg?a=1&b=2";
+    const relHtml = composeSiteHtml(rel as never);
+    expect(relHtml).not.toMatch(/property="og:image" content="\//);
+
+    const abs = repairSitePlan(planFor(BRIEF), PETS_ANIMALS_PACK as never, { userBrief: BRIEF } as never) as Record<string, unknown>;
+    (abs.hero as Record<string, unknown>).image = "https://example.com/hero.jpg?a=1&b=2";
+    const absHtml = composeSiteHtml(abs as never);
+    expect(absHtml).toContain('property="og:image" content="https://example.com/hero.jpg?a=1&amp;b=2"');
+  });
+});

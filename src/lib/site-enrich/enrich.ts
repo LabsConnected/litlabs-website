@@ -937,6 +937,12 @@ export async function enrichStaticSiteVisuals(
      * gallery up behind it.
      */
     placementScope?: "full" | "authored";
+    /** Public origin of the site when known (e.g. https://example.com).
+     *  og:image is stamped only as an absolute URL: a placed local
+     *  photo joined to this origin, or an already-absolute ref.
+     *  Without an origin the stamp is honestly absent — scrapers
+     *  cannot use a relative og:image (PR #1366 round 1). */
+    siteOrigin?: string;
   } = {},
 ): Promise<EnrichReport> {
   const report: EnrichReport = {
@@ -2455,13 +2461,22 @@ export async function enrichStaticSiteVisuals(
     if (report.imagesResolved > 0 || report.filesChanged.includes(entry)) {
       const { content: preAuditHtml } = await transport.readFile(entry);
       if (!/property\s*=\s*["']og:image["']/i.test(preAuditHtml)) {
-        const firstLocal = extractImageRefs(preAuditHtml)
+        const origin = (opts.siteOrigin ?? "").trim().replace(/\/+$/, "");
+        const firstPlaced = extractImageRefs(preAuditHtml)
           .map((r) => r.src?.trim() ?? "")
-          .find((src) => src && !/^(https?:|data:|blob:)/i.test(src) && !/\.svg($|[?#])/i.test(src));
-        if (firstLocal && /<\/head>/i.test(preAuditHtml)) {
+          .find((src) => src && !/^(data:|blob:)/i.test(src) && !/\.svg($|[?#])/i.test(src));
+        const ogAbsolute = firstPlaced
+          ? /^https?:\/\//i.test(firstPlaced)
+            ? firstPlaced
+            : /^https?:\/\//i.test(origin)
+              ? `${origin}/${firstPlaced.replace(/^\/+/, "")}`
+              : undefined
+          : undefined;
+        if (ogAbsolute && /<\/head>/i.test(preAuditHtml)) {
+          const escaped = ogAbsolute.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
           const stamped = preAuditHtml.replace(
             /<\/head>/i,
-            `<meta property="og:image" content="${firstLocal.replace(/"/g, "&quot;")}">\n</head>`,
+            `<meta property="og:image" content="${escaped}">\n</head>`,
           );
           await transport.writeFile(entry, stamped);
           report.finalContentHashes[entry] = createHash("sha256").update(stamped).digest("hex");
