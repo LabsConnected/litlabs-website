@@ -180,8 +180,15 @@ const PLACE_TIMEZONES: Record<string, string> = {
  * time" asks — schedules, openings, durations. Detection must never
  * steal them from the lanes that own them.
  */
+// R72: conversion and difference questions are how-to
+// asks, never current-time asks ("How do I convert local
+// time to UTC?", "Convert local time to UTC", "What is
+// the time difference between London and Tokyo?", "How
+// many hours ahead is London?") — the model lane owns
+// them; the time tool must not assert the conversion
+// target as a place or steal the turn placeless.
 const TIME_QUESTION_EXCLUSIONS =
-  /\bwhat time (?:does|do|did|will|would|should|can|is the|is there|are|was)\b|\bhow (?:much|long) time\b|\btime (?:zone|frame|period|limit|management)\b/i;
+  /\bwhat time (?:does|do|did|will|would|should|can|is the|is there|are|was)\b|\bhow (?:much|long) time\b|\btime (?:zone|frame|period|limit|management)\b|\bconvert(?:ing|s|ed)?\b|\bconversion\b|\btime difference\b|\bhow many hours\b|\bhours (?:ahead|behind)\b/i;
 
 // The preposition before a place stacks in speech ("what time
 // is it for in Spring Lake Michigan", "over in Grand Haven"):
@@ -197,7 +204,10 @@ const FORECAST_PHRASE = String.raw`(?:\s+(?:(?:next|this)\s+(?:week|weekend|mont
 // now in") belongs to the sentence at the time door
 // exactly as at the extract door; the stated place after
 // the stack is the place.
-const PREP_STACK = String.raw`(?:\s+(?:right|all|just|down|up|out|back|way|here|there|close|far|now))*\s+(?:in|for|at|near|around|over|by|outside|to)(?:\s+(?:in|for|at|near|around|over))*\s+`;
+// R74: the stack may end on over/on exactly as at the
+// other doors ("what time is it right on Grand Haven",
+// "all over Grand Haven" states Grand Haven).
+const PREP_STACK = String.raw`(?:\s+(?:right|all|just|down|up|out|back|way|here|there|close|far|now))*\s+(?:in|for|at|near|around|over|by|outside|to|on)(?:\s+(?:in|for|at|near|around|over))*\s+`;
 const PLACE_PATTERNS: RegExp[] = [
   new RegExp(
     String.raw`\bwhat(?:'s| is) the (?:current |local )?(?:time|date|day)(?: and date)?${FORECAST_PHRASE}${PREP_STACK}(.+)`,

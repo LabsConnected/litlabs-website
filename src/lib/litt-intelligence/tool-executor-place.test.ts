@@ -4059,6 +4059,46 @@ describe("PR #1365 review — execute-level fallthrough", () => {
  *    region. Topics intent does not fire on stay
  *    model-lane (L3).
  *
+ * Convergence round 7 (batched class fix 6, 2026-12-24):
+ * five review claims, all outside L1–L8, fixed by class:
+ * R72 CONVERSION AND DIFFERENCE QUESTIONS NEVER ENTER
+ *    THE TIME TOOL: a convert/conversion, time-
+ *    difference, or hours-ahead/behind ask ("How do I
+ *    convert local time to UTC?", "Convert local time
+ *    to UTC", "What is the time difference between
+ *    London and Tokyo?") is a how-to for the model lane
+ *    — the time tool asserts no conversion target as a
+ *    place and steals no turn placeless. Current-time
+ *    asks ("What time is it in UTC?", "local time in
+ *    Grand Haven") still read.
+ * R73 CONTRACTION/PRONOUN LEAD-INS STATE NO PLACE: a
+ *    placeless forecast statement led by a contraction
+ *    ("It's supposed to rain?", "It's gonna rain",
+ *    "It'll rain", "That's going to snow") invents no
+ *    contraction city; saved/history location answers.
+ *    Code form still wins ("Rome IT weather" is Italy).
+ * R74 FILLER STACKS STRIP BEFORE OVER/ON: an
+ *    intensifier/directional stack ending on over/on
+ *    ("all over Grand Haven", "right on Grand Haven",
+ *    "all the way over …", "down on …") belongs to the
+ *    sentence at every door (R70 parity); listed filler
+ *    never enters the city.
+ * R75 IS-IT FORECAST TAILS READ THE STATED PLACE: an
+ *    is-it/will-it going/about/expected/supposed-to
+ *    rain/snow tail after a stated place ("Spring Lake
+ *    Michigan is it supposed to rain", comma form
+ *    included) reads that place exactly like the bare
+ *    supposed-to tail (R71) — never null, never a
+ *    region corrupted by the tail.
+ * R76 KEYWORD-ADJACENT COMMA-SLOT CODES READ: a code
+ *    in its comma slot after the weather keyword
+ *    ("Weather Grand Haven, MI", "Weather Columbus, IN
+ *    US") is the stated region/country, reading exactly
+ *    like its lowercase and in forms (R25/R46 parity).
+ *    A code before the first comma or with no comma
+ *    ("weather Columbus IN US") still states no
+ *    adjacent capture (R35/R38 preserved control).
+ *
  * CLOSED LIMITS LIST — input classes deliberately not
  * read, each honest (no place / ask / fall through)
  * rather than wrong. A reviewer claim inside a limit is
@@ -4668,6 +4708,44 @@ describe("convergence audit matrix — whole place parser", () => {
     ["Spring Lake Michigan expected to rain", ["Spring Lake", "Michigan"]],
     ["Spring Lake Michigan supposed to rain", ["Spring Lake", "Michigan"]],
     ["Spring Lake Michigan, is it going to rain", ["Spring Lake", "Michigan"]],
+    // Convergence round 7, R73 contraction lead-ins state no place
+    ["It's supposed to rain?", null],
+    ["It’s supposed to rain?", null],
+    ["It's going to rain", null],
+    ["It's gonna rain", null],
+    ["It'll rain?", null],
+    ["It's expected to snow", null],
+    ["That's supposed to snow?", null],
+    ["There's supposed to be rain?", null],
+    ["It is supposed to rain?", null],
+    ["Is it supposed to rain?", null],
+    ["It's supposed to rain in Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["Rome IT weather", ["Rome", null, "IT"]],
+    // R74 filler stacks before over/on, extract door
+    ["weather all over Grand Haven", ["Grand Haven", null]],
+    ["weather right on Grand Haven", ["Grand Haven", null]],
+    ["weather all over Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["weather right on Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    // R75 is-it forecast tails read the stated place
+    ["Spring Lake Michigan is it supposed to rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan is it expected to snow", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan is it about to rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan is it going to rain", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan is it supposed to be raining", ["Spring Lake", "Michigan"]],
+    ["Spring Lake Michigan will it supposed to rain", ["Spring Lake", "Michigan"]],
+    ["Grand Haven, MI is it supposed to rain", ["Grand Haven", "Michigan"]],
+    ["Grand Haven is it supposed to rain", ["Grand Haven", null]],
+    // R76 keyword-adjacent comma-slot codes
+    ["Weather Grand Haven, MI", ["Grand Haven", "Michigan"]],
+    ["Weather Grand Haven, mi", ["Grand Haven", "Michigan"]],
+    ["Forecast Grand Haven, MI", ["Grand Haven", "Michigan"]],
+    ["Rain Grand Haven, MI", ["Grand Haven", "Michigan"]],
+    ["Humidity Grand Haven, MI", ["Grand Haven", "Michigan"]],
+    ["Weather report Grand Haven, MI", ["Grand Haven", "Michigan"]],
+    ["Weather Columbus, IN US", ["Columbus", "Indiana", "US"]],
+    ["Weather Toronto, ON", ["Toronto", "Ontario", "CA"]],
+    ["Weather Grand Haven MI", null],
+    ["weather Columbus IN US", null],
   ];
   it("extract door matrix", () => {
     for (const [input, expected] of extractCases) {
@@ -5030,6 +5108,18 @@ describe("convergence audit matrix — whole place parser", () => {
     ["at work in Grand Haven", ["Grand Haven", null]],
     ["I'm at work in Grand Haven Michigan", ["Grand Haven", "Michigan"]],
     ["Sea Level, NC US", ["Sea Level", "North Carolina", "US"]],
+    // Convergence round 7, R74 filler stacks before over/on, bare door
+    ["all over Grand Haven", ["Grand Haven", null]],
+    ["right on Grand Haven", ["Grand Haven", null]],
+    ["right over Grand Haven", ["Grand Haven", null]],
+    ["just over Grand Haven", ["Grand Haven", null]],
+    ["way over Grand Haven", ["Grand Haven", null]],
+    ["all the way over Grand Haven", ["Grand Haven", null]],
+    ["all on Grand Haven", ["Grand Haven", null]],
+    ["down on Grand Haven", ["Grand Haven", null]],
+    ["up on Grand Haven", ["Grand Haven", null]],
+    ["all over Grand Haven Michigan", ["Grand Haven", "Michigan"]],
+    ["right on Grand Haven Michigan", ["Grand Haven", "Michigan"]],
   ];
   it("bare-answer door matrix", () => {
     for (const [input, expected] of bareCases) {
@@ -5107,9 +5197,34 @@ describe("convergence audit matrix — whole place parser", () => {
       ["what time is it in all in Grand Haven", "Grand Haven"],
       ["what time is it over in Grand Haven Michigan", "Grand Haven Michigan"],
       ["what time is it right now in Grand Haven", "Grand Haven"],
+      // Convergence round 7, R74 stacks before over/on, time door
+      ["what time is it all over Grand Haven", "Grand Haven"],
+      ["what time is it right on Grand Haven", "Grand Haven"],
+      ["what time is it in UTC?", "UTC"],
+      ["local time in Grand Haven", "Grand Haven"],
+      ["What is the local time in Grand Haven?", "Grand Haven"],
+      ["current time in UTC", "UTC"],
     ];
     for (const [input, place] of timeCases) {
       expect(detectTimeIntent(input)).toEqual({ place });
+    }
+  });
+
+  it("conversion/difference questions never enter the time tool (R72)", () => {
+    const excluded = [
+      "How do I convert local time to UTC?",
+      "How to convert local time to UTC",
+      "Convert local time to UTC",
+      "How do I convert UTC to local time?",
+      "How do I convert 3pm EST to PST?",
+      "What is the time difference between London and Tokyo?",
+      "Time difference between London and Tokyo",
+      "How many hours ahead is London?",
+      "How many hours difference is London?",
+    ];
+    for (const input of excluded) {
+      expect(detectTimeIntent(input), input).toBeNull();
+      expect(detectToolIntent(input), input).toBeNull();
     }
   });
 

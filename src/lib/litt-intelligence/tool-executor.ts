@@ -395,7 +395,25 @@ function extractKeywordAdjacentPlace(
   // Code-form shapes belong to the scan, never adjacency:
   // "weather Columbus IN US" states no capture (R35/R38
   // preserved control), adjacency must not resurrect it.
-  if (tokens.some((t) => isCodeFormPlaceCode(t))) return null;
+  // R76: a code in its comma slot is the stated region,
+  // not a code-form shape ("Weather Grand Haven, MI"
+  // reads exactly like its lowercase and in forms,
+  // R25/R35/R46 door parity; "Weather Columbus, IN US"
+  // keeps both slots, R68). A code before the first
+  // comma, or with no comma at all, still rejects here.
+  const firstSegmentTokenCount = (rest.split(",")[0] ?? "")
+    .split(/[\s,]+/)
+    .filter(Boolean).length;
+  const hasCommaSlotCode = tokens.some(
+    (t, i) => i >= firstSegmentTokenCount && isCodeFormPlaceCode(t),
+  );
+  if (
+    tokens.some(
+      (t, i) => i < firstSegmentTokenCount && isCodeFormPlaceCode(t),
+    )
+  ) {
+    return null;
+  }
   // Clock digits are furniture, never a city ("weather
   // report at 5pm" must not read 5pm); ZIPs keep reading.
   if (tokens.some((t) => /\d/.test(t) && !/^\d{5}(?:-\d{4})?$/.test(t))) {
@@ -408,6 +426,12 @@ function extractKeywordAdjacentPlace(
     isRequestPhrasePlace(place) ||
     (isSentenceOnlyPhrase(place.city) && !place.region && !place.country)
   ) {
+    return null;
+  }
+  // R76: a comma-slot code reads only as the region or
+  // country it asserts; a code the splitter cannot place
+  // states no adjacent place rather than a corrupt one.
+  if (hasCommaSlotCode && !place.region && !place.country) {
     return null;
   }
   // R65: a predicate-only remainder is question
@@ -463,6 +487,12 @@ const LEADING_SENTENCE_WORDS = new Set([
   "sorry", "everyone", "everybody",
   "please", "tell", "show", "build", "make", "change", "read",
   "is", "are", "it", "this", "that", "today", "tomorrow", "tonight",
+  // R73 contraction/pronoun lead-ins are sentence
+  // furniture in a leading phrase ("It's supposed to
+  // rain?", "It'll rain", "That's going to snow" state
+  // no place; saved/history location answers instead).
+  "it's", "it’s", "that's", "that’s", "there's", "there’s",
+  "it'll", "it’ll",
   // Tail keywords themselves are furniture in a leading
   // phrase ("noon weather forecast" states no place);
   // rain/snow/wind stay out — genuine names start with
@@ -568,8 +598,13 @@ function findWeatherTails(message: string): number[] {
   // chance of rain, wind speed), exactly like "what's
   // the weather"; a going/about/expected/supposed-to
   // rain/snow tail is the same statement.
+  // R75: the is-it/will-it form of that tail reads the
+  // stated place the same way ("Spring Lake Michigan is
+  // it supposed to rain", "…is it expected to snow",
+  // "…is it about to rain", comma form included) —
+  // never null, never a region corrupted by the tail.
   const interrogative =
-    /^(?:(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast|humidity|wind|rain|snow|umbrella|(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow)|(?:rain|snow)\s+chance|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))|is the weather(?:\s+(?:nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|outside|out|sunny|cloudy|foggy))?|is\s+(?:rain|snow)\s+(?:expected|likely)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|any\s+(?:rain|snow)|(?:rain|snow)\s+coming|(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|(?:is it\s+)?gonna\s+(?:rain|snow)|(?:going|about|expected|supposed)\s+to\s+(?:rain|snow)|how(?:['’]s|s| is)(?:\s+it)?\s+going to\s+(?:rain|snow)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?)\b/iu;
+    /^(?:(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast|humidity|wind|rain|snow|umbrella|(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow)|(?:rain|snow)\s+chance|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))|is the weather(?:\s+(?:nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|outside|out|sunny|cloudy|foggy))?|is\s+(?:rain|snow)\s+(?:expected|likely)|what should i wear|(?:should|will|do) i (?:bring|pack|grab|need) an umbrella|any\s+(?:rain|snow)|(?:rain|snow)\s+coming|(?:is it|will it)(?:\s+(?:going|about|expected|supposed)\s+to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|(?:is it\s+)?gonna\s+(?:rain|snow)|(?:going|about|expected|supposed)\s+to\s+(?:rain|snow)|how(?:['’]s|s| is)(?:\s+it)?\s+going to\s+(?:rain|snow)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?)\b/iu;
   // Polite suffixes end a bare tail with or without their
   // comma (R27): "weather, please" and "weather, thanks"
   // read like "weather please". Time phrases are tail forms
@@ -585,7 +620,7 @@ function findWeatherTails(message: string): number[] {
   // tail like the plain day forms.
   const timePhrase = String.raw`(?:(?:today|tomorrow|tonight)(?: ${dayPart})?|later (?:today|tonight)|this (?:week|weekend|${dayPart}|${dayName}(?: ${dayPart})?)|next (?:week|weekend|month|${dayName}(?: ${dayPart})?)|the weekend|${dayName}(?: ${dayPart})?)`;
   const bareTail = new RegExp(
-    String.raw`^(?:(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))?|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|rainy|snowy|windy)(?:[\s,;]+(?:forecast|weather|temperature|report|conditions|outlook|update|advisory|warning|watch|speed|level|index|like|looking like|supposed to be like|nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|chill|expected|likely|outside|out|sunny|cloudy|foggy|(?:for|on|over)\s+${timePhrase}|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|(?:at|around) \d{1,2}(?::\d{2})?\s*(?:am|pm)?|right now|now|please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+going to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast|humidity|wind|rain|snow|umbrella|(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow)|(?:rain|snow)\s+chance|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))|(?:going|about|expected|supposed)\s+to\s+(?:rain|snow))\b.*)?\s*[?.!]*\s*$`,
+    String.raw`^(?:(?:current|local|hourly|daily)\s+(?:weather|temperature|forecast|conditions)|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)(?:\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))?|(?:\d+\s*%\s*|\d+\s+(?:percent\s+)?|percent\s+)?(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow|storm|thunderstorm)|(?:\d+\s*%\s*)?(?:rain|snow)\s+chance|looking like|rainy|snowy|windy)(?:[\s,;]+(?:forecast|weather|temperature|report|conditions|outlook|update|advisory|warning|watch|speed|level|index|like|looking like|supposed to be like|nice|good|bad|pleasant|unpleasant|terrible|awful|great|fine|okay|ok|chill|expected|likely|outside|out|sunny|cloudy|foggy|(?:for|on|over)\s+${timePhrase}|in the (?:morning|afternoon|evening)|${timePhrase}|around noon|around midnight|at noon|at midnight|(?:at|around) \d{1,2}(?::\d{2})?\s*(?:am|pm)?|right now|now|please|thanks(?:\s+(?:a lot|so much|very much))?|thank you(?:\s+(?:very much|so much))?))*(?:\s*[,;]?\s*(?:(?:is it|will it)(?:\s+(?:going|about|expected|supposed)\s+to)?(?:\s+be)?\s+(?:rain|snow|raining|snowing|rainy|snowy|hot|cold|windy|humid)|how\s+(?:hot|cold|windy|humid)(?:\s+is it)?|(?:what(?:['’]s|s| is)|how(?:['’]s|s| is))\s+(?:the\s+)?(?:weather|temperature|forecast|humidity|wind|rain|snow|umbrella|(?:chance|likelihood|probability|risk)\s+of\s+(?:rain|snow)|(?:rain|snow)\s+chance|(?:weather|temperature|forecast|rain|snow|wind|humidity|umbrella)\s+(?:report|conditions|outlook|update|advisory|warning|watch|speed|level|index))|(?:going|about|expected|supposed)\s+to\s+(?:rain|snow))\b.*)?\s*[?.!]*\s*$`,
     "iu",
   );
   const tails: number[] = [];

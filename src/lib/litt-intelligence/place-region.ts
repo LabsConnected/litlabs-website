@@ -912,6 +912,13 @@ const SENTENCE_WORDS = new Set([
   // a capture belong to the sentence ("downtown Grand
   // Haven Michigan", "later today umbrella").
   "downtown", "uptown", "later", "now",
+  // R73 pronoun bases: contraction lead-ins read through
+  // furnitureBase ("it's" → it, "that's" → that), so a
+  // placeless forecast statement ("It's supposed to
+  // rain?", "It's gonna rain") states no place instead
+  // of inventing a contraction city. Code form still
+  // wins ("Rome IT" is Italy, never the pronoun).
+  "it", "that",
 ]);
 
 /**
@@ -1050,9 +1057,14 @@ export function isSentenceOnlyPhrase(phrase: string): boolean {
  * preposition, so the contraction never enters the city
  * at any door; with no place after it ("I'm home") the
  * remainder rejects at the door as sentence-only.
+ * R74: a filler stack may end on over/on ("all over
+ * Grand Haven", "right on Grand Haven", "all the way
+ * over …", "down on …") — the stack strips whole at
+ * every door exactly like the in/at forms (R70 parity);
+ * listed filler never enters the city.
  */
 const LEADING_FILLER_PHRASES =
-  /^(?:the\s+(?:city|town|village|borough)\s+of|all\s+right|thank\s+you(?:\s+(?:very\s+much|so\s+much))?|thanks\s+(?:a\s+lot|so\s+much)|good\s+(?:morning|afternoon|evening|day)|i\s+(?:was\s+)?wonder(?:ing)?|just\s+wondering|(?:hey|hello|hi)\s+(?:there|everyone|everybody|all)|excuse\s+me|pardon\s+me|by\s+the\s+way|(?:right|all|just|way|close|far)(?:\s+the\s+way)?(?:\s+(?:here|there))?(?:\s+(?:down|up|out|back|over))?\s+(?:in|at|near|around|by|outside|inside|to)|(?:down|up|out|back)\s+(?:in|at|near|around|by|outside|inside)|(?:i(?:['’]m|\s+am)|we(?:['’]re|\s+are)|it(?:['’]s|\s+is)|this\s+is|that\s+is|i\s+live|we\s+live|my\s+city\s+is|the\s+city\s+is|im|were)(?:\s+currently)?(?:\s+(?:over\s+)?(?:in|at|near|around|from))?)(?:\s*[,;:])?\s+(?=\S)/i;
+  /^(?:the\s+(?:city|town|village|borough)\s+of|all\s+right|thank\s+you(?:\s+(?:very\s+much|so\s+much))?|thanks\s+(?:a\s+lot|so\s+much)|good\s+(?:morning|afternoon|evening|day)|i\s+(?:was\s+)?wonder(?:ing)?|just\s+wondering|(?:hey|hello|hi)\s+(?:there|everyone|everybody|all)|excuse\s+me|pardon\s+me|by\s+the\s+way|(?:right|all|just|way|close|far)(?:\s+the\s+way)?(?:\s+(?:here|there))?(?:\s+(?:down|up|out|back|over))?\s+(?:in|at|near|around|by|outside|inside|to|over|on)|(?:down|up|out|back)\s+(?:in|at|near|around|by|outside|inside|over|on)|(?:i(?:['’]m|\s+am)|we(?:['’]re|\s+are)|it(?:['’]s|\s+is)|this\s+is|that\s+is|i\s+live|we\s+live|my\s+city\s+is|the\s+city\s+is|im|were)(?:\s+currently)?(?:\s+(?:over\s+)?(?:in|at|near|around|from))?)(?:\s*[,;:])?\s+(?=\S)/i;
 
 /**
  * Multi-word forecast phrases that may precede a stated
