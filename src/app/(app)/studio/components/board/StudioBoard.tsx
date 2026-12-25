@@ -440,7 +440,8 @@ export default function StudioBoard({
     });
     if (!changed) return;
     fittedRectsRef.current = { ...fittedRectsRef.current, ...patches };
-    for (const [id, rect] of entries) store.getState().setPanelRect(scope, id, rect);
+    for (const [id, rect] of entries)
+      store.getState().setPanelRect(scope, id, rect, { fitOwned: true });
   }, [layout, scope, store, containerSize, narrow]);
 
   // Frame on open (Larry, 2026-11-22; readable-open rule, Duet
@@ -815,7 +816,12 @@ export default function StudioBoard({
             status={statusForPanel(panel.id)}
             front={panel.id === frontPanelId}
             scale={viewport.scale}
-            onRectChange={(id, rect) =>
+            onRectChange={(id, rect) => {
+              // User drag/resize revokes fit ownership (persisted
+              // fitOwned:false via setPanelRect's default, PR #1373)
+              // and drops the in-memory fitted rect, so no later
+              // container resize, reopen, or reload snaps it back.
+              delete fittedRectsRef.current[id];
               store
                 .getState()
                 .setPanelRect(
@@ -831,8 +837,8 @@ export default function StudioBoard({
                   containerSize.width > 0 && containerSize.height > 0
                     ? clampRectInsideArea(rect, visibleRegion)
                     : rect,
-                )
-            }
+                );
+            }}
             onBringToFront={(id) => store.getState().bringToFront(scope, id)}
             onMinimize={(id) => store.getState().minimizePanel(scope, id)}
             onToggleMaximize={(id) =>

@@ -232,6 +232,9 @@ export function defaultBoardLayout(projectType: BoardProjectType): BoardLayoutSt
       minimized: false,
       maximized: false,
       restoreRect: null,
+      // fitOwned stays absent until the desktop fit actually
+      // places the panel (seeded rects are signature-eligible);
+      // a user touch before that records false (PR #1373).
     };
   }
   return {
@@ -384,6 +387,8 @@ export function tidyPanels(
       ...panel,
       maximized: false,
       restoreRect: null,
+      // Tidy is a user-invoked arrangement: the fit no longer owns it.
+      fitOwned: false,
       rect: clampRect({
         x: padding + col * (cellW + gap),
         y: padding + row * (cellH + gap),
@@ -665,6 +670,15 @@ export function fitUntouchedDesktopPanels(
   const reopenedFromTile = (id: BoardPanelId): boolean => {
     const panel = panels[id];
     if (!panel.open || panel.minimized || panel.maximized) return false;
+    // Explicit ownership (PR #1373): a panel the user touched is
+    // never claimed by signature — user-resized Files reopened at
+    // its tile origin and user-moved Media on its tile row both
+    // matched the signatures below and snapped back / forgot the
+    // user's position. A fit-owned panel needs no signature: its
+    // reopen rect is the fit's own tile with the inventory size
+    // restored by openPanel, wherever the Board size now stands.
+    if (panel.fitOwned === false) return false;
+    if (panel.fitOwned === true) return true;
     const def = boardDefinition(id).defaultRect;
     if (panel.rect.width !== def.width || panel.rect.height !== def.height) return false;
     const fitted = fittedRects?.[id];
@@ -693,6 +707,14 @@ export function fitUntouchedDesktopPanels(
   const eligible = (id: BoardPanelId): boolean => {
     const panel = panels[id];
     if (!panel.open || panel.minimized || panel.maximized) return false;
+    // Explicit ownership first (PR #1373): user-touched panels are
+    // never eligible whatever their rect matches; fit-owned panels
+    // stay eligible across reloads and Board sizes where no rect
+    // signature or in-memory fitted rect survives. Signatures below
+    // are only the legacy fallback for layouts saved before
+    // ownership was persisted.
+    if (panel.fitOwned === false) return false;
+    if (panel.fitOwned === true) return true;
     const def = boardDefinition(id).defaultRect;
     const fitted = fittedRects?.[id];
     // Clamp-shifted fitted panel: the shrink rescue shifted an
@@ -748,7 +770,11 @@ export function fitUntouchedDesktopPanels(
       rect.y + rect.height === originY + Math.round(area.height) - DESKTOP_FIT_MARGIN &&
       rect.x >= originX + Math.round(area.width) / 2 &&
       rect.x + rect.width > visibleX + Math.round(visible.width) - DESKTOP_FIT_MARGIN;
-    if (!reopenedFromTile(id) && !untouched && !staleTile) return null;
+    // User-owned panels are never rescued, even clipped at a
+    // signature rect; fit-owned panels always are (reopenedFromTile
+    // already encodes both). Legacy layouts use the signatures.
+    if (panel.fitOwned === false) return null;
+    if (panel.fitOwned !== true && !reopenedFromTile(id) && !untouched && !staleTile) return null;
     return clampRectInsideArea(rect, {
       x: visibleX + DESKTOP_FIT_MARGIN,
       y: visibleY + DESKTOP_FIT_MARGIN,

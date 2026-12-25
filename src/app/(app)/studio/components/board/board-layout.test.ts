@@ -1068,4 +1068,95 @@ describe("PR #1373 Media reopen/fit family — convergence matrix", () => {
     const patches = fitUntouchedDesktopPanels(layout.panels, area, fitted);
     expect(patches.media).toBeUndefined();
   });
+
+  // Fit-ownership persistence family (PR #1373): ownership is
+  // explicit and persisted (fitOwned), not inferred from rect
+  // signatures alone. Signature inference snapped user-resized
+  // Files back to its tile on reopen and forgot user-moved Media's
+  // position when it sat on its tile row; and fitted tiles lost
+  // ownership entirely on reload in a different-size window.
+  it("PR #1373: user-resized Files (fitOwned false) never snaps back on reopen or resize", () => {
+    const area = { width: 940, height: 664 };
+    const layout = defaultBoardLayout("website");
+    const fitted = apply(layout, fitUntouchedDesktopPanels(layout.panels, area));
+    layout.panels.preview.fitOwned = true;
+    // User resizes Files east/south (origin kept), closes, reopens:
+    // inventory size at the tile origin — the old signature claim.
+    layout.panels.files.rect = { ...fitted.files!, width: 300, height: 400 };
+    layout.panels.files.fitOwned = false;
+    layout.panels.files.open = false;
+    reopen(layout, "files");
+    const patches = fitUntouchedDesktopPanels(layout.panels, area, fitted);
+    expect(patches.files).toBeUndefined();
+    // Container resize after reload (no fitted memory) also keeps it.
+    const resized = fitUntouchedDesktopPanels(layout.panels, { width: 1200, height: 800 }, {});
+    expect(resized.files).toBeUndefined();
+    // Preview still refits, constrained beside user-owned Files.
+    if (resized.preview) {
+      expect(rectsOverlap(resized.preview, layout.panels.files.rect)).toBe(false);
+    }
+  });
+
+  it("PR #1373: user-moved Media (fitOwned false) keeps its position on reopen", () => {
+    const { layout, fitted, area } = fittedGame();
+    // Moved left along its tile row — the clamp-shift signature.
+    layout.panels.media.rect = { ...fitted.media!, x: fitted.media!.x - 20 };
+    layout.panels.media.fitOwned = false;
+    layout.panels.media.open = false;
+    reopen(layout, "media");
+    const before = { ...layout.panels.media.rect };
+    const patches = fitUntouchedDesktopPanels(layout.panels, area, fitted);
+    expect(patches.media).toBeUndefined();
+    expect(layout.panels.media.rect).toEqual(before);
+  });
+
+  it("PR #1373: fit-owned tiles refit after reload in a different-size window", () => {
+    const layout = defaultBoardLayout("website");
+    const fitted = apply(
+      layout,
+      fitUntouchedDesktopPanels(layout.panels, { width: 1500, height: 976 }),
+    );
+    layout.panels.preview.fitOwned = true;
+    layout.panels.files.fitOwned = true;
+    // Reload smaller: no fitted memory, tiles match no signature.
+    const patches = fitUntouchedDesktopPanels(layout.panels, { width: 940, height: 664 }, {});
+    expect(patches.files).toBeDefined();
+    expect(patches.files!.x + patches.files!.width).toBe(940 - 8);
+    expect(patches.preview!.y + patches.preview!.height).toBe(664 - 8);
+    expect(fitted.files).toBeDefined();
+  });
+
+  it("PR #1373: fit-owned Media closed, Board resized, reopened retiles without signatures", () => {
+    const { layout, fitted } = fittedGame();
+    layout.panels.preview.fitOwned = true;
+    layout.panels.world.fitOwned = true;
+    layout.panels.media.fitOwned = true;
+    layout.panels.media.open = false;
+    reopen(layout, "media");
+    const patches = fitUntouchedDesktopPanels(layout.panels, { width: 1200, height: 800 }, {});
+    expect(patches.media).toBeDefined();
+    expect(patches.media!.x + patches.media!.width).toBe(1200 - 8);
+    expect(patches.media!.y + patches.media!.height).toBe(800 - 8);
+    expect(fitted.media).toBeDefined();
+  });
+
+  it("PR #1373: legacy layouts without fitOwned keep signature behavior", () => {
+    const area = { width: 940, height: 664 };
+    const layout = defaultBoardLayout("website");
+    const fitted = apply(layout, fitUntouchedDesktopPanels(layout.panels, area));
+    layout.panels.files.open = false;
+    reopen(layout, "files");
+    const patches = fitUntouchedDesktopPanels(layout.panels, area, fitted);
+    expect(patches.files).toEqual({ x: 547, y: 48, width: 385, height: 608 });
+  });
+
+  it("PR #1373: user-owned Preview is a blocker, never expanded across Files", () => {
+    const area = { width: 940, height: 664 };
+    const layout = defaultBoardLayout("website");
+    apply(layout, fitUntouchedDesktopPanels(layout.panels, area));
+    layout.panels.preview.fitOwned = false;
+    layout.panels.files.fitOwned = true;
+    const patches = fitUntouchedDesktopPanels(layout.panels, { width: 1500, height: 976 }, {});
+    expect(patches.preview).toBeUndefined();
+  });
 });

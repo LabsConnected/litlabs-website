@@ -43,6 +43,17 @@ export interface BoardPanelState {
   maximized: boolean;
   /** Rect to restore to when un-maximizing / restoring from the tray. */
   restoreRect: BoardRect | null;
+  /**
+   * Desktop-fit ownership (PR #1373): true while the panel's rect is
+   * the area fit's own placement (seeded default or fitted tile) and
+   * the user has not touched it since — the fit may retile/rescue it
+   * across container resizes, close/reopen, and reloads. Any user
+   * drag/resize/maximize/tidy revokes it (false), and a false panel
+   * is never retiled or rescued, whatever its rect happens to match.
+   * Persisted with the layout; absent on layouts saved before this
+   * field existed, where the fit falls back to rect signatures.
+   */
+  fitOwned?: boolean;
 }
 
 export interface BoardViewport {

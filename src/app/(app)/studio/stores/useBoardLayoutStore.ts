@@ -303,7 +303,18 @@ interface BoardLayoutStore {
    *  zoom included (mapping §7). Un-maximizing restores the prior rect. */
   toggleMaximize: (scope: string, id: BoardPanelId, region: BoardRect) => void;
   bringToFront: (scope: string, id: BoardPanelId) => void;
-  setPanelRect: (scope: string, id: BoardPanelId, rect: BoardRect) => void;
+  /**
+   * Commit a panel rect. Default is a USER drag/resize, which
+   * revokes desktop-fit ownership (fitOwned:false) so the fit never
+   * snaps the panel back (PR #1373). The fit's own patches pass
+   * { fitOwned: true }.
+   */
+  setPanelRect: (
+    scope: string,
+    id: BoardPanelId,
+    rect: BoardRect,
+    opts?: { fitOwned?: boolean },
+  ) => void;
   setViewport: (scope: string, viewport: BoardViewport) => void;
 
   /** Reachability guard: pull panels stranded outside a shrunken board
@@ -458,6 +469,8 @@ export const useBoardLayoutStore = create<BoardLayoutStore>()(
             if (panel.maximized) {
               return updatePanel(layout, id, {
                 maximized: false,
+                // Maximize/restore is the user's arrangement now.
+                fitOwned: false,
                 rect: panel.restoreRect ?? panel.rect,
                 restoreRect: null,
                 z: topZ(layout) + 1,
@@ -465,6 +478,7 @@ export const useBoardLayoutStore = create<BoardLayoutStore>()(
             }
             return updatePanel(layout, id, {
               maximized: true,
+              fitOwned: false,
               restoreRect: panel.rect,
               // Fill the REGION itself — origin included. Anchoring at
               // (0,0) was the defect: under pan/zoom the maximized
@@ -489,10 +503,11 @@ export const useBoardLayoutStore = create<BoardLayoutStore>()(
           }),
         ),
 
-      setPanelRect: (scope, id, rect) =>
+      setPanelRect: (scope, id, rect, opts) =>
         set((s) =>
           withScope(s, scope, (layout) =>
             updatePanel(layout, id, {
+              fitOwned: opts?.fitOwned === true,
               // No y floor at the board origin (Duet, 2026-12-17):
               // this is the drag/resize commit path, and the board
               // component has already clamped the rect inside the

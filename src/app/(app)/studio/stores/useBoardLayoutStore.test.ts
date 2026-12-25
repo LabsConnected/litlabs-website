@@ -144,6 +144,32 @@ describe("panel window actions", () => {
     expect(layout().panels.files.z).toBe(z);
   });
 
+  it("fit ownership: fit patches claim it, user rect/maximize/tidy revoke it, close/reopen keeps it (PR #1373)", () => {
+    store.getState().setPanelRect(SCOPE, "files", { x: 547, y: 48, width: 385, height: 608 }, { fitOwned: true });
+    expect(layout().panels.files.fitOwned).toBe(true);
+    // Close + reopen preserves ownership either way.
+    store.getState().closePanel(SCOPE, "files");
+    store.getState().openPanel(SCOPE, "files");
+    expect(layout().panels.files.fitOwned).toBe(true);
+    // User resize revokes; reopening must not restore fit ownership.
+    store.getState().setPanelRect(SCOPE, "files", { x: 547, y: 48, width: 300, height: 400 });
+    expect(layout().panels.files.fitOwned).toBe(false);
+    store.getState().closePanel(SCOPE, "files");
+    store.getState().openPanel(SCOPE, "files");
+    expect(layout().panels.files.fitOwned).toBe(false);
+    // Maximize and tidy are user arrangements too.
+    store.getState().setPanelRect(SCOPE, "media", { x: 547, y: 428, width: 385, height: 228 }, { fitOwned: true });
+    store.getState().toggleMaximize(SCOPE, "media", { x: 0, y: 0, width: 940, height: 664 });
+    expect(layout().panels.media.fitOwned).toBe(false);
+    store.getState().setPanelRect(SCOPE, "preview", { x: 8, y: 48, width: 531, height: 608 }, { fitOwned: true });
+    store.getState().tidy(SCOPE, { width: 1200, height: 800 });
+    expect(layout().panels.preview.fitOwned).toBe(false);
+    // Clamp rescue preserves ownership (system move, not user).
+    store.getState().setPanelRect(SCOPE, "files", { x: 900, y: 48, width: 385, height: 608 }, { fitOwned: true });
+    store.getState().clampPanels(SCOPE, { x: 0, y: 0, width: 940, height: 664 });
+    expect(layout().panels.files.fitOwned).toBe(true);
+  });
+
   it("setPanelRect clamps to the minimum size and clears maximized", () => {
     store.getState().toggleMaximize(SCOPE, "code", { x: 0, y: 0, width: 1400, height: 900 });
     store.getState().setPanelRect(SCOPE, "code", { x: 5, y: 5, width: 10, height: 10 });
