@@ -215,6 +215,45 @@ export function detectClearEditIntent(message: string): EditIntentHit | null {
   return null;
 }
 
+// ─── Make/turn + page-part + value edits (P0-4) ─────────────────────
+
+/**
+ * Page parts for the make/turn value-assignment family. Site nouns
+ * (website, site, page, homepage, landing page) are deliberately
+ * absent: "make a website" is a build, and this predicate exists
+ * to separate the two — a named part carrying an assigned styling
+ * value is an edit to a page, never the start of one.
+ */
+const PART_VALUE_PARTS =
+  "header|hero|footer|headline|heading|title|tagline|background|buttons?|nav|navigation|menu|logo|banner|section|sidebar";
+
+const MAKE_TURN_PART_VALUE = new RegExp(
+  `\\b(?:make|turn)\\b[^.!?]{0,40}?\\b(?:${PART_VALUE_PARTS})\\b[^.!?]{0,30}?\\b(?:${VALUE})\\b`,
+  "i",
+);
+
+/**
+ * "make the header blue", "turn the hero green" (P0-4, 2026-12-22):
+ * a make/turn verb assigning a styling VALUE to a named page part.
+ * This family fell through every edit classifier in agent-loop-v2
+ * (its verb list has no "make", and its make-part pattern demands
+ * a comparative adjective — "blue" is not one), while the
+ * deterministic compose precompute's build gate matched the bare
+ * word "make" and answered the one-line edit with the canned
+ * build plan and a pre-declared allowOverwrite. The predicate is
+ * shared by both consumers — agent-loop-v2's isEditShapedRequest
+ * (so the run classifies as a text-only edit and the recompose
+ * guard can bounce a compose) and llm-tool-calling's
+ * deterministicComposeResponse gate (so the canned plan never
+ * fires for it) — so the two can never drift apart on this shape.
+ * Pure shape match, no discussion vetoes: it classifies requests
+ * inside the execution lane, where the routing layer has already
+ * decided the turn is an execution turn.
+ */
+export function isMakeTurnPartValueEdit(message: string): boolean {
+  return MAKE_TURN_PART_VALUE.test(message);
+}
+
 // ─── Loose edit signal (rescue gate only) ───────────────────────────
 
 /**
