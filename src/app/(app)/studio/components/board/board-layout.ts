@@ -541,3 +541,70 @@ export function readableOpenViewport(
   if (inView) return null;
   return overviewViewport(panels, container);
 }
+
+/**
+ * Desktop area fit (Larry, 2026-12-25 acceptance FAILED): the fixed
+ * design-space defaults (Preview 620 + Files 552 at y=72) waste a
+ * 1920 screen and overflow a 1366 one once the chat column takes its
+ * share, so the opening camera zoomed everything tiny. Panels still
+ * sitting at their untouched inventory defaults were never placed by
+ * the user, so they may be tiled to the REAL visible area: Preview
+ * takes the larger share, the secondary window the rest, both full
+ * height under the slim toolbar, 8px margins — no canvas padding
+ * waste. A panel the user moved or resized is never touched: only
+ * exact-default rects (or rects this fit itself produced, passed via
+ * `fittedRects` so a window resize can refit) are eligible.
+ * `area` is the visible region in board coordinates, so Board zoom
+ * is already accounted for by the caller (container / scale).
+ * Returns rect patches by panel id, empty when nothing is eligible.
+ * Pure.
+ */
+export const DESKTOP_FIT_MARGIN = 8;
+export const DESKTOP_FIT_TOP = 48;
+export const DESKTOP_FIT_GAP = 8;
+
+export function fitUntouchedDesktopPanels(
+  panels: Record<BoardPanelId, BoardPanelState>,
+  area: BoardSeedArea,
+  fittedRects?: Partial<Record<BoardPanelId, BoardRect>>,
+): Partial<Record<BoardPanelId, BoardRect>> {
+  if (area.width < 640 || area.height < 400) return {};
+  const originX = area.x ?? 0;
+  const originY = area.y ?? 0;
+  const eligible = (id: BoardPanelId): boolean => {
+    const panel = panels[id];
+    if (!panel.open || panel.minimized || panel.maximized) return false;
+    const def = boardDefinition(id).defaultRect;
+    const fitted = fittedRects?.[id];
+    return sameRect(panel.rect, def) || (fitted ? sameRect(panel.rect, fitted) : false);
+  };
+  // Website: Preview + Files. Game: Preview + World (Media summoned).
+  const secondary: BoardPanelId | null = eligible("files")
+    ? "files"
+    : eligible("world")
+      ? "world"
+      : null;
+  if (!eligible("preview")) return {};
+  const usableW = Math.round(area.width) - DESKTOP_FIT_MARGIN * 2;
+  const height = Math.max(
+    BOARD_MIN_PANEL_HEIGHT,
+    Math.round(area.height) - DESKTOP_FIT_TOP - DESKTOP_FIT_MARGIN,
+  );
+  const y = originY + DESKTOP_FIT_TOP;
+  if (!secondary) {
+    return {
+      preview: { x: originX + DESKTOP_FIT_MARGIN, y, width: usableW, height },
+    };
+  }
+  const previewW = Math.round((usableW - DESKTOP_FIT_GAP) * 0.58);
+  const secondaryW = usableW - DESKTOP_FIT_GAP - previewW;
+  return {
+    preview: { x: originX + DESKTOP_FIT_MARGIN, y, width: previewW, height },
+    [secondary]: {
+      x: originX + DESKTOP_FIT_MARGIN + previewW + DESKTOP_FIT_GAP,
+      y,
+      width: secondaryW,
+      height,
+    },
+  };
+}

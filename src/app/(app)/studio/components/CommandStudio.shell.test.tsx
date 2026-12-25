@@ -530,8 +530,11 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(
       column.compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(column.className).toContain("w-[460px]");
-    expect(column.className).toContain("max-w-[42vw]");
+    // Resizable chat column (Larry, 2026-12-25): 420px default so the
+    // Board keeps the larger share, divider present on desktop.
+    expect(column.style.width).toBe("420px");
+    expect(column.style.maxWidth).toBe("42vw");
+    expect(screen.getByTestId("studio-chat-board-divider")).toBeTruthy();
     expect(column.className).toContain("shrink-0");
     expect(region.className).toContain("flex-1");
   });

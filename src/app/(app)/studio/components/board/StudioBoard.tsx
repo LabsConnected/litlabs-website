@@ -76,7 +76,13 @@ import {
 } from "../../stores/useTerminalLogStore";
 import BoardPanel, { beginNoSelectDrag } from "./BoardPanel";
 import BoardSettingsMenu from "./BoardSettingsMenu";
-import { clampRectInsideArea, readableOpenViewport, visiblePanels } from "./board-layout";
+import {
+  clampRectInsideArea,
+  fitUntouchedDesktopPanels,
+  readableOpenViewport,
+  visiblePanels,
+} from "./board-layout";
+import type { BoardRect } from "./board-types";
 import {
   BOARD_ACCENT_VIOLET,
   BOARD_PANEL_IDS,
@@ -412,6 +418,42 @@ export default function StudioBoard({
     if (fit) store.getState().setViewport(scope, fit);
   }, [layout, scope, store, containerSize, narrow]);
 
+  // Desktop area fit (Larry, 2026-12-25): untouched default windows
+  // tile to the real Board area instead of the fixed design space.
+  // Only exact-default (or previously fitted) rects move; a window
+  // Larry placed himself is never touched. Zoom is accounted for by
+  // fitting in visible-region board coordinates.
+  const fittedRectsRef = useRef<Partial<Record<BoardPanelId, BoardRect>>>({});
+  const fittedScopeRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (narrow || !layout) return;
+    if (containerSize.width <= 0 || containerSize.height <= 0) return;
+    if (fittedScopeRef.current !== scope) {
+      fittedScopeRef.current = scope;
+      fittedRectsRef.current = {};
+    }
+    const scale = layout.viewport.scale || 1;
+    const patches = fitUntouchedDesktopPanels(
+      layout.panels,
+      {
+        x: Math.round(-layout.viewport.panX / scale),
+        y: Math.round(-layout.viewport.panY / scale),
+        width: Math.round(containerSize.width / scale),
+        height: Math.round(containerSize.height / scale),
+      },
+      fittedRectsRef.current,
+    );
+    const entries = Object.entries(patches) as Array<[BoardPanelId, BoardRect]>;
+    if (entries.length === 0) return;
+    const changed = entries.some(([id, rect]) => {
+      const cur = layout.panels[id].rect;
+      return cur.x !== rect.x || cur.y !== rect.y || cur.width !== rect.width || cur.height !== rect.height;
+    });
+    if (!changed) return;
+    fittedRectsRef.current = { ...fittedRectsRef.current, ...patches };
+    for (const [id, rect] of entries) store.getState().setPanelRect(scope, id, rect);
+  }, [layout, scope, store, containerSize, narrow]);
+
   // Kimi wiring item 2: panel header statuses. These two store hooks
   // must stay ABOVE the layout early return — hooks cannot appear after
   // a conditional return. The chat status derives from the execution
@@ -614,7 +656,9 @@ export default function StudioBoard({
         type="button"
         data-testid={`board-summon-${id}`}
         aria-pressed={open}
-        className="pointer-events-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors"
+        title={def.title}
+        aria-label={def.title}
+        className="pointer-events-auto flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-1 text-[11px] font-medium transition-colors"
         style={
           open
             ? { backgroundColor: BOARD_ACCENT_VIOLET, color: "#FFFFFF" }
@@ -633,7 +677,6 @@ export default function StudioBoard({
             />
           )}
         </span>
-        {def.title}
         {status?.badge != null && status.badge > 0 && (
           <span
             data-testid={`board-summon-badge-${id}`}
@@ -853,7 +896,7 @@ export default function StudioBoard({
       <div
         data-board-chrome
         data-testid="board-toolbar"
-        className={`pointer-events-none absolute left-1/2 top-3 z-[9999] max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-0.5 rounded-full border px-1.5 py-1 shadow-md ${narrow ? "hidden" : "flex"}`}
+        className={`pointer-events-none absolute left-1/2 top-2 z-[9999] max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-0.5 rounded-full border px-1.5 py-1 shadow-md ${narrow ? "hidden" : "flex"}`}
         style={{ backgroundColor: tokens.surface, borderColor: tokens.border }}
       >
         {/* The horizontal scroll region wraps ONLY the summon row.

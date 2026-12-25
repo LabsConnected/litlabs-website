@@ -7,6 +7,7 @@ import {
   defaultBoardLayout,
   findOpenPosition,
   fitOnOpenViewport,
+  fitUntouchedDesktopPanels,
   overviewViewport,
   panelsBoundingBox,
   readableOpenViewport,
@@ -623,5 +624,58 @@ describe("readableOpenViewport (Duet 2026-12-17: readable zoom, windows in view)
     const before = JSON.stringify(panels);
     readableOpenViewport(panels, { panX: 0, panY: 0, scale: 0.28 }, DESKTOP);
     expect(JSON.stringify(panels)).toBe(before);
+  });
+});
+
+describe("fitUntouchedDesktopPanels (desktop acceptance 2026-12-25)", () => {
+  // Board region = screen minus chat column (420 default) minus header (~104).
+  const cases = [
+    { name: "1366x768 @100%", area: { width: 946, height: 664 } },
+    { name: "1366x768 @110%", area: { width: Math.round(946 / 1.1), height: Math.round(664 / 1.1) } },
+    { name: "1920x1080 @100%", area: { width: 1500, height: 976 } },
+    { name: "1920x1080 @110%", area: { width: Math.round(1500 / 1.1), height: Math.round(976 / 1.1) } },
+  ];
+  for (const { name, area } of cases) {
+    it(`tiles Preview + Files to fill the Board at ${name}`, () => {
+      const layout = defaultBoardLayout("website");
+      const patches = fitUntouchedDesktopPanels(layout.panels, area);
+      const preview = patches.preview!;
+      const files = patches.files!;
+      expect(preview.x).toBe(8);
+      expect(preview.y).toBe(48);
+      expect(files.x).toBe(preview.x + preview.width + 8);
+      // Right and bottom edges land 8px from the Board edge: no waste.
+      expect(files.x + files.width).toBe(area.width - 8);
+      expect(preview.y + preview.height).toBe(area.height - 8);
+      expect(files.height).toBe(preview.height);
+      expect(preview.width).toBeGreaterThan(files.width);
+    });
+  }
+
+  it("never touches a panel the user moved or resized", () => {
+    const layout = defaultBoardLayout("website");
+    layout.panels.preview.rect = { x: 100, y: 100, width: 500, height: 500 };
+    expect(fitUntouchedDesktopPanels(layout.panels, { width: 1500, height: 976 })).toEqual({});
+  });
+
+  it("refits its own fitted rects on resize, then stops once user-edited", () => {
+    const layout = defaultBoardLayout("website");
+    const first = fitUntouchedDesktopPanels(layout.panels, { width: 1500, height: 976 });
+    layout.panels.preview.rect = first.preview!;
+    layout.panels.files.rect = first.files!;
+    const second = fitUntouchedDesktopPanels(layout.panels, { width: 946, height: 664 }, first);
+    expect(second.files!.x + second.files!.width).toBe(946 - 8);
+    layout.panels.preview.rect = { ...second.preview!, width: second.preview!.width - 40 };
+    expect(
+      fitUntouchedDesktopPanels(layout.panels, { width: 1500, height: 976 }, second),
+    ).toEqual({});
+  });
+
+  it("preview alone fills the width when Files is closed", () => {
+    const layout = defaultBoardLayout("website");
+    layout.panels.files.open = false;
+    const patches = fitUntouchedDesktopPanels(layout.panels, { width: 1500, height: 976 });
+    expect(patches.preview!.width).toBe(1500 - 16);
+    expect(patches.files).toBeUndefined();
   });
 });
