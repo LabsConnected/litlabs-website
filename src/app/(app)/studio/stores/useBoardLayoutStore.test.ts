@@ -265,7 +265,7 @@ describe("persist migration → v3 (board-only rebuild defaults)", () => {
     const website = migrated.scopes[SCOPE];
     // The v2 mockup arrangement: chat, preview, files, media (the
     // Terminal joins them only when the user asks — Finish Spec).
-    for (const id of ["chat", "preview", "files", "media"] as const) {
+    for (const id of ["chat", "preview", "files"] as const) {
       expect(website.panels[id].open).toBe(true);
     }
     for (const id of ["code", "health", "deploy", "browser"] as const) {

@@ -913,22 +913,22 @@ describe("CommandComposer — one Reply Speech sheet (Larry 2026-12-16)", () => 
     expect(options.map((o) => o.getAttribute("data-preset"))).toEqual([
       "aria", "sonia", "natasha", "andrew", "christopher", "ryan",
     ]);
+    const dropdown = screen.getByTestId("voice-preset-dropdown");
+    expect(dropdown).toHaveValue("andrew");
     for (const label of ["Aria", "Sonia", "Natasha", "Andrew", "Christopher", "Ryan"]) {
-      expect(screen.getByRole("button", { name: new RegExp(label) })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: new RegExp(label) })).toBeInTheDocument();
     }
-    expect(screen.getByRole("button", { name: /Andrew/ })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("voice-preset-selected-label")).toHaveTextContent("Andrew");
-    expect(screen.getByRole("button", { name: /Sonia/ })).toHaveTextContent("en-GB");
-    expect(screen.getByRole("button", { name: /Natasha/ })).toHaveTextContent("en-AU");
+    expect(screen.getByRole("option", { name: /Sonia/ })).toHaveTextContent("en-GB");
+    expect(screen.getByRole("option", { name: /Natasha/ })).toHaveTextContent("en-AU");
   });
 
   it("tapping Christopher selects him, clears any raw voice pick, and previews by ear", () => {
     window.localStorage.setItem("litt:voice:voiceName", "Google UK English Male");
     render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
     fireEvent.click(screen.getByRole("button", { name: "Voice reply settings" }));
-    fireEvent.click(screen.getByRole("button", { name: /Christopher/ }));
-    expect(screen.getByRole("button", { name: /Christopher/ })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: /Andrew/ })).toHaveAttribute("aria-pressed", "false");
+    fireEvent.change(screen.getByTestId("voice-preset-dropdown"), { target: { value: "christopher" } });
+    expect(screen.getByTestId("voice-preset-dropdown")).toHaveValue("christopher");
     expect(screen.getByTestId("voice-preset-selected-label")).toHaveTextContent("Christopher");
     expect(clearVoiceSelection).toHaveBeenCalledTimes(1);
     expect(window.localStorage.getItem("litt:voice:preset")).toBe("christopher");
@@ -956,22 +956,12 @@ describe("CommandComposer — one Reply Speech sheet (Larry 2026-12-16)", () => 
     expect(onOpenLiveSite).toHaveBeenCalledTimes(1);
   });
 
-  it("selected preset tile stacks name, locale and badge so nothing crushes or wraps mid-token", () => {
+  it("voice presets live in one dropdown, not a tile grid", () => {
     render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
     fireEvent.click(screen.getByRole("button", { name: "Voice reply settings" }));
-    // Every tile stacks its lines full-width, so any preset can be the
-    // selected one: the name never truncates to "W." and the locale
-    // never wraps "en-" / "US" the way the old side-by-side row did.
-    for (const option of screen.getAllByTestId("voice-preset-option")) {
-      expect(option.className).toContain("flex-col");
-    }
-    const andrew = screen.getByRole("button", { name: /Andrew/ });
-    expect(within(andrew).getByText("Andrew")).toBeInTheDocument();
-    const locale = within(andrew).getByText("en-US");
-    expect(locale.className).toContain("whitespace-nowrap");
-    expect(within(andrew).getByText("Selected")).toBeInTheDocument();
-    // The footer status shows in full next to the Live Site switch
-    // instead of ellipsizing to "Live feed conne…".
+    expect(screen.getByTestId("voice-preset-dropdown")).toBeInTheDocument();
+    expect(screen.queryByTestId("voice-preset-grid")).toBeNull();
+    expect(screen.getAllByTestId("voice-preset-option")).toHaveLength(6);
     expect(screen.getByText("Live feed connected").className).not.toContain("truncate");
   });
 });

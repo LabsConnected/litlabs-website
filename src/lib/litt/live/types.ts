@@ -176,7 +176,7 @@ export const DEFAULT_LIVE_CONFIG: Omit<LiTTLiveConfig, "systemInstruction"> = {
 // ---------------------------------------------------------------------------
 
 export interface LiTTLiveSessionContext {
-  userId: string;
+  userId?: string;
   userName?: string;
   projectId?: string;
   projectName?: string;

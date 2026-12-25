@@ -64,6 +64,29 @@ describe("BoardPanel chrome", () => {
     expect(handlers.onBringToFront).toHaveBeenCalledWith("preview");
   });
 
+  it("stacked (phone): pointer down does NOT bring it to the front — a scroll touch must never re-sort the stack (Larry, 2026-12-22)", () => {
+    const handlers = renderPanel({ stacked: true });
+    fireEvent.pointerDown(screen.getByTestId("board-panel-preview"), { pointerId: 41 });
+    expect(handlers.onBringToFront).not.toHaveBeenCalled();
+  });
+
+  it("stacked (phone): the focused panel fills the sheet — flex-1, no clamped fixed height", () => {
+    renderPanel({ stacked: true, stackFill: true });
+    const panel = screen.getByTestId("board-panel-preview");
+    expect(panel.className).toContain("flex-1");
+    expect(panel.classList.contains("hidden")).toBe(false);
+    expect(panel.style.height).toBe("");
+  });
+
+  it("stacked (phone): a non-focused panel stays mounted but hidden", () => {
+    renderPanel({ stacked: true, stackHidden: true });
+    const panel = screen.getByTestId("board-panel-preview");
+    expect(panel.classList.contains("hidden")).toBe(true);
+    // Mounted, not removed: its body is still in the document, so its
+    // state survives until it becomes the focused tool again.
+    expect(screen.getByText("panel body")).toBeInTheDocument();
+  });
+
   it("dragging the header moves the panel by the pointer delta", () => {
     const handlers = renderPanel();
     const header = screen.getByTestId("board-panel-header-preview");

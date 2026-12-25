@@ -137,7 +137,7 @@ export const BOARD_PANEL_INVENTORY: BoardPanelDefinition[] = [
   {
     id: "preview",
     title: "Static View",
-    defaultRect: { x: 436, y: 72, width: 700, height: 532 },
+    defaultRect: { x: 436, y: 72, width: 620, height: 712 },
     defaultOpenFor: ["website", "game"],
     bindingNote: "Binds to StudioPreviewPanel — the real active project, live.",
   },
@@ -172,7 +172,7 @@ export const BOARD_PANEL_INVENTORY: BoardPanelDefinition[] = [
   {
     id: "files",
     title: "Files",
-    defaultRect: { x: 1152, y: 72, width: 436, height: 296 },
+    defaultRect: { x: 1072, y: 72, width: 552, height: 712 },
     defaultOpenFor: ["website"],
     bindingNote: "Binds to StudioProjectFiles — the project files' one board home.",
   },
@@ -195,7 +195,7 @@ export const BOARD_PANEL_INVENTORY: BoardPanelDefinition[] = [
     id: "media",
     title: "Media",
     defaultRect: { x: 1152, y: 384, width: 436, height: 400 },
-    defaultOpenFor: ["website", "game"],
+    defaultOpenFor: ["game"],
     bindingNote:
       "One panel for images, video and music — the real Asset Lake (GET /api/assets), thumbnails plus viewer/player, and the asset composer.",
   },
