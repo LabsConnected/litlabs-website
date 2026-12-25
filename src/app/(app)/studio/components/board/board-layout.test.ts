@@ -657,7 +657,12 @@ describe("fitUntouchedDesktopPanels (desktop acceptance 2026-12-25)", () => {
   it("never touches a panel the user moved or resized", () => {
     const layout = defaultBoardLayout("website");
     layout.panels.preview.rect = { x: 100, y: 100, width: 500, height: 500 };
-    expect(fitUntouchedDesktopPanels(layout.panels, { width: 1500, height: 976 })).toEqual({});
+    const patches = fitUntouchedDesktopPanels(layout.panels, { width: 1500, height: 976 });
+    // The user-moved Preview is never touched; untouched seeded
+    // Files (1072+552 past a 1500 Board) is rescued fully inside
+    // so its header controls are reachable (PR #1373 matrix).
+    expect(patches.preview).toBeUndefined();
+    expect(patches.files!.x + patches.files!.width).toBeLessThanOrEqual(1500);
   });
 
   it("refits its own fitted rects on resize, then stops once user-edited", () => {
@@ -684,8 +689,10 @@ describe("fitUntouchedDesktopPanels (desktop acceptance 2026-12-25)", () => {
     const patches = fitUntouchedDesktopPanels(clamped, { width: 930, height: 664 }, first);
     const preview = patches.preview ?? clamped.preview.rect;
     expect(rectsOverlap(preview, clamped.files.rect)).toBe(false);
-    expect(preview.x + preview.width).toBeLessThanOrEqual(clamped.files.rect.x - 8);
-    expect(patches.files).toBeUndefined();
+    expect(preview.x + preview.width).toBeLessThanOrEqual(patches.files!.x - 8);
+    // Clamp-shifted fitted Files stays fit-owned and retiles to
+    // the shrunk Board instead of blocking the column.
+    expect(patches.files!.x + patches.files!.width).toBe(930 - 8);
   });
 
   it("PR #1373 P1: user-moved open Files constrains Preview instead of being covered", () => {
@@ -934,5 +941,131 @@ describe("fitUntouchedDesktopPanels (desktop acceptance 2026-12-25)", () => {
     const patches = fitUntouchedDesktopPanels(layout.panels, area, fitted);
     expect(patches.media).toEqual({ x: 547, y: 428, width: 385, height: 228 });
     expect(patches.world!.height).toBe(372);
+  });
+});
+
+describe("PR #1373 Media reopen/fit family — convergence matrix", () => {
+  const apply = (
+    layout: ReturnType<typeof defaultBoardLayout>,
+    patches: Partial<Record<BoardPanelId, BoardRect>>,
+  ) => {
+    for (const [id, rect] of Object.entries(patches) as Array<[BoardPanelId, BoardRect]>) {
+      layout.panels[id].rect = rect;
+    }
+    return patches;
+  };
+  const reopen = (layout: ReturnType<typeof defaultBoardLayout>, id: BoardPanelId) => {
+    const def = boardDefinition(id).defaultRect;
+    layout.panels[id].open = true;
+    layout.panels[id].minimized = false;
+    layout.panels[id].rect = {
+      x: layout.panels[id].rect.x,
+      y: layout.panels[id].rect.y,
+      width: def.width,
+      height: def.height,
+    };
+  };
+  const insideVisible = (rect: BoardRect, v: { x: number; y: number; width: number; height: number }) => {
+    expect(rect.x).toBeGreaterThanOrEqual(v.x);
+    expect(rect.y).toBeGreaterThanOrEqual(v.y);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(v.x + v.width);
+    expect(rect.y + rect.height).toBeLessThanOrEqual(v.y + v.height);
+  };
+  const fittedGame = (area = { width: 940, height: 664 }) => {
+    const layout = defaultBoardLayout("game");
+    const fitted = apply(layout, fitUntouchedDesktopPanels(layout.panels, area));
+    return { layout, fitted, area };
+  };
+
+  it("claim: reopening Media after pan (-60,-400) does not move its visible header offscreen", () => {
+    const { layout, fitted, area } = fittedGame();
+    layout.panels.media.open = false;
+    layout.panels.preview.open = false;
+    layout.panels.world.open = false;
+    reopen(layout, "media");
+    const visible = { x: 60, y: 400, width: 940, height: 664 };
+    const patches = fitUntouchedDesktopPanels(layout.panels, area, fitted, { visibleArea: visible });
+    expect(patches.media).toBeUndefined();
+  });
+
+  it("pan the other way: reopened Media rescued into the visible region, header included", () => {
+    const { layout, fitted, area } = fittedGame();
+    layout.panels.media.open = false;
+    layout.panels.preview.open = false;
+    layout.panels.world.open = false;
+    reopen(layout, "media");
+    const visible = { x: -400, y: -60, width: 940, height: 664 };
+    const patches = fitUntouchedDesktopPanels(layout.panels, area, fitted, { visibleArea: visible });
+    expect(patches.media).toBeDefined();
+    insideVisible(patches.media!, visible);
+  });
+
+  it("claim: close Media, widen chat (Board 940->880), reopen — retiles, not clipped", () => {
+    const { layout, fitted } = fittedGame();
+    layout.panels.media.open = false;
+    layout.panels = clampPanelsToArea(layout.panels, { width: 880, height: 664 });
+    reopen(layout, "media");
+    const patches = fitUntouchedDesktopPanels(layout.panels, { width: 880, height: 664 }, fitted);
+    expect(patches.media).toBeDefined();
+    insideVisible(patches.media!, { x: 0, y: 0, width: 880, height: 664 });
+    expect(rectsOverlap(patches.world!, patches.media!)).toBe(false);
+  });
+
+  it("already-persisted clamp-shifted Media (495,428) retiles after reload, no fitted memory", () => {
+    const layout = defaultBoardLayout("game");
+    apply(layout, fitUntouchedDesktopPanels(layout.panels, { width: 880, height: 664 }));
+    layout.panels.media.rect = { x: 495, y: 428, width: 436, height: 400 };
+    const patches = fitUntouchedDesktopPanels(layout.panels, { width: 880, height: 664 }, {});
+    expect(patches.media).toBeDefined();
+    insideVisible(patches.media!, { x: 0, y: 0, width: 880, height: 664 });
+  });
+
+  it("height shrink while Media closed, then reopen, retiles inside", () => {
+    const { layout, fitted } = fittedGame();
+    layout.panels.media.open = false;
+    layout.panels = clampPanelsToArea(layout.panels, { width: 940, height: 560 });
+    reopen(layout, "media");
+    const patches = fitUntouchedDesktopPanels(layout.panels, { width: 940, height: 560 }, fitted);
+    expect(patches.media).toBeDefined();
+    insideVisible(patches.media!, { x: 0, y: 0, width: 940, height: 560 });
+  });
+
+  it("shrink rescue never rewrites closed or minimized panels (summon decides placement)", () => {
+    const { layout } = fittedGame();
+    layout.panels.media.open = false;
+    layout.panels.world.minimized = true;
+    const clamped = clampPanelsToArea(layout.panels, { width: 700, height: 500 });
+    expect(clamped.media.rect).toEqual(layout.panels.media.rect);
+    expect(clamped.world.rect).toEqual(layout.panels.world.rect);
+  });
+
+  it("minimized Media restored after shrink + reload lands fully inside", () => {
+    const layout = defaultBoardLayout("game");
+    apply(layout, fitUntouchedDesktopPanels(layout.panels, { width: 880, height: 664 }));
+    layout.panels.media.rect = { x: 547, y: 428, width: 385, height: 228 };
+    const patches = fitUntouchedDesktopPanels(layout.panels, { width: 880, height: 664 }, {});
+    const media = patches.media ?? layout.panels.media.rect;
+    insideVisible(media, { x: 0, y: 0, width: 880, height: 664 });
+  });
+
+  it("website: summoning untouched Media at its inventory rect rescues header controls inside", () => {
+    const layout = defaultBoardLayout("website");
+    const fitted = apply(layout, fitUntouchedDesktopPanels(layout.panels, { width: 940, height: 664 }));
+    layout.panels.media.open = true;
+    layout.panels.media.rect = { ...boardDefinition("media").defaultRect };
+    const patches = fitUntouchedDesktopPanels(layout.panels, { width: 940, height: 664 }, fitted);
+    expect(patches.media).toBeDefined();
+    insideVisible(patches.media!, { x: 0, y: 0, width: 940, height: 664 });
+    expect(patches.preview).toBeUndefined();
+    expect(patches.files).toBeUndefined();
+  });
+
+  it("user-moved clipped Media is still never rescued or retiled", () => {
+    const { layout, fitted, area } = fittedGame();
+    layout.panels.media.rect = { x: 600, y: 400, width: 385, height: 228 };
+    layout.panels.media.open = false;
+    reopen(layout, "media");
+    const patches = fitUntouchedDesktopPanels(layout.panels, area, fitted);
+    expect(patches.media).toBeUndefined();
   });
 });

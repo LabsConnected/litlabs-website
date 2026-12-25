@@ -400,7 +400,7 @@ export default function StudioBoard({
     // guard skips retiling and Files stays at x=1072, outside a
     // 1366 Board (PR #1373 Reset claim). Moving a panel by hand does
     // not flip these flags, so user arrangements are never refit.
-    const seededSignature = (["preview", "files", "world"] as BoardPanelId[])
+    const seededSignature = (["preview", "files", "world", "media"] as BoardPanelId[])
       .map((id) => (isSeededDefaultRect(id, current.panels[id].rect) ? "s" : "-"))
       .join("");
     const fitKey = `${scope}|${containerSize.width}x${containerSize.height}|${openSignature}|${seededSignature}`;
@@ -417,6 +417,20 @@ export default function StudioBoard({
         height: Math.round(containerSize.height / scale),
       },
       fittedRectsRef.current,
+      {
+        // Rescue (never tiling) is judged against the visible
+        // region under the current camera: reopening Media after
+        // a pan must not move a fully visible header offscreen
+        // (PR #1373). Pan is not in the fit key, so panning alone
+        // still moves only the camera; a reopen/resize refit sees
+        // the camera as it stands.
+        visibleArea: {
+          x: Math.round(-current.viewport.panX / scale),
+          y: Math.round(-current.viewport.panY / scale),
+          width: Math.round(containerSize.width / scale),
+          height: Math.round(containerSize.height / scale),
+        },
+      },
     );
     const entries = Object.entries(patches) as Array<[BoardPanelId, BoardRect]>;
     if (entries.length === 0) return;

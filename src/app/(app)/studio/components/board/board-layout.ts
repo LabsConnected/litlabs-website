@@ -316,13 +316,18 @@ export function clampPanelsToArea(
   // any open panel that would land exactly on an already-placed one
   // cascades off it, the way findOpenPosition refuses an exact stack
   // at summon time. Panels that merely overlap keep their clamped
-  // rect untouched, and closed/minimized panels clamp exactly as
-  // before (their placement is decided at summon time).
+  // rect untouched. Closed/minimized panels are NOT clamped at
+  // all: their placement is decided at summon/restore time, and
+  // rewriting a closed fitted tile here destroyed the reopen
+  // signature — close Media, widen chat, reopen, and the
+  // clamp-shifted origin matched neither the fitted rect nor the
+  // current tile, so Media reopened clipped (PR #1373).
   const placedVisible: BoardRect[] = [];
   const ordered = BOARD_PANEL_IDS.map((id) => panels[id]).sort((a, b) => a.z - b.z);
   const rectById = new Map<BoardPanelId, BoardRect>();
   for (const panel of ordered) {
-    let rect = clampRectInsideArea(panel.rect, area);
+    let rect =
+      panel.open && !panel.minimized ? clampRectInsideArea(panel.rect, area) : panel.rect;
     if (panel.open && !panel.minimized) {
       if (placedVisible.some((p) => sameRect(p, rect))) {
         rect = cascadeOffExactStack(rect, placedVisible, area);
@@ -594,7 +599,17 @@ export function fitUntouchedDesktopPanels(
   panels: Record<BoardPanelId, BoardPanelState>,
   area: BoardSeedArea,
   fittedRects?: Partial<Record<BoardPanelId, BoardRect>>,
+  opts?: { visibleArea?: BoardSeedArea },
 ): Partial<Record<BoardPanelId, BoardRect>> {
+  // Tiling is judged against the board-origin `area` (pan must
+  // never drag fitted panels), but RESCUE is judged against what
+  // the user can actually see: under pan (-60,-400) a reopened
+  // Media at (547,428) is fully visible on screen, and the old
+  // origin-based rescue moved it to (496,256) — header at screen
+  // y=-144 (PR #1373). Defaults to `area` (unpanned).
+  const visible = opts?.visibleArea ?? area;
+  const visibleX = visible.x ?? 0;
+  const visibleY = visible.y ?? 0;
   if (area.width < 640 || area.height < 400) return {};
   const originX = area.x ?? 0;
   const originY = area.y ?? 0;
@@ -653,18 +668,53 @@ export function fitUntouchedDesktopPanels(
     const def = boardDefinition(id).defaultRect;
     if (panel.rect.width !== def.width || panel.rect.height !== def.height) return false;
     const fitted = fittedRects?.[id];
-    if (fitted && panel.rect.x === fitted.x && panel.rect.y === fitted.y) return true;
-    return tileRects(id).some((tile) => panel.rect.x === tile.x && panel.rect.y === tile.y);
+    const candidates = [...(fitted ? [fitted] : []), ...tileRects(id)];
+    return candidates.some((tile) => {
+      if (panel.rect.x === tile.x && panel.rect.y === tile.y) return true;
+      // Already-persisted clamp shift (layouts saved before the
+      // clamp stopped rewriting closed panels): the shrink rescue
+      // shifted the closed tile left/up, then reopen restored the
+      // inventory size at the shifted origin — Media (495,428)
+      // 436x400 on an 880 Board. Signature: still on the tile row
+      // (or column), shifted only toward the origin, and now
+      // overflowing the edge the clamp was protecting. A panel
+      // the user dragged to a different row never matches.
+      const overflowsRight =
+        panel.rect.x + panel.rect.width > visibleX + Math.round(visible.width);
+      const overflowsBottom =
+        panel.rect.y + panel.rect.height > visibleY + Math.round(visible.height);
+      return (
+        (panel.rect.y === tile.y && panel.rect.x < tile.x && overflowsRight) ||
+        (panel.rect.x === tile.x && panel.rect.y < tile.y && overflowsBottom) ||
+        (panel.rect.x < tile.x && panel.rect.y < tile.y && overflowsRight && overflowsBottom)
+      );
+    });
   };
   const eligible = (id: BoardPanelId): boolean => {
     const panel = panels[id];
     if (!panel.open || panel.minimized || panel.maximized) return false;
     const def = boardDefinition(id).defaultRect;
     const fitted = fittedRects?.[id];
+    // Clamp-shifted fitted panel: the shrink rescue shifted an
+    // OPEN fitted tile left/up (size unchanged, edge flush with
+    // the visible region). It is still fit-owned — treating it
+    // as user-moved blocked retiling of the whole column when
+    // Media reopened after a chat widen (PR #1373 matrix).
+    const clampShiftedFitted =
+      fitted !== undefined &&
+      panel.rect.width === fitted.width &&
+      panel.rect.height === fitted.height &&
+      panel.rect.x <= fitted.x &&
+      panel.rect.y <= fitted.y &&
+      (panel.rect.x + panel.rect.width >=
+        visibleX + Math.round(visible.width) - DESKTOP_FIT_MARGIN ||
+        panel.rect.y + panel.rect.height >=
+          visibleY + Math.round(visible.height) - DESKTOP_FIT_MARGIN);
     return (
       sameRect(panel.rect, def) ||
       isSeededDefaultRect(id, panel.rect) ||
       (fitted ? sameRect(panel.rect, fitted) : false) ||
+      clampShiftedFitted ||
       tileRects(id).some((tile) => sameRect(panel.rect, tile)) ||
       reopenedFromTile(id)
     );
@@ -675,19 +725,35 @@ export function fitUntouchedDesktopPanels(
   // edges: pull it fully inside, keeping its full inventory size.
   // Onscreen reopened panels keep their exact rect.
   const rescuedRect = (id: BoardPanelId): BoardRect | null => {
-    if (!reopenedFromTile(id)) return null;
-    const rect = panels[id].rect;
+    const panel = panels[id];
+    if (!panel.open || panel.minimized || panel.maximized) return null;
+    const rect = panel.rect;
     const overflows =
-      rect.x < originX + DESKTOP_FIT_MARGIN ||
-      rect.y < originY + DESKTOP_FIT_MARGIN ||
-      rect.x + rect.width > originX + Math.round(area.width) - DESKTOP_FIT_MARGIN ||
-      rect.y + rect.height > originY + Math.round(area.height) - DESKTOP_FIT_MARGIN;
+      rect.x < visibleX + DESKTOP_FIT_MARGIN ||
+      rect.y < visibleY + DESKTOP_FIT_MARGIN ||
+      rect.x + rect.width > visibleX + Math.round(visible.width) - DESKTOP_FIT_MARGIN ||
+      rect.y + rect.height > visibleY + Math.round(visible.height) - DESKTOP_FIT_MARGIN;
     if (!overflows) return null;
+    // Fit-owned signatures only — a user-moved panel keeps its
+    // rect even when clipped. Three families: reopened from a
+    // tile (above), untouched inventory/seeded rect summoned
+    // onto a smaller Board (website Media at 1152,384 on a 940
+    // Board — header controls past the edge), and a stale tile
+    // from a wider Board restored after shrink+reload (bottom
+    // edge still flush at the fit margin, origin in the
+    // secondary half, right edge now past the Board).
+    const def = boardDefinition(id).defaultRect;
+    const untouched = sameRect(rect, def) || isSeededDefaultRect(id, rect);
+    const staleTile =
+      rect.y + rect.height === originY + Math.round(area.height) - DESKTOP_FIT_MARGIN &&
+      rect.x >= originX + Math.round(area.width) / 2 &&
+      rect.x + rect.width > visibleX + Math.round(visible.width) - DESKTOP_FIT_MARGIN;
+    if (!reopenedFromTile(id) && !untouched && !staleTile) return null;
     return clampRectInsideArea(rect, {
-      x: originX + DESKTOP_FIT_MARGIN,
-      y: originY + DESKTOP_FIT_MARGIN,
-      width: Math.round(area.width) - DESKTOP_FIT_MARGIN * 2,
-      height: Math.round(area.height) - DESKTOP_FIT_MARGIN * 2,
+      x: visibleX + DESKTOP_FIT_MARGIN,
+      y: visibleY + DESKTOP_FIT_MARGIN,
+      width: Math.round(visible.width) - DESKTOP_FIT_MARGIN * 2,
+      height: Math.round(visible.height) - DESKTOP_FIT_MARGIN * 2,
     });
   };
   const finish = (
