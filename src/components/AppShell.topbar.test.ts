@@ -162,6 +162,6 @@ describe("narrow desktop header cannot crop", () => {
   it("status and balance yield before the identity cluster", () => {
     expect(source).toContain("uppercase tracking-wider xl:inline");
     expect(source).toContain("whitespace-nowrap text-[11px] font-bold lg:block");
-    expect(source).toContain("min-w-0 items-center gap-2 overflow-hidden");
+    expect(source).not.toContain("min-w-0 items-center gap-2 overflow-hidden"); // PR #1374: row must not clip avatar dropdown
   });
 });

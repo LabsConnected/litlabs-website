@@ -689,7 +689,14 @@ function CommandStudioContent() {
   const [boardNarrow, setBoardNarrow] = useState(false);
   // Desktop chat column width (Larry, 2026-12-25): resizable divider,
   // default 420 so the Board keeps the larger share at 1366px too.
-  const [chatColumnWidth, setChatColumnWidth] = useState(640);
+  // Default leaves the Board >=640px to tile Preview/Files at any
+  // desktop width (PR #1374: flat 640 starved a 1100px viewport).
+  const [chatColumnWidth, setChatColumnWidth] = useState(() =>
+    typeof window === "undefined"
+      ? 640
+      : Math.max(420, Math.min(640, window.innerWidth - 680)),
+  );
+  const preExpandChatWidthRef = useRef<number | null>(null);
   // Advanced workspace touches (Larry, 2026-12-25): the Board must
   // never feel in the way — one click hides it (chat takes the full
   // width), one click focuses Preview (chat steps aside, Board takes
@@ -911,7 +918,11 @@ function CommandStudioContent() {
       handledToolLinkRef.current = key;
       const isInitialToolLink = initialToolLinkRef.current;
       initialToolLinkRef.current = false;
-      summonBoardPanel("health", { revealOnNarrow: !isInitialToolLink, revealBoard: !isInitialToolLink });
+      // ?tool=checks is an explicit action link (Projects failed
+      // button), not a returning-load restore: reveal the Board on
+      // desktop even on first application (PR #1374). Phone sheet
+      // still stays down on a returning load.
+      summonBoardPanel("health", { revealOnNarrow: !isInitialToolLink, revealBoard: true });
       return;
     }
     const surface = toolParamToStation(tool);
@@ -5229,10 +5240,12 @@ function CommandStudioContent() {
                     aria-valuemax={900}
                     aria-valuenow={Math.round(chatColumnWidth)}
                     aria-valuetext={`${Math.round(chatColumnWidth)} pixels`}
-                    tabIndex={0}
+                    tabIndex={boardCollapsed || previewFocus ? -1 : 0}
+                    aria-disabled={boardCollapsed || previewFocus || undefined}
                     className="relative z-30 w-2 flex-1 cursor-col-resize touch-none border-r hover:bg-white/10 focus:bg-white/10 focus:outline-none"
                     style={{ borderColor: "var(--studio-border)" }}
                     onPointerDown={(event) => {
+                      if (boardCollapsed || previewFocus) return;
                       event.preventDefault();
                       event.currentTarget.focus();
                       // Stored width must never exceed the visible
@@ -5273,6 +5286,7 @@ function CommandStudioContent() {
                       window.addEventListener("blur", onEnd);
                     }}
                     onKeyDown={(event) => {
+                      if (boardCollapsed || previewFocus) return;
                       const maxWidth = Math.max(
                         320,
                         Math.min(900, Math.floor(window.innerWidth * 0.75)),
@@ -5311,10 +5325,10 @@ function CommandStudioContent() {
                     <button type="button" data-testid="studio-board-collapse-toggle" aria-label={boardCollapsed ? "Show Board" : "Hide Board"} aria-pressed={boardCollapsed} title={boardCollapsed ? "Show Board" : "Hide Board"} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => { setBoardCollapsed((v) => !v); setPreviewFocus(false); }}>
                       {boardCollapsed ? <PanelRightOpen size={14} aria-hidden /> : <PanelRightClose size={14} aria-hidden />}
                     </button>
-                    <button type="button" data-testid="studio-preview-focus-toggle" aria-label={previewFocus ? "Exit Preview focus" : "Focus Preview"} aria-pressed={previewFocus} title={previewFocus ? "Exit Preview focus" : "Focus Preview"} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => { setPreviewFocus((v) => !v); setBoardCollapsed(false); }}>
+                    <button type="button" data-testid="studio-preview-focus-toggle" aria-label={previewFocus ? "Exit Preview focus" : "Focus Preview"} aria-pressed={previewFocus} title={previewFocus ? "Exit Preview focus" : "Focus Preview"} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => { if (!previewFocus) summonBoardPanel("preview"); setPreviewFocus((v) => !v); setBoardCollapsed(false); }}>
                       <Eye size={14} aria-hidden />
                     </button>
-                    <button type="button" data-testid="studio-chat-expand-toggle" aria-label={chatExpanded ? "Restore chat width" : "Expand chat"} aria-pressed={chatExpanded} title={chatExpanded ? "Restore chat width" : "Expand chat"} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => { setBoardCollapsed(false); setPreviewFocus(false); setChatExpanded((v) => { const next = !v; setChatColumnWidth(next ? Math.max(320, Math.min(900, Math.floor(window.innerWidth * 0.75))) : 640); return next; }); }}>
+                    <button type="button" data-testid="studio-chat-expand-toggle" aria-label={chatExpanded ? "Restore chat width" : "Expand chat"} aria-pressed={chatExpanded} title={chatExpanded ? "Restore chat width" : "Expand chat"} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => { setBoardCollapsed(false); setPreviewFocus(false); if (!chatExpanded) { preExpandChatWidthRef.current = chatColumnWidth; setChatColumnWidth(Math.max(320, Math.min(900, Math.floor(window.innerWidth * 0.75)))); setChatExpanded(true); } else { setChatColumnWidth(preExpandChatWidthRef.current ?? 640); preExpandChatWidthRef.current = null; setChatExpanded(false); } }}>
                       <Expand size={14} aria-hidden />
                     </button>
                   </div>

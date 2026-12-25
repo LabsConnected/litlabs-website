@@ -543,7 +543,7 @@ function TopBar() {
           dark lettering on white, so the chip keeps it reading as
           deliberately placed — on the light Studio bar and on dark
           bars alike — at a legible size. */}
-      <div className={`flex ${isStudio ? "h-12" : "h-14"} min-w-0 items-center gap-2 overflow-hidden px-3 md:gap-3 md:px-4`}>
+      <div className={`flex ${isStudio ? "h-12" : "h-14"} min-w-0 items-center gap-2 px-3 md:gap-3 md:px-4`}>
         {/* Phone Studio (top-bar slimming, Larry 2026-12-18): the
             wide brand mark does not render below md on Studio
             routes — it showed as a clipped sliver stacked over the
@@ -577,7 +577,7 @@ function TopBar() {
 
         {/* Desktop nav — canonical main items, all visible (the More
             overflow menu was emptied and removed, Larry 2026-11-16) */}
-        <nav className="ml-2 hidden min-w-0 items-center gap-0.5 md:flex" aria-label="Primary">
+        <nav className="ml-2 hidden min-w-0 items-center gap-0.5 overflow-hidden md:flex" aria-label="Primary">
           {mainItems.map((item) => (
             <TopNavItem
               key={item.label}
