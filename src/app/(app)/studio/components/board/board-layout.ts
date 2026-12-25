@@ -554,8 +554,10 @@ export function readableOpenViewport(
  * waste. A panel the user moved or resized is never touched: only
  * exact-default rects (or rects this fit itself produced, passed via
  * `fittedRects` so a window resize can refit) are eligible.
- * `area` is the visible region in board coordinates, so Board zoom
- * is already accounted for by the caller (container / scale).
+ * `area` is the Board region in board coordinates at the opening
+ * zoom (container / scale, origin at the board origin — never the
+ * panned visible region, or panning would drag the fitted panels
+ * along with the camera, PR #1373 P1).
  * Returns rect patches by panel id, empty when nothing is eligible.
  * Pure.
  */
@@ -591,14 +593,37 @@ export function fitUntouchedDesktopPanels(
     Math.round(area.height) - DESKTOP_FIT_TOP - DESKTOP_FIT_MARGIN,
   );
   const y = originY + DESKTOP_FIT_TOP;
+  // Open windows this fit does not move are blockers, never victims
+  // (PR #1373 P1): a Files window the shrink-rescue clamp shifted a
+  // few px no longer matches its fitted rect, so it reads as
+  // user-moved — expanding Preview across it buried Files. Chat is
+  // excluded: in the hybrid it is the fixed column, not a board
+  // window, and its ghost rect must not constrain the fit.
+  const blockers = BOARD_PANEL_IDS.filter(
+    (id) =>
+      id !== "preview" &&
+      id !== "chat" &&
+      id !== secondary &&
+      panels[id].open &&
+      !panels[id].minimized,
+  ).map((id) => panels[id].rect);
   if (!secondary) {
-    return {
-      preview: { x: originX + DESKTOP_FIT_MARGIN, y, width: usableW, height },
-    };
+    let rect: BoardRect = { x: originX + DESKTOP_FIT_MARGIN, y, width: usableW, height };
+    for (const blocker of blockers) {
+      if (!rectsOverlap(rect, blocker)) continue;
+      if (blocker.x - DESKTOP_FIT_GAP - rect.x >= BOARD_MIN_PANEL_WIDTH) {
+        rect = { ...rect, width: blocker.x - DESKTOP_FIT_GAP - rect.x };
+      } else if (blocker.y - DESKTOP_FIT_GAP - rect.y >= BOARD_MIN_PANEL_HEIGHT) {
+        rect = { ...rect, height: blocker.y - DESKTOP_FIT_GAP - rect.y };
+      } else {
+        return {};
+      }
+    }
+    return { preview: rect };
   }
   const previewW = Math.round((usableW - DESKTOP_FIT_GAP) * 0.58);
   const secondaryW = usableW - DESKTOP_FIT_GAP - previewW;
-  return {
+  const patches: Partial<Record<BoardPanelId, BoardRect>> = {
     preview: { x: originX + DESKTOP_FIT_MARGIN, y, width: previewW, height },
     [secondary]: {
       x: originX + DESKTOP_FIT_MARGIN + previewW + DESKTOP_FIT_GAP,
@@ -607,4 +632,10 @@ export function fitUntouchedDesktopPanels(
       height,
     },
   };
+  // A third open window already sitting in the tile area keeps its
+  // place: skip the fit rather than bury it under a tiled panel.
+  for (const blocker of blockers) {
+    if (Object.values(patches).some((rect) => rect && rectsOverlap(rect, blocker))) return {};
+  }
+  return patches;
 }

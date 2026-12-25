@@ -671,6 +671,29 @@ describe("fitUntouchedDesktopPanels (desktop acceptance 2026-12-25)", () => {
     ).toEqual({});
   });
 
+  it("PR #1373 P1: clamp-shifted Files is never overlapped by Preview on chat widen", () => {
+    const layout = defaultBoardLayout("website");
+    const first = fitUntouchedDesktopPanels(layout.panels, { width: 946, height: 664 });
+    layout.panels.preview.rect = first.preview!;
+    layout.panels.files.rect = first.files!;
+    // Widening chat 16px shrinks the Board; ResizeObserver clamp runs first.
+    const clamped = clampPanelsToArea(layout.panels, { width: 930, height: 664 });
+    expect(clamped.files.rect.x).toBe(first.files!.x - 8);
+    const patches = fitUntouchedDesktopPanels(clamped, { width: 930, height: 664 }, first);
+    const preview = patches.preview ?? clamped.preview.rect;
+    expect(rectsOverlap(preview, clamped.files.rect)).toBe(false);
+    expect(preview.x + preview.width).toBeLessThanOrEqual(clamped.files.rect.x - 8);
+    expect(patches.files).toBeUndefined();
+  });
+
+  it("PR #1373 P1: user-moved open Files constrains Preview instead of being covered", () => {
+    const layout = defaultBoardLayout("website");
+    layout.panels.files.rect = { x: 700, y: 48, width: 400, height: 600 };
+    const patches = fitUntouchedDesktopPanels(layout.panels, { width: 1200, height: 800 });
+    expect(patches.preview).toBeDefined();
+    expect(rectsOverlap(patches.preview!, layout.panels.files.rect)).toBe(false);
+  });
+
   it("preview alone fills the width when Files is closed", () => {
     const layout = defaultBoardLayout("website");
     layout.panels.files.open = false;

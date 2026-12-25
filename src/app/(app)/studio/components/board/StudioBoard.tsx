@@ -360,6 +360,66 @@ export default function StudioBoard({
     }
   }, [layout, scope, store]);
 
+  // Desktop area fit (Larry, 2026-12-25; PR #1373 P1s): untouched
+  // default windows tile to the real Board area instead of the fixed
+  // design space. Declared BEFORE the readable-open framing and the
+  // framing waits for it: framing the old 1,188px default pair first
+  // dropped a 1366 screen to ~74% zoom, and the fit then enlarged
+  // panels under that tiny camera. Fitting first at the seeded zoom
+  // (110% stays 110%) lets the framing judge the tiled panels.
+  // Only exact-default (or previously fitted) rects move; a window
+  // Larry placed himself is never touched. The fit is keyed on
+  // scope + container size + which panels are open — viewport
+  // changes are NOT in the key and the area origin is the board
+  // origin, never -pan/scale, so panning and Overview move only the
+  // camera and fitted panels stay where they were put.
+  const fittedRectsRef = useRef<Partial<Record<BoardPanelId, BoardRect>>>({});
+  const fittedScopeRef = useRef<string | null>(null);
+  const lastFitKeyRef = useRef<string | null>(null);
+  const fitProcessedForScope = useRef<string | null>(null);
+  useEffect(() => {
+    if (narrow || !layout) return;
+    if (containerSize.width <= 0 || containerSize.height <= 0) return;
+    // Judge the post-seed camera from the store, like the framing
+    // below: the seed effect above may have just applied the
+    // default zoom in this same commit.
+    if (zoomSeededForScope.current !== scope) return;
+    const current = store.getState().scopes[scope];
+    if (!current) return;
+    if (fittedScopeRef.current !== scope) {
+      fittedScopeRef.current = scope;
+      fittedRectsRef.current = {};
+    }
+    const openSignature = BOARD_PANEL_IDS.map((id) => {
+      const panel = current.panels[id];
+      return panel.open ? (panel.minimized ? "m" : panel.maximized ? "x" : "o") : "-";
+    }).join("");
+    const fitKey = `${scope}|${containerSize.width}x${containerSize.height}|${openSignature}`;
+    if (lastFitKeyRef.current === fitKey) return;
+    lastFitKeyRef.current = fitKey;
+    fitProcessedForScope.current = scope;
+    const scale = current.viewport.scale || 1;
+    const patches = fitUntouchedDesktopPanels(
+      current.panels,
+      {
+        x: 0,
+        y: 0,
+        width: Math.round(containerSize.width / scale),
+        height: Math.round(containerSize.height / scale),
+      },
+      fittedRectsRef.current,
+    );
+    const entries = Object.entries(patches) as Array<[BoardPanelId, BoardRect]>;
+    if (entries.length === 0) return;
+    const changed = entries.some(([id, rect]) => {
+      const cur = current.panels[id].rect;
+      return cur.x !== rect.x || cur.y !== rect.y || cur.width !== rect.width || cur.height !== rect.height;
+    });
+    if (!changed) return;
+    fittedRectsRef.current = { ...fittedRectsRef.current, ...patches };
+    for (const [id, rect] of entries) store.getState().setPanelRect(scope, id, rect);
+  }, [layout, scope, store, containerSize, narrow]);
+
   // Frame on open (Larry, 2026-11-22; readable-open rule, Duet
   // 2026-12-17): the saved panel arrangement can be larger than the
   // window it reopens in, and a saved camera can sit at a fit zoom
@@ -396,6 +456,10 @@ export default function StudioBoard({
     // run in declaration order, so by the time this runs in that
     // commit the store holds the camera the seed left behind.
     if (zoomSeededForScope.current !== scope) return;
+    // Wait for the desktop area fit above to tile untouched defaults
+    // at the seeded zoom first (PR #1373 tiny-text P1); framing the
+    // pre-fit defaults zoomed the whole board out.
+    if (fitProcessedForScope.current !== scope) return;
     const current = store.getState().scopes[scope];
     if (!current) return;
     fitCheckedForScope.current = scope;
@@ -416,42 +480,6 @@ export default function StudioBoard({
     };
     const fit = readableOpenViewport(framablePanels, current.viewport, containerSize);
     if (fit) store.getState().setViewport(scope, fit);
-  }, [layout, scope, store, containerSize, narrow]);
-
-  // Desktop area fit (Larry, 2026-12-25): untouched default windows
-  // tile to the real Board area instead of the fixed design space.
-  // Only exact-default (or previously fitted) rects move; a window
-  // Larry placed himself is never touched. Zoom is accounted for by
-  // fitting in visible-region board coordinates.
-  const fittedRectsRef = useRef<Partial<Record<BoardPanelId, BoardRect>>>({});
-  const fittedScopeRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (narrow || !layout) return;
-    if (containerSize.width <= 0 || containerSize.height <= 0) return;
-    if (fittedScopeRef.current !== scope) {
-      fittedScopeRef.current = scope;
-      fittedRectsRef.current = {};
-    }
-    const scale = layout.viewport.scale || 1;
-    const patches = fitUntouchedDesktopPanels(
-      layout.panels,
-      {
-        x: Math.round(-layout.viewport.panX / scale),
-        y: Math.round(-layout.viewport.panY / scale),
-        width: Math.round(containerSize.width / scale),
-        height: Math.round(containerSize.height / scale),
-      },
-      fittedRectsRef.current,
-    );
-    const entries = Object.entries(patches) as Array<[BoardPanelId, BoardRect]>;
-    if (entries.length === 0) return;
-    const changed = entries.some(([id, rect]) => {
-      const cur = layout.panels[id].rect;
-      return cur.x !== rect.x || cur.y !== rect.y || cur.width !== rect.width || cur.height !== rect.height;
-    });
-    if (!changed) return;
-    fittedRectsRef.current = { ...fittedRectsRef.current, ...patches };
-    for (const [id, rect] of entries) store.getState().setPanelRect(scope, id, rect);
   }, [layout, scope, store, containerSize, narrow]);
 
   // Kimi wiring item 2: panel header statuses. These two store hooks
