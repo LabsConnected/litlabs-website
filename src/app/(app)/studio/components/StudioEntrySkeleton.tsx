@@ -34,7 +34,7 @@ export function StudioEntryClassicSkeleton() {
       data-testid="studio-classic-shell-binding"
     >
       <aside
-        className="hidden min-h-0 w-[404px] max-w-[40vw] shrink-0 flex-col border-r lg:flex"
+        className="hidden min-h-0 w-[460px] max-w-[42vw] shrink-0 flex-col border-r lg:flex"
         style={{
           borderColor: "var(--studio-border)",
           backgroundColor: "var(--studio-surface)",
@@ -110,7 +110,7 @@ export default function StudioEntrySkeleton({
           the board region waits off-canvas, exactly like the real
           shell it stands in for. */}
       <aside
-        className="flex min-h-0 w-full shrink-0 flex-col overflow-hidden border-r lg:w-[404px] lg:max-w-[40vw]"
+        className="flex min-h-0 w-full shrink-0 flex-col overflow-hidden border-r lg:w-[460px] lg:max-w-[42vw]"
         style={panelStyle}
         data-testid="studio-entry-chat-panel"
       >

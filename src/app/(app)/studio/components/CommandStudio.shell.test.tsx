@@ -530,7 +530,8 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(
       column.compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(column.className).toContain("w-[404px]");
+    expect(column.className).toContain("w-[460px]");
+    expect(column.className).toContain("max-w-[42vw]");
     expect(column.className).toContain("shrink-0");
     expect(region.className).toContain("flex-1");
   });
@@ -559,8 +560,10 @@ describe("Hybrid shell — chat column left, board right", () => {
     // The mockup default arrangement, bound to the real systems.
     expect(screen.getByTestId("board-binding-preview")).toBeTruthy();
     expect(await screen.findByTestId("studio-preview-panel")).toBeTruthy();
-    expect(screen.getByTestId("board-binding-media")).toBeTruthy();
-    expect(screen.getByTestId("board-media-panel")).toBeTruthy();
+    // Media is summoned, not default-open (two-window default,
+    // Larry 2026-12-24): no Media binding mounts on a fresh scope.
+    expect(screen.queryByTestId("board-binding-media")).toBeNull();
+    expect(screen.queryByTestId("board-media-panel")).toBeNull();
     // Closed-by-default panels stay closed until summoned.
     expect(screen.queryByTestId("board-panel-code")).toBeNull();
     expect(screen.queryByTestId("board-panel-inspector")).toBeNull();
@@ -699,7 +702,6 @@ describe("Board entry — no project selected (live defect fix, Larry 2026-12-17
     for (const [id, title] of [
       ["preview", "Static View"],
       ["files", "Files"],
-      ["media", "Media"],
     ] as const) {
       expect(screen.getByTestId(`board-panel-title-${id}`)).toHaveTextContent(title);
       expect(screen.getByTestId(`board-panel-minimize-${id}`)).toBeTruthy();
@@ -717,7 +719,7 @@ describe("Board entry — no project selected (live defect fix, Larry 2026-12-17
   it("no-project panels show the plain 'Select or start a project' empty state — no bound system renders", async () => {
     await renderStudioShell();
     await waitFor(() => expect(screen.getByTestId("studio-board")).toBeTruthy());
-    for (const id of ["preview", "files", "media"]) {
+    for (const id of ["preview", "files"]) {
       expect(screen.getByTestId(`board-panel-no-project-${id}`)).toHaveTextContent(
         "Select or start a project",
       );

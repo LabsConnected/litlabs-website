@@ -56,12 +56,13 @@ export function VoicePresetGrid({
     </option>
   );
   return (
+    <div className="flex items-stretch gap-1.5">
     <select
       data-testid="voice-preset-dropdown"
       aria-label="Voice"
       value={voicePreset}
       onChange={(event) => onSelectVoicePreset(event.target.value as VoicePresetId)}
-      className="min-h-11 w-full rounded-xl border px-2.5 py-2 text-[12px] font-black"
+      className="min-h-11 min-w-0 flex-1 rounded-xl border px-2.5 py-2 text-[12px] font-black"
       style={{
         borderColor: "var(--studio-border-strong, rgba(127,127,127,0.45))",
         backgroundColor: "transparent",
@@ -71,6 +72,23 @@ export function VoicePresetGrid({
       <optgroup label="Women">{women.map(option)}</optgroup>
       <optgroup label="Men">{men.map(option)}</optgroup>
     </select>
+    {/* Replay the CURRENT voice: a native select fires no change
+        when the same voice is re-chosen, so tap-to-hear needs its
+        own door (also re-clears any legacy raw voice override). */}
+    <button
+      type="button"
+      data-testid="voice-preset-replay"
+      aria-label="Hear selected voice"
+      onClick={() => onSelectVoicePreset(voicePreset)}
+      className="min-h-11 shrink-0 rounded-xl border px-2.5 py-2 text-[12px] font-black"
+      style={{
+        borderColor: "var(--studio-border-strong, rgba(127,127,127,0.45))",
+        color: "var(--text-primary, inherit)",
+      }}
+    >
+      Hear
+    </button>
+    </div>
   );
 }
 

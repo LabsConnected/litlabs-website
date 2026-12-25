@@ -387,6 +387,13 @@ describe("findOpenPosition (placement search)", () => {
     expect(rectsOverlap(placed, occupied[0])).toBe(false);
   });
 
+  it("no free slot: Terminal summoned over the two tall defaults stays at its desired spot, never teleports to (0,0) outside the framed view", () => {
+    const layout = defaultBoardLayout("website");
+    const occupied = [layout.panels.preview.rect, layout.panels.files.rect];
+    const terminal = boardDefinition("terminal").defaultRect;
+    expect(findOpenPosition({ ...terminal }, occupied, area)).toEqual(terminal);
+  });
+
   it("the game default no longer opens World stacked exactly on Preview", () => {
     const layout = defaultBoardLayout("game");
     const world = layout.panels.world.rect;

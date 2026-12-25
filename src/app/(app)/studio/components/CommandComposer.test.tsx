@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 
 // Mock the voice session context before importing the composer.
@@ -954,6 +954,18 @@ describe("CommandComposer — one Reply Speech sheet (Larry 2026-12-16)", () => 
     expect(screen.getByTestId("settings-status-row")).toHaveTextContent("Live feed connected");
     fireEvent.click(screen.getByTestId("settings-live-site-toggle"));
     expect(onOpenLiveSite).toHaveBeenCalledTimes(1);
+  });
+
+  it("Hear replays the already-selected voice and clears a legacy raw pick", () => {
+    window.localStorage.setItem("litt:voice:voiceName", "Google UK English Male");
+    render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "Voice reply settings" }));
+    // Andrew is already selected — a native select fires no change
+    // for re-choosing him, so Hear is the tap-to-hear door.
+    expect(screen.getByTestId("voice-preset-dropdown")).toHaveValue("andrew");
+    fireEvent.click(screen.getByTestId("voice-preset-replay"));
+    expect(clearVoiceSelection).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem("litt:voice:preset")).toBe("andrew");
   });
 
   it("voice presets live in one dropdown, not a tile grid", () => {

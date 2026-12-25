@@ -73,7 +73,7 @@ export default function StudioShell({
           data-testid="studio-shell-classic"
         >
           <aside
-            className="hidden min-h-0 w-[404px] max-w-[40vw] shrink-0 flex-col border-r lg:flex"
+            className="hidden min-h-0 w-[460px] max-w-[42vw] shrink-0 flex-col border-r lg:flex"
             style={{ borderColor: tokens.border, backgroundColor: tokens.surface }}
             data-testid="studio-shell-chat"
           >
@@ -127,7 +127,7 @@ export default function StudioShell({
            waits off-canvas (it is a pull-up sheet there). */
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <aside
-            className="flex min-h-0 w-full shrink-0 flex-col border-r lg:w-[404px] lg:max-w-[40vw]"
+            className="flex min-h-0 w-full shrink-0 flex-col border-r lg:w-[460px] lg:max-w-[42vw]"
             style={{ borderColor: tokens.border, backgroundColor: tokens.surface }}
             data-testid="studio-shell-chat"
           >
