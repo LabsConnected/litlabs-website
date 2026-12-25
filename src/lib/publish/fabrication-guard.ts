@@ -344,6 +344,30 @@ export function validateNoFabricatedContent(input: {
       );
     }
   
+    // 4b. Runs 17/18: a page claiming prices are listed/shown while
+    //     no price amount appears anywhere is a false pricing claim
+    //     (deterministic FAQ shipped "Prices are listed with each
+    //     service" over a page with zero prices, and this guard
+    //     passed it). Claim + no currency amount = fabricated.
+    // Visible text only: inline formatting must not hide the claim,
+    // and a hidden comment price must not satisfy it.
+    const pricingVisibleText = visibleTextProjection(content);
+    const pricesListedClaim = pricingVisibleText.match(
+      /\bprices?\s+(?:are\s+)?(?:listed|shown|displayed)\b|\bsee\s+(?:our\s+)?pricing\s+(?:above|below|section)\b/i,
+    );
+    // \s* not \s?: split-span prices ("<span>$</span><span>45</span>")
+    // project to "$  45" — two boundary spaces between sign and amount.
+    const hasPriceAmount = /\$\s*\d|\b\d+(?:\.\d{2})?\s*(?:dollars|usd)\b/i.test(pricingVisibleText);
+    if (pricesListedClaim && !hasPriceAmount) {
+      add(
+        "Pricing",
+        `Your site says prices are listed, but no prices appear on the page. ` +
+          `Add real prices, or change the wording to ask for a quote.`,
+        file.path,
+        excerpt(pricingVisibleText, pricesListedClaim[0]),
+      );
+    }
+
     // 5. Placeholder contact details and filler text. Detection runs
     //    on the VISIBLE text: placeholder ATTRIBUTES are form hints
     //    (the section blocks legitimately ship placeholder="you@example.com"

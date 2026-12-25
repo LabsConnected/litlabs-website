@@ -792,3 +792,31 @@ describe("round 14 sibling audit — every traceable claim is checked", () => {
     expect(sections(clean, facts)).not.toContain("Testimonials");
   });
 });
+
+describe("Runs 17/18 false pricing-listed claim", () => {
+  it("flags prices-listed claim with no price amounts", () => {
+    const r = validateNoFabricatedContent({ files: [file("index.html", "<p>Prices are listed with each service; final price depends on size.</p>")] });
+    expect(r.ok).toBe(false);
+    expect(r.violations.some((v) => v.section === "Pricing")).toBe(true);
+  });
+  it("passes prices-listed claim when amounts present", () => {
+    const r = validateNoFabricatedContent({ files: [file("index.html", "<p>Prices are listed with each service. Bath $45.</p>")] });
+    expect(r.violations.some((v) => v.section === "Pricing")).toBe(false);
+  });
+  it("passes honest quote wording with no prices", () => {
+    const r = validateNoFabricatedContent({ files: [file("index.html", "<p>Pricing depends on size — ask for a quote; no price is promised here.</p>")] });
+    expect(r.ok).toBe(true);
+  });
+  it("flags claim broken by inline formatting", () => {
+    const r = validateNoFabricatedContent({ files: [file("index.html", "<p>Prices are <strong>listed with each service</strong>.</p>")] });
+    expect(r.violations.some((v) => v.section === "Pricing")).toBe(true);
+  });
+  it("passes split-span visible price amounts", () => {
+    const r = validateNoFabricatedContent({ files: [file("index.html", "<p>Prices are listed below</p><div>Bath: <span class=\"currency\">$</span><span class=\"amount\">45</span></div>")] });
+    expect(r.violations.some((v) => v.section === "Pricing")).toBe(false);
+  });
+  it("hidden comment price does not satisfy claim", () => {
+    const r = validateNoFabricatedContent({ files: [file("index.html", "<p>Prices are listed with each service.</p><!-- old price: $45 -->")] });
+    expect(r.violations.some((v) => v.section === "Pricing")).toBe(true);
+  });
+});
