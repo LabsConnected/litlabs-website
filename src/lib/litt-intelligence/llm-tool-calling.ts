@@ -29,6 +29,7 @@ import "server-only";
 import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
 import { Agent, fetch as undiciFetch, type Dispatcher } from "undici";
 import { findToolCallMarkup, hasToolCallEnvelope, recoverTextToolCalls, stripEnvelopeMarkup, stripToolCallMarkupText } from "./tool-call-markup";
+import { isMakeTurnPartValueEdit } from "./edit-intent";
 import { designFromBrief } from "./brief-design";
 import { sectionsFromBrief } from "./brief-sections";
 import { formFieldsFromBrief } from "./brief-form-fields";
@@ -2233,6 +2234,18 @@ export function deterministicComposeResponse(
   // they must edit via compose, never route to deploy/generic template.
   const isBuild = /\b(build|rebuild|make|create|fix|improve|redesign|website|site|page|homepage)\b/i.test(ownWords);
   if (!composeTool || alreadyComposed || !isBuild) return null;
+  // P0-4 (2026-12-22): a make/turn + page-part + styling-value
+  // request ("make the header blue", "turn the hero green") is a
+  // one-line edit, not a build — the bare "make" in the gate above
+  // matches it and would otherwise synthesize the canned plan
+  // ("Here is the plan — tap Continue and I will build it.") with
+  // a full generic compose and allowOverwrite pre-declared. The
+  // shared predicate in edit-intent.ts is the same test
+  // agent-loop-v2's isEditShapedRequest applies, so the loop's
+  // edit classification and this gate cannot drift apart. The
+  // veto lives in this function so it covers both call sites —
+  // the step-1 precompute and the all-routes-failed fallback.
+  if (isMakeTurnPartValueEdit(ownWords)) return null;
   // Content signals (dog/topic/design) still read the full text: once
   // the user's own words establish a build, a resolver annotation
   // legitimately names what the build is about ("build it — referring

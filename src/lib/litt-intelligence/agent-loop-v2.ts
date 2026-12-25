@@ -98,6 +98,7 @@ import { designSpecPromptForRun, loadProjectDesignSpec } from "./design-spec-flo
 import { studioLog } from "@/lib/studio/logger";
 import { DEPLOY_ONLY_PROMPT_NOTE, DEPLOY_TOOL_IDS, NO_DEPLOY_PROMPT_NOTE, deployOnlyRefusalError, instructionRequestsDeploy, isBlockedInDeployOnlyRun, isDeployOnlyInstruction, isDeployTool, noDeployRefusalError } from "./deploy-intent";
 import { TEXT_ONLY_EDIT_PROMPT_NOTE, isBlockedInTextOnlyEditRun, textOnlyEditRefusalError } from "./edit-scope";
+import { isMakeTurnPartValueEdit } from "./edit-intent";
 import { primaryFailureReason, settleRunOutcome, type RunFailureContributor } from "./run-settlement";
 import { approvalReasonWithTarget } from "./approval-target";
 import { cleanSearchText } from "./search-text";
@@ -3608,7 +3609,17 @@ function isEditShapedRequest(text: string): boolean {
     `\\bmake\\b[^.!?]{0,40}?\\b(?:${PLACEMENT_TEXT_PARTS})\\b[^.!?]{0,30}?\\b(?:shorter|longer|better|punchier|clearer|bigger|smaller)\\b`,
     "i",
   );
-  return verbPart.test(text) || partAdjective.test(text) || makePart.test(text);
+  // P0-4 (2026-12-22): make/turn + page part + styling value
+  // ("make the header blue", "turn the hero green"). The verb
+  // list above has no "make", makePart demands a comparative,
+  // and partAdjective's noun list is headline-family only — so
+  // this family fell through all three sub-patterns while the
+  // deterministic compose precompute read its bare "make" as a
+  // build and answered with the canned plan. The shared
+  // predicate lives in edit-intent.ts so the precompute gate in
+  // llm-tool-calling.ts applies the identical test.
+  const makeTurnPartValue = isMakeTurnPartValueEdit(text);
+  return verbPart.test(text) || partAdjective.test(text) || makePart.test(text) || makeTurnPartValue;
 }
 
 /** The request itself asks for photo work: add/replace/swap an
@@ -3616,7 +3627,7 @@ function isEditShapedRequest(text: string): boolean {
  *  in this set — that was the round-3 defect. */
 function isExplicitImageWork(text: string): boolean {
   return (
-    /\b(?:add|insert|include|replace|swap|change|update|upload|put|use)\b[^.!?]*\b(?:images?|photos?|pictures?|gallery|hero\s+image|banner)\b/i.test(
+    /\b(?:add|insert|include|replace|swap|change|update|upload|put|use|generate|create)\b[^.!?]*\b(?:images?|photos?|pictures?|gallery|hero\s+image|banner)\b/i.test(
       text,
     ) ||
     /\bmore\s+(?:photos?|images?|pictures?)\b/i.test(text) ||
