@@ -20,6 +20,8 @@ import {
   BOARD_CHAT_UNTOUCHED_DEFAULT_RECT,
   BOARD_PANEL_IDS,
   boardDefinition,
+  type BoardPanelId,
+  type BoardRect,
 } from "./board-types";
 
 describe("defaultBoardLayout", () => {
@@ -715,5 +717,222 @@ describe("fitUntouchedDesktopPanels (desktop acceptance 2026-12-25)", () => {
     const patches = fitUntouchedDesktopPanels(layout.panels, { width: 1500, height: 976 });
     expect(patches.preview!.width).toBe(1500 - 16);
     expect(patches.files).toBeUndefined();
+  });
+
+  // Reopened-from-tile sequence (PR #1373 reopened Media claim):
+  // openPanel keeps a closed panel's position but restores its
+  // inventory size, so a panel closed at its fitted tile reopens at
+  // the tile origin with the inventory size — past the Board edges
+  // when the tile sits in the secondary column.
+  const applyPatches = (
+    layout: ReturnType<typeof defaultBoardLayout>,
+    patches: Partial<Record<BoardPanelId, BoardRect>>,
+  ) => {
+    for (const [id, rect] of Object.entries(patches) as Array<[BoardPanelId, BoardRect]>) {
+      layout.panels[id].rect = rect;
+    }
+    return patches;
+  };
+  const reopenFromClosed = (layout: ReturnType<typeof defaultBoardLayout>, id: BoardPanelId) => {
+    const panel = layout.panels[id];
+    const def = boardDefinition(id).defaultRect;
+    panel.open = true;
+    panel.minimized = false;
+    panel.rect = { x: panel.rect.x, y: panel.rect.y, width: def.width, height: def.height };
+  };
+  const expectInside = (rect: BoardRect, area: { width: number; height: number }) => {
+    expect(rect.x).toBeGreaterThanOrEqual(0);
+    expect(rect.y).toBeGreaterThanOrEqual(0);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(area.width);
+    expect(rect.y + rect.height).toBeLessThanOrEqual(area.height);
+  };
+
+  it("PR #1373: reopening Media on a fresh game board retiles it under World, onscreen", () => {
+    const area = { width: 940, height: 664 };
+    const layout = defaultBoardLayout("game");
+    const fitted = applyPatches(layout, fitUntouchedDesktopPanels(layout.panels, area));
+    expect(layout.panels.media.rect).toEqual({ x: 547, y: 428, width: 385, height: 228 });
+    // Close Media: World expands to the full secondary height.
+    layout.panels.media.open = false;
+    Object.assign(
+      fitted,
+      applyPatches(layout, fitUntouchedDesktopPanels(layout.panels, area, fitted)),
+    );
+    expect(layout.panels.world.rect.height).toBe(608);
+    // Reopen: openPanel keeps (547, 428), restores 436x400 — the
+    // claim's offscreen rect (right 983 > 940, bottom 828 > 664).
+    reopenFromClosed(layout, "media");
+    expect(layout.panels.media.rect).toEqual({ x: 547, y: 428, width: 436, height: 400 });
+    const patches = fitUntouchedDesktopPanels(layout.panels, area, fitted);
+    expect(patches.media).toEqual({ x: 547, y: 428, width: 385, height: 228 });
+    expect(patches.world).toEqual({ x: 547, y: 48, width: 385, height: 372 });
+    expectInside(patches.media!, area);
+    expect(rectsOverlap(patches.world!, patches.media!)).toBe(false);
+  });
+
+  it("PR #1373: reopened Media retiles after a reload (no fitted-rect memory)", () => {
+    const area = { width: 940, height: 664 };
+    const layout = defaultBoardLayout("game");
+    applyPatches(layout, fitUntouchedDesktopPanels(layout.panels, area));
+    layout.panels.media.open = false;
+    // World expanded while Media was closed, then the board remounted:
+    // fittedRectsRef starts empty, rects are the persisted tiles.
+    layout.panels.world.rect = { x: 547, y: 48, width: 385, height: 608 };
+    reopenFromClosed(layout, "media");
+    const patches = fitUntouchedDesktopPanels(layout.panels, area, {});
+    expect(patches.media).toEqual({ x: 547, y: 428, width: 385, height: 228 });
+    expect(patches.world).toEqual({ x: 547, y: 48, width: 385, height: 372 });
+  });
+
+  it("PR #1373: reopened Media stays onscreen when World was closed in between", () => {
+    const area = { width: 940, height: 664 };
+    const layout = defaultBoardLayout("game");
+    const fitted = applyPatches(layout, fitUntouchedDesktopPanels(layout.panels, area));
+    layout.panels.media.open = false;
+    layout.panels.world.open = false;
+    reopenFromClosed(layout, "media");
+    const patches = fitUntouchedDesktopPanels(layout.panels, area, fitted);
+    expect(patches.media).toBeDefined();
+    expectInside(patches.media!, area);
+    // Full inventory size is kept; only the position is rescued.
+    expect(patches.media!.width).toBe(436);
+    expect(patches.media!.height).toBe(400);
+  });
+
+  it("PR #1373: reopening Files, World, or Preview from their tiles retiles them", () => {
+    const area = { width: 940, height: 664 };
+    // Files (website secondary).
+    const site = defaultBoardLayout("website");
+    const siteFitted = applyPatches(site, fitUntouchedDesktopPanels(site.panels, area));
+    site.panels.files.open = false;
+    Object.assign(
+      siteFitted,
+      applyPatches(site, fitUntouchedDesktopPanels(site.panels, area, siteFitted)),
+    );
+    reopenFromClosed(site, "files");
+    const sitePatches = fitUntouchedDesktopPanels(site.panels, area, siteFitted);
+    expect(sitePatches.files).toEqual({ x: 547, y: 48, width: 385, height: 608 });
+    expectInside(sitePatches.files!, area);
+    // World (game secondary, Media still open under it).
+    const game = defaultBoardLayout("game");
+    const gameFitted = applyPatches(game, fitUntouchedDesktopPanels(game.panels, area));
+    game.panels.world.open = false;
+    reopenFromClosed(game, "world");
+    const gamePatches = fitUntouchedDesktopPanels(game.panels, area, gameFitted);
+    expect(gamePatches.world).toEqual({ x: 547, y: 48, width: 385, height: 372 });
+    expect(gamePatches.media).toEqual({ x: 547, y: 428, width: 385, height: 228 });
+    // Preview (primary).
+    const previewGame = defaultBoardLayout("game");
+    const previewFitted = applyPatches(
+      previewGame,
+      fitUntouchedDesktopPanels(previewGame.panels, area),
+    );
+    previewGame.panels.preview.open = false;
+    reopenFromClosed(previewGame, "preview");
+    const previewPatches = fitUntouchedDesktopPanels(previewGame.panels, area, previewFitted);
+    expect(previewPatches.preview).toEqual({ x: 8, y: 48, width: 531, height: 608 });
+    expectInside(previewPatches.preview!, area);
+  });
+
+  it("PR #1373: Media closed, Board resized, then reopened retiles to the new area", () => {
+    const layout = defaultBoardLayout("game");
+    const fitted = applyPatches(
+      layout,
+      fitUntouchedDesktopPanels(layout.panels, { width: 940, height: 664 }),
+    );
+    layout.panels.media.open = false;
+    const bigger = { width: 1500, height: 976 };
+    Object.assign(
+      fitted,
+      applyPatches(layout, fitUntouchedDesktopPanels(layout.panels, bigger, fitted)),
+    );
+    reopenFromClosed(layout, "media");
+    const patches = fitUntouchedDesktopPanels(layout.panels, bigger, fitted);
+    expect(patches.media).toBeDefined();
+    expectInside(patches.media!, bigger);
+    expect(patches.media!.x + patches.media!.width).toBe(bigger.width - 8);
+    expect(patches.media!.y + patches.media!.height).toBe(bigger.height - 8);
+    expect(rectsOverlap(patches.world!, patches.media!)).toBe(false);
+  });
+
+  it("PR #1373: user-moved Media is never retiled or rescued on reopen", () => {
+    const area = { width: 940, height: 664 };
+    const layout = defaultBoardLayout("game");
+    const fitted = applyPatches(layout, fitUntouchedDesktopPanels(layout.panels, area));
+    // The user dragged Media to their own spot (even one that
+    // overflows at inventory size), closed it, and reopened it:
+    // openPanel keeps the user's position, and the fit must not
+    // claim the panel as its own tile.
+    layout.panels.media.rect = { x: 600, y: 400, width: 385, height: 228 };
+    layout.panels.media.open = false;
+    reopenFromClosed(layout, "media");
+    const patches = fitUntouchedDesktopPanels(layout.panels, area, fitted);
+    expect(patches.media).toBeUndefined();
+  });
+
+  it("PR #1373: reopened Media retiles at 110% Board zoom and on repeated cycles", () => {
+    // 946x664 container at 110% zoom is an 860x604 board area.
+    const area = { width: 860, height: 604 };
+    const layout = defaultBoardLayout("game");
+    const fitted = applyPatches(layout, fitUntouchedDesktopPanels(layout.panels, area));
+    for (let cycle = 0; cycle < 2; cycle++) {
+      layout.panels.media.open = false;
+      Object.assign(
+        fitted,
+        applyPatches(layout, fitUntouchedDesktopPanels(layout.panels, area, fitted)),
+      );
+      reopenFromClosed(layout, "media");
+      const patches = fitUntouchedDesktopPanels(layout.panels, area, fitted);
+      expect(patches.media).toBeDefined();
+      expectInside(patches.media!, area);
+      expect(patches.media!.x + patches.media!.width).toBe(area.width - 8);
+      expect(patches.media!.y + patches.media!.height).toBe(area.height - 8);
+      Object.assign(fitted, applyPatches(layout, patches));
+    }
+  });
+
+  it("PR #1373: a blocker vetoes retiling but reopened Media is still rescued onscreen", () => {
+    const area = { width: 940, height: 664 };
+    const layout = defaultBoardLayout("game");
+    const fitted = applyPatches(layout, fitUntouchedDesktopPanels(layout.panels, area));
+    layout.panels.media.open = false;
+    // User window sitting in the tile area vetoes the fit.
+    layout.panels.code.open = true;
+    layout.panels.code.rect = { x: 100, y: 100, width: 500, height: 500 };
+    reopenFromClosed(layout, "media");
+    const patches = fitUntouchedDesktopPanels(layout.panels, area, fitted);
+    expect(patches.preview).toBeUndefined();
+    expect(patches.world).toBeUndefined();
+    expect(patches.media).toBeDefined();
+    expectInside(patches.media!, area);
+  });
+
+  it("PR #1373: reopened Media that already fits onscreen keeps its full-size rect", () => {
+    const area = { width: 1500, height: 1400 };
+    const layout = defaultBoardLayout("game");
+    const fitted = applyPatches(layout, fitUntouchedDesktopPanels(layout.panels, area));
+    layout.panels.media.open = false;
+    layout.panels.world.open = false;
+    reopenFromClosed(layout, "media");
+    const before = { ...layout.panels.media.rect };
+    expectInside(before, area);
+    const patches = fitUntouchedDesktopPanels(layout.panels, area, fitted);
+    expect(patches.media).toBeUndefined();
+  });
+
+  it("PR #1373: minimized-then-restored Media (size never reset) still retiles", () => {
+    const area = { width: 940, height: 664 };
+    const layout = defaultBoardLayout("game");
+    const fitted = applyPatches(layout, fitUntouchedDesktopPanels(layout.panels, area));
+    layout.panels.media.minimized = true;
+    Object.assign(
+      fitted,
+      applyPatches(layout, fitUntouchedDesktopPanels(layout.panels, area, fitted)),
+    );
+    expect(layout.panels.world.rect.height).toBe(608);
+    layout.panels.media.minimized = false;
+    const patches = fitUntouchedDesktopPanels(layout.panels, area, fitted);
+    expect(patches.media).toEqual({ x: 547, y: 428, width: 385, height: 228 });
+    expect(patches.world!.height).toBe(372);
   });
 });
