@@ -6,6 +6,7 @@ import StudioBoard from "./StudioBoard";
 import { panelsBoundingBox } from "./board-layout";
 import { useBoardLayoutStore } from "../../stores/useBoardLayoutStore";
 import { useBoardSettingsStore } from "../../stores/useBoardSettingsStore";
+import { useBoardPanelStatusStore } from "../../stores/useBoardPanelStatusStore";
 import { BOARD_NO_PROJECT_ID, boardScopeKey } from "./board-types";
 import { defaultBoardLayout } from "./board-layout";
 
@@ -454,27 +455,24 @@ describe("StudioBoard fit on open (2026-11-22)", () => {
       // seed ran), not the stale pre-seed render — judging the stale
       // camera used to mark this scope as fitted and leave panels
       // off-screen.
-      // UPDATED (Duet, 2026-12-17): the framing rule is now
-      // readable-open. This assertion used to pin the Fit framing
-      // (overviewViewport over ALL panels, chat included) — the
-      // behavior that reopened boards at 62%/28% and framed for the
-      // chat panel the hybrid never renders on the board. At 100%
-      // the rendered panels fit this container, so the board opens
-      // at exactly 100%, framed on the rendered panels only.
+      // UPDATED (Duet, 2026-12-17): readable-open framing.
+      // UPDATED (Larry, 2026-12-25 desktop fit; PR #1373): untouched
+      // defaults now tile to the Board area at the seeded zoom
+      // BEFORE framing, so the seeded 150% is preserved and the
+      // tiled panels fit the container at that zoom instead of the
+      // camera zooming out to frame the old design-space pair.
       const framable = {
         ...layout2.panels,
         chat: { ...layout2.panels.chat, open: false },
       };
       const bbox = panelsBoundingBox(framable)!;
       const { panX, panY, scale } = layout2.viewport;
-      expect(scale).toBeLessThan(1.5);
-      expect(layout2.viewport).toEqual({ panX: -70, panY: 72, scale: 1 });
+      expect(layout2.viewport).toEqual({ panX: 0, panY: 0, scale: 1.5 });
       expect(bbox.x * scale + panX).toBeGreaterThanOrEqual(0);
       expect(bbox.y * scale + panY).toBeGreaterThanOrEqual(0);
       expect((bbox.x + bbox.width) * scale + panX).toBeLessThanOrEqual(CONTAINER.width + 1);
       expect((bbox.y + bbox.height) * scale + panY).toBeLessThanOrEqual(CONTAINER.height + 1);
-      // Camera only: the switched-to scope's saved rects are still the
-      // untouched defaults, exactly like the first project's.
+      // Both scopes' untouched defaults tiled identically.
       const rectsOf = (s: string) =>
         Object.fromEntries(
           Object.entries(store.getState().scopes[s].panels).map(([id, p]) => [id, p.rect]),
@@ -483,6 +481,72 @@ describe("StudioBoard fit on open (2026-11-22)", () => {
     } finally {
       restoreSize();
     }
+  });
+});
+
+describe("StudioBoard desktop fit review P1s (PR #1373)", () => {
+  function mockContainer(width: number, height: number) {
+    const widthDesc = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
+    const heightDesc = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight");
+    Object.defineProperty(Element.prototype, "clientWidth", { configurable: true, get: () => width });
+    Object.defineProperty(Element.prototype, "clientHeight", { configurable: true, get: () => height });
+    return () => {
+      if (widthDesc) Object.defineProperty(Element.prototype, "clientWidth", widthDesc);
+      if (heightDesc) Object.defineProperty(Element.prototype, "clientHeight", heightDesc);
+    };
+  }
+
+  it("1366 screen, 420 chat, saved 110% zoom: opens at 110%, not tiny ~74%", () => {
+    const restore = mockContainer(946, 664);
+    try {
+      store.getState().ensureScope(USER, PROJECT, "website");
+      store.getState().setViewport(SCOPE, { panX: 0, panY: 0, scale: 1.1 });
+      renderBoard();
+      const layout = store.getState().scopes[SCOPE];
+      expect(layout.viewport.scale).toBe(1.1);
+      const preview = layout.panels.preview.rect;
+      const files = layout.panels.files.rect;
+      expect(preview.x).toBe(8);
+      expect(files.x).toBe(preview.x + preview.width + 8);
+      expect((files.x + files.width) * 1.1).toBeLessThanOrEqual(946);
+      expect((preview.y + preview.height) * 1.1).toBeLessThanOrEqual(664);
+    } finally { restore(); }
+  });
+
+  it("PR #1373: Reset Layout retiles Files inside a 1366 Board after panels were moved", () => {
+    const restore = mockContainer(946, 664);
+    try {
+      renderBoard();
+      act(() => {
+        store.getState().setPanelRect(SCOPE, "preview", { x: 60, y: 90, width: 500, height: 500 });
+        store.getState().setPanelRect(SCOPE, "files", { x: 300, y: 120, width: 400, height: 500 });
+      });
+      openLayoutMenu();
+      fireEvent.click(screen.getByTestId("board-reset"));
+      const files = store.getState().scopes[SCOPE].panels.files.rect;
+      const preview = store.getState().scopes[SCOPE].panels.preview.rect;
+      expect(files.x + files.width).toBeLessThanOrEqual(946);
+      expect(files.x).toBe(preview.x + preview.width + 8);
+    } finally { restore(); }
+  });
+
+  it("PR #1373: badge count is part of the summon button accessible name", () => {
+    useBoardPanelStatusStore.setState({ statuses: { health: { tone: "error", label: "3 checks failing", badge: 3 } } });
+    renderBoard();
+    expect(screen.getByTestId("board-summon-health").getAttribute("aria-label")).toContain("3");
+    useBoardPanelStatusStore.setState({ statuses: {} });
+  });
+
+  it("panning and Overview move only the camera, never fitted panel rects", () => {
+    const restore = mockContainer(946, 664);
+    try {
+      renderBoard();
+      const before = JSON.stringify(store.getState().scopes[SCOPE].panels);
+      act(() => store.getState().setViewport(SCOPE, { panX: -200, panY: -80, scale: 1 }));
+      expect(JSON.stringify(store.getState().scopes[SCOPE].panels)).toBe(before);
+      act(() => store.getState().setViewport(SCOPE, { panX: 40, panY: 30, scale: 0.5 }));
+      expect(JSON.stringify(store.getState().scopes[SCOPE].panels)).toBe(before);
+    } finally { restore(); }
   });
 });
 

@@ -1201,7 +1201,7 @@ export default function CommandComposer({
           one control row below, and — C+ — the ONE status header
           row inside the card, above the text. */}
       <div
-        className={`glass-panel relative flex flex-wrap items-end gap-1.5 px-2 py-2 transition-all ${dragOver ? "glass-active" : ""}`}
+        className={`glass-panel relative flex flex-wrap items-end gap-1 px-2 py-2 lg:py-1.5 transition-all ${dragOver ? "glass-active" : ""}`}
         style={{
           borderColor: dragOver ? "rgba(23,122,54,0.55)" : "var(--studio-border)",
           backgroundColor: dragOver ? "rgba(23,122,54,0.08)" : undefined,
@@ -1384,7 +1384,7 @@ export default function CommandComposer({
               ? interimTranscript
               : agentMeta.placeholder
           }
-          className={`studio-command-input order-first w-full flex-none resize-none bg-transparent px-1 ${compact ? "py-2" : "py-2.5"} outline-none`}
+          className={`studio-command-input order-first w-full flex-none resize-none bg-transparent px-1 ${compact ? "py-2 lg:py-1.5" : "py-2.5 lg:py-2"} outline-none`}
           style={{
             color: "var(--text-primary)",
             lineHeight: "1.5",
@@ -1652,7 +1652,7 @@ export default function CommandComposer({
           data-testid="studio-send-button"
           onClick={busy ? () => onCancel?.("composer_stop") : submit}
           disabled={disabled || (!busy && !value.trim() && snapshots.length === 0 && attachments.length === 0)}
-          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex h-12 w-12 lg:h-10 lg:w-10 shrink-0 items-center justify-center rounded-full transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
           aria-label={busy ? "Cancel response" : "Send message"}
           title={busy ? "Cancel response" : "Send message"}
           style={{

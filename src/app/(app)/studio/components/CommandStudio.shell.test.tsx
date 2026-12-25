@@ -530,10 +530,46 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(
       column.compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(column.className).toContain("w-[460px]");
-    expect(column.className).toContain("max-w-[42vw]");
+    // Resizable chat column (Larry, 2026-12-25): 420px default so the
+    // Board keeps the larger share, divider present on desktop.
+    expect(column.style.width).toBe("420px");
+    expect(column.style.maxWidth).toBe("42vw");
+    expect(screen.getByTestId("studio-chat-board-divider")).toBeTruthy();
     expect(column.className).toContain("shrink-0");
     expect(region.className).toContain("flex-1");
+  });
+
+  it("PR #1373: divider drag ends on pointercancel — no resize after release", async () => {
+    await renderStudioShell();
+    const divider = screen.getByTestId("studio-chat-board-divider");
+    const column = screen.getByTestId("studio-hybrid-chat-column");
+    fireEvent.pointerDown(divider, { clientX: 420, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 500, pointerId: 1 });
+    expect(column.style.width).toBe("500px");
+    fireEvent.pointerCancel(window, { pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 620, pointerId: 1 });
+    expect(column.style.width).toBe("500px");
+  });
+
+  it("PR #1373: at 1100px stored chat width never exceeds the 42vw cap, ArrowLeft responds at once", async () => {
+    globalThis.__TEST_VIEWPORT_WIDTH__ = 1100;
+    window.innerWidth = 1100;
+    await renderStudioShell();
+    const divider = screen.getByTestId("studio-chat-board-divider");
+    const column = screen.getByTestId("studio-hybrid-chat-column");
+    for (let i = 0; i < 12; i++) fireEvent.keyDown(divider, { key: "ArrowRight" });
+    expect(parseInt(column.style.width)).toBeLessThanOrEqual(462);
+    const capped = parseInt(column.style.width);
+    fireEvent.keyDown(divider, { key: "ArrowLeft" });
+    expect(parseInt(column.style.width)).toBe(capped - 16);
+  });
+
+  it("PR #1373: composer touch targets stay 48px through the touch layout (compact only at lg)", async () => {
+    await renderStudioShell();
+    const send = screen.getByTestId("studio-send-button");
+    expect(send.className).toContain("h-12");
+    expect(send.className).not.toContain("sm:h-10");
+    expect(send.className).toContain("lg:h-10");
   });
 
   it("the default panels bind the real systems; the chat lives in the left column, New Chat in the utility bar, and exactly one composer", async () => {

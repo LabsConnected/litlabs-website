@@ -1743,7 +1743,7 @@ export default function StudioPreviewPanel({
                 key={mode}
                 type="button"
                 onClick={() => setDeviceMode(mode)}
-                className="grid min-h-9 min-w-9 lg:min-h-8 lg:min-w-8 place-items-center rounded-md transition"
+                className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 place-items-center rounded-md transition"
                 style={{
                   backgroundColor: deviceMode === mode ? "rgba(114,242,56,0.12)" : "transparent",
                   color: deviceMode === mode ? "var(--litt-primary)" : "var(--text-muted)",
@@ -1776,7 +1776,7 @@ export default function StudioPreviewPanel({
                 attachSelection();
               }
             }}
-            className="grid min-h-9 min-w-9 lg:min-h-8 lg:min-w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
             style={{
               backgroundColor: selectionMode ? "color-mix(in srgb, var(--color-accent) 12%, transparent)" : "transparent",
               color: selectionMode ? "var(--color-accent-strong)" : "var(--text-muted)",
@@ -1810,7 +1810,7 @@ export default function StudioPreviewPanel({
           <button
             type="button"
             onClick={() => void preparePreview(state === "failed" ? { forceRestart: true } : undefined)}
-            className="grid min-h-9 min-w-9 lg:min-h-8 lg:min-w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
+            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
             aria-label="Restart Static View"
             title="Restart preview runtime"
             data-testid="preview-restart"
@@ -1823,7 +1823,7 @@ export default function StudioPreviewPanel({
           <button
             type="button"
             onClick={() => void stopPreview()}
-            className="grid min-h-9 min-w-9 lg:min-h-8 lg:min-w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
+            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
             aria-label="Stop Static View"
             title="Stop preview runtime"
             data-testid="preview-stop"
@@ -1836,7 +1836,7 @@ export default function StudioPreviewPanel({
           <button
             type="button"
             onClick={() => void handleCopyUrl()}
-            className="grid min-h-9 min-w-9 lg:min-h-8 lg:min-w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
+            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
             aria-label="Copy Static View URL"
             title="Copy Static View URL"
             data-testid="preview-copy-url"
@@ -1863,7 +1863,7 @@ export default function StudioPreviewPanel({
                 new CustomEvent(STUDIO_EVENT_REQUEST_DEPLOY, { detail: { target: "litt", autoSend: true } }),
               )
             }
-            className="grid min-h-9 min-w-9 lg:min-h-8 lg:min-w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
+            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
             style={{ color: "var(--text-muted)" }}
             aria-label="Publish site"
             title="Publish site to a public URL"
@@ -1878,7 +1878,7 @@ export default function StudioPreviewPanel({
             type="button"
             onClick={() => void handleExport()}
             disabled={exporting}
-            className="grid min-h-9 min-w-9 lg:min-h-8 lg:min-w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 disabled:opacity-40"
+            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 disabled:opacity-40"
             aria-label="Export project source as ZIP"
             title="Export project source (.zip)"
             data-testid="preview-export"
@@ -1896,7 +1896,7 @@ export default function StudioPreviewPanel({
           type="button"
           onClick={() => setSecretsOpen((v) => !v)}
           disabled={!projectId}
-          className="grid min-h-9 min-w-9 lg:min-h-8 lg:min-w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 disabled:opacity-40"
+          className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 disabled:opacity-40"
           style={{
             backgroundColor: secretsOpen ? "rgba(114,242,56,0.12)" : "transparent",
             color: secretsOpen ? "var(--litt-primary)" : "var(--text-muted)",
@@ -1914,7 +1914,7 @@ export default function StudioPreviewPanel({
           <button
             type="button"
             onClick={() => setMaximized((v) => !v)}
-            className="grid min-h-9 min-w-9 lg:min-h-8 lg:min-w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
+            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
             aria-label={maximized ? "Exit fullscreen" : "Maximize preview"}
             title={maximized ? "Exit fullscreen" : "Maximize"}
             data-testid="preview-maximize"
@@ -1998,7 +1998,7 @@ export default function StudioPreviewPanel({
           surface frame (var(--studio-surface), theme-driven) so a live,
           loading, or blank preview always reads as a framed surface,
           never as an unbounded void. */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-2" style={{ backgroundColor: "var(--studio-bg)" }}>
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-0" style={{ backgroundColor: "var(--studio-bg)" }}>
         {showStarterNotice && (
           <div
             className="mb-2 shrink-0 rounded-md border px-3 py-1.5 text-[10px] font-bold"
@@ -2025,7 +2025,7 @@ export default function StudioPreviewPanel({
             PiP/panel until the probe failed; the loading pane below
             covers the checking window instead. */}
         {isLive && displayUrl && frameCheck === "ok" && !frameFailed && !previewSleeping ? (
-          <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto rounded-lg border shadow-sm" style={{ borderColor: "var(--studio-border-strong)", backgroundColor: "var(--studio-surface)" }}>
+          <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto" style={{ borderColor: "var(--studio-border-strong)", backgroundColor: "var(--studio-surface)" }}>
             <iframe
               key={frameKey}
               ref={iframeRef}

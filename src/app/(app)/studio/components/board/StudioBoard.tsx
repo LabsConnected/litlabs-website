@@ -76,7 +76,14 @@ import {
 } from "../../stores/useTerminalLogStore";
 import BoardPanel, { beginNoSelectDrag } from "./BoardPanel";
 import BoardSettingsMenu from "./BoardSettingsMenu";
-import { clampRectInsideArea, readableOpenViewport, visiblePanels } from "./board-layout";
+import {
+  clampRectInsideArea,
+  fitUntouchedDesktopPanels,
+  isSeededDefaultRect,
+  readableOpenViewport,
+  visiblePanels,
+} from "./board-layout";
+import type { BoardRect } from "./board-types";
 import {
   BOARD_ACCENT_VIOLET,
   BOARD_PANEL_IDS,
@@ -354,6 +361,89 @@ export default function StudioBoard({
     }
   }, [layout, scope, store]);
 
+  // Desktop area fit (Larry, 2026-12-25; PR #1373 P1s): untouched
+  // default windows tile to the real Board area instead of the fixed
+  // design space. Declared BEFORE the readable-open framing and the
+  // framing waits for it: framing the old 1,188px default pair first
+  // dropped a 1366 screen to ~74% zoom, and the fit then enlarged
+  // panels under that tiny camera. Fitting first at the seeded zoom
+  // (110% stays 110%) lets the framing judge the tiled panels.
+  // Only exact-default (or previously fitted) rects move; a window
+  // Larry placed himself is never touched. The fit is keyed on
+  // scope + container size + which panels are open — viewport
+  // changes are NOT in the key and the area origin is the board
+  // origin, never -pan/scale, so panning and Overview move only the
+  // camera and fitted panels stay where they were put.
+  const fittedRectsRef = useRef<Partial<Record<BoardPanelId, BoardRect>>>({});
+  const fittedScopeRef = useRef<string | null>(null);
+  const lastFitKeyRef = useRef<string | null>(null);
+  const fitProcessedForScope = useRef<string | null>(null);
+  useEffect(() => {
+    if (narrow || !layout) return;
+    if (containerSize.width <= 0 || containerSize.height <= 0) return;
+    // Judge the post-seed camera from the store, like the framing
+    // below: the seed effect above may have just applied the
+    // default zoom in this same commit.
+    if (zoomSeededForScope.current !== scope) return;
+    const current = store.getState().scopes[scope];
+    if (!current) return;
+    if (fittedScopeRef.current !== scope) {
+      fittedScopeRef.current = scope;
+      fittedRectsRef.current = {};
+    }
+    const openSignature = BOARD_PANEL_IDS.map((id) => {
+      const panel = current.panels[id];
+      return panel.open ? (panel.minimized ? "m" : panel.maximized ? "x" : "o") : "-";
+    }).join("");
+    // Reset Layout restores seeded default rects without changing
+    // scope, size, or open flags — watch those flags too, or the fit
+    // guard skips retiling and Files stays at x=1072, outside a
+    // 1366 Board (PR #1373 Reset claim). Moving a panel by hand does
+    // not flip these flags, so user arrangements are never refit.
+    const seededSignature = (["preview", "files", "world", "media"] as BoardPanelId[])
+      .map((id) => (isSeededDefaultRect(id, current.panels[id].rect) ? "s" : "-"))
+      .join("");
+    const fitKey = `${scope}|${containerSize.width}x${containerSize.height}|${openSignature}|${seededSignature}`;
+    if (lastFitKeyRef.current === fitKey) return;
+    lastFitKeyRef.current = fitKey;
+    fitProcessedForScope.current = scope;
+    const scale = current.viewport.scale || 1;
+    const patches = fitUntouchedDesktopPanels(
+      current.panels,
+      {
+        x: 0,
+        y: 0,
+        width: Math.round(containerSize.width / scale),
+        height: Math.round(containerSize.height / scale),
+      },
+      fittedRectsRef.current,
+      {
+        // Rescue (never tiling) is judged against the visible
+        // region under the current camera: reopening Media after
+        // a pan must not move a fully visible header offscreen
+        // (PR #1373). Pan is not in the fit key, so panning alone
+        // still moves only the camera; a reopen/resize refit sees
+        // the camera as it stands.
+        visibleArea: {
+          x: Math.round(-current.viewport.panX / scale),
+          y: Math.round(-current.viewport.panY / scale),
+          width: Math.round(containerSize.width / scale),
+          height: Math.round(containerSize.height / scale),
+        },
+      },
+    );
+    const entries = Object.entries(patches) as Array<[BoardPanelId, BoardRect]>;
+    if (entries.length === 0) return;
+    const changed = entries.some(([id, rect]) => {
+      const cur = current.panels[id].rect;
+      return cur.x !== rect.x || cur.y !== rect.y || cur.width !== rect.width || cur.height !== rect.height;
+    });
+    if (!changed) return;
+    fittedRectsRef.current = { ...fittedRectsRef.current, ...patches };
+    for (const [id, rect] of entries)
+      store.getState().setPanelRect(scope, id, rect, { fitOwned: true });
+  }, [layout, scope, store, containerSize, narrow]);
+
   // Frame on open (Larry, 2026-11-22; readable-open rule, Duet
   // 2026-12-17): the saved panel arrangement can be larger than the
   // window it reopens in, and a saved camera can sit at a fit zoom
@@ -390,6 +480,10 @@ export default function StudioBoard({
     // run in declaration order, so by the time this runs in that
     // commit the store holds the camera the seed left behind.
     if (zoomSeededForScope.current !== scope) return;
+    // Wait for the desktop area fit above to tile untouched defaults
+    // at the seeded zoom first (PR #1373 tiny-text P1); framing the
+    // pre-fit defaults zoomed the whole board out.
+    if (fitProcessedForScope.current !== scope) return;
     const current = store.getState().scopes[scope];
     if (!current) return;
     fitCheckedForScope.current = scope;
@@ -614,7 +708,13 @@ export default function StudioBoard({
         type="button"
         data-testid={`board-summon-${id}`}
         aria-pressed={open}
-        className="pointer-events-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors"
+        title={def.title}
+        aria-label={
+          status?.badge != null && status.badge > 0
+            ? `${def.title}, ${status.label}`
+            : def.title
+        }
+        className="pointer-events-auto flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-1 text-[11px] font-medium transition-colors"
         style={
           open
             ? { backgroundColor: BOARD_ACCENT_VIOLET, color: "#FFFFFF" }
@@ -633,7 +733,6 @@ export default function StudioBoard({
             />
           )}
         </span>
-        {def.title}
         {status?.badge != null && status.badge > 0 && (
           <span
             data-testid={`board-summon-badge-${id}`}
@@ -717,7 +816,12 @@ export default function StudioBoard({
             status={statusForPanel(panel.id)}
             front={panel.id === frontPanelId}
             scale={viewport.scale}
-            onRectChange={(id, rect) =>
+            onRectChange={(id, rect) => {
+              // User drag/resize revokes fit ownership (persisted
+              // fitOwned:false via setPanelRect's default, PR #1373)
+              // and drops the in-memory fitted rect, so no later
+              // container resize, reopen, or reload snaps it back.
+              delete fittedRectsRef.current[id];
               store
                 .getState()
                 .setPanelRect(
@@ -733,8 +837,8 @@ export default function StudioBoard({
                   containerSize.width > 0 && containerSize.height > 0
                     ? clampRectInsideArea(rect, visibleRegion)
                     : rect,
-                )
-            }
+                );
+            }}
             onBringToFront={(id) => store.getState().bringToFront(scope, id)}
             onMinimize={(id) => store.getState().minimizePanel(scope, id)}
             onToggleMaximize={(id) =>
@@ -853,7 +957,7 @@ export default function StudioBoard({
       <div
         data-board-chrome
         data-testid="board-toolbar"
-        className={`pointer-events-none absolute left-1/2 top-3 z-[9999] max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-0.5 rounded-full border px-1.5 py-1 shadow-md ${narrow ? "hidden" : "flex"}`}
+        className={`pointer-events-none absolute left-1/2 top-2 z-[9999] max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-0.5 rounded-full border px-1.5 py-1 shadow-md ${narrow ? "hidden" : "flex"}`}
         style={{ backgroundColor: tokens.surface, borderColor: tokens.border }}
       >
         {/* The horizontal scroll region wraps ONLY the summon row.

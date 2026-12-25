@@ -232,6 +232,9 @@ export function defaultBoardLayout(projectType: BoardProjectType): BoardLayoutSt
       minimized: false,
       maximized: false,
       restoreRect: null,
+      // fitOwned stays absent until the desktop fit actually
+      // places the panel (seeded rects are signature-eligible);
+      // a user touch before that records false (PR #1373).
     };
   }
   return {
@@ -316,13 +319,18 @@ export function clampPanelsToArea(
   // any open panel that would land exactly on an already-placed one
   // cascades off it, the way findOpenPosition refuses an exact stack
   // at summon time. Panels that merely overlap keep their clamped
-  // rect untouched, and closed/minimized panels clamp exactly as
-  // before (their placement is decided at summon time).
+  // rect untouched. Closed/minimized panels are NOT clamped at
+  // all: their placement is decided at summon/restore time, and
+  // rewriting a closed fitted tile here destroyed the reopen
+  // signature — close Media, widen chat, reopen, and the
+  // clamp-shifted origin matched neither the fitted rect nor the
+  // current tile, so Media reopened clipped (PR #1373).
   const placedVisible: BoardRect[] = [];
   const ordered = BOARD_PANEL_IDS.map((id) => panels[id]).sort((a, b) => a.z - b.z);
   const rectById = new Map<BoardPanelId, BoardRect>();
   for (const panel of ordered) {
-    let rect = clampRectInsideArea(panel.rect, area);
+    let rect =
+      panel.open && !panel.minimized ? clampRectInsideArea(panel.rect, area) : panel.rect;
     if (panel.open && !panel.minimized) {
       if (placedVisible.some((p) => sameRect(p, rect))) {
         rect = cascadeOffExactStack(rect, placedVisible, area);
@@ -379,6 +387,8 @@ export function tidyPanels(
       ...panel,
       maximized: false,
       restoreRect: null,
+      // Tidy is a user-invoked arrangement: the fit no longer owns it.
+      fitOwned: false,
       rect: clampRect({
         x: padding + col * (cellW + gap),
         y: padding + row * (cellH + gap),
@@ -540,4 +550,316 @@ export function readableOpenViewport(
   }
   if (inView) return null;
   return overviewViewport(panels, container);
+}
+
+/**
+ * Desktop area fit (Larry, 2026-12-25 acceptance FAILED): the fixed
+ * design-space defaults (Preview 620 + Files 552 at y=72) waste a
+ * 1920 screen and overflow a 1366 one once the chat column takes its
+ * share, so the opening camera zoomed everything tiny. Panels still
+ * sitting at their untouched inventory defaults were never placed by
+ * the user, so they may be tiled to the REAL visible area: Preview
+ * takes the larger share, the secondary window the rest, both full
+ * height under the slim toolbar, 8px margins — no canvas padding
+ * waste. A panel the user moved or resized is never touched: only
+ * exact-default rects, rects this fit itself produced (passed via
+ * `fittedRects` so a window resize can refit, or recognized as this
+ * area's exact tiles after a reload), and panels reopened from a
+ * fitted tile (tile origin, inventory size — see reopenedFromTile)
+ * are eligible.
+ * `area` is the Board region in board coordinates at the opening
+ * zoom (container / scale, origin at the board origin — never the
+ * panned visible region, or panning would drag the fitted panels
+ * along with the camera, PR #1373 P1).
+ * Returns rect patches by panel id, empty when nothing is eligible.
+ * Pure.
+ */
+/**
+ * True when `rect` is exactly where a fresh default layout seeds this
+ * panel (either project type). Seeding itself moves some panels off
+ * their inventory rect — World starts at Preview's exact spot, so
+ * defaultBoardLayout("game") relocates it — and that seeded spot is
+ * still untouched by the user (PR #1373 World claim). Reset Layout
+ * also restores these rects, which the fit key watches (below).
+ */
+let seededRectsCache: Record<BoardPanelId, BoardRect[]> | null = null;
+export function isSeededDefaultRect(id: BoardPanelId, rect: BoardRect): boolean {
+  if (!seededRectsCache) {
+    seededRectsCache = {} as Record<BoardPanelId, BoardRect[]>;
+    for (const type of ["website", "game"] as BoardProjectType[]) {
+      const layout = defaultBoardLayout(type);
+      for (const pid of BOARD_PANEL_IDS) {
+        (seededRectsCache[pid] ??= []).push(layout.panels[pid].rect);
+      }
+    }
+  }
+  return seededRectsCache[id].some((seeded) => sameRect(rect, seeded));
+}
+
+export const DESKTOP_FIT_MARGIN = 8;
+export const DESKTOP_FIT_TOP = 48;
+export const DESKTOP_FIT_GAP = 8;
+
+export function fitUntouchedDesktopPanels(
+  panels: Record<BoardPanelId, BoardPanelState>,
+  area: BoardSeedArea,
+  fittedRects?: Partial<Record<BoardPanelId, BoardRect>>,
+  opts?: { visibleArea?: BoardSeedArea },
+): Partial<Record<BoardPanelId, BoardRect>> {
+  // Tiling is judged against the board-origin `area` (pan must
+  // never drag fitted panels), but RESCUE is judged against what
+  // the user can actually see: under pan (-60,-400) a reopened
+  // Media at (547,428) is fully visible on screen, and the old
+  // origin-based rescue moved it to (496,256) — header at screen
+  // y=-144 (PR #1373). Defaults to `area` (unpanned).
+  const visible = opts?.visibleArea ?? area;
+  const visibleX = visible.x ?? 0;
+  const visibleY = visible.y ?? 0;
+  if (area.width < 640 || area.height < 400) return {};
+  const originX = area.x ?? 0;
+  const originY = area.y ?? 0;
+  const usableW = Math.round(area.width) - DESKTOP_FIT_MARGIN * 2;
+  const height = Math.max(
+    BOARD_MIN_PANEL_HEIGHT,
+    Math.round(area.height) - DESKTOP_FIT_TOP - DESKTOP_FIT_MARGIN,
+  );
+  const y = originY + DESKTOP_FIT_TOP;
+  const previewW = Math.round((usableW - DESKTOP_FIT_GAP) * 0.58);
+  const secondaryW = usableW - DESKTOP_FIT_GAP - previewW;
+  const secondaryX = originX + DESKTOP_FIT_MARGIN + previewW + DESKTOP_FIT_GAP;
+  const secondarySplitH = Math.round((height - DESKTOP_FIT_GAP) * 0.62);
+  // The exact tiles this fit produces for the current area, per
+  // role. Recognizing them (not only the caller's fittedRects
+  // memory) keeps a persisted tile eligible after a reload, when
+  // that memory starts empty.
+  const tileRects = (id: BoardPanelId): BoardRect[] => {
+    if (id === "preview") {
+      return [
+        { x: originX + DESKTOP_FIT_MARGIN, y, width: previewW, height },
+        { x: originX + DESKTOP_FIT_MARGIN, y, width: usableW, height },
+      ];
+    }
+    if (id === "files" || id === "world") {
+      return [
+        { x: secondaryX, y, width: secondaryW, height },
+        { x: secondaryX, y, width: secondaryW, height: secondarySplitH },
+      ];
+    }
+    if (id === "media") {
+      return [
+        {
+          x: secondaryX,
+          y: y + secondarySplitH + DESKTOP_FIT_GAP,
+          width: secondaryW,
+          height: height - DESKTOP_FIT_GAP - secondarySplitH,
+        },
+      ];
+    }
+    return [];
+  };
+  // Reopened-from-tile signature (PR #1373 reopened Media claim):
+  // openPanel keeps a closed panel's position but restores its
+  // inventory size, so a panel closed at its fitted tile reopens at
+  // the tile origin with the inventory size — Media at (547, 428)
+  // sized 436x400 on a 940x664 Board, past the right and bottom
+  // edges. That rect matches neither the tile nor the fitted rect,
+  // so the fit read it as a user-moved blocker and left it
+  // offscreen. The signature is exact: tile/fitted origin plus
+  // inventory size. A panel the user dragged elsewhere never
+  // matches, so user placements stay untouched.
+  const reopenedFromTile = (id: BoardPanelId): boolean => {
+    const panel = panels[id];
+    if (!panel.open || panel.minimized || panel.maximized) return false;
+    // Explicit ownership (PR #1373): a panel the user touched is
+    // never claimed by signature — user-resized Files reopened at
+    // its tile origin and user-moved Media on its tile row both
+    // matched the signatures below and snapped back / forgot the
+    // user's position. A fit-owned panel needs no signature: its
+    // reopen rect is the fit's own tile with the inventory size
+    // restored by openPanel, wherever the Board size now stands.
+    if (panel.fitOwned === false) return false;
+    if (panel.fitOwned === true) return true;
+    const def = boardDefinition(id).defaultRect;
+    if (panel.rect.width !== def.width || panel.rect.height !== def.height) return false;
+    const fitted = fittedRects?.[id];
+    const candidates = [...(fitted ? [fitted] : []), ...tileRects(id)];
+    return candidates.some((tile) => {
+      if (panel.rect.x === tile.x && panel.rect.y === tile.y) return true;
+      // Already-persisted clamp shift (layouts saved before the
+      // clamp stopped rewriting closed panels): the shrink rescue
+      // shifted the closed tile left/up, then reopen restored the
+      // inventory size at the shifted origin — Media (495,428)
+      // 436x400 on an 880 Board. Signature: still on the tile row
+      // (or column), shifted only toward the origin, and now
+      // overflowing the edge the clamp was protecting. A panel
+      // the user dragged to a different row never matches.
+      const overflowsRight =
+        panel.rect.x + panel.rect.width > visibleX + Math.round(visible.width);
+      const overflowsBottom =
+        panel.rect.y + panel.rect.height > visibleY + Math.round(visible.height);
+      return (
+        (panel.rect.y === tile.y && panel.rect.x < tile.x && overflowsRight) ||
+        (panel.rect.x === tile.x && panel.rect.y < tile.y && overflowsBottom) ||
+        (panel.rect.x < tile.x && panel.rect.y < tile.y && overflowsRight && overflowsBottom)
+      );
+    });
+  };
+  const eligible = (id: BoardPanelId): boolean => {
+    const panel = panels[id];
+    if (!panel.open || panel.minimized || panel.maximized) return false;
+    // Explicit ownership first (PR #1373): user-touched panels are
+    // never eligible whatever their rect matches; fit-owned panels
+    // stay eligible across reloads and Board sizes where no rect
+    // signature or in-memory fitted rect survives. Signatures below
+    // are only the legacy fallback for layouts saved before
+    // ownership was persisted.
+    if (panel.fitOwned === false) return false;
+    if (panel.fitOwned === true) return true;
+    const def = boardDefinition(id).defaultRect;
+    const fitted = fittedRects?.[id];
+    // Clamp-shifted fitted panel: the shrink rescue shifted an
+    // OPEN fitted tile left/up (size unchanged, edge flush with
+    // the visible region). It is still fit-owned — treating it
+    // as user-moved blocked retiling of the whole column when
+    // Media reopened after a chat widen (PR #1373 matrix).
+    const clampShiftedFitted =
+      fitted !== undefined &&
+      panel.rect.width === fitted.width &&
+      panel.rect.height === fitted.height &&
+      panel.rect.x <= fitted.x &&
+      panel.rect.y <= fitted.y &&
+      (panel.rect.x + panel.rect.width >=
+        visibleX + Math.round(visible.width) - DESKTOP_FIT_MARGIN ||
+        panel.rect.y + panel.rect.height >=
+          visibleY + Math.round(visible.height) - DESKTOP_FIT_MARGIN);
+    return (
+      sameRect(panel.rect, def) ||
+      isSeededDefaultRect(id, panel.rect) ||
+      (fitted ? sameRect(panel.rect, fitted) : false) ||
+      clampShiftedFitted ||
+      tileRects(id).some((tile) => sameRect(panel.rect, tile)) ||
+      reopenedFromTile(id)
+    );
+  };
+  // A reopened-from-tile panel the tiling itself does not place
+  // (its tile partner is closed, Preview was user-moved, or a
+  // blocker vetoes the fit) still must not sit past the Board
+  // edges: pull it fully inside, keeping its full inventory size.
+  // Onscreen reopened panels keep their exact rect.
+  const rescuedRect = (id: BoardPanelId): BoardRect | null => {
+    const panel = panels[id];
+    if (!panel.open || panel.minimized || panel.maximized) return null;
+    const rect = panel.rect;
+    const overflows =
+      rect.x < visibleX + DESKTOP_FIT_MARGIN ||
+      rect.y < visibleY + DESKTOP_FIT_MARGIN ||
+      rect.x + rect.width > visibleX + Math.round(visible.width) - DESKTOP_FIT_MARGIN ||
+      rect.y + rect.height > visibleY + Math.round(visible.height) - DESKTOP_FIT_MARGIN;
+    if (!overflows) return null;
+    // Fit-owned signatures only — a user-moved panel keeps its
+    // rect even when clipped. Three families: reopened from a
+    // tile (above), untouched inventory/seeded rect summoned
+    // onto a smaller Board (website Media at 1152,384 on a 940
+    // Board — header controls past the edge), and a stale tile
+    // from a wider Board restored after shrink+reload (bottom
+    // edge still flush at the fit margin, origin in the
+    // secondary half, right edge now past the Board).
+    const def = boardDefinition(id).defaultRect;
+    const untouched = sameRect(rect, def) || isSeededDefaultRect(id, rect);
+    const staleTile =
+      rect.y + rect.height === originY + Math.round(area.height) - DESKTOP_FIT_MARGIN &&
+      rect.x >= originX + Math.round(area.width) / 2 &&
+      rect.x + rect.width > visibleX + Math.round(visible.width) - DESKTOP_FIT_MARGIN;
+    // User-owned panels are never rescued, even clipped at a
+    // signature rect; fit-owned panels always are (reopenedFromTile
+    // already encodes both). Legacy layouts use the signatures.
+    if (panel.fitOwned === false) return null;
+    if (panel.fitOwned !== true && !reopenedFromTile(id) && !untouched && !staleTile) return null;
+    return clampRectInsideArea(rect, {
+      x: visibleX + DESKTOP_FIT_MARGIN,
+      y: visibleY + DESKTOP_FIT_MARGIN,
+      width: Math.round(visible.width) - DESKTOP_FIT_MARGIN * 2,
+      height: Math.round(visible.height) - DESKTOP_FIT_MARGIN * 2,
+    });
+  };
+  const finish = (
+    patches: Partial<Record<BoardPanelId, BoardRect>>,
+  ): Partial<Record<BoardPanelId, BoardRect>> => {
+    const next = { ...patches };
+    for (const id of ["preview", "files", "world", "media"] as BoardPanelId[]) {
+      if (next[id]) continue;
+      const rescued = rescuedRect(id);
+      if (rescued) next[id] = rescued;
+    }
+    return next;
+  };
+  // Website: Preview + Files. Game: Preview + World (Media summoned).
+  const secondary: BoardPanelId | null = eligible("files")
+    ? "files"
+    : eligible("world")
+      ? "world"
+      : null;
+  if (!eligible("preview")) return finish({});
+  // Open windows this fit does not move are blockers, never victims
+  // (PR #1373 P1): a Files window the shrink-rescue clamp shifted a
+  // few px no longer matches its fitted rect, so it reads as
+  // user-moved — expanding Preview across it buried Files. Chat is
+  // excluded: in the hybrid it is the fixed column, not a board
+  // window, and its ghost rect must not constrain the fit.
+  // Game seeds THREE untouched windows (Preview, Media, World):
+  // Media tiles under World in the secondary column instead of
+  // blocking the fit or being buried by it (PR #1373 World claim).
+  const tertiary: BoardPanelId | null =
+    secondary === "world" && eligible("media") ? "media" : null;
+  // A reopened-from-tile blocker is judged at its rescued rect —
+  // where finish() will actually land it — not its offscreen rect.
+  const blockers = BOARD_PANEL_IDS.filter(
+    (id) =>
+      id !== "preview" &&
+      id !== "chat" &&
+      id !== secondary &&
+      id !== tertiary &&
+      panels[id].open &&
+      !panels[id].minimized,
+  ).map((id) => rescuedRect(id) ?? panels[id].rect);
+  if (!secondary) {
+    let rect: BoardRect = { x: originX + DESKTOP_FIT_MARGIN, y, width: usableW, height };
+    for (const blocker of blockers) {
+      if (!rectsOverlap(rect, blocker)) continue;
+      if (blocker.x - DESKTOP_FIT_GAP - rect.x >= BOARD_MIN_PANEL_WIDTH) {
+        rect = { ...rect, width: blocker.x - DESKTOP_FIT_GAP - rect.x };
+      } else if (blocker.y - DESKTOP_FIT_GAP - rect.y >= BOARD_MIN_PANEL_HEIGHT) {
+        rect = { ...rect, height: blocker.y - DESKTOP_FIT_GAP - rect.y };
+      } else {
+        return finish({});
+      }
+    }
+    return finish({ preview: rect });
+  }
+  const secondaryH = tertiary ? secondarySplitH : height;
+  const patches: Partial<Record<BoardPanelId, BoardRect>> = {
+    preview: { x: originX + DESKTOP_FIT_MARGIN, y, width: previewW, height },
+    [secondary]: {
+      x: secondaryX,
+      y,
+      width: secondaryW,
+      height: secondaryH,
+    },
+  };
+  if (tertiary) {
+    patches[tertiary] = {
+      x: secondaryX,
+      y: y + secondaryH + DESKTOP_FIT_GAP,
+      width: secondaryW,
+      height: height - DESKTOP_FIT_GAP - secondaryH,
+    };
+  }
+  // A third open window already sitting in the tile area keeps its
+  // place: skip the fit rather than bury it under a tiled panel.
+  for (const blocker of blockers) {
+    if (Object.values(patches).some((rect) => rect && rectsOverlap(rect, blocker))) {
+      return finish({});
+    }
+  }
+  return finish(patches);
 }

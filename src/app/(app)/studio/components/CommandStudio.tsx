@@ -687,6 +687,9 @@ function CommandStudioContent() {
   // ever written is the sheet's own drag-follow offset while a
   // finger is on its handle — cosmetic, never layout state.
   const [boardNarrow, setBoardNarrow] = useState(false);
+  // Desktop chat column width (Larry, 2026-12-25): resizable divider,
+  // default 420 so the Board keeps the larger share at 1366px too.
+  const [chatColumnWidth, setChatColumnWidth] = useState(420);
   const [boardNarrowOpen, setBoardNarrowOpen] = useState(false);
   // Phone top-bar slimming (Larry, 2026-12-18): this state began as
   // the lifted owner of the chat panel's Chat / Jobs tab so the slim
@@ -5121,11 +5124,14 @@ function CommandStudioContent() {
                         // pull-up tab below it stay docked at the
                         // column's end. No bottom anchor, no hug.
                         "flex min-h-0 min-w-0 flex-1 flex-col"
-                      : "flex min-h-0 w-[460px] max-w-[42vw] shrink-0 flex-col border-r"
+                      : "flex min-h-0 shrink-0 flex-col"
                   }
                   style={{
                     borderColor: "var(--studio-border)",
                     backgroundColor: "var(--studio-surface)",
+                    ...(boardNarrow
+                      ? {}
+                      : { width: chatColumnWidth, maxWidth: "42vw", minWidth: 320 }),
                   }}
                 >
                   <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -5191,6 +5197,67 @@ function CommandStudioContent() {
                     </button>
                   )}
                 </aside>
+                {!boardNarrow && (
+                  <div
+                    data-testid="studio-chat-board-divider"
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Resize chat column"
+                    tabIndex={0}
+                    className="w-1.5 shrink-0 cursor-col-resize touch-none border-r hover:bg-white/10 focus:bg-white/10 focus:outline-none"
+                    style={{ borderColor: "var(--studio-border)" }}
+                    onPointerDown={(event) => {
+                      // Stored width must never exceed the visible
+                      // 42vw cap, or shrinking it has no visible
+                      // effect and the divider feels dead (PR #1373).
+                      const maxWidth = Math.max(
+                        320,
+                        Math.min(560, Math.floor(window.innerWidth * 0.42)),
+                      );
+                      const clampWidth = (w: number) =>
+                        Math.min(maxWidth, Math.max(320, w));
+                      const startX = event.clientX;
+                      const startWidth = clampWidth(chatColumnWidth);
+                      // Pointer capture keeps move/up flowing to the
+                      // divider even over the Preview iframe, where a
+                      // release would otherwise be swallowed and the
+                      // drag would keep resizing on return (PR #1373).
+                      try {
+                        event.currentTarget.setPointerCapture(event.pointerId);
+                      } catch {
+                        // Capture is best-effort; window listeners below
+                        // still end the drag on up/cancel/blur.
+                      }
+                      const onMove = (move: PointerEvent) => {
+                        setChatColumnWidth(
+                          clampWidth(startWidth + move.clientX - startX),
+                        );
+                      };
+                      const onEnd = () => {
+                        window.removeEventListener("pointermove", onMove);
+                        window.removeEventListener("pointerup", onEnd);
+                        window.removeEventListener("pointercancel", onEnd);
+                        window.removeEventListener("blur", onEnd);
+                      };
+                      window.addEventListener("pointermove", onMove);
+                      window.addEventListener("pointerup", onEnd);
+                      window.addEventListener("pointercancel", onEnd);
+                      window.addEventListener("blur", onEnd);
+                    }}
+                    onKeyDown={(event) => {
+                      const maxWidth = Math.max(
+                        320,
+                        Math.min(560, Math.floor(window.innerWidth * 0.42)),
+                      );
+                      if (event.key === "ArrowLeft")
+                        setChatColumnWidth((w) =>
+                          Math.max(320, Math.min(w, maxWidth) - 16),
+                        );
+                      if (event.key === "ArrowRight")
+                        setChatColumnWidth((w) => Math.min(maxWidth, w + 16));
+                    }}
+                  />
+                )}
                 <div
                   data-testid="studio-hybrid-board-region"
                   className={
