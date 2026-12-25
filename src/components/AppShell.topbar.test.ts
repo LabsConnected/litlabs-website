@@ -152,3 +152,16 @@ describe("Mobile main menu renders the edge fade under its contract", () => {
     expect(source).toContain("overflow-x-auto");
   });
 });
+
+describe("narrow desktop header cannot crop", () => {
+  const source = readFileSync(join(__dirname, "AppShell.tsx"), "utf8");
+  it("nav is icon-only below xl with labels restored at xl", () => {
+    expect(source).toContain("hidden whitespace-nowrap xl:inline");
+    expect(source).toContain("aria-label={item.label}");
+  });
+  it("status and balance yield before the identity cluster", () => {
+    expect(source).toContain("uppercase tracking-wider xl:inline");
+    expect(source).toContain("whitespace-nowrap text-[11px] font-bold lg:block");
+    expect(source).not.toContain("min-w-0 items-center gap-2 overflow-hidden"); // PR #1374: row must not clip avatar dropdown
+  });
+});

@@ -530,38 +530,138 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(
       column.compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    // Resizable chat column (Larry, 2026-12-25): 420px default so the
-    // Board keeps the larger share, divider present on desktop.
-    expect(column.style.width).toBe("420px");
-    expect(column.style.maxWidth).toBe("42vw");
+    // Chat-dominant shell (Larry, 2026-12-25): chat rules by
+    // default, Board hidden until a tool is summoned.
+    expect(column.className).toContain("flex-1");
+    expect(region.className).toContain("hidden");
     expect(screen.getByTestId("studio-chat-board-divider")).toBeTruthy();
-    expect(column.className).toContain("shrink-0");
-    expect(region.className).toContain("flex-1");
+    expect(column.className).toContain("flex-1");
   });
 
   it("PR #1373: divider drag ends on pointercancel — no resize after release", async () => {
     await renderStudioShell();
+    fireEvent.click(screen.getByTestId("studio-summon-preview"));
     const divider = screen.getByTestId("studio-chat-board-divider");
     const column = screen.getByTestId("studio-hybrid-chat-column");
-    fireEvent.pointerDown(divider, { clientX: 420, pointerId: 1 });
-    fireEvent.pointerMove(window, { clientX: 500, pointerId: 1 });
-    expect(column.style.width).toBe("500px");
+    fireEvent.pointerDown(divider, { clientX: 640, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: 720, pointerId: 1 });
+    expect(column.style.width).toBe("720px");
     fireEvent.pointerCancel(window, { pointerId: 1 });
-    fireEvent.pointerMove(window, { clientX: 620, pointerId: 1 });
-    expect(column.style.width).toBe("500px");
+    fireEvent.pointerMove(window, { clientX: 840, pointerId: 1 });
+    expect(column.style.width).toBe("720px");
   });
 
-  it("PR #1373: at 1100px stored chat width never exceeds the 42vw cap, ArrowLeft responds at once", async () => {
+  it("chat width never exceeds the 75vw cap, ArrowLeft responds at once", async () => {
     globalThis.__TEST_VIEWPORT_WIDTH__ = 1100;
     window.innerWidth = 1100;
     await renderStudioShell();
+    fireEvent.click(screen.getByTestId("studio-summon-preview"));
     const divider = screen.getByTestId("studio-chat-board-divider");
     const column = screen.getByTestId("studio-hybrid-chat-column");
-    for (let i = 0; i < 12; i++) fireEvent.keyDown(divider, { key: "ArrowRight" });
-    expect(parseInt(column.style.width)).toBeLessThanOrEqual(462);
+    for (let i = 0; i < 20; i++) fireEvent.keyDown(divider, { key: "ArrowRight" });
+    expect(parseInt(column.style.width)).toBeLessThanOrEqual(825);
     const capped = parseInt(column.style.width);
     fireEvent.keyDown(divider, { key: "ArrowLeft" });
     expect(parseInt(column.style.width)).toBe(capped - 16);
+  });
+
+  it("divider exposes its real value and drag/arrows move the column", async () => {
+    await renderStudioShell();
+    fireEvent.click(screen.getByTestId("studio-summon-preview"));
+    const divider = screen.getByTestId("studio-chat-board-divider");
+    const column = screen.getByTestId("studio-hybrid-chat-column");
+    expect(divider.getAttribute("aria-valuemin")).toBe("320");
+    expect(divider.getAttribute("aria-valuemax")).toBe("900");
+    expect(divider.getAttribute("aria-valuenow")).toBe("640");
+    expect(divider.className).toContain("z-30");
+    fireEvent.keyDown(divider, { key: "ArrowRight" });
+    expect(column.style.width).toBe("656px");
+    expect(divider.getAttribute("aria-valuenow")).toBe("656");
+    fireEvent.keyDown(divider, { key: "ArrowLeft" });
+    expect(column.style.width).toBe("640px");
+    fireEvent.pointerDown(divider, { clientX: 640, pointerId: 2 });
+    fireEvent.pointerMove(window, { clientX: 600, pointerId: 2 });
+    expect(column.style.width).toBe("600px");
+    fireEvent.pointerUp(window, { pointerId: 2 });
+  });
+
+  it("chat-dominant: summon opens Board, hide returns chat full, focus and expand restore", async () => {
+    await renderStudioShell();
+    const column = screen.getByTestId("studio-hybrid-chat-column");
+    const region = screen.getByTestId("studio-hybrid-board-region");
+    expect(region.className).toContain("hidden");
+    fireEvent.click(screen.getByTestId("studio-summon-files"));
+    expect(region.className).not.toContain("hidden");
+    expect(column.style.width).toBe("640px");
+    fireEvent.click(screen.getByTestId("studio-board-collapse-toggle"));
+    expect(region.className).toContain("hidden");
+    expect(column.className).toContain("flex-1");
+    fireEvent.click(screen.getByTestId("studio-preview-focus-toggle"));
+    expect(column.className).toContain("hidden");
+    expect(region.className).not.toContain("hidden");
+    fireEvent.click(screen.getByTestId("studio-preview-focus-toggle"));
+    expect(column.className).not.toContain("hidden");
+    fireEvent.click(screen.getByTestId("studio-chat-expand-toggle"));
+    expect(parseInt(column.style.width)).toBeGreaterThan(640);
+    fireEvent.click(screen.getByTestId("studio-chat-expand-toggle"));
+    expect(column.style.width).toBe("640px");
+  });
+
+  it("PR #1374 family: checks deep link reveals Board on desktop", async () => {
+    stableSearchParams.set("tool", "checks");
+    try {
+      await renderStudioShell();
+      await waitFor(() =>
+        expect(screen.getByTestId("studio-hybrid-board-region").className).not.toContain("hidden"),
+      );
+    } finally { stableSearchParams.set("tool", "chat"); }
+  });
+
+  it("PR #1374 family: 1100px default leaves Board room to tile", async () => {
+    globalThis.__TEST_VIEWPORT_WIDTH__ = 1100; window.innerWidth = 1100;
+    await renderStudioShell();
+    fireEvent.click(screen.getByTestId("studio-summon-preview"));
+    expect(parseInt(screen.getByTestId("studio-hybrid-chat-column").style.width)).toBeLessThanOrEqual(420);
+  });
+
+  it("PR #1374 family: Focus Preview summons a closed Preview", async () => {
+    await renderStudioShell();
+    const scope = Object.values(useBoardLayoutStore.getState().scopes)[0];
+    if (scope) useBoardLayoutStore.getState().closePanel(Object.keys(useBoardLayoutStore.getState().scopes)[0], "preview");
+    fireEvent.click(screen.getByTestId("studio-preview-focus-toggle"));
+    const after = Object.values(useBoardLayoutStore.getState().scopes)[0];
+    expect(after?.panels.preview.open).toBe(true);
+    expect(after?.panels.preview.minimized).toBe(false);
+  });
+
+  it("PR #1374 family: expand/restore keeps custom chat width", async () => {
+    await renderStudioShell();
+    fireEvent.click(screen.getByTestId("studio-summon-preview"));
+    const divider = screen.getByTestId("studio-chat-board-divider");
+    const column = screen.getByTestId("studio-hybrid-chat-column");
+    fireEvent.pointerDown(divider, { clientX: 640, pointerId: 3 });
+    fireEvent.pointerMove(window, { clientX: 720, pointerId: 3 });
+    fireEvent.pointerUp(window, { pointerId: 3 });
+    expect(column.style.width).toBe("720px");
+    fireEvent.click(screen.getByTestId("studio-chat-expand-toggle"));
+    fireEvent.click(screen.getByTestId("studio-chat-expand-toggle"));
+    expect(column.style.width).toBe("720px");
+  });
+
+  it("PR #1374 family: divider inert while Board hidden or Preview focused", async () => {
+    await renderStudioShell();
+    const divider = screen.getByTestId("studio-chat-board-divider");
+    expect(divider.getAttribute("tabindex")).toBe("-1");
+    expect(divider.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.keyDown(divider, { key: "ArrowRight" });
+    fireEvent.click(screen.getByTestId("studio-summon-preview"));
+    expect(screen.getByTestId("studio-hybrid-chat-column").style.width).toBe("640px");
+    expect(divider.getAttribute("tabindex")).toBe("0");
+    fireEvent.click(screen.getByTestId("studio-preview-focus-toggle"));
+    expect(divider.getAttribute("tabindex")).toBe("-1");
+    fireEvent.keyDown(divider, { key: "ArrowRight" });
+    fireEvent.click(screen.getByTestId("studio-preview-focus-toggle"));
+    expect(screen.getByTestId("studio-hybrid-chat-column").style.width).toBe("640px");
   });
 
   it("PR #1373: composer touch targets stay 48px through the touch layout (compact only at lg)", async () => {

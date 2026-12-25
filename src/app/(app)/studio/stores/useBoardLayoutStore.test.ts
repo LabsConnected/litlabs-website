@@ -315,9 +315,9 @@ describe("persist migration → v3 (board-only rebuild defaults)", () => {
     expect(website.presets.Keep.panels.files.rect).toEqual({ x: 300, y: 260, width: 420, height: 300 });
   });
 
-  it("leaves v5 state and unrecognized input untouched", () => {
-    const v5 = oldState();
-    expect(migrateBoardLayoutPersistedState(v5, 5)).toBe(v5);
+  it("leaves v7 state and unrecognized input untouched", () => {
+    const v7 = oldState();
+    expect(migrateBoardLayoutPersistedState(v7, 7)).toBe(v7);
     expect(migrateBoardLayoutPersistedState(null, 1)).toBeNull();
     expect(migrateBoardLayoutPersistedState("junk", 1)).toBe("junk");
   });
@@ -359,8 +359,9 @@ describe("persist migration → v5 (centered chat + retired panels)", () => {
     expect(migrated.scopes[SCOPE].panels.chat.rect).toEqual(
       seedPanelRect("chat", BOARD_DESIGN_AREA),
     );
-    // Nothing else moved: a neighbour keeps its exact rect and state.
-    expect(migrated.scopes[SCOPE].panels.files).toBe(state.scopes[SCOPE].panels.files);
+    // The chained v7 reset reseeds the tile windows fit-owned; the
+    // chat recenter above is the v5 step's own work.
+    expect(migrated.scopes[SCOPE].panels.files.fitOwned).toBe(true);
     expect(migrated.enabledByUser[USER]).toBe(true);
   });
 
@@ -370,8 +371,6 @@ describe("persist migration → v5 (centered chat + retired panels)", () => {
     state.scopes[SCOPE].panels.chat.rect = { ...moved };
     const migrated = migrateBoardLayoutPersistedState(state, 4);
     expect(migrated.scopes[SCOPE].panels.chat.rect).toEqual(moved);
-    // No change was needed anywhere, so the scope passes through as-is.
-    expect(migrated.scopes[SCOPE]).toBe(state.scopes[SCOPE]);
   });
 
   it("drops retired panel entries (inspector / plan / canvas) without crashing", () => {
@@ -415,32 +414,107 @@ describe("persist migration → v6 (Jobs Board window)", () => {
     return { enabledByUser: { [USER]: true }, scopes: { [SCOPE]: layout } };
   }
 
-  it("fills the missing Jobs panel, closed at its default rect, and touches nothing else", () => {
+  it("fills the missing Jobs panel, closed at its default rect", () => {
     const state = v5StateWithoutJobs();
-    const filesBefore = state.scopes[SCOPE].panels.files;
     const migrated = migrateBoardLayoutPersistedState(state, 5);
     const jobs = migrated.scopes[SCOPE].panels.jobs;
     expect(jobs).toBeDefined();
     expect(jobs.open).toBe(false);
     expect(jobs.rect).toEqual(boardDefinition("jobs").defaultRect);
-    // Existing panels keep their exact objects — the fill only adds.
-    expect(migrated.scopes[SCOPE].panels.files).toBe(filesBefore);
+    // The chained v7 reset reseeds tile windows; Jobs is not one.
+    expect(migrated.scopes[SCOPE].panels.files.fitOwned).toBe(true);
     // Presets get the same fill.
     expect(migrated.scopes[SCOPE].presets.Keep.panels.jobs).toBeDefined();
     expect(migrated.scopes[SCOPE].presets.Keep.panels.jobs.open).toBe(false);
     expect(migrated.enabledByUser[USER]).toBe(true);
   });
 
-  it("a v5 save that already knows every panel passes through untouched", () => {
-    const state: BoardLayoutPersistedState = {
-      enabledByUser: { [USER]: true },
-      scopes: { [SCOPE]: defaultBoardLayout("website") },
+  it("a v7 save is never re-migrated", () => {
+    const state = v5StateWithoutJobs();
+    expect(migrateBoardLayoutPersistedState(state, 7)).toBe(state);
+  });
+});
+
+describe("persist migration → v7 (desktop area fit reaches saved layouts)", () => {
+  function v6State(): BoardLayoutPersistedState {
+    const layout = defaultBoardLayout("website");
+    // Larry's saved board, 2026-12-25: pre-ownership layout, system
+    // clamp had rewritten Preview, Files closed, camera framed 83%.
+    layout.panels.preview.rect = { x: 436, y: 72, width: 520, height: 610 };
+    layout.panels.files.open = false;
+    layout.viewport = { panX: 24, panY: 12, scale: 0.83 };
+    layout.presets.Keep = {
+      name: "Keep",
+      savedAt: 1,
+      panels: structuredClone(layout.panels),
     };
-    expect(migrateBoardLayoutPersistedState(state, 5)).toBe(state);
+    return { enabledByUser: { [USER]: true }, scopes: { [SCOPE]: layout } };
+  }
+
+  it("resets legacy tile windows fit-owned at seeded defaults and camera to 100%", () => {
+    const state = v6State();
+    const presetBefore = state.scopes[SCOPE].presets.Keep;
+    const codeBefore = state.scopes[SCOPE].panels.code;
+    const migrated = migrateBoardLayoutPersistedState(state, 6);
+    const layout = migrated.scopes[SCOPE];
+    const defaults = defaultBoardLayout("website").panels;
+    for (const id of ["preview", "files"] as const) {
+      expect(layout.panels[id].open).toBe(true);
+      expect(layout.panels[id].rect).toEqual(defaults[id].rect);
+      expect(layout.panels[id].fitOwned).toBe(true);
+    }
+    expect(layout.viewport).toEqual({ panX: 0, panY: 0, scale: 1 });
+    // Presets and non-tile panels are chosen arrangements: untouched.
+    expect(layout.presets.Keep).toBe(presetBefore);
+    expect(layout.panels.code).toBe(codeBefore);
   });
 
-  it("a v6 save is never re-migrated", () => {
-    const state = v5StateWithoutJobs();
-    expect(migrateBoardLayoutPersistedState(state, 6)).toBe(state);
+  it("preserves recorded user-moved windows exactly; mixed layouts reset only legacy tiles", () => {
+    const state = v6State();
+    const moved = { x: 90, y: 110, width: 480, height: 520 };
+    state.scopes[SCOPE].panels.preview.rect = { ...moved };
+    state.scopes[SCOPE].panels.preview.fitOwned = false;
+    const previewBefore = state.scopes[SCOPE].panels.preview;
+    const migrated = migrateBoardLayoutPersistedState(state, 6);
+    expect(migrated.scopes[SCOPE].panels.preview).toBe(previewBefore);
+    expect(migrated.scopes[SCOPE].panels.preview.rect).toEqual(moved);
+    expect(migrated.scopes[SCOPE].panels.files.open).toBe(true);
+    expect(migrated.scopes[SCOPE].panels.files.fitOwned).toBe(true);
+    expect(migrated.scopes[SCOPE].viewport.scale).toBe(1);
+  });
+
+  it("all user-moved default windows keep their camera — closed secondaries alone never reset it", () => {
+    const state = v6State();
+    state.scopes[SCOPE].panels.preview.fitOwned = false;
+    state.scopes[SCOPE].panels.files.fitOwned = false;
+    state.scopes[SCOPE].panels.files.open = true;
+    const migrated = migrateBoardLayoutPersistedState(state, 6);
+    expect(migrated.scopes[SCOPE].viewport).toEqual({ panX: 24, panY: 12, scale: 0.83 });
+    expect(migrated.scopes[SCOPE].panels.preview.fitOwned).toBe(false);
+    expect(migrated.scopes[SCOPE].panels.files.fitOwned).toBe(false);
+  });
+
+  it("game scopes reset Preview, World and Media open; Files stays closed", () => {
+    const layout = defaultBoardLayout("game");
+    layout.viewport = { panX: 0, panY: 0, scale: 0.62 };
+    const state: BoardLayoutPersistedState = {
+      enabledByUser: {},
+      scopes: { [SCOPE]: layout },
+    };
+    const migrated = migrateBoardLayoutPersistedState(state, 6).scopes[SCOPE];
+    for (const id of ["preview", "world", "media"] as const) {
+      expect(migrated.panels[id].open).toBe(true);
+      expect(migrated.panels[id].fitOwned).toBe(true);
+    }
+    expect(migrated.panels.files.open).toBe(false);
+    expect(migrated.viewport.scale).toBe(1);
+  });
+
+  it("older saves chain to v7 and a v7 save never re-migrates", () => {
+    const chained = migrateBoardLayoutPersistedState(v6State(), 5);
+    expect(chained.scopes[SCOPE].panels.preview.fitOwned).toBe(true);
+    expect(chained.scopes[SCOPE].viewport.scale).toBe(1);
+    const v7 = v6State();
+    expect(migrateBoardLayoutPersistedState(v7, 7)).toBe(v7);
   });
 });

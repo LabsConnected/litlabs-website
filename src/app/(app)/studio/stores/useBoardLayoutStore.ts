@@ -194,7 +194,60 @@ function fillMissingInventoryPanels(layout: BoardLayoutState): BoardLayoutState 
   return { ...layout, panels, presets };
 }
 
-export function migrateBoardLayoutPersistedState(
+/**
+ * v6 → v7 (desktop area fit, Larry 2026-12-25): PR #1373's fit only
+ * claims panels it can prove are untouched, but a layout saved before
+ * fit ownership existed carries no marker at all — and system moves
+ * (the shrink clamp, readable-open framing) had already rewritten its
+ * rects and camera (Larry's board reopened at a saved 83% with the
+ * old small Preview, looking exactly like the pre-fit layout). This
+ * one-time migration resets the four desktop tile windows
+ * (Preview / Files / World / Media) that are NOT recorded as
+ * user-moved back to their seeded defaults, marks them fit-owned so
+ * the live fit tiles them to the real Board area, and returns the
+ * camera to 100% so the fitted tiles open full size.
+ *
+ * A panel with fitOwned:false is a recorded user arrangement and is
+ * preserved exactly, object identity included. Every non-tile panel
+ * and every preset is untouched — a preset is a chosen arrangement.
+ * The camera resets only when a tile window that was open, or is
+ * default-open for the project type, actually migrated; resetting
+ * closed secondary windows alone never moves a user's camera.
+ * Runs exactly once: v7 saves (including a deliberate 83% zoom or a
+ * hand-moved window recorded after this migration) never re-migrate.
+ */
+const DESKTOP_TILE_PANEL_IDS: BoardPanelId[] = ["preview", "files", "world", "media"];
+
+function migrateLayoutV6ToV7(layout: BoardLayoutState): BoardLayoutState {
+  if (!layout || !layout.panels) return layout;
+  const defaults = defaultBoardLayout(layout.projectType ?? "website").panels;
+  let panels = layout.panels;
+  let resetCamera = false;
+  for (const id of DESKTOP_TILE_PANEL_IDS) {
+    const panel = layout.panels[id];
+    if (!panel || panel.fitOwned === false) continue;
+    const seeded = defaults[id];
+    if (panel.open || seeded.open) resetCamera = true;
+    if (panels === layout.panels) panels = { ...layout.panels };
+    panels[id] = {
+      ...seeded,
+      rect: { ...seeded.rect },
+      // Keep the user's stacking order; only geometry/open state reset.
+      z: panel.z,
+      fitOwned: true,
+    };
+  }
+  if (panels === layout.panels) return layout;
+  return {
+    ...layout,
+    panels,
+    ...(resetCamera
+      ? { viewport: { panX: 0, panY: 0, scale: 1 }, overviewReturnViewport: null }
+      : null),
+  };
+}
+
+function migrateBoardLayoutPersistedStateToV6(
   persistedState: unknown,
   version: number,
 ): BoardLayoutPersistedState {
@@ -279,6 +332,34 @@ export function migrateBoardLayoutPersistedState(
       }),
     );
   }
+  return { ...state, scopes };
+}
+
+export function migrateBoardLayoutPersistedState(
+  persistedState: unknown,
+  version: number,
+): BoardLayoutPersistedState {
+  if (
+    version >= 7 ||
+    !persistedState ||
+    typeof persistedState !== "object" ||
+    !("scopes" in persistedState) ||
+    !persistedState.scopes ||
+    typeof persistedState.scopes !== "object"
+  ) {
+    return persistedState as BoardLayoutPersistedState;
+  }
+  // Every older save chains through the v6 shape first, then the
+  // one-time desktop-fit reset lands it fully current.
+  const state = migrateBoardLayoutPersistedStateToV6(persistedState, version);
+  let changed = false;
+  const scopes: Record<string, BoardLayoutState> = {};
+  for (const [key, layout] of Object.entries(state.scopes)) {
+    const migrated = migrateLayoutV6ToV7(layout);
+    if (migrated !== layout) changed = true;
+    scopes[key] = migrated;
+  }
+  if (!changed) return state;
   return { ...state, scopes };
 }
 
@@ -628,7 +709,7 @@ export const useBoardLayoutStore = create<BoardLayoutStore>()(
     }),
     {
       name: BOARD_LAYOUT_STORAGE_KEY,
-      version: 6,
+      version: 7,
       migrate: migrateBoardLayoutPersistedState,
       partialize: (s) => ({ enabledByUser: s.enabledByUser, scopes: s.scopes }),
     },
