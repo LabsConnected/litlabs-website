@@ -1183,8 +1183,6 @@ export default function CommandComposer({
           all, so a second <litt-voice-orb> can never appear. */}
       {isOrbOwner && orbUiOpen && !orbHidden && (
         <VoiceOrbPanel
-          voicePreset={voicePreset}
-          onSelectVoicePreset={chooseVoicePreset}
           onHide={() => setOrbSurface("mini")}
           onClose={() => setOrbSurface("closed")}
         />

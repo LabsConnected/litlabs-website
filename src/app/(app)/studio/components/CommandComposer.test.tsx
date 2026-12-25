@@ -1015,3 +1015,21 @@ describe("CommandComposer — browser without voice support (in-app WebView)", (
     expect(screen.queryByTestId("mic-error-status")).toBeNull();
   });
 });
+
+describe("CommandComposer — voice orb props contract", () => {
+  it("passes only onHide/onClose to VoiceOrbPanel; presets live in settings", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const source = fs.readFileSync(
+      path.join(process.cwd(), "src/app/(app)/studio/components/CommandComposer.tsx"),
+      "utf8",
+    );
+    const orbJsx = source.match(/<VoiceOrbPanel[\s\S]*?\/>/)?.[0] ?? "";
+    expect(orbJsx).toContain("onHide=");
+    expect(orbJsx).toContain("onClose=");
+    expect(orbJsx).not.toContain("voicePreset=");
+    expect(orbJsx).not.toContain("onSelectVoicePreset=");
+    // Preset switching itself is preserved through the settings path.
+    expect(source).toContain("onSelectVoicePreset={chooseVoicePreset}");
+  });
+});
