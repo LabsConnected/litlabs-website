@@ -3627,7 +3627,7 @@ function isEditShapedRequest(text: string): boolean {
  *  in this set — that was the round-3 defect. */
 function isExplicitImageWork(text: string): boolean {
   return (
-    /\b(?:add|insert|include|replace|swap|change|update|upload|put|use)\b[^.!?]*\b(?:images?|photos?|pictures?|gallery|hero\s+image|banner)\b/i.test(
+    /\b(?:add|insert|include|replace|swap|change|update|upload|put|use|generate|create)\b[^.!?]*\b(?:images?|photos?|pictures?|gallery|hero\s+image|banner)\b/i.test(
       text,
     ) ||
     /\bmore\s+(?:photos?|images?|pictures?)\b/i.test(text) ||

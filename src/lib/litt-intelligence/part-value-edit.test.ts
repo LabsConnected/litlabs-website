@@ -146,4 +146,29 @@ describe("P0-4 — deterministic compose precompute never fires for the family",
     // Edit naming the site as context stays an edit.
     expect(isMakeTurnPartValueEdit("make the header blue on my website")).toBe(true);
   });
+
+  it("site-as-context and negated rebuilds stay edits, never rebuild offers", () => {
+    expect(isMakeTurnPartValueEdit("Make the homepage header blue")).toBe(true);
+    expect(isMakeTurnPartValueEdit("Don\u2019t rebuild the site. Make the header blue.")).toBe(true);
+    expect(isMakeTurnPartValueEdit("Do not rebuild the site, just make the header blue")).toBe(true);
+    expect(
+      deterministicComposeResponse(
+        [{ role: "user", content: "Make the homepage header blue" }] as never[],
+        composeTools,
+      ),
+    ).toBeNull();
+    expect(
+      deterministicComposeResponse(
+        [{ role: "user", content: "Don\u2019t rebuild the site. Make the header blue." }] as never[],
+        composeTools,
+      ),
+    ).toBeNull();
+  });
+
+  it("a style edit that also asks to generate an image is not text-only", () => {
+    expect(
+      isTextOnlyEditRequest("Make the header blue and generate a photo of a dog for the hero"),
+    ).toBe(false);
+    expect(isTextOnlyEditRequest("Make the header blue")).toBe(true);
+  });
 });

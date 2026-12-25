@@ -251,13 +251,35 @@ const MAKE_TURN_PART_VALUE = new RegExp(
  * decided the turn is an execution turn.
  */
 const EXPLICIT_SITE_BUILD =
-  /\b(?:build|create|rebuild|redesign|make)\b\s+(?:me\s+|us\s+)?(?:a\s+|an\s+|the\s+|my\s+|our\s+)?(?:\w+\s+){0,2}?(?:website|site|homepage|landing\s+page|web\s?page|page)\b/i;
+  /\b(?:build|create|rebuild|redesign|make)\b\s+(?:me\s+|us\s+)?(?:a\s+|an\s+|the\s+|my\s+|our\s+)?(?:\w+\s+){0,2}?(?:website|site|homepage|landing\s+page|web\s?page|page)\b/gi;
+
+const PART_AFTER_SITE = new RegExp(`^\\s+(?:${PART_VALUE_PARTS})\\b`, "i");
+const NEGATED_BUILD = /\b(?:don['\u2019]t|do\s+not|never|shouldn['\u2019]t|without)\b[^.!?]*$/i;
+
+function hasExplicitSiteBuild(message: string): boolean {
+  for (const match of message.matchAll(EXPLICIT_SITE_BUILD)) {
+    const start = match.index ?? 0;
+    const clauseStart = Math.max(
+      message.lastIndexOf(".", start - 1),
+      message.lastIndexOf("!", start - 1),
+      message.lastIndexOf("?", start - 1),
+    );
+    // "Don't rebuild the site. Make the header blue." refuses a
+    // build; it does not request one.
+    if (NEGATED_BUILD.test(message.slice(clauseStart + 1, start))) continue;
+    // "Make the homepage header blue" names the homepage as the
+    // part's context, not as the thing being built.
+    if (PART_AFTER_SITE.test(message.slice(start + match[0].length))) continue;
+    return true;
+  }
+  return false;
+}
 
 export function isMakeTurnPartValueEdit(message: string): boolean {
   // Styled explicit builds stay builds: "Make a website with a
   // header in blue" and "Build a website for my bakery. Make the
   // header blue." must keep the deterministic compose fallback.
-  if (EXPLICIT_SITE_BUILD.test(message)) return false;
+  if (hasExplicitSiteBuild(message)) return false;
   return MAKE_TURN_PART_VALUE.test(message);
 }
 
