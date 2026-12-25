@@ -355,7 +355,9 @@ export function validateNoFabricatedContent(input: {
     const pricesListedClaim = pricingVisibleText.match(
       /\bprices?\s+(?:are\s+)?(?:listed|shown|displayed)\b|\bsee\s+(?:our\s+)?pricing\s+(?:above|below|section)\b/i,
     );
-    const hasPriceAmount = /\$\s?\d|\b\d+(?:\.\d{2})?\s*(?:dollars|usd)\b/i.test(pricingVisibleText);
+    // \s* not \s?: split-span prices ("<span>$</span><span>45</span>")
+    // project to "$  45" — two boundary spaces between sign and amount.
+    const hasPriceAmount = /\$\s*\d|\b\d+(?:\.\d{2})?\s*(?:dollars|usd)\b/i.test(pricingVisibleText);
     if (pricesListedClaim && !hasPriceAmount) {
       add(
         "Pricing",

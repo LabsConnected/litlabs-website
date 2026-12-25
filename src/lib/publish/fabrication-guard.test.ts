@@ -811,6 +811,10 @@ describe("Runs 17/18 false pricing-listed claim", () => {
     const r = validateNoFabricatedContent({ files: [file("index.html", "<p>Prices are <strong>listed with each service</strong>.</p>")] });
     expect(r.violations.some((v) => v.section === "Pricing")).toBe(true);
   });
+  it("passes split-span visible price amounts", () => {
+    const r = validateNoFabricatedContent({ files: [file("index.html", "<p>Prices are listed below</p><div>Bath: <span class=\"currency\">$</span><span class=\"amount\">45</span></div>")] });
+    expect(r.violations.some((v) => v.section === "Pricing")).toBe(false);
+  });
   it("hidden comment price does not satisfy claim", () => {
     const r = validateNoFabricatedContent({ files: [file("index.html", "<p>Prices are listed with each service.</p><!-- old price: $45 -->")] });
     expect(r.violations.some((v) => v.section === "Pricing")).toBe(true);
