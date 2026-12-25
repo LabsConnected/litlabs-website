@@ -1459,7 +1459,7 @@ export default function CommandComposer({
           <button type="button" onClick={onOpenSelector} className={`flex ${compact ? "h-11" : "h-10"} min-w-0 shrink items-center gap-1.5 rounded-xl border px-2 text-[11px] font-bold transition active:scale-95`} style={{ borderColor: "color-mix(in srgb, var(--litt-primary) 40%, transparent)", color: "var(--litt-primary)" }} aria-label={`Change model, current ${modelLabel}`} data-testid="composer-model-chip">
             {/* Green status dot (Floating Glass A control row). */}
             <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: "#22C55E" }} aria-hidden />
-            <span className="max-w-[110px] truncate">{modelLabel}</span>
+            <span className="hidden max-w-[110px] truncate min-[480px]:inline">{modelLabel}</span>
           </button>
         )}
 

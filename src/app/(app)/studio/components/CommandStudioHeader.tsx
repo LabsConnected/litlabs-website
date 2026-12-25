@@ -547,6 +547,7 @@ export default function CommandStudioHeader({
         createPortal(
           <OverflowMenu
             rect={overflowRect}
+            triggerRef={overflowTriggerRef}
             onClose={() => setOverflowOpen(false)}
             onPreviewAction={onPreviewAction}
             onDeployAction={onDeployAction}
@@ -623,6 +624,7 @@ function WorkspaceStatusPopover({
   walletDisplay,
 }: {
   rect: DOMRect;
+  triggerRef?: React.RefObject<HTMLButtonElement | null>;
   onClose: () => void;
   onOpenTerminalAction?: () => void;
   providerSummary: ProviderHealthSummary;
@@ -640,14 +642,23 @@ function WorkspaceStatusPopover({
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
+      // The trigger owns toggling: closing here on its mousedown made
+      // its click reopen the menu — it could never be closed by its
+      // own button (Larry, 2026-12-25).
+      if (triggerRef?.current?.contains(e.target as Node)) return;
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
     };
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    // Clicking into the Preview iframe never reaches this window as
+    // mousedown — it blurs it. Blur closes, no overlay trap.
+    const onBlur = () => onClose();
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("blur", onBlur);
     };
   }, [onClose]);
 
@@ -802,6 +813,7 @@ function WorkspaceStatusPopover({
 /* ── Overflow menu — Conversation actions + Preview + Deploy + Dock ──── */
 function OverflowMenu({
   rect,
+  triggerRef,
   onClose,
   onPreviewAction,
   onDeployAction,
@@ -821,6 +833,7 @@ function OverflowMenu({
   busy,
 }: {
   rect: DOMRect;
+  triggerRef?: React.RefObject<HTMLButtonElement | null>;
   onClose: () => void;
   onPreviewAction?: () => void;
   onDeployAction?: () => void;
@@ -842,16 +855,25 @@ function OverflowMenu({
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
+      // The trigger owns toggling: closing here on its mousedown made
+      // its click reopen the menu — it could never be closed by its
+      // own button (Larry, 2026-12-25).
+      if (triggerRef?.current?.contains(e.target as Node)) return;
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
     };
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    // Clicking into the Preview iframe never reaches this window as
+    // mousedown — it blurs it. Blur closes, no overlay trap.
+    const onBlur = () => onClose();
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("blur", onBlur);
     };
-  }, [onClose]);
+  }, [onClose, triggerRef]);
 
   const top = rect.bottom + 6;
   const right = window.innerWidth - rect.right;

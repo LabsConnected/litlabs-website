@@ -2,7 +2,7 @@
 
 import { terminalHealthOf } from "@/lib/studio/terminal-health";
 import { getVisibleMainNav } from "@/lib/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useReducer, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { ChevronLeft, ChevronUp, Code2, Expand, Eye, FolderOpen, Globe, PanelRightClose, PanelRightOpen, Rocket, Terminal, Image as ImageIcon, LoaderCircle, MessageSquare, Minimize2, Music, RefreshCw, Trash2, Video, X } from "lucide-react";
@@ -129,6 +129,7 @@ import StudioOperatorBar from "./shell/StudioOperatorBar";
 import ElementInspectorPanel from "./shell/ElementInspectorPanel";
 import ImageStudio from "./shell/ImageStudio";
 import { canonicalSurfaceToPersist, directiveStageToSurface, modeToStageSurface, resolveStageSurface, surfaceToDirectiveStage, type StudioStageSurface } from "./shell/stage-surfaces";
+import { initialWorkspaceMode, workspaceReducer } from "./workspace-controller";
 import { centerStation, resolveInitialStation, stationToToolParam, toolParamToCanvasDesignMode, toolParamToStation } from "./shell/station-url";
 import { useCanvasBuilderStore } from "./canvas/builder/store";
 import type { PreviewSelection } from "./StudioPreviewPanel";
@@ -703,10 +704,24 @@ function CommandStudioContent() {
   // the full width), and chat expands to its max share on demand.
   // All three are view state only: panel layout, camera and the
   // saved chat width are untouched, and each toggle restores exactly.
-  const [boardCollapsed, setBoardCollapsed] = useState(true);
-  const [previewFocus, setPreviewFocus] = useState(false);
-  const [chatExpanded, setChatExpanded] = useState(false);
+  const [studioLayoutMode, dispatchWorkspace] = useReducer(workspaceReducer, initialWorkspaceMode);
+  const boardCollapsed = studioLayoutMode === "CHAT_ONLY";
+  const previewFocus = studioLayoutMode === "TOOL_FOCUS";
   const [boardNarrowOpen, setBoardNarrowOpen] = useState(false);
+  // Escape always gets Larry back to chat (2026-12-25: "I cant even
+  // close or nothing"). Menus own Escape first; typing fields keep it.
+  useEffect(() => {
+    if (boardCollapsed && !previewFocus) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      if (document.querySelector('[aria-label="Conversation menu"]')) return;
+      dispatchWorkspace({ type: "ESCAPE" });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [boardCollapsed, previewFocus]);
   // Phone top-bar slimming (Larry, 2026-12-18): this state began as
   // the lifted owner of the chat panel's Chat / Jobs tab so the slim
   // top row's hamburger could carry the switching. The panel's tab
@@ -778,7 +793,7 @@ function CommandStudioContent() {
       // screen and tools open on demand — any summon (manual rail,
       // LiTT panel control, deep link) brings the Board in focused;
       // hiding it returns chat to full width. View state only.
-      if (opts?.revealBoard !== false) setBoardCollapsed(false);
+      if (opts?.revealBoard !== false) dispatchWorkspace({ type: "OPEN_TOOL" });
       const scope = boardScopeKey(userId, boardScopeProjectId);
       const state = useBoardLayoutStore.getState();
       state.ensureScope(userId, boardScopeProjectId, boardProjectType);
@@ -900,7 +915,7 @@ function CommandStudioContent() {
   // phone stack the sheet stays DOWN — chat is the landing surface.
   // Later in-session ?tool= navigations are Larry's own action and
   // reveal as before. Desktop never consults this (no sheet there).
-  const initialToolLinkRef = useRef(true);
+  const initialToolLinkRef = useRef<string | null>(null);
   // ACC-05 item 4: the ask-litt listener (registered before
   // handleComposerSend exists in this component) sends through this
   // ref when an event carries autoSend.
@@ -916,13 +931,13 @@ function CommandStudioContent() {
       const key = `${boardProjectId}::${tool}`;
       if (handledToolLinkRef.current === key) return;
       handledToolLinkRef.current = key;
-      const isInitialToolLink = initialToolLinkRef.current;
-      initialToolLinkRef.current = false;
-      // ?tool=checks is an explicit action link (Projects failed
-      // button), not a returning-load restore: reveal the Board on
-      // desktop even on first application (PR #1374). Phone sheet
-      // still stays down on a returning load.
-      summonBoardPanel("health", { revealOnNarrow: !isInitialToolLink, revealBoard: true });
+      if (initialToolLinkRef.current === null) initialToolLinkRef.current = tool;
+      const isInitialToolLink = initialToolLinkRef.current === tool;
+      // Chat rules (Larry, 2026-12-25 screenshot): a returning load
+      // lands chat-only whatever ?tool= says — panel readied, Board
+      // opens only on Larry's explicit summon. A later in-session
+      // change to a different tool still reveals.
+      summonBoardPanel("health", { revealOnNarrow: !isInitialToolLink, revealBoard: !isInitialToolLink });
       return;
     }
     const surface = toolParamToStation(tool);
@@ -930,8 +945,8 @@ function CommandStudioContent() {
     const key = `${boardProjectId}::${tool}`;
     if (handledToolLinkRef.current === key) return;
     handledToolLinkRef.current = key;
-    const isInitialToolLink = initialToolLinkRef.current;
-    initialToolLinkRef.current = false;
+    if (initialToolLinkRef.current === null) initialToolLinkRef.current = tool;
+    const isInitialToolLink = initialToolLinkRef.current === tool;
     // NOTE on "browser": this entry maps the stage *surface* to the
     // standalone Browser BOARD panel — it is not, and never was, the
     // retired Inspector "browser" tab (InspectorTab). The browser-jobs
@@ -5318,18 +5333,12 @@ function CommandStudioContent() {
                       ["terminal", Terminal, "Open Terminal"],
                       ["deploy", Rocket, "Open Deploy"],
                     ] as const).map(([id, Icon, label]) => (
-                      <button key={id} type="button" data-testid={`studio-summon-${id}`} aria-label={label} title={label} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => { setPreviewFocus(false); summonBoardPanel(id); }}>
+                      <button key={id} type="button" data-testid={`studio-summon-${id}`} aria-label={label} title={label} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => summonBoardPanel(id)}>
                         <Icon size={14} aria-hidden />
                       </button>
                     ))}
-                    <button type="button" data-testid="studio-board-collapse-toggle" aria-label={boardCollapsed ? "Show Board" : "Hide Board"} aria-pressed={boardCollapsed} title={boardCollapsed ? "Show Board" : "Hide Board"} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => { setBoardCollapsed((v) => !v); setPreviewFocus(false); }}>
-                      {boardCollapsed ? <PanelRightOpen size={14} aria-hidden /> : <PanelRightClose size={14} aria-hidden />}
-                    </button>
-                    <button type="button" data-testid="studio-preview-focus-toggle" aria-label={previewFocus ? "Exit Preview focus" : "Focus Preview"} aria-pressed={previewFocus} title={previewFocus ? "Exit Preview focus" : "Focus Preview"} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => { if (!previewFocus) summonBoardPanel("preview"); setPreviewFocus((v) => !v); setBoardCollapsed(false); }}>
+                    <button type="button" data-testid="studio-preview-focus-toggle" aria-label={previewFocus ? "Exit Preview focus" : "Focus Preview"} aria-pressed={previewFocus} title={previewFocus ? "Exit Preview focus" : "Focus Preview"} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => { if (!previewFocus) { summonBoardPanel("preview"); dispatchWorkspace({ type: "FOCUS_TOOL" }); } else dispatchWorkspace({ type: "EXIT_FOCUS" }); }}>
                       <Eye size={14} aria-hidden />
-                    </button>
-                    <button type="button" data-testid="studio-chat-expand-toggle" aria-label={chatExpanded ? "Restore chat width" : "Expand chat"} aria-pressed={chatExpanded} title={chatExpanded ? "Restore chat width" : "Expand chat"} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => { setBoardCollapsed(false); setPreviewFocus(false); if (!chatExpanded) { preExpandChatWidthRef.current = chatColumnWidth; setChatColumnWidth(Math.max(320, Math.min(900, Math.floor(window.innerWidth * 0.75)))); setChatExpanded(true); } else { setChatColumnWidth(preExpandChatWidthRef.current ?? 640); preExpandChatWidthRef.current = null; setChatExpanded(false); } }}>
-                      <Expand size={14} aria-hidden />
                     </button>
                   </div>
                   </div>
@@ -5358,6 +5367,14 @@ function CommandStudioContent() {
                       : undefined
                   }
                 >
+                  {!boardNarrow && (
+                    <div className="flex shrink-0 items-center justify-between border-b px-3 py-1.5" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-surface)" }}>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-white/60">Board</span>
+                      <button type="button" data-testid="studio-board-hide" aria-label="Hide Board" className="flex items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-3 py-1 text-[12px] font-bold text-white hover:bg-white/20" onClick={() => dispatchWorkspace({ type: "CLOSE_TOOL" })}>
+                        <PanelRightClose size={14} aria-hidden /> Hide Board
+                      </button>
+                    </div>
+                  )}
                   {boardNarrow && (
                     // The sheet's own chrome — and, while the sheet
                     // is up, the ONE navigation header (the phone top

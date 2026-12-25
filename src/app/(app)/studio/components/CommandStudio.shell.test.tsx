@@ -585,7 +585,7 @@ describe("Hybrid shell — chat column left, board right", () => {
     fireEvent.pointerUp(window, { pointerId: 2 });
   });
 
-  it("chat-dominant: summon opens Board, hide returns chat full, focus and expand restore", async () => {
+  it("chat-dominant: summon opens Board, hide returns chat full, focus and hide restore", async () => {
     await renderStudioShell();
     const column = screen.getByTestId("studio-hybrid-chat-column");
     const region = screen.getByTestId("studio-hybrid-board-region");
@@ -593,7 +593,7 @@ describe("Hybrid shell — chat column left, board right", () => {
     fireEvent.click(screen.getByTestId("studio-summon-files"));
     expect(region.className).not.toContain("hidden");
     expect(column.style.width).toBe("640px");
-    fireEvent.click(screen.getByTestId("studio-board-collapse-toggle"));
+    fireEvent.click(screen.getByTestId("studio-board-hide"));
     expect(region.className).toContain("hidden");
     expect(column.className).toContain("flex-1");
     fireEvent.click(screen.getByTestId("studio-preview-focus-toggle"));
@@ -601,20 +601,35 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(region.className).not.toContain("hidden");
     fireEvent.click(screen.getByTestId("studio-preview-focus-toggle"));
     expect(column.className).not.toContain("hidden");
-    fireEvent.click(screen.getByTestId("studio-chat-expand-toggle"));
-    expect(parseInt(column.style.width)).toBeGreaterThan(640);
-    fireEvent.click(screen.getByTestId("studio-chat-expand-toggle"));
-    expect(column.style.width).toBe("640px");
+    fireEvent.click(screen.getByTestId("studio-board-hide"));
+    expect(region.className).toContain("hidden");
   });
 
-  it("PR #1374 family: checks deep link reveals Board on desktop", async () => {
-    stableSearchParams.set("tool", "checks");
-    try {
-      await renderStudioShell();
-      await waitFor(() =>
-        expect(screen.getByTestId("studio-hybrid-board-region").className).not.toContain("hidden"),
-      );
-    } finally { stableSearchParams.set("tool", "chat"); }
+  it("returning ?tool= links land chat-only (preview and checks)", async () => {
+    for (const tool of ["preview", "checks"]) {
+      stableSearchParams.set("tool", tool);
+      try {
+        const { unmount } = await renderStudioShell();
+        await waitFor(() =>
+          expect(screen.getByTestId("studio-hybrid-board-region").className).toContain("hidden"),
+        );
+        expect(screen.getByTestId("studio-hybrid-chat-column").className).toContain("flex-1");
+        unmount();
+      } finally { stableSearchParams.set("tool", "chat"); }
+    }
+  });
+
+  it("obvious labeled Hide Board, and Escape closes the Board", async () => {
+    await renderStudioShell();
+    fireEvent.click(screen.getByTestId("studio-summon-preview"));
+    const hide = screen.getByTestId("studio-board-hide");
+    expect(hide.textContent).toContain("Hide Board");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByTestId("studio-hybrid-board-region").className).toContain("hidden");
+    fireEvent.click(screen.getByTestId("studio-summon-preview"));
+    expect(screen.getByTestId("studio-hybrid-board-region").className).not.toContain("hidden");
+    fireEvent.click(screen.getByTestId("studio-board-hide"));
+    expect(screen.getByTestId("studio-hybrid-board-region").className).toContain("hidden");
   });
 
   it("PR #1374 family: 1100px default leaves Board room to tile", async () => {
@@ -634,7 +649,7 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(after?.panels.preview.minimized).toBe(false);
   });
 
-  it("PR #1374 family: expand/restore keeps custom chat width", async () => {
+  it("PR #1374 family: hide/show keeps custom chat width", async () => {
     await renderStudioShell();
     fireEvent.click(screen.getByTestId("studio-summon-preview"));
     const divider = screen.getByTestId("studio-chat-board-divider");
@@ -643,8 +658,8 @@ describe("Hybrid shell — chat column left, board right", () => {
     fireEvent.pointerMove(window, { clientX: 720, pointerId: 3 });
     fireEvent.pointerUp(window, { pointerId: 3 });
     expect(column.style.width).toBe("720px");
-    fireEvent.click(screen.getByTestId("studio-chat-expand-toggle"));
-    fireEvent.click(screen.getByTestId("studio-chat-expand-toggle"));
+    fireEvent.click(screen.getByTestId("studio-board-hide"));
+    fireEvent.click(screen.getByTestId("studio-summon-preview"));
     expect(column.style.width).toBe("720px");
   });
 
