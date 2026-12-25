@@ -79,6 +79,7 @@ import BoardSettingsMenu from "./BoardSettingsMenu";
 import {
   clampRectInsideArea,
   fitUntouchedDesktopPanels,
+  isSeededDefaultRect,
   readableOpenViewport,
   visiblePanels,
 } from "./board-layout";
@@ -394,7 +395,15 @@ export default function StudioBoard({
       const panel = current.panels[id];
       return panel.open ? (panel.minimized ? "m" : panel.maximized ? "x" : "o") : "-";
     }).join("");
-    const fitKey = `${scope}|${containerSize.width}x${containerSize.height}|${openSignature}`;
+    // Reset Layout restores seeded default rects without changing
+    // scope, size, or open flags — watch those flags too, or the fit
+    // guard skips retiling and Files stays at x=1072, outside a
+    // 1366 Board (PR #1373 Reset claim). Moving a panel by hand does
+    // not flip these flags, so user arrangements are never refit.
+    const seededSignature = (["preview", "files", "world"] as BoardPanelId[])
+      .map((id) => (isSeededDefaultRect(id, current.panels[id].rect) ? "s" : "-"))
+      .join("");
+    const fitKey = `${scope}|${containerSize.width}x${containerSize.height}|${openSignature}|${seededSignature}`;
     if (lastFitKeyRef.current === fitKey) return;
     lastFitKeyRef.current = fitKey;
     fitProcessedForScope.current = scope;
@@ -685,7 +694,11 @@ export default function StudioBoard({
         data-testid={`board-summon-${id}`}
         aria-pressed={open}
         title={def.title}
-        aria-label={def.title}
+        aria-label={
+          status?.badge != null && status.badge > 0
+            ? `${def.title}, ${status.label}`
+            : def.title
+        }
         className="pointer-events-auto flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-1 text-[11px] font-medium transition-colors"
         style={
           open

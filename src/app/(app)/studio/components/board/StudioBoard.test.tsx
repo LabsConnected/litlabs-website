@@ -6,6 +6,7 @@ import StudioBoard from "./StudioBoard";
 import { panelsBoundingBox } from "./board-layout";
 import { useBoardLayoutStore } from "../../stores/useBoardLayoutStore";
 import { useBoardSettingsStore } from "../../stores/useBoardSettingsStore";
+import { useBoardPanelStatusStore } from "../../stores/useBoardPanelStatusStore";
 import { BOARD_NO_PROJECT_ID, boardScopeKey } from "./board-types";
 import { defaultBoardLayout } from "./board-layout";
 
@@ -510,6 +511,30 @@ describe("StudioBoard desktop fit review P1s (PR #1373)", () => {
       expect((files.x + files.width) * 1.1).toBeLessThanOrEqual(946);
       expect((preview.y + preview.height) * 1.1).toBeLessThanOrEqual(664);
     } finally { restore(); }
+  });
+
+  it("PR #1373: Reset Layout retiles Files inside a 1366 Board after panels were moved", () => {
+    const restore = mockContainer(946, 664);
+    try {
+      renderBoard();
+      act(() => {
+        store.getState().setPanelRect(SCOPE, "preview", { x: 60, y: 90, width: 500, height: 500 });
+        store.getState().setPanelRect(SCOPE, "files", { x: 300, y: 120, width: 400, height: 500 });
+      });
+      openLayoutMenu();
+      fireEvent.click(screen.getByTestId("board-reset"));
+      const files = store.getState().scopes[SCOPE].panels.files.rect;
+      const preview = store.getState().scopes[SCOPE].panels.preview.rect;
+      expect(files.x + files.width).toBeLessThanOrEqual(946);
+      expect(files.x).toBe(preview.x + preview.width + 8);
+    } finally { restore(); }
+  });
+
+  it("PR #1373: badge count is part of the summon button accessible name", () => {
+    useBoardPanelStatusStore.setState({ statuses: { health: { tone: "error", label: "3 checks failing", badge: 3 } } });
+    renderBoard();
+    expect(screen.getByTestId("board-summon-health").getAttribute("aria-label")).toContain("3");
+    useBoardPanelStatusStore.setState({ statuses: {} });
   });
 
   it("panning and Overview move only the camera, never fitted panel rects", () => {

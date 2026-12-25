@@ -5207,25 +5207,54 @@ function CommandStudioContent() {
                     className="w-1.5 shrink-0 cursor-col-resize touch-none border-r hover:bg-white/10 focus:bg-white/10 focus:outline-none"
                     style={{ borderColor: "var(--studio-border)" }}
                     onPointerDown={(event) => {
+                      // Stored width must never exceed the visible
+                      // 42vw cap, or shrinking it has no visible
+                      // effect and the divider feels dead (PR #1373).
+                      const maxWidth = Math.max(
+                        320,
+                        Math.min(560, Math.floor(window.innerWidth * 0.42)),
+                      );
+                      const clampWidth = (w: number) =>
+                        Math.min(maxWidth, Math.max(320, w));
                       const startX = event.clientX;
-                      const startWidth = chatColumnWidth;
+                      const startWidth = clampWidth(chatColumnWidth);
+                      // Pointer capture keeps move/up flowing to the
+                      // divider even over the Preview iframe, where a
+                      // release would otherwise be swallowed and the
+                      // drag would keep resizing on return (PR #1373).
+                      try {
+                        event.currentTarget.setPointerCapture(event.pointerId);
+                      } catch {
+                        // Capture is best-effort; window listeners below
+                        // still end the drag on up/cancel/blur.
+                      }
                       const onMove = (move: PointerEvent) => {
                         setChatColumnWidth(
-                          Math.min(560, Math.max(320, startWidth + move.clientX - startX)),
+                          clampWidth(startWidth + move.clientX - startX),
                         );
                       };
                       const onEnd = () => {
                         window.removeEventListener("pointermove", onMove);
                         window.removeEventListener("pointerup", onEnd);
+                        window.removeEventListener("pointercancel", onEnd);
+                        window.removeEventListener("blur", onEnd);
                       };
                       window.addEventListener("pointermove", onMove);
                       window.addEventListener("pointerup", onEnd);
+                      window.addEventListener("pointercancel", onEnd);
+                      window.addEventListener("blur", onEnd);
                     }}
                     onKeyDown={(event) => {
+                      const maxWidth = Math.max(
+                        320,
+                        Math.min(560, Math.floor(window.innerWidth * 0.42)),
+                      );
                       if (event.key === "ArrowLeft")
-                        setChatColumnWidth((w) => Math.max(320, w - 16));
+                        setChatColumnWidth((w) =>
+                          Math.max(320, Math.min(w, maxWidth) - 16),
+                        );
                       if (event.key === "ArrowRight")
-                        setChatColumnWidth((w) => Math.min(560, w + 16));
+                        setChatColumnWidth((w) => Math.min(maxWidth, w + 16));
                     }}
                   />
                 )}

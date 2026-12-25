@@ -694,6 +694,21 @@ describe("fitUntouchedDesktopPanels (desktop acceptance 2026-12-25)", () => {
     expect(rectsOverlap(patches.preview!, layout.panels.files.rect)).toBe(false);
   });
 
+  it("PR #1373: fresh game board shares width with World (seeded rect is untouched)", () => {
+    const layout = defaultBoardLayout("game");
+    // World seeds away from its inventory rect (same spot as Preview).
+    expect(layout.panels.world.open).toBe(true);
+    const patches = fitUntouchedDesktopPanels(layout.panels, { width: 1500, height: 976 });
+    expect(patches.world).toBeDefined();
+    expect(patches.preview!.width).toBeLessThan(1500 - 16);
+    expect(patches.world!.x).toBe(patches.preview!.x + patches.preview!.width + 8);
+    expect(patches.world!.x + patches.world!.width).toBe(1500 - 8);
+    // Media (third seeded game window) tiles under World, not buried.
+    expect(patches.media).toBeDefined();
+    expect(patches.media!.y).toBe(patches.world!.y + patches.world!.height + 8);
+    expect(rectsOverlap(patches.world!, patches.media!)).toBe(false);
+  });
+
   it("preview alone fills the width when Files is closed", () => {
     const layout = defaultBoardLayout("website");
     layout.panels.files.open = false;

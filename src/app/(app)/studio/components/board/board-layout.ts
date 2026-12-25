@@ -561,6 +561,28 @@ export function readableOpenViewport(
  * Returns rect patches by panel id, empty when nothing is eligible.
  * Pure.
  */
+/**
+ * True when `rect` is exactly where a fresh default layout seeds this
+ * panel (either project type). Seeding itself moves some panels off
+ * their inventory rect — World starts at Preview's exact spot, so
+ * defaultBoardLayout("game") relocates it — and that seeded spot is
+ * still untouched by the user (PR #1373 World claim). Reset Layout
+ * also restores these rects, which the fit key watches (below).
+ */
+let seededRectsCache: Record<BoardPanelId, BoardRect[]> | null = null;
+export function isSeededDefaultRect(id: BoardPanelId, rect: BoardRect): boolean {
+  if (!seededRectsCache) {
+    seededRectsCache = {} as Record<BoardPanelId, BoardRect[]>;
+    for (const type of ["website", "game"] as BoardProjectType[]) {
+      const layout = defaultBoardLayout(type);
+      for (const pid of BOARD_PANEL_IDS) {
+        (seededRectsCache[pid] ??= []).push(layout.panels[pid].rect);
+      }
+    }
+  }
+  return seededRectsCache[id].some((seeded) => sameRect(rect, seeded));
+}
+
 export const DESKTOP_FIT_MARGIN = 8;
 export const DESKTOP_FIT_TOP = 48;
 export const DESKTOP_FIT_GAP = 8;
@@ -578,7 +600,11 @@ export function fitUntouchedDesktopPanels(
     if (!panel.open || panel.minimized || panel.maximized) return false;
     const def = boardDefinition(id).defaultRect;
     const fitted = fittedRects?.[id];
-    return sameRect(panel.rect, def) || (fitted ? sameRect(panel.rect, fitted) : false);
+    return (
+      sameRect(panel.rect, def) ||
+      isSeededDefaultRect(id, panel.rect) ||
+      (fitted ? sameRect(panel.rect, fitted) : false)
+    );
   };
   // Website: Preview + Files. Game: Preview + World (Media summoned).
   const secondary: BoardPanelId | null = eligible("files")
@@ -599,11 +625,17 @@ export function fitUntouchedDesktopPanels(
   // user-moved — expanding Preview across it buried Files. Chat is
   // excluded: in the hybrid it is the fixed column, not a board
   // window, and its ghost rect must not constrain the fit.
+  // Game seeds THREE untouched windows (Preview, Media, World):
+  // Media tiles under World in the secondary column instead of
+  // blocking the fit or being buried by it (PR #1373 World claim).
+  const tertiary: BoardPanelId | null =
+    secondary === "world" && eligible("media") ? "media" : null;
   const blockers = BOARD_PANEL_IDS.filter(
     (id) =>
       id !== "preview" &&
       id !== "chat" &&
       id !== secondary &&
+      id !== tertiary &&
       panels[id].open &&
       !panels[id].minimized,
   ).map((id) => panels[id].rect);
@@ -623,15 +655,27 @@ export function fitUntouchedDesktopPanels(
   }
   const previewW = Math.round((usableW - DESKTOP_FIT_GAP) * 0.58);
   const secondaryW = usableW - DESKTOP_FIT_GAP - previewW;
+  const secondaryX = originX + DESKTOP_FIT_MARGIN + previewW + DESKTOP_FIT_GAP;
+  const secondaryH = tertiary
+    ? Math.round((height - DESKTOP_FIT_GAP) * 0.62)
+    : height;
   const patches: Partial<Record<BoardPanelId, BoardRect>> = {
     preview: { x: originX + DESKTOP_FIT_MARGIN, y, width: previewW, height },
     [secondary]: {
-      x: originX + DESKTOP_FIT_MARGIN + previewW + DESKTOP_FIT_GAP,
+      x: secondaryX,
       y,
       width: secondaryW,
-      height,
+      height: secondaryH,
     },
   };
+  if (tertiary) {
+    patches[tertiary] = {
+      x: secondaryX,
+      y: y + secondaryH + DESKTOP_FIT_GAP,
+      width: secondaryW,
+      height: height - DESKTOP_FIT_GAP - secondaryH,
+    };
+  }
   // A third open window already sitting in the tile area keeps its
   // place: skip the fit rather than bury it under a tiled panel.
   for (const blocker of blockers) {
