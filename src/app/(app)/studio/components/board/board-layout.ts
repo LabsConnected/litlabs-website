@@ -134,9 +134,10 @@ export const BOARD_PLACEMENT_STEP = 36;
  * already-open panel and buried it (live defect, Larry 2026-11-20 —
  * Static View opened covering Chat). Preference order: the desired
  * spot when it is free, a diagonal cascade off it, then a row-major
- * scan of the area. When the area is too crowded for a free spot, the
- * least-overlapping cascade candidate wins — never an exact stack
- * while any offset exists. Pure; deterministic.
+ * scan of the area for a fully free spot. When no free spot exists,
+ * the desired spot stands (overlap beats teleporting outside the
+ * framed view) — never an exact stack while any offset exists.
+ * Pure; deterministic.
  */
 export function findOpenPosition(
   desired: BoardRect,
@@ -188,11 +189,22 @@ export function findOpenPosition(
   const scanStep = 48;
   for (let y = originY; y + first.height <= originY + area.height; y += scanStep) {
     for (let x = originX; x + first.width <= originX + area.width; x += scanStep) {
-      const hit = consider({ x, y, width: first.width, height: first.height });
-      if (hit) return hit;
+      const candidate = { x, y, width: first.width, height: first.height };
+      // The scan only wins with a FULLY free spot. A least-overlap
+      // scan candidate must never teleport the panel across the
+      // board: with the two tall default windows open there is no
+      // free slot for Terminal, and the old least-overlap fallback
+      // dropped it at (0,0) — outside the framed view, left edge
+      // clipped (review, 2026-12-24).
+      if (!occupied.some((o) => rectsOverlap(candidate, o))) return candidate;
     }
   }
-  return best;
+  // No free spot anywhere: stay at the desired spot (a front window
+  // overlapping its neighbours is normal, draggable window
+  // behaviour) unless that spot is an exact stack, where the best
+  // cascade offset wins instead.
+  const exactStack = occupied.some((o) => o.x === first.x && o.y === first.y);
+  return exactStack ? best : first;
 }
 
 /** The prototype-default arrangement for a project type. */

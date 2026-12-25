@@ -1555,13 +1555,7 @@ export default function CommandComposer({
           className={`pointer-events-auto flex ${compact ? "h-11 w-11" : "h-10 w-10"} shrink-0 touch-manipulation items-center justify-center rounded-full transition-all ${
             !micState.disabled && "hover:bg-black/5"
           } ${micState.disabled && "cursor-not-allowed"}`}
-          style={{
-            color: micState.color,
-            boxShadow:
-              voiceState === "listening" || voiceState === "user_speaking"
-                ? "0 0 0 2px color-mix(in srgb, var(--color-accent) 30%, transparent)"
-                : undefined,
-          }}
+          style={{ color: micState.color }}
           aria-label={micState.ariaLabel}
           title={micState.title}
         >

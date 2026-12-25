@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 
 describe("StudioBoard surface (board-only)", () => {
-  it("renders the mockup default panels: Preview, Files, Media — Terminal closed until requested, and NO chat panel (hybrid)", () => {
+  it("renders two large aligned default panels: Preview, Files — Terminal closed until requested, and NO chat panel (hybrid)", () => {
     renderBoard();
     expect(screen.getByTestId("studio-board")).toBeInTheDocument();
     // Hybrid (Larry, 2026-12-17): chat is the fixed left column in
@@ -56,7 +56,7 @@ describe("StudioBoard surface (board-only)", () => {
     expect(document.querySelector('[data-panel-id="chat"]')).toBeNull();
     expect(screen.getByTestId("board-panel-preview")).toBeInTheDocument();
     expect(screen.getByTestId("board-panel-files")).toBeInTheDocument();
-    expect(screen.getByTestId("board-panel-media")).toBeInTheDocument();
+    expect(screen.queryByTestId("board-panel-media")).toBeNull();
     // Terminal is closed until requested (Studio Finish Spec,
     // Larry 2026-11-14) — one click away in the pill toolbar.
     expect(screen.queryByTestId("board-panel-terminal")).toBeNull();
@@ -468,7 +468,7 @@ describe("StudioBoard fit on open (2026-11-22)", () => {
       const bbox = panelsBoundingBox(framable)!;
       const { panX, panY, scale } = layout2.viewport;
       expect(scale).toBeLessThan(1.5);
-      expect(layout2.viewport).toEqual({ panX: -52, panY: 72, scale: 1 });
+      expect(layout2.viewport).toEqual({ panX: -70, panY: 72, scale: 1 });
       expect(bbox.x * scale + panX).toBeGreaterThanOrEqual(0);
       expect(bbox.y * scale + panY).toBeGreaterThanOrEqual(0);
       expect((bbox.x + bbox.width) * scale + panX).toBeLessThanOrEqual(CONTAINER.width + 1);
@@ -522,6 +522,70 @@ describe("StudioBoard phone layout (Finish Spec)", () => {
     vi.unstubAllGlobals();
   });
 
+  it("phone stack shows exactly ONE focused tool filling the sheet — the other open panels stay mounted but hidden (Board contract, Larry 2026-12-22)", () => {
+    mockPhoneViewport();
+    renderBoard();
+    // Default website board opens preview + files. The front
+    // panel (highest z) is the ONE focused tool; the rest must not
+    // render as partial-height windows stacked under it.
+    const panels = store.getState().scopes[SCOPE].panels;
+    const openIds = (["preview", "files"] as const).filter((id) => panels[id].open);
+    expect(openIds.length).toBeGreaterThan(1);
+    const frontId = openIds.reduce((a, b) => (panels[a].z > panels[b].z ? a : b));
+    for (const id of openIds) {
+      const el = screen.getByTestId(`board-panel-${id}`);
+      // Still mounted — internal state (drafts, preview, scroll)
+      // survives focus switches.
+      expect(el).toBeInTheDocument();
+      if (id === frontId) {
+        expect(el.classList.contains("hidden")).toBe(false);
+        // Fills the sheet instead of a clamped partial height.
+        expect(el.className).toContain("flex-1");
+        expect(el.style.height).toBe("");
+      } else {
+        expect(el.classList.contains("hidden")).toBe(true);
+      }
+    }
+    vi.unstubAllGlobals();
+  });
+
+  it("phone: a bottom-nav jump replaces the focused tool — the previous one steps back mounted and hidden", () => {
+    mockPhoneViewport();
+    renderBoard();
+    fireEvent.click(screen.getByTestId("board-mobile-nav-files"));
+    const files = screen.getByTestId("board-panel-files");
+    expect(files.classList.contains("hidden")).toBe(false);
+    expect(files.className).toContain("flex-1");
+    // Preview stepped back, still mounted, now hidden.
+    expect(screen.getByTestId("board-panel-preview")).toBeInTheDocument();
+    expect(screen.getByTestId("board-panel-preview").classList.contains("hidden")).toBe(true);
+    vi.unstubAllGlobals();
+  });
+
+  it("phone: pressing on a panel (how every scroll starts) never changes z-order or focus", () => {
+    mockPhoneViewport();
+    renderBoard();
+    const zBefore = Object.fromEntries(
+      Object.entries(store.getState().scopes[SCOPE].panels).map(([id, p]) => [id, p.z]),
+    );
+    const frontBefore = screen
+      .getByTestId("board-panel-files")
+      .classList.contains("hidden");
+    // A scroll gesture begins as a press on the panel under the
+    // finger — on the old stack that press raised the panel and
+    // re-sorted the column mid-scroll (Larry, 2026-12-22).
+    fireEvent.pointerDown(screen.getByTestId("board-panel-preview"), { pointerId: 5 });
+    fireEvent.pointerDown(screen.getByTestId("board-panel-files"), { pointerId: 6 });
+    const zAfter = Object.fromEntries(
+      Object.entries(store.getState().scopes[SCOPE].panels).map(([id, p]) => [id, p.z]),
+    );
+    expect(zAfter).toEqual(zBefore);
+    expect(
+      screen.getByTestId("board-panel-files").classList.contains("hidden"),
+    ).toBe(frontBefore);
+    vi.unstubAllGlobals();
+  });
+
   it("no-project phone stack shows ONE placeholder, not a tower of empty boxes (walk fix, 2026-12-18)", () => {
     mockPhoneViewport();
     render(
@@ -535,7 +599,7 @@ describe("StudioBoard phone layout (Finish Spec)", () => {
         />
       </ThemeProvider>,
     );
-    // Three panels are open by default (preview, files, media) and
+    // Two panels are open by default (preview, files) and
     // each would render the "Select or start a project" placeholder —
     // on the phone only the front one renders.
     const placeholders = screen.getAllByText("Select or start a project");
@@ -623,7 +687,6 @@ describe("StudioBoard — no project selected (live defect, Larry 2026-12-17)", 
     for (const [id, title] of [
       ["preview", "Static View"],
       ["files", "Files"],
-      ["media", "Media"],
     ] as const) {
       expect(screen.getByTestId(`board-panel-${id}`)).toBeInTheDocument();
       expect(screen.getByTestId(`board-panel-title-${id}`)).toHaveTextContent(title);
@@ -634,7 +697,7 @@ describe("StudioBoard — no project selected (live defect, Larry 2026-12-17)", 
 
   it("panel content is the plain 'Select or start a project' empty state — no bound system runs on an empty project", () => {
     renderNoProjectBoard();
-    for (const id of ["preview", "files", "media"]) {
+    for (const id of ["preview", "files"]) {
       expect(screen.getByTestId(`board-panel-no-project-${id}`)).toHaveTextContent(
         "Select or start a project",
       );
@@ -659,7 +722,7 @@ describe("StudioBoard — no project selected (live defect, Larry 2026-12-17)", 
         />
       </ThemeProvider>,
     );
-    for (const id of ["preview", "files", "media"]) {
+    for (const id of ["preview", "files"]) {
       expect(screen.getByTestId(`board-panel-pick-project-${id}`)).toHaveTextContent("Pick a project");
       expect(screen.getByTestId(`board-panel-start-project-${id}`)).toHaveTextContent("Start a project");
     }
@@ -692,9 +755,9 @@ describe("StudioBoard — no project selected (live defect, Larry 2026-12-17)", 
     fireEvent.click(screen.getByTestId("board-panel-close-files"));
     expect(screen.queryByTestId("board-panel-files")).toBeNull();
     expect(store.getState().scopes[NP_SCOPE].panels.files.open).toBe(false);
-    fireEvent.click(screen.getByTestId("board-panel-minimize-media"));
-    expect(screen.queryByTestId("board-panel-media")).toBeNull();
-    expect(screen.getByTestId("board-tray-restore-media")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("board-panel-minimize-preview"));
+    expect(screen.queryByTestId("board-panel-preview")).toBeNull();
+    expect(screen.getByTestId("board-tray-restore-preview")).toBeInTheDocument();
   });
 
   it("a saved layout in the no-project scope restores as real titled panels, never blank shells", () => {
@@ -711,7 +774,7 @@ describe("StudioBoard — no project selected (live defect, Larry 2026-12-17)", 
     }
     store.setState({ scopes: { [NP_SCOPE]: layout } });
     renderNoProjectBoard();
-    for (const id of ["preview", "files", "media"]) {
+    for (const id of ["preview", "files"]) {
       expect(screen.getByTestId(`board-panel-title-${id}`)).not.toHaveTextContent("");
       expect(screen.getByTestId(`board-panel-close-${id}`)).toBeInTheDocument();
       expect(screen.getByTestId(`board-panel-no-project-${id}`)).toHaveTextContent(

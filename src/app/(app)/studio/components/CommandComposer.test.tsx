@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 
 // Mock the voice session context before importing the composer.
@@ -913,22 +913,22 @@ describe("CommandComposer — one Reply Speech sheet (Larry 2026-12-16)", () => 
     expect(options.map((o) => o.getAttribute("data-preset"))).toEqual([
       "aria", "sonia", "natasha", "andrew", "christopher", "ryan",
     ]);
+    const dropdown = screen.getByTestId("voice-preset-dropdown");
+    expect(dropdown).toHaveValue("andrew");
     for (const label of ["Aria", "Sonia", "Natasha", "Andrew", "Christopher", "Ryan"]) {
-      expect(screen.getByRole("button", { name: new RegExp(label) })).toBeInTheDocument();
+      expect(screen.getByRole("option", { name: new RegExp(label) })).toBeInTheDocument();
     }
-    expect(screen.getByRole("button", { name: /Andrew/ })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("voice-preset-selected-label")).toHaveTextContent("Andrew");
-    expect(screen.getByRole("button", { name: /Sonia/ })).toHaveTextContent("en-GB");
-    expect(screen.getByRole("button", { name: /Natasha/ })).toHaveTextContent("en-AU");
+    expect(screen.getByRole("option", { name: /Sonia/ })).toHaveTextContent("en-GB");
+    expect(screen.getByRole("option", { name: /Natasha/ })).toHaveTextContent("en-AU");
   });
 
   it("tapping Christopher selects him, clears any raw voice pick, and previews by ear", () => {
     window.localStorage.setItem("litt:voice:voiceName", "Google UK English Male");
     render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
     fireEvent.click(screen.getByRole("button", { name: "Voice reply settings" }));
-    fireEvent.click(screen.getByRole("button", { name: /Christopher/ }));
-    expect(screen.getByRole("button", { name: /Christopher/ })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: /Andrew/ })).toHaveAttribute("aria-pressed", "false");
+    fireEvent.change(screen.getByTestId("voice-preset-dropdown"), { target: { value: "christopher" } });
+    expect(screen.getByTestId("voice-preset-dropdown")).toHaveValue("christopher");
     expect(screen.getByTestId("voice-preset-selected-label")).toHaveTextContent("Christopher");
     expect(clearVoiceSelection).toHaveBeenCalledTimes(1);
     expect(window.localStorage.getItem("litt:voice:preset")).toBe("christopher");
@@ -956,22 +956,24 @@ describe("CommandComposer — one Reply Speech sheet (Larry 2026-12-16)", () => 
     expect(onOpenLiveSite).toHaveBeenCalledTimes(1);
   });
 
-  it("selected preset tile stacks name, locale and badge so nothing crushes or wraps mid-token", () => {
+  it("Hear replays the already-selected voice and clears a legacy raw pick", () => {
+    window.localStorage.setItem("litt:voice:voiceName", "Google UK English Male");
     render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
     fireEvent.click(screen.getByRole("button", { name: "Voice reply settings" }));
-    // Every tile stacks its lines full-width, so any preset can be the
-    // selected one: the name never truncates to "W." and the locale
-    // never wraps "en-" / "US" the way the old side-by-side row did.
-    for (const option of screen.getAllByTestId("voice-preset-option")) {
-      expect(option.className).toContain("flex-col");
-    }
-    const andrew = screen.getByRole("button", { name: /Andrew/ });
-    expect(within(andrew).getByText("Andrew")).toBeInTheDocument();
-    const locale = within(andrew).getByText("en-US");
-    expect(locale.className).toContain("whitespace-nowrap");
-    expect(within(andrew).getByText("Selected")).toBeInTheDocument();
-    // The footer status shows in full next to the Live Site switch
-    // instead of ellipsizing to "Live feed conne…".
+    // Andrew is already selected — a native select fires no change
+    // for re-choosing him, so Hear is the tap-to-hear door.
+    expect(screen.getByTestId("voice-preset-dropdown")).toHaveValue("andrew");
+    fireEvent.click(screen.getByTestId("voice-preset-replay"));
+    expect(clearVoiceSelection).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem("litt:voice:preset")).toBe("andrew");
+  });
+
+  it("voice presets live in one dropdown, not a tile grid", () => {
+    render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "Voice reply settings" }));
+    expect(screen.getByTestId("voice-preset-dropdown")).toBeInTheDocument();
+    expect(screen.queryByTestId("voice-preset-grid")).toBeNull();
+    expect(screen.getAllByTestId("voice-preset-option")).toHaveLength(6);
     expect(screen.getByText("Live feed connected").className).not.toContain("truncate");
   });
 });
@@ -1011,5 +1013,23 @@ describe("CommandComposer — browser without voice support (in-app WebView)", (
     expect(note).toHaveTextContent("Voice input isn't supported in this browser");
     expect(note.getAttribute("role")).toBe("status");
     expect(screen.queryByTestId("mic-error-status")).toBeNull();
+  });
+});
+
+describe("CommandComposer — voice orb props contract", () => {
+  it("passes only onHide/onClose to VoiceOrbPanel; presets live in settings", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const source = fs.readFileSync(
+      path.join(process.cwd(), "src/app/(app)/studio/components/CommandComposer.tsx"),
+      "utf8",
+    );
+    const orbJsx = source.match(/<VoiceOrbPanel[\s\S]*?\/>/)?.[0] ?? "";
+    expect(orbJsx).toContain("onHide=");
+    expect(orbJsx).toContain("onClose=");
+    expect(orbJsx).not.toContain("voicePreset=");
+    expect(orbJsx).not.toContain("onSelectVoicePreset=");
+    // Preset switching itself is preserved through the settings path.
+    expect(source).toContain("onSelectVoicePreset={chooseVoicePreset}");
   });
 });

@@ -3480,7 +3480,7 @@ function CommandStudioContent() {
 
   // ── LiTT Live session context (must be after contextLine) ──
   const liveContext = useMemo<LiTTLiveSessionContext>(() => ({
-    userId: userId ?? "unknown",
+    userId: userId ?? undefined,
     userName: profile?.displayName ?? appUser?.username ?? undefined,
     projectId: boardProjectId || undefined,
     projectName: capabilities.projectName || undefined,
@@ -5121,7 +5121,7 @@ function CommandStudioContent() {
                         // pull-up tab below it stay docked at the
                         // column's end. No bottom anchor, no hug.
                         "flex min-h-0 min-w-0 flex-1 flex-col"
-                      : "flex min-h-0 w-[404px] max-w-[40vw] shrink-0 flex-col border-r"
+                      : "flex min-h-0 w-[460px] max-w-[42vw] shrink-0 flex-col border-r"
                   }
                   style={{
                     borderColor: "var(--studio-border)",

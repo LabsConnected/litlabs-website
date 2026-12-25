@@ -27,13 +27,13 @@ describe("defaultBoardLayout", () => {
     expect(Object.keys(layout.panels).sort()).toEqual([...BOARD_PANEL_IDS].sort());
   });
 
-  it("website default opens the mockup arrangement: Chat, Preview, Files and Media — Terminal stays closed until requested", () => {
+  it("website default opens two large aligned windows: Preview and Files — Terminal stays closed until requested", () => {
     const layout = defaultBoardLayout("website");
     expect(layout.panels.chat.open).toBe(true);
     expect(layout.panels.preview.open).toBe(true);
     expect(layout.panels.terminal.open).toBe(false);
     expect(layout.panels.files.open).toBe(true);
-    expect(layout.panels.media.open).toBe(true);
+    expect(layout.panels.media.open).toBe(false);
     expect(layout.panels.code.open).toBe(false);
     expect(layout.panels.health.open).toBe(false);
     expect(layout.panels.deploy.open).toBe(false);
@@ -230,7 +230,7 @@ describe("tidyPanels", () => {
     const tidied = tidyPanels(layout.panels, { width: 1200, height: 800 });
     expect(tidied.code).toBe(codeBefore);
     expect(tidied.files).toBe(filesBefore);
-    expect(layout.panels.preview.rect).toEqual({ x: 436, y: 72, width: 700, height: 532 });
+    expect(layout.panels.preview.rect).toEqual({ x: 436, y: 72, width: 620, height: 712 });
   });
 
   it("un-maximizes a maximized panel into its grid cell", () => {
@@ -385,6 +385,13 @@ describe("findOpenPosition (placement search)", () => {
     const occupied = [{ x: 0, y: 0, width: 400, height: 800 }];
     const placed = findOpenPosition({ x: 0, y: 0, width: 300, height: 200 }, occupied, area);
     expect(rectsOverlap(placed, occupied[0])).toBe(false);
+  });
+
+  it("no free slot: Terminal summoned over the two tall defaults stays at its desired spot, never teleports to (0,0) outside the framed view", () => {
+    const layout = defaultBoardLayout("website");
+    const occupied = [layout.panels.preview.rect, layout.panels.files.rect];
+    const terminal = boardDefinition("terminal").defaultRect;
+    expect(findOpenPosition({ ...terminal }, occupied, area)).toEqual(terminal);
   });
 
   it("the game default no longer opens World stacked exactly on Preview", () => {
@@ -558,7 +565,7 @@ describe("readableOpenViewport (Duet 2026-12-17: readable zoom, windows in view)
     // Everything is technically "in view" at the stored 62% — the
     // old fit rule kept it, and the board opened tiny.
     const next = readableOpenViewport(panels, { panX: 0, panY: 0, scale: 0.62 }, DESKTOP);
-    expect(next).toEqual({ panX: -52, panY: 72, scale: 1 });
+    expect(next).toEqual({ panX: -70, panY: 72, scale: 1 });
     const bbox = panelsBoundingBox(panels)!;
     expect(bbox.x * next!.scale + next!.panX).toBeGreaterThanOrEqual(0);
     expect(bbox.y * next!.scale + next!.panY).toBeGreaterThanOrEqual(0);
@@ -569,7 +576,7 @@ describe("readableOpenViewport (Duet 2026-12-17: readable zoom, windows in view)
   it("rescues a stored 100% camera panned away from the panels (D6)", () => {
     const panels = framablePanels();
     const next = readableOpenViewport(panels, { panX: -4000, panY: 0, scale: 1 }, DESKTOP);
-    expect(next).toEqual({ panX: -52, panY: 72, scale: 1 });
+    expect(next).toEqual({ panX: -70, panY: 72, scale: 1 });
   });
 
   it("keeps a stored camera that already shows everything at 100%", () => {

@@ -18,7 +18,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { Check, Mic, Square } from "lucide-react";
+import { Mic, Square } from "lucide-react";
 import {
   VOICE_PRESETS,
   isBrowserVoiceOutputSupported,
@@ -41,51 +41,53 @@ export function VoicePresetGrid({
   voicePreset: VoicePresetId;
   onSelectVoicePreset: (presetId: VoicePresetId) => void;
 }) {
-  const women = VOICE_PRESETS.filter((p) => p.gender === "woman");
-  const men = VOICE_PRESETS.filter((p) => p.gender === "man");
-  const tile = (preset: VoicePreset) => {
-    const selected = voicePreset === preset.id;
-    return (
-      <button
-        key={preset.id}
-        type="button"
-        aria-pressed={selected}
-        data-testid="voice-preset-option"
-        data-preset={preset.id}
-        title={`${preset.label} (${preset.locale})`}
-        onClick={() => onSelectVoicePreset(preset.id)}
-        className="flex min-h-11 flex-col items-start justify-center gap-0.5 rounded-xl border px-2.5 py-2 text-left transition"
-        style={{
-          borderColor: selected ? "#177a36" : "var(--studio-border-strong, rgba(127,127,127,0.45))",
-          backgroundColor: selected ? "rgba(23,122,54,0.12)" : "transparent",
-          color: "var(--text-primary, inherit)",
-        }}
-      >
-        <span className="block w-full min-w-0 truncate text-[12px] font-black leading-tight">{preset.label}</span>
-        <span className="block whitespace-nowrap text-[10px] font-semibold leading-tight" style={{ color: "var(--text-muted, #8b8b93)" }}>
-          {preset.locale}
-        </span>
-        {selected ? (
-          <span className="flex items-center gap-0.5 text-[9px] font-black uppercase leading-tight" style={{ color: "#177a36" }}>
-            <Check size={13} aria-hidden="true" />
-            Selected
-          </span>
-        ) : null}
-      </button>
-    );
-  };
-  const column = (label: string, presets: VoicePreset[]) => (
-    <div className="flex min-w-0 flex-col gap-1.5">
-      <div className="px-0.5 text-[9px] font-black uppercase tracking-[0.14em]" style={{ color: "var(--text-muted, #8b8b93)" }}>
-        {label}
-      </div>
-      {presets.map(tile)}
-    </div>
+  // One dropdown for all six voices (Larry polish direction,
+  // 2026-12-24): the two-column tile grid took the whole sheet.
+  const women = VOICE_PRESETS.filter((preset) => preset.gender === "woman");
+  const men = VOICE_PRESETS.filter((preset) => preset.gender === "man");
+  const option = (preset: VoicePreset) => (
+    <option
+      key={preset.id}
+      value={preset.id}
+      data-testid="voice-preset-option"
+      data-preset={preset.id}
+    >
+      {preset.label} ({preset.locale})
+    </option>
   );
   return (
-    <div className="grid grid-cols-2 gap-2" data-testid="voice-preset-grid">
-      {column("Women", women)}
-      {column("Men", men)}
+    <div className="flex items-stretch gap-1.5">
+    <select
+      data-testid="voice-preset-dropdown"
+      aria-label="Voice"
+      value={voicePreset}
+      onChange={(event) => onSelectVoicePreset(event.target.value as VoicePresetId)}
+      className="min-h-11 min-w-0 flex-1 rounded-xl border px-2.5 py-2 text-[12px] font-black"
+      style={{
+        borderColor: "var(--studio-border-strong, rgba(127,127,127,0.45))",
+        backgroundColor: "transparent",
+        color: "var(--text-primary, inherit)",
+      }}
+    >
+      <optgroup label="Women">{women.map(option)}</optgroup>
+      <optgroup label="Men">{men.map(option)}</optgroup>
+    </select>
+    {/* Replay the CURRENT voice: a native select fires no change
+        when the same voice is re-chosen, so tap-to-hear needs its
+        own door (also re-clears any legacy raw voice override). */}
+    <button
+      type="button"
+      data-testid="voice-preset-replay"
+      aria-label="Hear selected voice"
+      onClick={() => onSelectVoicePreset(voicePreset)}
+      className="min-h-11 shrink-0 rounded-xl border px-2.5 py-2 text-[12px] font-black"
+      style={{
+        borderColor: "var(--studio-border-strong, rgba(127,127,127,0.45))",
+        color: "var(--text-primary, inherit)",
+      }}
+    >
+      Hear
+    </button>
     </div>
   );
 }

@@ -148,10 +148,19 @@ export interface BoardPanelProps {
    *  tracks the cursor 1:1 in board coordinates while zoomed out. */
   scale?: number;
   /** Phone layout (Studio Finish Spec): the panel renders in normal
-   *  flow, full width, at a touch height — no absolute geometry, no
-   *  drag, no resize handles. The board stacks panels vertically and
-   *  the user scrolls between them. */
+   *  flow, full width — no absolute geometry, no drag, no resize
+   *  handles. Exactly one panel is the stack's focused tool at a time
+   *  (Board contract, Larry 2026-12-22): it fills the sheet
+   *  (stackFill), the others stay mounted but hidden (stackHidden) so
+   *  their internal state survives switching. */
   stacked?: boolean;
+  /** Stacked only: this panel is the one focused tool — it fills the
+   *  sheet's height instead of taking its clamped touch height. */
+  stackFill?: boolean;
+  /** Stacked only: this panel is open but NOT the focused tool — it
+   *  stays mounted (display:none) so drafts, scroll and preview state
+   *  survive, and renders nothing on screen. */
+  stackHidden?: boolean;
   /** Panel icon for the header (Kimi wiring item 2): the same glyph the
    *  toolbar summons this panel with, so headers and toolbar read as
    *  one system. */
@@ -180,6 +189,8 @@ export default function BoardPanel({
   maximized,
   scale = 1,
   stacked = false,
+  stackFill = false,
+  stackHidden = false,
   icon,
   status,
   front = false,
@@ -328,14 +339,22 @@ export default function BoardPanel({
       aria-label={`${title} panel`}
       className={
         (stacked
-          ? "relative flex w-full shrink-0 flex-col overflow-hidden rounded-xl border shadow-lg"
+          ? stackHidden
+            ? "relative hidden w-full flex-col overflow-hidden rounded-xl border shadow-lg"
+            : "relative flex w-full flex-col overflow-hidden rounded-xl border shadow-lg" +
+              (stackFill ? " min-h-0 flex-1" : " shrink-0")
           : "absolute flex flex-col overflow-hidden rounded-xl border shadow-lg") +
         (settling ? " board-panel-settling" : "")
       }
       style={
         stacked
           ? {
-              height: Math.min(Math.max(rect.height, 340), 620),
+              // The focused tool fills the sheet (flex-1 above); a
+              // non-focused stacked panel keeps its clamped touch
+              // height for the moment it becomes the focused one.
+              ...(stackFill
+                ? {}
+                : { height: Math.min(Math.max(rect.height, 340), 620) }),
               zIndex,
               backgroundColor: tokens.surface,
               borderColor: front ? BOARD_ACCENT_VIOLET : tokens.border,
@@ -356,7 +375,16 @@ export default function BoardPanel({
             }
       }
       onPointerDown={(event) => {
-        onBringToFront(id);
+        // Stacked (phone) panels NEVER raise on press (live defect,
+        // Larry 2026-12-22): a phone scroll starts with a touch on
+        // whatever panel is under the finger, and raising that panel
+        // re-sorted the whole stack column mid-scroll — windows
+        // swapped places while he scrolled. In the stack there is
+        // exactly one focused tool and focus changes only through a
+        // deliberate summon (bottom nav / More sheet / LiTT), never
+        // from touching or scrolling a panel. Desktop keeps
+        // click-to-front exactly as before.
+        if (!stacked) onBringToFront(id);
         // A body strip marked as a drag handle can also start a move
         // (the Chat panel's tab bar: its chrome header sits under the
         // board's pill toolbar, so the strip users actually grab must

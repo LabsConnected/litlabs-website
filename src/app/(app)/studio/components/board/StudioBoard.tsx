@@ -194,12 +194,17 @@ export default function StudioBoard({
   const [presetName, setPresetName] = useState("");
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   // Phone layout (Studio Finish Spec, Larry 2026-11-14; widened to
-  // the whole mobile tier, Larry 2026-12-17): below 1024px — phones
-  // AND small tablets, the same boundary as the Studio mobile tier —
-  // the board is NOT the desktop board shrunk — panels stack full
-  // width in one scroll column and a bottom nav (Chat · Preview ·
-  // Files · More) jumps between them. Panels stay mounted, so drafts,
-  // scroll and preview state survive switching.
+  // the whole mobile tier, Larry 2026-12-17; focus rule, Larry
+  // 2026-12-22): below 1024px — phones AND small tablets, the same
+  // boundary as the Studio mobile tier — the board is NOT the desktop
+  // board shrunk. The Board is a sheet holding ONE focused tool at a
+  // time: the front panel fills the sheet, every other open panel
+  // stays mounted but hidden, and a bottom nav (Chat · Preview ·
+  // Files · More) switches focus between them. Panels stay mounted,
+  // so drafts, scroll and preview state survive switching. The old
+  // all-panels scroll column is gone — it showed three partial-height
+  // windows at once and re-sorted itself while Larry scrolled (the
+  // panels' press-to-front fired on every scroll touch).
   const [narrow, setNarrow] = useState(false);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [offline, setOffline] = useState(false);
@@ -518,10 +523,14 @@ export default function StudioBoard({
     else store.getState().bringToFront(scope, id);
   };
 
-  /** Phone bottom-nav jump: summon the panel if needed, then scroll
-   *  it into view in the stack. Panels are never unmounted by a jump,
-   *  so their internal state (composer draft, preview, scroll inside
-   *  the panel) survives. */
+  /** Phone bottom-nav jump: summon the panel if needed — summoning
+   *  raises it, which makes it the stack's ONE focused tool (the
+   *  previously focused panel steps back, still mounted and hidden,
+   *  state intact). The scrollIntoView is a safeguard only: the
+   *  focused panel fills the sheet, so there is normally nothing to
+   *  scroll to. Panels are never unmounted by a jump, so their
+   *  internal state (composer draft, preview, scroll inside the
+   *  panel) survives. */
   const jumpToPanel = (id: BoardPanelId) => {
     summon(id);
     setMobileSheetOpen(false);
@@ -575,7 +584,11 @@ export default function StudioBoard({
   // honest starting point — so the stack renders only the front
   // panel's placeholder. The phone bottom nav still works: summoning
   // a panel brings it to front, and the front panel is the one that
-  // renders. Desktop, and the phone WITH a project, are unchanged.
+  // renders. (The phone WITH a project reaches the same one-visible-
+  // panel result differently — every panel stays mounted and the
+  // non-front ones render hidden, so real panel state survives; the
+  // placeholder has no state worth keeping, so it is not rendered at
+  // all. Desktop is unchanged.)
   const stackPanels =
     narrow && noProject
       ? visibleNow.filter((p) => p.id === frontPanelId)
@@ -667,8 +680,10 @@ export default function StudioBoard({
       }}
     >
       {/* World layer — panels live in board coordinates under pan/zoom.
-          On the phone the same panels render as one full-width stack
-          in a scroll column (no transform, no absolute geometry). */}
+          On the phone the same panels render in a full-width column
+          (no transform, no absolute geometry) where exactly ONE — the
+          front panel — is visible and fills the sheet; the rest stay
+          mounted but hidden (focus rule, Larry 2026-12-22). */}
       <div
         ref={worldRef}
         className={
@@ -696,6 +711,8 @@ export default function StudioBoard({
             zIndex={panel.z}
             maximized={panel.maximized}
             stacked={narrow}
+            stackFill={narrow && panel.id === frontPanelId}
+            stackHidden={narrow && panel.id !== frontPanelId}
             icon={<PanelIcon size={13} />}
             status={statusForPanel(panel.id)}
             front={panel.id === frontPanelId}
