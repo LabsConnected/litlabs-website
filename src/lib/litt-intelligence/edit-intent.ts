@@ -250,7 +250,14 @@ const MAKE_TURN_PART_VALUE = new RegExp(
  * inside the execution lane, where the routing layer has already
  * decided the turn is an execution turn.
  */
+const EXPLICIT_SITE_BUILD =
+  /\b(?:build|create|rebuild|redesign|make)\b\s+(?:me\s+|us\s+)?(?:a\s+|an\s+|the\s+|my\s+|our\s+)?(?:\w+\s+){0,2}?(?:website|site|homepage|landing\s+page|web\s?page|page)\b/i;
+
 export function isMakeTurnPartValueEdit(message: string): boolean {
+  // Styled explicit builds stay builds: "Make a website with a
+  // header in blue" and "Build a website for my bakery. Make the
+  // header blue." must keep the deterministic compose fallback.
+  if (EXPLICIT_SITE_BUILD.test(message)) return false;
   return MAKE_TURN_PART_VALUE.test(message);
 }
 

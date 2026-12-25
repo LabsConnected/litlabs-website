@@ -133,4 +133,17 @@ describe("P0-4 — deterministic compose precompute never fires for the family",
       deterministicComposeResponse([{ role: "user", content: "build a homepage for my bakery" }] as never[], composeTools),
     ).not.toBeNull();
   });
+
+  it("styled explicit builds keep the compose fallback", () => {
+    expect(isMakeTurnPartValueEdit("Make a website with a header in blue")).toBe(false);
+    expect(isMakeTurnPartValueEdit("Build a website for my bakery. Make the header blue.")).toBe(false);
+    expect(
+      deterministicComposeResponse([{ role: "user", content: "Make a website with a header in blue" }] as never[], composeTools),
+    ).not.toBeNull();
+    expect(
+      deterministicComposeResponse([{ role: "user", content: "Build a website for my bakery. Make the header blue." }] as never[], composeTools),
+    ).not.toBeNull();
+    // Edit naming the site as context stays an edit.
+    expect(isMakeTurnPartValueEdit("make the header blue on my website")).toBe(true);
+  });
 });
