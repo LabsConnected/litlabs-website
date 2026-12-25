@@ -714,9 +714,9 @@ function CommandStudioContent() {
     if (boardCollapsed && !previewFocus) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      if (document.querySelector('[role="menu"], [role="dialog"], [aria-label="Conversation menu"]')) return;
       const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-      if (document.querySelector('[aria-label="Conversation menu"]')) return;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) t.blur();
       dispatchWorkspace({ type: "ESCAPE" });
     };
     window.addEventListener("keydown", onKey);
@@ -923,7 +923,7 @@ function CommandStudioContent() {
   useEffect(() => {
     if (!studioShellActive || !userId || !boardProjectId) return;
     const tool = searchParams.get("tool");
-    if (!tool) return;
+    if (!tool) { handledToolLinkRef.current = null; return; }
     // ?tool=checks (Kimi wiring item 13): the Projects page's
     // failed-project deep link. Checks is a board panel, not a stage
     // surface, so it summons directly instead of using the station map.
@@ -937,7 +937,7 @@ function CommandStudioContent() {
       // lands chat-only whatever ?tool= says — panel readied, Board
       // opens only on Larry's explicit summon. A later in-session
       // change to a different tool still reveals.
-      summonBoardPanel("health", { revealOnNarrow: !isInitialToolLink, revealBoard: !isInitialToolLink });
+      summonBoardPanel("health", { revealOnNarrow: true, revealBoard: true });
       return;
     }
     const surface = toolParamToStation(tool);
@@ -5323,7 +5323,7 @@ function CommandStudioContent() {
                       }
                     }}
                   />
-                  <div className="absolute top-1/2 flex -translate-y-1/2 flex-col gap-1">
+                  <div data-testid="studio-board-rail" aria-label="Board tools" className="absolute right-1 top-1/2 flex -translate-y-1/2 flex-col items-end gap-1.5">
                     {([
                       ["preview", Eye, "Open Preview"],
                       ["files", FolderOpen, "Open Files"],
@@ -5333,12 +5333,13 @@ function CommandStudioContent() {
                       ["terminal", Terminal, "Open Terminal"],
                       ["deploy", Rocket, "Open Deploy"],
                     ] as const).map(([id, Icon, label]) => (
-                      <button key={id} type="button" data-testid={`studio-summon-${id}`} aria-label={label} title={label} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => summonBoardPanel(id)}>
-                        <Icon size={14} aria-hidden />
+                      <button key={id} type="button" data-testid={`studio-summon-${id}`} aria-label={label} title={label} className="flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 text-[12px] font-bold text-white/85 shadow-lg backdrop-blur hover:bg-black/75 hover:text-white" onClick={() => summonBoardPanel(id)}>
+                        <Icon size={15} aria-hidden />
+                        <span>{label.replace("Open ","")}</span>
                       </button>
                     ))}
-                    <button type="button" data-testid="studio-preview-focus-toggle" aria-label={previewFocus ? "Exit Preview focus" : "Focus Preview"} aria-pressed={previewFocus} title={previewFocus ? "Exit Preview focus" : "Focus Preview"} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => { if (!previewFocus) { summonBoardPanel("preview"); dispatchWorkspace({ type: "FOCUS_TOOL" }); } else dispatchWorkspace({ type: "EXIT_FOCUS" }); }}>
-                      <Eye size={14} aria-hidden />
+                    <button type="button" data-testid="studio-preview-focus-toggle" aria-label={previewFocus ? "Exit Preview focus" : "Focus Preview"} aria-pressed={previewFocus} title={previewFocus ? "Exit Preview focus" : "Focus Preview"} className="flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 text-[12px] font-bold text-white/85 shadow-lg backdrop-blur hover:bg-black/75 hover:text-white" onClick={() => { if (!previewFocus) { summonBoardPanel("preview"); dispatchWorkspace({ type: "FOCUS_TOOL" }); } else dispatchWorkspace({ type: "EXIT_FOCUS" }); }}>
+                      <Eye size={15} aria-hidden /><span>{previewFocus ? "Exit focus" : "Focus"}</span>
                     </button>
                   </div>
                   </div>
@@ -5369,8 +5370,8 @@ function CommandStudioContent() {
                 >
                   {!boardNarrow && (
                     <div className="flex shrink-0 items-center justify-between border-b px-3 py-1.5" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-surface)" }}>
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-white/60">Board</span>
-                      <button type="button" data-testid="studio-board-hide" aria-label="Hide Board" className="flex items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-3 py-1 text-[12px] font-bold text-white hover:bg-white/20" onClick={() => dispatchWorkspace({ type: "CLOSE_TOOL" })}>
+                      <span className="text-[12px] font-bold uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>Board</span>
+                      <button type="button" data-testid="studio-board-hide" aria-label="Hide Board" className="flex min-h-9 items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[13px] font-bold shadow-sm hover:opacity-80" style={{ borderColor: "var(--studio-border-strong)", backgroundColor: "var(--studio-elevated)", color: "var(--text-primary)" }} onClick={() => dispatchWorkspace({ type: "CLOSE_TOOL" })}>
                         <PanelRightClose size={14} aria-hidden /> Hide Board
                       </button>
                     </div>

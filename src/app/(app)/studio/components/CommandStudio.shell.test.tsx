@@ -538,6 +538,14 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(column.className).toContain("flex-1");
   });
 
+  it("redesign: labeled Board rail, every tool visible with text", async () => {
+    await renderStudioShell();
+    const rail = screen.getByTestId("studio-board-rail");
+    for (const label of ["Preview","Files","Code","Media","Browser","Terminal","Deploy","Focus"]) {
+      expect(rail.textContent).toContain(label);
+    }
+  });
+
   it("PR #1373: divider drag ends on pointercancel — no resize after release", async () => {
     await renderStudioShell();
     fireEvent.click(screen.getByTestId("studio-summon-preview"));
@@ -605,8 +613,8 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(region.className).toContain("hidden");
   });
 
-  it("returning ?tool= links land chat-only (preview and checks)", async () => {
-    for (const tool of ["preview", "checks"]) {
+  it("returning ?tool=preview lands chat-only; explicit checks reveals", async () => {
+    for (const tool of ["preview"]) {
       stableSearchParams.set("tool", tool);
       try {
         const { unmount } = await renderStudioShell();
@@ -617,6 +625,16 @@ describe("Hybrid shell — chat column left, board right", () => {
         unmount();
       } finally { stableSearchParams.set("tool", "chat"); }
     }
+  });
+
+  it("explicit ?tool=checks link reveals the Board", async () => {
+    stableSearchParams.set("tool", "checks");
+    try {
+      await renderStudioShell();
+      await waitFor(() =>
+        expect(screen.getByTestId("studio-hybrid-board-region").className).not.toContain("hidden"),
+      );
+    } finally { stableSearchParams.set("tool", "chat"); }
   });
 
   it("obvious labeled Hide Board, and Escape closes the Board", async () => {

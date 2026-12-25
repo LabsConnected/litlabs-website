@@ -1019,7 +1019,7 @@ export default function CommandComposer({
   return (
     <div
       data-testid="studio-command-composer"
-      className={`glass-shell relative flex w-full min-w-0 shrink-0 flex-col gap-1.5 border-t px-2.5 ${compact ? "py-1.5" : "py-2"} pb-[calc(.5rem+env(safe-area-inset-bottom))] sm:pb-2`}
+      className={`relative mx-auto flex w-full min-w-0 max-w-[880px] shrink-0 flex-col gap-1.5 px-3 ${compact ? "py-2" : "py-2.5"} pb-[calc(.75rem+env(safe-area-inset-bottom))] sm:pb-3`}
       style={{
         backgroundColor: "var(--studio-elevated)",
         borderColor: "var(--studio-border)",
@@ -1201,7 +1201,7 @@ export default function CommandComposer({
           one control row below, and — C+ — the ONE status header
           row inside the card, above the text. */}
       <div
-        className={`glass-panel relative flex flex-wrap items-end gap-1 px-2 py-2 lg:py-1.5 transition-all ${dragOver ? "glass-active" : ""}`}
+        className={`glass-panel relative flex flex-wrap items-end gap-1 rounded-[28px] border px-3 py-2.5 shadow-2xl transition-all ${dragOver ? "glass-active" : ""}`}
         style={{
           borderColor: dragOver ? "rgba(23,122,54,0.55)" : "var(--studio-border)",
           backgroundColor: dragOver ? "rgba(23,122,54,0.08)" : undefined,
@@ -1384,7 +1384,7 @@ export default function CommandComposer({
               ? interimTranscript
               : agentMeta.placeholder
           }
-          className={`studio-command-input order-first w-full flex-none resize-none bg-transparent px-1 ${compact ? "py-2 lg:py-1.5" : "py-2.5 lg:py-2"} outline-none`}
+          className={`studio-command-input order-first w-full flex-none resize-none bg-transparent px-1.5 text-[16px] leading-6 ${compact ? "py-2" : "py-2.5"} outline-none`}
           style={{
             color: "var(--text-primary)",
             lineHeight: "1.5",
