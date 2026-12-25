@@ -332,7 +332,9 @@ function TopNavItem({
     <Link
       href={item.href}
       aria-current={active ? "page" : undefined}
-      className="flex h-9 shrink-0 items-center gap-2 rounded-lg px-3 text-[13px] font-bold transition-all"
+      aria-label={item.label}
+      title={item.label}
+      className="flex h-9 shrink-0 items-center gap-2 rounded-lg px-2 text-[13px] font-bold transition-all xl:px-3"
       style={{
         background: active ? `${T.accentColor}14` : "transparent",
         color: active ? T.textColor : T.textMuted,
@@ -347,7 +349,7 @@ function TopNavItem({
           filter: active ? `drop-shadow(0 0 4px ${T.accentColor}40)` : undefined,
         }}
       />
-      <span className="whitespace-nowrap">{item.label}</span>
+      <span className="hidden whitespace-nowrap xl:inline">{item.label}</span>
     </Link>
   );
 }
@@ -541,7 +543,7 @@ function TopBar() {
           dark lettering on white, so the chip keeps it reading as
           deliberately placed — on the light Studio bar and on dark
           bars alike — at a legible size. */}
-      <div className={`flex ${isStudio ? "h-12" : "h-14"} items-center gap-2 px-3 md:gap-3 md:px-4`}>
+      <div className={`flex ${isStudio ? "h-12" : "h-14"} min-w-0 items-center gap-2 overflow-hidden px-3 md:gap-3 md:px-4`}>
         {/* Phone Studio (top-bar slimming, Larry 2026-12-18): the
             wide brand mark does not render below md on Studio
             routes — it showed as a clipped sliver stacked over the
@@ -575,7 +577,7 @@ function TopBar() {
 
         {/* Desktop nav — canonical main items, all visible (the More
             overflow menu was emptied and removed, Larry 2026-11-16) */}
-        <nav className="ml-2 hidden items-center gap-0.5 md:flex" aria-label="Primary">
+        <nav className="ml-2 hidden min-w-0 items-center gap-0.5 md:flex" aria-label="Primary">
           {mainItems.map((item) => (
             <TopNavItem
               key={item.label}
@@ -586,11 +588,11 @@ function TopBar() {
           ))}
         </nav>
 
-        <div className="flex-1" />
+        <div className="min-w-0 flex-1" />
 
         {/* LiTT health — pill on sm+, dot only on xs */}
         <div
-          className="hidden items-center gap-1.5 rounded-full border px-2.5 py-1 sm:flex"
+          className="hidden shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 sm:flex"
           style={{ borderColor: `${T.borderColor}20`, background: `${T.boxBg}50` }}
           title={`LiTT status: ${littHealth.label}`}
         >
@@ -607,7 +609,7 @@ function TopBar() {
             />
           </span>
           <span
-            className="hidden text-[9px] font-black uppercase tracking-wider md:inline"
+            className="hidden text-[9px] font-black uppercase tracking-wider xl:inline"
             style={{ color: littHealth.color }}
           >
             {littHealth.label}
@@ -617,7 +619,7 @@ function TopBar() {
         {/* LiTTBits — signed-in users. Never flash "0" while loading. */}
         {isSignedIn && (
           <span
-            className="hidden text-[11px] font-bold sm:block"
+            className="hidden shrink-0 whitespace-nowrap text-[11px] font-bold lg:block"
             style={{ color: T.textMuted }}
             title="Your LiTTBits balance"
           >

@@ -5,7 +5,7 @@ import { getVisibleMainNav } from "@/lib/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { ChevronLeft, ChevronUp, Image as ImageIcon, LoaderCircle, MessageSquare, Minimize2, Music, RefreshCw, Trash2, Video, X } from "lucide-react";
+import { ChevronLeft, ChevronUp, Code2, Expand, Eye, FolderOpen, Globe, PanelRightClose, PanelRightOpen, Rocket, Terminal, Image as ImageIcon, LoaderCircle, MessageSquare, Minimize2, Music, RefreshCw, Trash2, Video, X } from "lucide-react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { useTheme } from "@/context/ThemeContext";
 import { useProfile } from "@/context/ProfileContext";
@@ -689,7 +689,16 @@ function CommandStudioContent() {
   const [boardNarrow, setBoardNarrow] = useState(false);
   // Desktop chat column width (Larry, 2026-12-25): resizable divider,
   // default 420 so the Board keeps the larger share at 1366px too.
-  const [chatColumnWidth, setChatColumnWidth] = useState(420);
+  const [chatColumnWidth, setChatColumnWidth] = useState(640);
+  // Advanced workspace touches (Larry, 2026-12-25): the Board must
+  // never feel in the way — one click hides it (chat takes the full
+  // width), one click focuses Preview (chat steps aside, Board takes
+  // the full width), and chat expands to its max share on demand.
+  // All three are view state only: panel layout, camera and the
+  // saved chat width are untouched, and each toggle restores exactly.
+  const [boardCollapsed, setBoardCollapsed] = useState(true);
+  const [previewFocus, setPreviewFocus] = useState(false);
+  const [chatExpanded, setChatExpanded] = useState(false);
   const [boardNarrowOpen, setBoardNarrowOpen] = useState(false);
   // Phone top-bar slimming (Larry, 2026-12-18): this state began as
   // the lifted owner of the chat panel's Chat / Jobs tab so the slim
@@ -748,7 +757,7 @@ function CommandStudioContent() {
   // holds — this only runs from a user gesture (or LiTT's approved
   // in-chat panel control).
   const summonBoardPanel = useCallback(
-    (id: BoardPanelId, opts?: { revealOnNarrow?: boolean }) => {
+    (id: BoardPanelId, opts?: { revealOnNarrow?: boolean; revealBoard?: boolean }) => {
       // Hybrid (2026-12-17): chat is the fixed left column, never a
       // board panel — a chat summon opens nothing. It only focuses
       // the column, which on the narrow stack means putting the
@@ -758,6 +767,11 @@ function CommandStudioContent() {
         return;
       }
       if (!userId) return;
+      // Chat-dominant shell (Larry, 2026-12-25): chat rules the
+      // screen and tools open on demand — any summon (manual rail,
+      // LiTT panel control, deep link) brings the Board in focused;
+      // hiding it returns chat to full width. View state only.
+      if (opts?.revealBoard !== false) setBoardCollapsed(false);
       const scope = boardScopeKey(userId, boardScopeProjectId);
       const state = useBoardLayoutStore.getState();
       state.ensureScope(userId, boardScopeProjectId, boardProjectType);
@@ -897,7 +911,7 @@ function CommandStudioContent() {
       handledToolLinkRef.current = key;
       const isInitialToolLink = initialToolLinkRef.current;
       initialToolLinkRef.current = false;
-      summonBoardPanel("health", { revealOnNarrow: !isInitialToolLink });
+      summonBoardPanel("health", { revealOnNarrow: !isInitialToolLink, revealBoard: !isInitialToolLink });
       return;
     }
     const surface = toolParamToStation(tool);
@@ -936,6 +950,9 @@ function CommandStudioContent() {
     summonBoardPanel(panelBySurface[surface], {
       revealOnNarrow:
         !isInitialToolLink && tool !== "chat" && tool !== "home",
+      // Chat-dominant landing: a returning ?tool= link readies the
+      // panel but chat keeps the screen until Larry summons it.
+      revealBoard: !isInitialToolLink && tool !== "chat" && tool !== "home",
     });
   }, [studioShellActive, userId, boardProjectId, searchParams, summonBoardPanel]);
 
@@ -5124,14 +5141,18 @@ function CommandStudioContent() {
                         // pull-up tab below it stay docked at the
                         // column's end. No bottom anchor, no hug.
                         "flex min-h-0 min-w-0 flex-1 flex-col"
-                      : "flex min-h-0 shrink-0 flex-col"
+                      : previewFocus
+                        ? "hidden"
+                        : boardCollapsed
+                          ? "flex min-h-0 min-w-0 flex-1 flex-col"
+                          : "flex min-h-0 shrink-0 flex-col transition-[width] duration-200 ease-out"
                   }
                   style={{
                     borderColor: "var(--studio-border)",
                     backgroundColor: "var(--studio-surface)",
-                    ...(boardNarrow
+                    ...(boardNarrow || boardCollapsed || previewFocus
                       ? {}
-                      : { width: chatColumnWidth, maxWidth: "42vw", minWidth: 320 }),
+                      : { width: chatColumnWidth, maxWidth: "75vw", minWidth: 320 }),
                   }}
                 >
                   <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -5198,21 +5219,28 @@ function CommandStudioContent() {
                   )}
                 </aside>
                 {!boardNarrow && (
+                  <div className="relative z-30 flex shrink-0 flex-col items-center">
                   <div
                     data-testid="studio-chat-board-divider"
                     role="separator"
                     aria-orientation="vertical"
                     aria-label="Resize chat column"
+                    aria-valuemin={320}
+                    aria-valuemax={900}
+                    aria-valuenow={Math.round(chatColumnWidth)}
+                    aria-valuetext={`${Math.round(chatColumnWidth)} pixels`}
                     tabIndex={0}
-                    className="w-1.5 shrink-0 cursor-col-resize touch-none border-r hover:bg-white/10 focus:bg-white/10 focus:outline-none"
+                    className="relative z-30 w-2 flex-1 cursor-col-resize touch-none border-r hover:bg-white/10 focus:bg-white/10 focus:outline-none"
                     style={{ borderColor: "var(--studio-border)" }}
                     onPointerDown={(event) => {
+                      event.preventDefault();
+                      event.currentTarget.focus();
                       // Stored width must never exceed the visible
                       // 42vw cap, or shrinking it has no visible
                       // effect and the divider feels dead (PR #1373).
                       const maxWidth = Math.max(
                         320,
-                        Math.min(560, Math.floor(window.innerWidth * 0.42)),
+                        Math.min(900, Math.floor(window.innerWidth * 0.75)),
                       );
                       const clampWidth = (w: number) =>
                         Math.min(maxWidth, Math.max(320, w));
@@ -5247,16 +5275,50 @@ function CommandStudioContent() {
                     onKeyDown={(event) => {
                       const maxWidth = Math.max(
                         320,
-                        Math.min(560, Math.floor(window.innerWidth * 0.42)),
+                        Math.min(900, Math.floor(window.innerWidth * 0.75)),
                       );
-                      if (event.key === "ArrowLeft")
+                      if (event.key === "ArrowLeft") {
+                        event.preventDefault();
                         setChatColumnWidth((w) =>
                           Math.max(320, Math.min(w, maxWidth) - 16),
                         );
-                      if (event.key === "ArrowRight")
+                      } else if (event.key === "ArrowRight") {
+                        event.preventDefault();
                         setChatColumnWidth((w) => Math.min(maxWidth, w + 16));
+                      } else if (event.key === "Home") {
+                        event.preventDefault();
+                        setChatColumnWidth(320);
+                      } else if (event.key === "End") {
+                        event.preventDefault();
+                        setChatColumnWidth(maxWidth);
+                      }
                     }}
                   />
+                  <div className="absolute top-1/2 flex -translate-y-1/2 flex-col gap-1">
+                    {([
+                      ["preview", Eye, "Open Preview"],
+                      ["files", FolderOpen, "Open Files"],
+                      ["code", Code2, "Open Code"],
+                      ["media", ImageIcon, "Open Media"],
+                      ["browser", Globe, "Open Browser"],
+                      ["terminal", Terminal, "Open Terminal"],
+                      ["deploy", Rocket, "Open Deploy"],
+                    ] as const).map(([id, Icon, label]) => (
+                      <button key={id} type="button" data-testid={`studio-summon-${id}`} aria-label={label} title={label} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => { setPreviewFocus(false); summonBoardPanel(id); }}>
+                        <Icon size={14} aria-hidden />
+                      </button>
+                    ))}
+                    <button type="button" data-testid="studio-board-collapse-toggle" aria-label={boardCollapsed ? "Show Board" : "Hide Board"} aria-pressed={boardCollapsed} title={boardCollapsed ? "Show Board" : "Hide Board"} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => { setBoardCollapsed((v) => !v); setPreviewFocus(false); }}>
+                      {boardCollapsed ? <PanelRightOpen size={14} aria-hidden /> : <PanelRightClose size={14} aria-hidden />}
+                    </button>
+                    <button type="button" data-testid="studio-preview-focus-toggle" aria-label={previewFocus ? "Exit Preview focus" : "Focus Preview"} aria-pressed={previewFocus} title={previewFocus ? "Exit Preview focus" : "Focus Preview"} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => { setPreviewFocus((v) => !v); setBoardCollapsed(false); }}>
+                      <Eye size={14} aria-hidden />
+                    </button>
+                    <button type="button" data-testid="studio-chat-expand-toggle" aria-label={chatExpanded ? "Restore chat width" : "Expand chat"} aria-pressed={chatExpanded} title={chatExpanded ? "Restore chat width" : "Expand chat"} className="grid h-7 w-7 place-items-center rounded-full border bg-black/40 text-white/80 hover:bg-black/60" onClick={() => { setBoardCollapsed(false); setPreviewFocus(false); setChatExpanded((v) => { const next = !v; setChatColumnWidth(next ? Math.max(320, Math.min(900, Math.floor(window.innerWidth * 0.75))) : 640); return next; }); }}>
+                      <Expand size={14} aria-hidden />
+                    </button>
+                  </div>
+                  </div>
                 )}
                 <div
                   data-testid="studio-hybrid-board-region"
@@ -5272,7 +5334,9 @@ function CommandStudioContent() {
                           // header strip (P2, Duet 2026-12-17).
                           `absolute inset-x-0 bottom-0 ${boardSheetFull ? "top-0" : "top-10"} z-30 flex min-h-0 min-w-0 flex-col overflow-hidden rounded-t-2xl border-t shadow-2xl`
                         : "hidden"
-                      : "relative flex min-h-0 min-w-0 flex-1 flex-col"
+                      : boardCollapsed
+                        ? "hidden"
+                        : "relative flex min-h-0 min-w-0 flex-1 flex-col"
                   }
                   style={
                     boardNarrow && boardSheetDragY !== null
