@@ -543,7 +543,7 @@ function TopBar() {
           dark lettering on white, so the chip keeps it reading as
           deliberately placed — on the light Studio bar and on dark
           bars alike — at a legible size. */}
-      <div className={`flex ${isStudio ? "h-12" : "h-14"} min-w-0 items-center gap-2 px-3 md:gap-3 md:px-4`}>
+      <div className={`flex ${"h-14"} min-w-0 items-center gap-2 px-3 md:gap-3 md:px-4`}>
         {/* Phone Studio (top-bar slimming, Larry 2026-12-18): the
             wide brand mark does not render below md on Studio
             routes — it showed as a clipped sliver stacked over the
@@ -552,7 +552,7 @@ function TopBar() {
         <div className={isStudio ? "hidden md:block" : undefined}>
           <BrandLogo
             href="/studio"
-            size={isStudio ? 34 : 30}
+            size={28}
             showText={false}
             variant="full"
           />

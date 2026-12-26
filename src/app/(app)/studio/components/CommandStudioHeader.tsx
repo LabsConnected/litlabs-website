@@ -293,7 +293,7 @@ export default function CommandStudioHeader({
 
   return (
     <header
-      className="no-scrollbar flex h-[var(--studio-header-h)] shrink-0 items-center gap-1 overflow-x-auto overflow-y-hidden whitespace-nowrap border-b px-2.5 sm:gap-1.5 sm:px-3 sm:overflow-hidden"
+      className="no-scrollbar flex h-[var(--studio-header-h)] shrink-0 items-center gap-2 overflow-x-auto overflow-y-hidden whitespace-nowrap border-b px-3 sm:px-4 sm:overflow-hidden"
       style={{
         backgroundColor: "var(--studio-surface)",
         borderColor: "var(--studio-border)",
@@ -351,7 +351,7 @@ export default function CommandStudioHeader({
           it. Clicking while not ready runs the real reconnect
           (guarded workspace prepare); while ready it is a plain
           indicator. Renders only when a project is selected. */}
-      {capabilities.projectId && (() => {
+      {capabilities.projectId && runtime.workspaceStatus !== "ready" && (() => {
         const ws = runtime.workspaceStatus;
         const chip = workspaceReconnecting
           ? { color: "#e3b341", label: "Workspace reconnecting…", short: "Reconnecting", pulse: true }
@@ -449,6 +449,7 @@ export default function CommandStudioHeader({
         createPortal(
           <WorkspaceStatusPopover
             rect={statusRect}
+            triggerRef={statusTriggerRef}
             onClose={() => setStatusOpen(false)}
             onOpenTerminalAction={() => onOpenDockTabAction?.("terminal")}
             providerSummary={providerSummary}
@@ -547,6 +548,7 @@ export default function CommandStudioHeader({
         createPortal(
           <OverflowMenu
             rect={overflowRect}
+            triggerRef={overflowTriggerRef}
             onClose={() => setOverflowOpen(false)}
             onPreviewAction={onPreviewAction}
             onDeployAction={onDeployAction}
@@ -621,8 +623,10 @@ function WorkspaceStatusPopover({
   modelHealth,
   fallbackNotice,
   walletDisplay,
+  triggerRef,
 }: {
   rect: DOMRect;
+  triggerRef?: React.RefObject<HTMLButtonElement | null>;
   onClose: () => void;
   onOpenTerminalAction?: () => void;
   providerSummary: ProviderHealthSummary;
@@ -640,16 +644,25 @@ function WorkspaceStatusPopover({
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
+      // The trigger owns toggling: closing here on its mousedown made
+      // its click reopen the menu — it could never be closed by its
+      // own button (Larry, 2026-12-25).
+      if (triggerRef?.current?.contains(e.target as Node)) return;
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
     };
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    // Clicking into the Preview iframe never reaches this window as
+    // mousedown — it blurs it. Blur closes, no overlay trap.
+    const onBlur = () => onClose();
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("blur", onBlur);
     };
-  }, [onClose]);
+  }, [onClose, triggerRef]);
 
   const ptyLabel =
     ptyState === "available" ? "Connected" :
@@ -802,6 +815,7 @@ function WorkspaceStatusPopover({
 /* ── Overflow menu — Conversation actions + Preview + Deploy + Dock ──── */
 function OverflowMenu({
   rect,
+  triggerRef,
   onClose,
   onPreviewAction,
   onDeployAction,
@@ -821,6 +835,7 @@ function OverflowMenu({
   busy,
 }: {
   rect: DOMRect;
+  triggerRef?: React.RefObject<HTMLButtonElement | null>;
   onClose: () => void;
   onPreviewAction?: () => void;
   onDeployAction?: () => void;
@@ -842,16 +857,25 @@ function OverflowMenu({
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
+      // The trigger owns toggling: closing here on its mousedown made
+      // its click reopen the menu — it could never be closed by its
+      // own button (Larry, 2026-12-25).
+      if (triggerRef?.current?.contains(e.target as Node)) return;
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
     };
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    // Clicking into the Preview iframe never reaches this window as
+    // mousedown — it blurs it. Blur closes, no overlay trap.
+    const onBlur = () => onClose();
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("blur", onBlur);
     };
-  }, [onClose]);
+  }, [onClose, triggerRef]);
 
   const top = rect.bottom + 6;
   const right = window.innerWidth - rect.right;

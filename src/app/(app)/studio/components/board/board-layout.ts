@@ -615,7 +615,7 @@ export function fitUntouchedDesktopPanels(
   const visible = opts?.visibleArea ?? area;
   const visibleX = visible.x ?? 0;
   const visibleY = visible.y ?? 0;
-  if (area.width < 640 || area.height < 400) return {};
+  if (area.width < BOARD_MIN_PANEL_WIDTH + DESKTOP_FIT_MARGIN * 2 || area.height < 400) return {};
   const originX = area.x ?? 0;
   const originY = area.y ?? 0;
   const usableW = Math.round(area.width) - DESKTOP_FIT_MARGIN * 2;
@@ -624,10 +624,54 @@ export function fitUntouchedDesktopPanels(
     Math.round(area.height) - DESKTOP_FIT_TOP - DESKTOP_FIT_MARGIN,
   );
   const y = originY + DESKTOP_FIT_TOP;
-  const previewW = Math.round((usableW - DESKTOP_FIT_GAP) * 0.58);
+  // Fresh 1100px viewport (PR #1375): nav 56 + chat 420 + divider 8
+  // + labeled rail ~118 leaves a ~498px Board. The old 640px floor
+  // bailed out entirely, untouched defaults stayed design-space
+  // sized, and the opening camera zoomed out to ~40% to frame them.
+  // Narrow Boards stack the untouched pair vertically at 100%
+  // instead; side-by-side splits never squeeze the secondary below
+  // the panel minimum width.
+  const stacked = usableW < BOARD_MIN_PANEL_WIDTH * 2 + DESKTOP_FIT_GAP;
+  // Height floor (PR #1375 short-height claim): the store clamps
+  // every committed rect to BOARD_MIN_PANEL_HEIGHT, so a stacked
+  // tile shorter than the floor GROWS on commit and overlaps its
+  // neighbour — the game triple at a 498x500 Board tiled World and
+  // Media at 107px, clamped to 120px over each other. Every share
+  // below floors at the panel minimum; Preview (the largest share)
+  // gives up height first, and when the Board is too short for the
+  // floored stack at all the stack extends past the bottom edge
+  // for the opening camera to frame instead of overlapping.
+  const previewStackH = Math.min(
+    Math.max(BOARD_MIN_PANEL_HEIGHT, Math.round((height - DESKTOP_FIT_GAP) * 0.58)),
+    Math.max(BOARD_MIN_PANEL_HEIGHT, height - DESKTOP_FIT_GAP - BOARD_MIN_PANEL_HEIGHT),
+  );
+  const secondaryStackH = Math.max(
+    BOARD_MIN_PANEL_HEIGHT,
+    height - DESKTOP_FIT_GAP - previewStackH,
+  );
+  const previewTripleShare = Math.round((height - DESKTOP_FIT_GAP * 2) * 0.5);
+  const secondaryTripleH = Math.max(
+    BOARD_MIN_PANEL_HEIGHT,
+    Math.round((height - DESKTOP_FIT_GAP * 2 - previewTripleShare) / 2),
+  );
+  const previewTripleH = Math.max(
+    BOARD_MIN_PANEL_HEIGHT,
+    height - DESKTOP_FIT_GAP * 2 - secondaryTripleH * 2,
+  );
+  const previewW = Math.min(
+    Math.round((usableW - DESKTOP_FIT_GAP) * 0.58),
+    usableW - DESKTOP_FIT_GAP - BOARD_MIN_PANEL_WIDTH,
+  );
   const secondaryW = usableW - DESKTOP_FIT_GAP - previewW;
   const secondaryX = originX + DESKTOP_FIT_MARGIN + previewW + DESKTOP_FIT_GAP;
-  const secondarySplitH = Math.round((height - DESKTOP_FIT_GAP) * 0.62);
+  const secondarySplitH = Math.min(
+    Math.max(BOARD_MIN_PANEL_HEIGHT, Math.round((height - DESKTOP_FIT_GAP) * 0.62)),
+    Math.max(BOARD_MIN_PANEL_HEIGHT, height - DESKTOP_FIT_GAP - BOARD_MIN_PANEL_HEIGHT),
+  );
+  const mediaSplitH = Math.max(
+    BOARD_MIN_PANEL_HEIGHT,
+    height - DESKTOP_FIT_GAP - secondarySplitH,
+  );
   // The exact tiles this fit produces for the current area, per
   // role. Recognizing them (not only the caller's fittedRects
   // memory) keeps a persisted tile eligible after a reload, when
@@ -637,12 +681,27 @@ export function fitUntouchedDesktopPanels(
       return [
         { x: originX + DESKTOP_FIT_MARGIN, y, width: previewW, height },
         { x: originX + DESKTOP_FIT_MARGIN, y, width: usableW, height },
+        // Stacked narrow-Board tiles (pair and game triple).
+        { x: originX + DESKTOP_FIT_MARGIN, y, width: usableW, height: previewStackH },
+        { x: originX + DESKTOP_FIT_MARGIN, y, width: usableW, height: previewTripleH },
       ];
     }
     if (id === "files" || id === "world") {
       return [
         { x: secondaryX, y, width: secondaryW, height },
         { x: secondaryX, y, width: secondaryW, height: secondarySplitH },
+        {
+          x: originX + DESKTOP_FIT_MARGIN,
+          y: y + previewStackH + DESKTOP_FIT_GAP,
+          width: usableW,
+          height: secondaryStackH,
+        },
+        {
+          x: originX + DESKTOP_FIT_MARGIN,
+          y: y + previewTripleH + DESKTOP_FIT_GAP,
+          width: usableW,
+          height: secondaryTripleH,
+        },
       ];
     }
     if (id === "media") {
@@ -651,7 +710,13 @@ export function fitUntouchedDesktopPanels(
           x: secondaryX,
           y: y + secondarySplitH + DESKTOP_FIT_GAP,
           width: secondaryW,
-          height: height - DESKTOP_FIT_GAP - secondarySplitH,
+          height: mediaSplitH,
+        },
+        {
+          x: originX + DESKTOP_FIT_MARGIN,
+          y: y + previewTripleH + DESKTOP_FIT_GAP * 2 + secondaryTripleH,
+          width: usableW,
+          height: secondaryTripleH,
         },
       ];
     }
@@ -837,22 +902,44 @@ export function fitUntouchedDesktopPanels(
     return finish({ preview: rect });
   }
   const secondaryH = tertiary ? secondarySplitH : height;
-  const patches: Partial<Record<BoardPanelId, BoardRect>> = {
-    preview: { x: originX + DESKTOP_FIT_MARGIN, y, width: previewW, height },
-    [secondary]: {
-      x: secondaryX,
-      y,
-      width: secondaryW,
-      height: secondaryH,
-    },
-  };
+  const patches: Partial<Record<BoardPanelId, BoardRect>> = stacked
+    ? {
+        preview: {
+          x: originX + DESKTOP_FIT_MARGIN,
+          y,
+          width: usableW,
+          height: tertiary ? previewTripleH : previewStackH,
+        },
+        [secondary]: {
+          x: originX + DESKTOP_FIT_MARGIN,
+          y: y + (tertiary ? previewTripleH : previewStackH) + DESKTOP_FIT_GAP,
+          width: usableW,
+          height: tertiary ? secondaryTripleH : secondaryStackH,
+        },
+      }
+    : {
+        preview: { x: originX + DESKTOP_FIT_MARGIN, y, width: previewW, height },
+        [secondary]: {
+          x: secondaryX,
+          y,
+          width: secondaryW,
+          height: secondaryH,
+        },
+      };
   if (tertiary) {
-    patches[tertiary] = {
-      x: secondaryX,
-      y: y + secondaryH + DESKTOP_FIT_GAP,
-      width: secondaryW,
-      height: height - DESKTOP_FIT_GAP - secondaryH,
-    };
+    patches[tertiary] = stacked
+      ? {
+          x: originX + DESKTOP_FIT_MARGIN,
+          y: y + previewTripleH + DESKTOP_FIT_GAP * 2 + secondaryTripleH,
+          width: usableW,
+          height: secondaryTripleH,
+        }
+      : {
+          x: secondaryX,
+          y: y + secondaryH + DESKTOP_FIT_GAP,
+          width: secondaryW,
+          height: mediaSplitH,
+        };
   }
   // A third open window already sitting in the tile area keeps its
   // place: skip the fit rather than bury it under a tiled panel.

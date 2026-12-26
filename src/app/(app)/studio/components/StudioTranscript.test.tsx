@@ -1054,8 +1054,8 @@ describe("StudioTranscript — Signature chat surfaces (chat beauty, 2026-11-11)
       />,
     );
 
-    const userBubble = screen.getByText("Build a landing page").closest(".rounded-2xl") as HTMLElement;
-    const assistantBubble = screen.getByText("I'm ready to help.").closest(".rounded-2xl") as HTMLElement;
+    const userBubble = screen.getByText("Build a landing page").closest(".rounded-3xl") as HTMLElement;
+    const assistantBubble = screen.getByText("I'm ready to help.").closest(".rounded-3xl") as HTMLElement;
     expect(userBubble.style.backgroundColor).not.toContain("20, 15, 31");
     expect(assistantBubble.style.backgroundColor).not.toContain("20, 15, 31");
     expect(assistantBubble.style.backgroundColor).toBe("var(--studio-card)");
@@ -1801,65 +1801,73 @@ describe("StudioTranscript — conversation position restore (layout order §2, 
   });
 });
 
-describe("StudioTranscript — container resize keeps the pinned tail (orb expand, PR #1368 round 2)", () => {
-  const MESSAGES = [
-    { role: "user", content: "First question", createdAt: Date.now() },
-    { role: "assistant", content: "First answer", status: "completed", createdAt: Date.now() },
-  ] as never[];
+describe("StudioTranscript — divider-drag pinned tail (PR #1375)", () => {
+  const MESSAGES: ChatMessage[] = [
+    { role: "user", content: "Hello", createdAt: Date.now() },
+    { role: "assistant", content: "Latest reply tail.", createdAt: Date.now() },
+  ];
 
-  let resizeCallback: ResizeObserverCallback | null = null;
-  const OriginalResizeObserver = globalThis.ResizeObserver;
-
-  beforeEach(() => {
-    resizeCallback = null;
-    globalThis.ResizeObserver = class {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallback = callback;
+  function mockResizeObserver() {
+    const callbacks: ResizeObserverCallback[] = [];
+    const observed: Element[] = [];
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb);
       }
-      observe() {}
+      observe(target: Element) {
+        observed.push(target);
+      }
       unobserve() {}
       disconnect() {}
-    } as never;
-  });
+    }
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+    return {
+      observed,
+      fire: () => callbacks.forEach((cb) => cb([], {} as ResizeObserver)),
+    };
+  }
 
   afterEach(() => {
-    globalThis.ResizeObserver = OriginalResizeObserver;
+    vi.unstubAllGlobals();
   });
 
-  function renderWithGeometry() {
+  it("observes container and inner content, re-pins tail on divider-drag reflow", async () => {
+    const ro = mockResizeObserver();
     render(
-      <StudioTranscript
-        messages={MESSAGES}
-        busy={false}
-        activeAgentId={"litt" as AgentId}
-      />,
+      <StudioTranscript messages={MESSAGES} busy={false} activeAgentId={"litt" as AgentId} />,
     );
     const el = screen.getByTestId("studio-transcript");
-    Object.defineProperty(el, "scrollHeight", { value: 1000, configurable: true });
+    // Both the scroll container and its inner content are observed:
+    // a capped container box may not resize while content reflows.
+    expect(ro.observed).toContain(el);
+    expect(ro.observed).toContain(el.firstElementChild);
+    let height = 1000;
+    Object.defineProperty(el, "scrollHeight", { get: () => height, configurable: true });
     Object.defineProperty(el, "clientHeight", { value: 400, configurable: true });
-    return el;
-  }
-
-  function shrinkContainer(el: HTMLElement) {
-    // The in-flow orb panel reserves ~200px: clientHeight drops,
-    // scrollTop does not move on its own.
-    Object.defineProperty(el, "clientHeight", { value: 200, configurable: true });
-    expect(resizeCallback).toBeTruthy();
-    resizeCallback?.([], {} as ResizeObserver);
-  }
-
-  it("pinned to the bottom: shrinking the container scrolls the reply ending back into view", () => {
-    const el = renderWithGeometry();
-    el.scrollTop = 600; // exactly at the bottom (1000 - 600 - 400 = 0)
-    shrinkContainer(el);
-    expect(el.scrollTop).toBe(800); // 1000 - 200: tail visible again
+    el.scrollTop = 600; // pinned at the tail
+    // Divider drag narrows the chat column: content reflows taller,
+    // tail drops below the fold with no new message and no scroll.
+    height = 1400;
+    ro.fire();
+    expect(el.scrollTop).toBe(1400);
+    // Width transition settles with one more reflow after the last
+    // observer callback: the next-frame re-pin catches it.
+    height = 1500;
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(el.scrollTop).toBe(1500);
   });
 
-  it("unpinned reader: shrinking the container never yanks the view", () => {
-    const el = renderWithGeometry();
-    el.scrollTop = 100;
-    fireEvent.scroll(el); // distance 500: unpinned, reading history
-    shrinkContainer(el);
+  it("does not yank an unpinned reader on divider-drag reflow", () => {
+    const ro = mockResizeObserver();
+    render(
+      <StudioTranscript messages={MESSAGES} busy={false} activeAgentId={"litt" as AgentId} />,
+    );
+    const el = screen.getByTestId("studio-transcript");
+    Object.defineProperty(el, "scrollHeight", { value: 1400, configurable: true });
+    Object.defineProperty(el, "clientHeight", { value: 400, configurable: true });
+    el.scrollTop = 100; // reading history, far from the tail
+    fireEvent.scroll(el);
+    ro.fire();
     expect(el.scrollTop).toBe(100);
   });
 });

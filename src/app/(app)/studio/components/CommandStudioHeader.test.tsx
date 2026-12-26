@@ -345,6 +345,21 @@ describe("CommandStudioHeader — mobile scroll affordance (Phase 1 #1)", () => 
     expect(header.className).toContain("sm:overflow-hidden");
   });
 
+  it("overflow menu closes via its own trigger, outside click, Escape and window blur", () => {
+    render(<CommandStudioHeader onPreviewAction={vi.fn()} runtime={noProjectRuntime} runtimeLoading={false} capabilities={mockCapabilities} />);
+    const trigger = screen.getByLabelText("More actions");
+    const open = () => { fireEvent.mouseDown(trigger); fireEvent.click(trigger); expect(screen.getByRole("dialog", { name: /conversation menu/i })).toBeTruthy(); };
+    open();
+    fireEvent.mouseDown(trigger); fireEvent.click(trigger);
+    expect(screen.queryByRole("dialog", { name: /conversation menu/i })).toBeNull();
+    open(); fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("dialog", { name: /conversation menu/i })).toBeNull();
+    open(); fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: /conversation menu/i })).toBeNull();
+    open(); fireEvent.blur(window);
+    expect(screen.queryByRole("dialog", { name: /conversation menu/i })).toBeNull();
+  });
+
   it("keeps the dock toggle and overflow menu mounted in the header", () => {
     // Board-only rebuild: the dock toggle renders only when a dock handler
     // is provided (the board shell passes none — the Developer dock is

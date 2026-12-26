@@ -18,6 +18,7 @@ import {
 } from "./board-layout";
 import {
   BOARD_CHAT_UNTOUCHED_DEFAULT_RECT,
+  BOARD_MIN_PANEL_HEIGHT,
   BOARD_PANEL_IDS,
   boardDefinition,
   type BoardPanelId,
@@ -653,6 +654,69 @@ describe("fitUntouchedDesktopPanels (desktop acceptance 2026-12-25)", () => {
       expect(preview.width).toBeGreaterThan(files.width);
     });
   }
+
+  it("PR #1375: fresh 1100px viewport Board (~498px) tiles instead of opening zoomed out", () => {
+    // 1100 screen - 56 nav - 420 chat - 8 divider - ~118 labeled rail.
+    const area = { width: 498, height: 664 };
+    const layout = defaultBoardLayout("website");
+    const patches = fitUntouchedDesktopPanels(layout.panels, area);
+    expect(patches.preview).toBeDefined();
+    expect(patches.files).toBeDefined();
+    for (const rect of [patches.preview!, patches.files!]) {
+      expect(rect.x).toBeGreaterThanOrEqual(0);
+      expect(rect.y).toBeGreaterThanOrEqual(0);
+      expect(rect.x + rect.width).toBeLessThanOrEqual(area.width);
+      expect(rect.y + rect.height).toBeLessThanOrEqual(area.height);
+    }
+    expect(rectsOverlap(patches.preview!, patches.files!)).toBe(false);
+    // After tiling, the opening camera stays at 100% — no zoom-out.
+    layout.panels.preview.rect = patches.preview!;
+    layout.panels.files.rect = patches.files!;
+    layout.panels.chat.open = false;
+    const opening = readableOpenViewport(layout.panels, { panX: 0, panY: 0, scale: 1 }, area);
+    expect(opening === null || opening.scale === 1).toBe(true);
+  });
+
+  it("PR #1375: stacked game triple respects the panel height floor at short height", () => {
+    // Narrow Board stacks Preview + World + Media. The store clamps
+    // every committed rect to BOARD_MIN_PANEL_HEIGHT, so a tile
+    // shorter than the floor grows on commit and overlaps its
+    // neighbour (short-height claim). Shares must floor at the
+    // minimum instead: Preview gives up share first.
+    for (const area of [
+      { width: 498, height: 500 },
+      { width: 498, height: 400 },
+    ]) {
+      const layout = defaultBoardLayout("game");
+      const patches = fitUntouchedDesktopPanels(layout.panels, area);
+      const rects = [patches.preview!, patches.world!, patches.media!];
+      for (const rect of rects) {
+        expect(rect).toBeDefined();
+        expect(rect.height).toBeGreaterThanOrEqual(BOARD_MIN_PANEL_HEIGHT);
+        // The committed (clamped) rect is the tile itself — no growth.
+        expect(clampRect(rect).height).toBe(rect.height);
+      }
+      expect(rectsOverlap(rects[0], rects[1])).toBe(false);
+      expect(rectsOverlap(rects[1], rects[2])).toBe(false);
+      expect(rectsOverlap(rects[0], rects[2])).toBe(false);
+    }
+    // At 500px tall the floored stack still fits inside the Board.
+    const layout = defaultBoardLayout("game");
+    const patches = fitUntouchedDesktopPanels(layout.panels, { width: 498, height: 500 });
+    expect(patches.media!.y + patches.media!.height).toBeLessThanOrEqual(500 - 8);
+  });
+
+  it("PR #1375: stacked website pair respects the panel height floor at short height", () => {
+    const area = { width: 498, height: 400 };
+    const layout = defaultBoardLayout("website");
+    const patches = fitUntouchedDesktopPanels(layout.panels, area);
+    for (const rect of [patches.preview!, patches.files!]) {
+      expect(rect.height).toBeGreaterThanOrEqual(BOARD_MIN_PANEL_HEIGHT);
+      expect(clampRect(rect).height).toBe(rect.height);
+      expect(rect.y + rect.height).toBeLessThanOrEqual(area.height - 8);
+    }
+    expect(rectsOverlap(patches.preview!, patches.files!)).toBe(false);
+  });
 
   it("never touches a panel the user moved or resized", () => {
     const layout = defaultBoardLayout("website");

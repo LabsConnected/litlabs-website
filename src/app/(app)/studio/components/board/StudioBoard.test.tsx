@@ -513,6 +513,21 @@ describe("StudioBoard desktop fit review P1s (PR #1373)", () => {
     } finally { restore(); }
   });
 
+  it("PR #1375: fresh 1100px viewport (~498px Board) opens at 100%, not zoomed out", () => {
+    const restore = mockContainer(498, 664);
+    try {
+      renderBoard();
+      const layout = store.getState().scopes[SCOPE];
+      expect(layout.viewport.scale).toBe(1);
+      for (const id of ["preview", "files"] as const) {
+        const rect = layout.panels[id].rect;
+        expect(rect.x).toBeGreaterThanOrEqual(0);
+        expect(rect.x + rect.width).toBeLessThanOrEqual(498);
+        expect(rect.y + rect.height).toBeLessThanOrEqual(664);
+      }
+    } finally { restore(); }
+  });
+
   it("PR #1373: Reset Layout retiles Files inside a 1366 Board after panels were moved", () => {
     const restore = mockContainer(946, 664);
     try {

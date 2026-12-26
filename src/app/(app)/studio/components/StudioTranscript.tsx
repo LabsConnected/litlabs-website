@@ -759,29 +759,33 @@ export default function StudioTranscript({
     }
   }, [messages, busy]);
 
-  // Container-resize follow (PR #1368 round 2): layout around the
-  // transcript can shrink its height without any message arriving —
-  // the expanded voice orb reserves in-flow space in the composer
-  // column, so opening/restoring it at the bottom of an idle
-  // conversation left the reply's ending below the fold with no
-  // New-messages pill (the follow effect above only fires on
-  // [messages, busy]). When the reader was pinned to the bottom,
-  // keep the tail in view across the resize; an unpinned reader is
-  // never yanked. Instant, not smooth: this is the same position
-  // re-asserted, not a jump to new content.
+  // Container resize (voice orb expanding, divider drags reflowing
+  // the chat column) changes the viewport/content height without
+  // new messages: pinned readers stay pinned to the tail. Observe
+  // the inner content too — a divider drag can reflow content
+  // taller while the container box is capped (max-width) and never
+  // resizes itself, so container-only observation misses the tail.
+  // Re-pin again next frame: the chat column width transitions, so
+  // the final reflow can land after the last observer callback.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    let lastClientHeight = el.clientHeight;
-    const observer = new ResizeObserver(() => {
-      const heightChanged = el.clientHeight !== lastClientHeight;
-      lastClientHeight = el.clientHeight;
-      if (heightChanged && scrollPinnedRef.current) {
-        el.scrollTop = el.scrollHeight - el.clientHeight;
-      }
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
+    let raf = 0;
+    const pin = () => {
+      if (!scrollPinnedRef.current) return;
+      el.scrollTop = el.scrollHeight;
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        if (scrollPinnedRef.current) el.scrollTop = el.scrollHeight;
+      });
+    };
+    const ro = new ResizeObserver(pin);
+    ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, []);
 
   const handleTranscriptScroll = useCallback(() => {
@@ -1148,7 +1152,7 @@ export default function StudioTranscript({
                   </div>
                 )}
                 <div
-                  className={`relative min-w-0 max-w-full rounded-2xl border px-4 py-3 text-[13px] leading-6 ${isCollapsible && !longExpanded ? "max-lg:max-h-80 max-lg:overflow-hidden" : ""}`}
+                  className={`relative min-w-0 max-w-full rounded-3xl border px-5 py-3.5 text-[16px] leading-7 ${isCollapsible && !longExpanded ? "max-lg:max-h-80 max-lg:overflow-hidden" : ""}`}
                   style={{
                     overflowWrap: "anywhere",
                     wordBreak: "break-word",
@@ -1187,11 +1191,11 @@ export default function StudioTranscript({
                     // free lanes that were tried (whitelisted from the
                     // recorded reason) so a failure is actionable —
                     // change model above, or Retry (Larry 2026-12-15).
-                    <p className="text-[13px] leading-6" style={{ color: "var(--text-main)" }}>
+                    <p className="text-[16px] leading-7" style={{ color: "var(--text-main)" }}>
                       {plainFailureLanes(message.execution?.failureReason)}
                     </p>
                   ) : (
-                    <div className="prose prose-sm max-w-none select-text prose-p:my-1 prose-pre:my-1">
+                    <div className="prose prose-base max-w-none text-[16px] leading-7 select-text prose-p:my-1 prose-pre:my-1">
                       <ReactMarkdown
                         components={{
                           img: ({ src, alt }) => (
@@ -1252,14 +1256,18 @@ export default function StudioTranscript({
                 {isCollapsible && (
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      // Expanding is reading, not following the tail:
+                      // unpin so the resize observer does not jump
+                      // past the newly revealed text to the bottom.
+                      if (!longExpanded) scrollPinnedRef.current = false;
                       setExpandedLongIds((prev) => {
                         const next = new Set(prev);
                         if (next.has(key)) next.delete(key);
                         else next.add(key);
                         return next;
-                      })
-                    }
+                      });
+                    }}
                     className="inline-flex min-h-11 items-center px-1 text-[11px] font-bold transition hover:opacity-80 lg:hidden"
                     style={{ color: "var(--litt-primary)" }}
                     aria-expanded={longExpanded}
