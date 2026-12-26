@@ -650,6 +650,15 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(screen.getByTestId("studio-hybrid-board-region").className).toContain("hidden");
   });
 
+  it("PR #1375 family: Escape exits focus to split, rail stays visible", async () => {
+    await renderStudioShell();
+    fireEvent.click(screen.getByTestId("studio-preview-focus-toggle"));
+    expect(screen.getByTestId("studio-board-rail").className).toContain("left-2");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByTestId("studio-hybrid-chat-column").className).not.toContain("hidden");
+    expect(screen.getByTestId("studio-hybrid-board-region").className).not.toContain("hidden");
+  });
+
   it("PR #1374 family: 1100px default leaves Board room to tile", async () => {
     globalThis.__TEST_VIEWPORT_WIDTH__ = 1100; window.innerWidth = 1100;
     await renderStudioShell();

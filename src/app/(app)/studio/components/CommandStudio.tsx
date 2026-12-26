@@ -711,17 +711,18 @@ function CommandStudioContent() {
   // Escape always gets Larry back to chat (2026-12-25: "I cant even
   // close or nothing"). Menus own Escape first; typing fields keep it.
   useEffect(() => {
-    if (boardCollapsed && !previewFocus) return;
+    if (boardCollapsed && !previewFocus && !boardNarrowOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (document.querySelector('[role="menu"], [role="dialog"], [aria-label="Conversation menu"]')) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) t.blur();
-      dispatchWorkspace({ type: "ESCAPE" });
+      setBoardNarrowOpen(false);
+      dispatchWorkspace({ type: previewFocus ? "EXIT_FOCUS" : "ESCAPE" });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [boardCollapsed, previewFocus]);
+  }, [boardCollapsed, previewFocus, boardNarrowOpen]);
   // Phone top-bar slimming (Larry, 2026-12-18): this state began as
   // the lifted owner of the chat panel's Chat / Jobs tab so the slim
   // top row's hamburger could carry the switching. The panel's tab
@@ -916,6 +917,7 @@ function CommandStudioContent() {
   // Later in-session ?tool= navigations are Larry's own action and
   // reveal as before. Desktop never consults this (no sheet there).
   const initialToolLinkRef = useRef<string | null>(null);
+  const initialToolConsumedRef = useRef(false);
   // ACC-05 item 4: the ask-litt listener (registered before
   // handleComposerSend exists in this component) sends through this
   // ref when an event carries autoSend.
@@ -932,7 +934,8 @@ function CommandStudioContent() {
       if (handledToolLinkRef.current === key) return;
       handledToolLinkRef.current = key;
       if (initialToolLinkRef.current === null) initialToolLinkRef.current = tool;
-      const isInitialToolLink = initialToolLinkRef.current === tool;
+      else if (initialToolLinkRef.current !== tool) initialToolConsumedRef.current = true;
+      const isInitialToolLink = !initialToolConsumedRef.current && initialToolLinkRef.current === tool;
       // Chat rules (Larry, 2026-12-25 screenshot): a returning load
       // lands chat-only whatever ?tool= says — panel readied, Board
       // opens only on Larry's explicit summon. A later in-session
@@ -946,7 +949,8 @@ function CommandStudioContent() {
     if (handledToolLinkRef.current === key) return;
     handledToolLinkRef.current = key;
     if (initialToolLinkRef.current === null) initialToolLinkRef.current = tool;
-    const isInitialToolLink = initialToolLinkRef.current === tool;
+    else if (initialToolLinkRef.current !== tool) initialToolConsumedRef.current = true;
+    const isInitialToolLink = !initialToolConsumedRef.current && initialToolLinkRef.current === tool;
     // NOTE on "browser": this entry maps the stage *surface* to the
     // standalone Browser BOARD panel — it is not, and never was, the
     // retired Inspector "browser" tab (InspectorTab). The browser-jobs
@@ -5323,7 +5327,7 @@ function CommandStudioContent() {
                       }
                     }}
                   />
-                  <div data-testid="studio-board-rail" aria-label="Board tools" className="absolute right-1 top-1/2 flex -translate-y-1/2 flex-col items-end gap-1.5">
+                  <div data-testid="studio-board-rail" aria-label="Board tools" className={`absolute top-1/2 z-40 flex -translate-y-1/2 flex-col gap-1.5 ${previewFocus ? "left-2 items-start" : "right-1 items-end"}`}>
                     {([
                       ["preview", Eye, "Open Preview"],
                       ["files", FolderOpen, "Open Files"],

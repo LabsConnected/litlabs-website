@@ -759,6 +759,18 @@ export default function StudioTranscript({
     }
   }, [messages, busy]);
 
+  // Container resize (voice orb expanding) shrinks the viewport
+  // without new messages: pinned readers stay pinned to the tail.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (scrollPinnedRef.current) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const handleTranscriptScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
