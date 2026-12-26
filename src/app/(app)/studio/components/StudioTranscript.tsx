@@ -759,16 +759,33 @@ export default function StudioTranscript({
     }
   }, [messages, busy]);
 
-  // Container resize (voice orb expanding) shrinks the viewport
-  // without new messages: pinned readers stay pinned to the tail.
+  // Container resize (voice orb expanding, divider drags reflowing
+  // the chat column) changes the viewport/content height without
+  // new messages: pinned readers stay pinned to the tail. Observe
+  // the inner content too — a divider drag can reflow content
+  // taller while the container box is capped (max-width) and never
+  // resizes itself, so container-only observation misses the tail.
+  // Re-pin again next frame: the chat column width transitions, so
+  // the final reflow can land after the last observer callback.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => {
-      if (scrollPinnedRef.current) el.scrollTop = el.scrollHeight;
-    });
+    let raf = 0;
+    const pin = () => {
+      if (!scrollPinnedRef.current) return;
+      el.scrollTop = el.scrollHeight;
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        if (scrollPinnedRef.current) el.scrollTop = el.scrollHeight;
+      });
+    };
+    const ro = new ResizeObserver(pin);
     ro.observe(el);
-    return () => ro.disconnect();
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, []);
 
   const handleTranscriptScroll = useCallback(() => {
