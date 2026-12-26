@@ -39,7 +39,7 @@ export interface IndexProjectKnowledgeResult {
   recordIds: string[];
 }
 
-type KnowledgeServiceLike = Pick<KnowledgeService, "search" | "store">;
+type KnowledgeServiceLike = Pick<KnowledgeService, "search" | "store" | "updateVerification">;
 
 function buildReleaseStateContent(facts: RepositoryFacts): string {
   const parts = [`Current commit: ${facts.commitSha} on branch ${facts.branch}.`];
@@ -120,8 +120,23 @@ export async function indexProjectKnowledge(
     result,
   );
 
-  for (const item of facts.openItems ?? []) {
-    await storeIfChanged(knowledgeService, ownerId, projectId, "open_question", item, facts, result);
+  if (facts.openItems !== undefined) {
+    // Snapshot semantics: items absent from this snapshot are resolved.
+    // Retire their previous open_question rows (superseded = excluded
+    // from every search) instead of leaving them open indefinitely.
+    const current = new Set(facts.openItems.map((i) => i.trim()));
+    const existingOpen = await knowledgeService.search(ownerId, projectId, {
+      category: "open_question",
+      limit: 100,
+    });
+    for (const record of existingOpen) {
+      if (!current.has(record.content.trim())) {
+        await knowledgeService.updateVerification(record.id, "superseded", ownerId);
+      }
+    }
+    for (const item of facts.openItems) {
+      await storeIfChanged(knowledgeService, ownerId, projectId, "open_question", item, facts, result);
+    }
   }
 
   return result;

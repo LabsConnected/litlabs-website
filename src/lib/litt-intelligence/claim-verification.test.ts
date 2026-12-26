@@ -89,3 +89,11 @@ describe("verifyText", () => {
     expect(verdicts.map((v) => v.kind)).toEqual(["supported", "contradicted"]);
   });
 });
+
+describe("denials and conditionals are not claims", () => {
+  it("ignores negated and conditional status words", () => {
+    expect(extractStatusClaim("Mobile Board has not been deployed.", ["Mobile Board"])).toBeNull();
+    expect(extractStatusClaim("If Mobile Board is merged, tell me.", ["Mobile Board"])).toBeNull();
+    expect(extractStatusClaim("Mobile Board is deployed.", ["Mobile Board"])?.claimedState).toBe("deployed");
+  });
+});

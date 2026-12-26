@@ -78,7 +78,7 @@ export async function saveLiveCheck(
     serviceRole: true,
   });
   const payload = buildLiveCheckPayload(ownerId, record);
-  const cutoff = new Date(Date.parse(record.checkedAt) - LIVE_CHECK_RETENTION_MS).toISOString();
+  const cutoff = new Date(Date.parse(record.checkedAt)).toISOString(); // delete expires_at < checkedAt (already expired)
   // Prefer the tenant-scope RPC (set app.current_user_id + upsert + prune
   // in one transaction — see brain-tasks writeBrainTaskRow). Direct-write
   // fallback only when the RPC is not installed yet.

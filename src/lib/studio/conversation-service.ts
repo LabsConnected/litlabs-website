@@ -542,11 +542,11 @@ export async function listMessages(
     .select("*")
     .eq("conversation_id", conversationId)
     .eq("owner_id", ownerId)
-    .order("created_at", { ascending: true })
+    .order("created_at", { ascending: false })
     .limit(500);
 
   if (error || !data) return [];
-  return (data as DbMessage[]).map(mapMessage);
+  return (data as DbMessage[]).reverse().map(mapMessage);
 }
 
 /**

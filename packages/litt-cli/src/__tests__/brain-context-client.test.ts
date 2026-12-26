@@ -56,6 +56,18 @@ describe("pullBrainContext", () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
+  it("local-only mode makes no request even when enabled", async () => {
+    const fetchFn = vi.fn();
+    for (const env of [
+      { LITT_BRAIN_CONTEXT: "1", LITT_LOCAL_ONLY: "1" },
+      { LITT_BRAIN_CONTEXT: "1", LITT_LOCAL_MODE: "1" },
+    ]) {
+      expect(await pullBrainContext({ env, accessToken: "t", fetchFn: fetchFn as never }))
+        .toEqual({ ok: false, reason: "disabled" });
+    }
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
   it("pulls context with the Clerk Bearer token when enabled and signed in", async () => {
     const fetchFn = vi.fn().mockResolvedValue(jsonResponse(PAYLOAD));
     const result = await pullBrainContext({

@@ -34,6 +34,10 @@ function makeFakeKnowledgeService() {
       });
       return { id };
     }),
+    updateVerification: vi.fn(async (id: string, status: string) => {
+      const r = records.find((x) => x.id === id);
+      if (r) r.verificationStatus = status as never;
+    }),
   };
 }
 
@@ -124,5 +128,18 @@ describe("indexProjectKnowledge", () => {
     expect(proj2Records).toHaveLength(1);
     expect(proj1Records[0].content).toContain("abc1234");
     expect(proj2Records[0].content).toContain("zzz9999");
+  });
+});
+
+describe("resolved open items retire", () => {
+  it("supersedes open_question rows absent from the next snapshot", async () => {
+    const fake = makeFakeKnowledgeService();
+    await indexProjectKnowledge("owner_1", "proj_1",
+      { ...baseFacts, openItems: ["Still open.", "Now resolved."] }, fake);
+    await indexProjectKnowledge("owner_1", "proj_1",
+      { ...baseFacts, commitSha: "def5678", openItems: ["Still open."] }, fake);
+    const resolved = fake.records.find((r) => r.content === "Now resolved.");
+    expect(resolved?.verificationStatus).toBe("superseded");
+    expect(fake.updateVerification).toHaveBeenCalledWith(resolved?.id, "superseded", "owner_1");
   });
 });

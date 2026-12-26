@@ -84,13 +84,16 @@ describe("GET /api/brain/context", () => {
     expect(json.decisions).toHaveLength(1);
     expect(json.decisions[0].content).toBe("Free-first only.");
     expect(json.decisions[0].decidedAt).toBe("2026-12-25T00:00:00Z");
+    expect(recallMemories).toHaveBeenCalledWith("", "owner_1", "global_1", {
+      limit: 10, memoryTypes: ["project_decision"],
+    });
   });
 
   it("separates release_state, open_question, and other knowledge categories", async () => {
     searchMock.mockResolvedValue([
-      { category: "release_state", content: "main @ abc123", sourceReference: "git:HEAD", sourceRevision: "abc123", updatedAt: "t1" },
-      { category: "open_question", content: "Search logic is duplicated.", sourceReference: "ledger", updatedAt: "t2" },
-      { category: "architecture_fact", content: "Next.js 16 app router.", sourceReference: "docs", updatedAt: "t3" },
+      { id: Math.random().toString(), category: "release_state", content: "main @ abc123", sourceReference: "git:HEAD", sourceRevision: "abc123", updatedAt: "t1" },
+      { id: Math.random().toString(), category: "open_question", content: "Search logic is duplicated.", sourceReference: "ledger", updatedAt: "t2" },
+      { id: Math.random().toString(), category: "architecture_fact", content: "Next.js 16 app router.", sourceReference: "docs", updatedAt: "t3" },
     ]);
     const { GET } = await import("./route");
     const res = await GET(makeRequest());
@@ -103,10 +106,10 @@ describe("GET /api/brain/context", () => {
 
   it("trims projectFacts first, then openItems, to fit a small budget — never drops decisions/release state", async () => {
     searchMock.mockResolvedValue([
-      { category: "release_state", content: "main @ abc123", sourceReference: "git:HEAD", sourceRevision: "abc123", updatedAt: "t1" },
-      { category: "open_question", content: "x".repeat(200), sourceReference: "ledger", updatedAt: "t2" },
-      { category: "architecture_fact", content: "y".repeat(2000), sourceReference: "docs", updatedAt: "t3" },
-      { category: "dependency_fact", content: "z".repeat(2000), sourceReference: "docs", updatedAt: "t4" },
+      { id: Math.random().toString(), category: "release_state", content: "main @ abc123", sourceReference: "git:HEAD", sourceRevision: "abc123", updatedAt: "t1" },
+      { id: Math.random().toString(), category: "open_question", content: "x".repeat(200), sourceReference: "ledger", updatedAt: "t2" },
+      { id: Math.random().toString(), category: "architecture_fact", content: "y".repeat(2000), sourceReference: "docs", updatedAt: "t3" },
+      { id: Math.random().toString(), category: "dependency_fact", content: "z".repeat(2000), sourceReference: "docs", updatedAt: "t4" },
     ]);
     vi.mocked(recallMemories).mockResolvedValue([
       { id: "m1", memory_type: "project_decision", content: "Free-first only.", decided_at: "t0", created_at: "t0" } as any,

@@ -727,11 +727,14 @@ DECLARE
 BEGIN
   PERFORM set_config('app.current_user_id', actor, true);
   RETURN QUERY
-  SELECT m.* FROM public.studio_conversation_messages m
-   WHERE m.owner_id = actor
-     AND m.conversation_id = p_conversation_id
-   ORDER BY m.created_at ASC
-   LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 500), 2000));
+  SELECT recent.* FROM (
+    SELECT m.* FROM public.studio_conversation_messages m
+     WHERE m.owner_id = actor
+       AND m.conversation_id = p_conversation_id
+     ORDER BY m.created_at DESC, m.id DESC
+     LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 500), 2000))
+  ) recent
+  ORDER BY recent.created_at ASC, recent.id ASC;
 END;
 $$;
 
@@ -955,5 +958,32 @@ BEGIN
       );
     END IF;
   END LOOP;
+END;
+$$;
+
+-- Confirmed project rebind: the immutable-fields trigger (20260728210000)
+-- blocks every project_id change, including the user-confirmed rebind the
+-- messages route persists through brain_update_conversation (which sets
+-- app.current_user_id to the owner). Allow that one actor-scoped change;
+-- owner_id stays immutable and direct updates without actor still fail.
+DO $$
+BEGIN
+  IF to_regprocedure('public.studio_conversations_immutable_fields()') IS NOT NULL THEN
+    EXECUTE $fn$
+      CREATE OR REPLACE FUNCTION public.studio_conversations_immutable_fields()
+      RETURNS TRIGGER AS $body$
+      BEGIN
+        IF NEW.owner_id IS DISTINCT FROM OLD.owner_id THEN
+          RAISE EXCEPTION 'Cannot modify owner_id on studio_conversations (immutable)';
+        END IF;
+        IF NEW.project_id IS DISTINCT FROM OLD.project_id
+           AND NULLIF(current_setting('app.current_user_id', true), '') IS DISTINCT FROM OLD.owner_id THEN
+          RAISE EXCEPTION 'Cannot modify project_id on studio_conversations (immutable)';
+        END IF;
+        RETURN NEW;
+      END;
+      $body$ LANGUAGE plpgsql
+    $fn$;
+  END IF;
 END;
 $$;

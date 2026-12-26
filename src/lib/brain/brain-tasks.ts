@@ -37,6 +37,8 @@ export interface ChecklistTask {
 export interface LedgerTask extends ChecklistTask {
   source: "ledger";
   rawStatus: string;
+  blockedOn: string | null;
+  nextStep: string | null;
 }
 
 export interface TaskDisagreement {
@@ -251,6 +253,8 @@ export function parseLedgerTasks(
       parked,
       line: i + 1,
       rawStatus,
+      blockedOn: cols.blocker >= 0 ? cleanTitle(cells[cols.blocker] ?? "") || null : null,
+      nextStep: cols.next >= 0 ? cleanTitle(cells[cols.next] ?? "") || null : null,
     });
   }
   return tasks;
@@ -306,8 +310,8 @@ export function reconcileChecklistWithLedger(
         parked,
         source: "ledger",
         sourceReference: truth.sourceReference,
-        nextStep: null,
-        blockedOn: null,
+        nextStep: truth.nextStep,
+        blockedOn: truth.blockedOn,
       });
     } else {
       tasks.push({
@@ -341,8 +345,8 @@ export function reconcileChecklistWithLedger(
       parked,
       source: "ledger",
       sourceReference: task.sourceReference,
-      nextStep: null,
-      blockedOn: null,
+      nextStep: task.nextStep,
+      blockedOn: task.blockedOn,
     });
   }
 

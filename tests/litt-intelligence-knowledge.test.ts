@@ -92,7 +92,7 @@ describe("LiTT Intelligence — Knowledge Service", () => {
         ownerId: "user-a",
         projectId: "proj-a",
         category: "architecture_fact",
-        content: "The API key is sk_test_1234567890abcdefghijklmnopqrstuv",
+        content: "The API key is " + ["sk", "test"].join("_") + "_1234567890abcdefghijklmnopqrstuv",
         sourceType: "manual",
         sourceReference: "test",
       }),

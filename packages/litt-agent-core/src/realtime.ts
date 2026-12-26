@@ -425,6 +425,8 @@ export interface WeatherForecastResult {
    */
   stale: boolean;
   periods: ForecastPeriod[];
+  /** Next-24h hourly periods when the provider supplies them. */
+  hourlyPeriods?: ForecastPeriod[];
   source: {
     provider: string;
     forecastUrl: string;
@@ -466,6 +468,7 @@ interface ZippopotamResponse {
 interface NwsPointsResponse {
   properties: {
     forecast: string;
+    forecastHourly?: string;
     relativeLocation?: {
       properties: { city: string; state: string };
     };
@@ -547,6 +550,7 @@ interface CachedGeo {
 
 interface CachedPoints {
   forecastUrl: string;
+  forecastHourlyUrl?: string;
   place: string;
   state: string;
 }
@@ -584,6 +588,39 @@ export function clearRealtimeCaches(): void {
  * internally to Open-Meteo — same function, one result shape, never a second
  * parallel tool.
  */
+async function fetchNwsHourlyPeriods(
+  hourlyUrl: string | undefined,
+  opts: { dnsResolver?: DnsResolver; cache?: boolean },
+  now: number,
+): Promise<ForecastPeriod[] | undefined> {
+  if (!hourlyUrl) return undefined;
+  const useCache = opts.cache !== false;
+  const key = `hourly:${hourlyUrl}`;
+  const cached = useCache ? cacheGet(forecastCache, key, now) : null;
+  if (cached) return cached.periods;
+  try {
+    const res = await safeFetch(hourlyUrl, {
+      timeoutMs: 10_000,
+      headers: { "User-Agent": NWS_USER_AGENT },
+      acceptContentTypes: ["application/geo+json", "application/json"],
+      dnsResolver: opts.dnsResolver,
+    });
+    if (!res.ok || !res.content) return undefined;
+    const parsed = JSON.parse(res.content) as NwsForecastResponse;
+    const periods = (parsed.properties?.periods ?? []).slice(0, 24).map((pp) => ({
+      number: pp.number, name: pp.name, startTime: pp.startTime, endTime: pp.endTime,
+      isDaytime: pp.isDaytime, temperature: pp.temperature ?? null,
+      temperatureUnit: pp.temperatureUnit ?? null, windSpeed: pp.windSpeed ?? null,
+      windDirection: pp.windDirection ?? null, shortForecast: pp.shortForecast ?? null,
+      detailedForecast: pp.detailedForecast ?? null,
+      probabilityOfPrecipitation: pp.probabilityOfPrecipitation?.value ?? null,
+    }));
+    if (periods.length === 0) return undefined;
+    if (useCache) cacheSet(forecastCache, key, { generatedAt: null, periods }, FORECAST_TTL_MS, now);
+    return periods;
+  } catch { return undefined; }
+}
+
 export async function weatherForecast(
   location: string | WeatherLocationInput,
   opts: { dnsResolver?: DnsResolver; cache?: boolean } = {},
@@ -677,6 +714,7 @@ async function weatherForecastByZip(
     const rel = parsed.properties?.relativeLocation?.properties;
     points = {
       forecastUrl: url,
+      forecastHourlyUrl: parsed.properties?.forecastHourly,
       place: rel?.city ?? geo.place,
       state: rel?.state ?? geo.state,
     };
@@ -756,6 +794,7 @@ async function weatherForecastByZip(
     forecastAgeMinutes,
     stale,
     periods: fc.periods,
+    hourlyPeriods: await fetchNwsHourlyPeriods(points.forecastHourlyUrl, opts, now),
     source: {
       provider: "National Weather Service",
       forecastUrl,
@@ -823,8 +862,10 @@ async function geocodeCityOpenMeteo(
   }
   const results = parsed.results ?? [];
   const norm = (value: string | null | undefined) => (value ?? "").trim().toLowerCase();
+  const US_STATES: Record<string, string> = { al:"alabama",ak:"alaska",az:"arizona",ar:"arkansas",ca:"california",co:"colorado",ct:"connecticut",de:"delaware",fl:"florida",ga:"georgia",hi:"hawaii",id:"idaho",il:"illinois",in:"indiana",ia:"iowa",ks:"kansas",ky:"kentucky",la:"louisiana",me:"maine",md:"maryland",ma:"massachusetts",mi:"michigan",mn:"minnesota",ms:"mississippi",mo:"missouri",mt:"montana",ne:"nebraska",nv:"nevada",nh:"new hampshire",nj:"new jersey",nm:"new mexico",ny:"new york",nc:"north carolina",nd:"north dakota",oh:"ohio",ok:"oklahoma",or:"oregon",pa:"pennsylvania",ri:"rhode island",sc:"south carolina",sd:"south dakota",tn:"tennessee",tx:"texas",ut:"utah",vt:"vermont",va:"virginia",wa:"washington",wv:"west virginia",wi:"wisconsin",wy:"wyoming",dc:"district of columbia" };
+  const wantedRegion = region ? (US_STATES[norm(region)] ?? norm(region)) : "";
   const match = results.find((r) => {
-    if (region && norm(r.admin1) !== norm(region) && !norm(r.admin1).includes(norm(region))) return false;
+    if (region && norm(r.admin1) !== wantedRegion && !norm(r.admin1).includes(wantedRegion)) return false;
     if (country) {
       const cc = norm(r.country_code);
       const cn = norm(r.country);
@@ -834,9 +875,14 @@ async function geocodeCityOpenMeteo(
       if (isUs ? !usAliases.has(cc) && cn !== "united states" : cc !== wanted && cn !== wanted) return false;
     }
     return true;
-  }) ?? results[0];
+  }) ?? (region || country ? undefined : results[0]);
   if (!match) {
-    throw new SafeFetchError(`Could not find coordinates for "${city}".`, "network");
+    throw new SafeFetchError(
+      region || country
+        ? `Could not find "${city}" in ${[region, country].filter(Boolean).join(", ")}; refusing another place's weather.`
+        : `Could not find coordinates for "${city}".`,
+      "network",
+    );
   }
   return {
     latitude: match.latitude,
@@ -877,6 +923,7 @@ async function nwsForecastFromCoords(
     const rel = parsed.properties?.relativeLocation?.properties;
     points = {
       forecastUrl: url,
+      forecastHourlyUrl: parsed.properties?.forecastHourly,
       place: rel?.city ?? geo.place,
       state: rel?.state ?? geo.state,
     };
@@ -943,6 +990,7 @@ async function nwsForecastFromCoords(
     forecastAgeMinutes,
     stale,
     periods: fc.periods,
+    hourlyPeriods: await fetchNwsHourlyPeriods(points.forecastHourlyUrl, opts, now),
     source: { provider: "National Weather Service", forecastUrl },
     checkedAt: new Date(now).toISOString(),
     provider: "nws",
@@ -966,6 +1014,7 @@ async function openMeteoWeatherForecast(
     forecast_days: "3",
     current: "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_direction_10m,weather_code,is_day",
     daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max",
+    hourly: "temperature_2m,precipitation_probability,weather_code,wind_speed_10m,is_day",
   });
   const url = `https://api.open-meteo.com/v1/forecast?${params}`;
   const res = await safeFetch(url, {
@@ -984,6 +1033,14 @@ async function openMeteoWeatherForecast(
       wind_direction_10m?: number;
       weather_code?: number;
       is_day?: number;
+    };
+    hourly?: {
+      time?: string[];
+      temperature_2m?: number[];
+      precipitation_probability?: Array<number | null>;
+      weather_code?: number[];
+      wind_speed_10m?: number[];
+      is_day?: number[];
     };
     daily?: {
       time?: string[];
@@ -1071,6 +1128,26 @@ async function openMeteoWeatherForecast(
   if (periods.length === 0) {
     throw new SafeFetchError("Open-Meteo forecast returned no periods", "network");
   }
+  const hourlyPeriods: ForecastPeriod[] = [];
+  const hourly = parsed.hourly;
+  if (hourly?.time?.length) {
+    const nowLocal = typeof cur?.time === "string" ? cur.time.slice(0, 13) : "";
+    for (let i = 0; i < hourly.time.length && hourlyPeriods.length < 24; i++) {
+      if (nowLocal && hourly.time[i].slice(0, 13) < nowLocal) continue;
+      hourlyPeriods.push({
+        number: hourlyPeriods.length + 1,
+        name: hourly.time[i].slice(11, 16),
+        startTime: hourly.time[i], endTime: hourly.time[i],
+        isDaytime: hourly.is_day?.[i] !== 0,
+        temperature: hourly.temperature_2m?.[i] ?? null, temperatureUnit: "C",
+        windSpeed: typeof hourly.wind_speed_10m?.[i] === "number" ? `${hourly.wind_speed_10m[i]} km/h` : null,
+        windDirection: null,
+        shortForecast: describeWeatherCode(hourly.weather_code?.[i] ?? 0),
+        detailedForecast: null,
+        probabilityOfPrecipitation: hourly.precipitation_probability?.[i] ?? null,
+      });
+    }
+  }
 
   return {
     location: {
@@ -1084,6 +1161,7 @@ async function openMeteoWeatherForecast(
     forecastAgeMinutes: 0,
     stale: false,
     periods,
+    hourlyPeriods: hourlyPeriods.length > 0 ? hourlyPeriods : undefined,
     source: { provider: "Open-Meteo", forecastUrl: url },
     checkedAt: new Date(now).toISOString(),
     provider: "open-meteo",
@@ -1646,15 +1724,28 @@ const weatherForecastHandler: ToolHandler = async (_ctx, args) => {
     const res = await weatherForecast(input);
     const day = typeof args.day === "string" ? args.day : "today";
     const dayOffset = day === "tomorrow" ? 1 : day === "day_after_tomorrow" ? 2 : 0;
-    const picked = dayOffset === 0
-      ? res.periods
-      : res.periods.filter((p) => {
-          const dayIndex = (start: string) => {
-            const [y, m, d] = start.slice(0, 10).split("-").map(Number);
-            return Date.UTC(y, (m ?? 1) - 1, d ?? 1) / 86_400_000;
-          };
-          return dayIndex(p.startTime) - dayIndex(res.periods[0].startTime) === dayOffset;
-        });
+    // Location-local today from the first period's UTC offset, not the
+    // first period's date (which may already be tomorrow).
+    const offsetMatch = res.periods[0]?.startTime.match(/([+-]\d{2}):(\d{2})$/);
+    const offsetMs = offsetMatch
+      ? (offsetMatch[1].startsWith("-") ? -1 : 1)
+        * (Math.abs(Number(offsetMatch[1])) * 60 + Number(offsetMatch[2])) * 60_000
+      : 0;
+    const localToday = new Date(Date.now() + offsetMs).toISOString().slice(0, 10);
+    const dayIndex = (date: string) => {
+      const [y, m, d] = date.slice(0, 10).split("-").map(Number);
+      return Date.UTC(y, (m ?? 1) - 1, d ?? 1) / 86_400_000;
+    };
+    const picked = res.periods.filter(
+      (p) => dayIndex(p.startTime) - dayIndex(localToday) === dayOffset,
+    );
+    if (picked.length === 0) {
+      return {
+        status: "failed", success: false,
+        message: `No forecast periods for ${day} (${localToday} + ${dayOffset}d) at ${res.location.place}.`,
+        data: { ...res, requestedDay: day, periods: [] } as unknown as Record<string, unknown>,
+      };
+    }
     return {
       status: "success",
       success: true,
@@ -1664,7 +1755,7 @@ const weatherForecastHandler: ToolHandler = async (_ctx, args) => {
         (res.stale
           ? ` — STALE: NWS issuance ${res.generatedAt ?? "timestamp missing"} is missing or older than 24h`
           : ` — issued ${res.generatedAt ?? "unknown"} — checked this turn (${res.checkedAt ?? "now"})`),
-      data: { ...res, requestedDay: day, periods: picked.length > 0 ? picked : res.periods.slice(0, 2), matchedAllPeriods: picked.length === 0 } as unknown as Record<string, unknown>,
+      data: { ...res, requestedDay: day, periods: picked } as unknown as Record<string, unknown>,
     };
   } catch (err) {
     return {

@@ -14,16 +14,26 @@ async function maybeAutoIndex(event: string, data: any, userId: string) {
   try {
     await runAutoIndexTrigger(event, data, userId, {
       resolveStudioProjectIds: async (ownerId, repoFullName) => {
-        const { data: rows } = await supabaseAdmin
-          .from("projects")
-          .select("id")
-          .eq("user_id", ownerId)
-          .eq("repository_full_name", repoFullName);
-        return ((rows ?? []) as Array<{ id: string }>).map((r) => r.id);
+        const [legacy, studio] = await Promise.all([
+          supabaseAdmin.from("projects").select("id")
+            .eq("user_id", ownerId).eq("repository_full_name", repoFullName),
+          supabaseAdmin.from("studio_projects").select("id, github_default_branch")
+            .eq("user_id", ownerId).eq("github_full_name", repoFullName),
+        ]);
+        const ids = new Set<string>();
+        for (const r of (legacy.data ?? []) as Array<{ id: string }>) ids.add(r.id);
+        for (const r of (studio.data ?? []) as Array<{ id: string }>) ids.add(r.id);
+        return [...ids];
       },
       // Automatic ledger/doc walk: when a repo checkout is configured, the
       // same push/merge event also refreshes open items (and any explicit
       // deployed commit the ledger records). Unset path = commit facts only.
+      releaseBranch: async (repoFullName) => {
+        const { data: rows } = await supabaseAdmin.from("studio_projects")
+          .select("github_default_branch").eq("user_id", userId)
+          .eq("github_full_name", repoFullName).limit(1);
+        return (rows?.[0] as { github_default_branch?: string } | undefined)?.github_default_branch ?? undefined;
+      },
       loadDocFacts: process.env.LITT_BRAIN_DOCS_REPO_PATH
         ? (repoFullName) => {
             void repoFullName;

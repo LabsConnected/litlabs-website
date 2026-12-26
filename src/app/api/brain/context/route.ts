@@ -56,10 +56,18 @@ export async function GET(req: NextRequest) {
     projectName = project.name;
   }
 
-  const [decisionMemories, knowledge] = await Promise.all([
-    recallMemories("", userId, projectId, { limit: 10 }),
-    new KnowledgeService().search(userId, projectId, { limit: 20 }),
+  const knowledgeService = new KnowledgeService();
+  const [decisionMemories, releaseKnowledge, openKnowledge, generalKnowledge] = await Promise.all([
+    recallMemories("", userId, projectId, { limit: 10, memoryTypes: ["project_decision"] }),
+    knowledgeService.search(userId, projectId, { category: "release_state", limit: 1 }),
+    knowledgeService.search(userId, projectId, { category: "open_question", limit: 20 }),
+    knowledgeService.search(userId, projectId, { limit: 20 }),
   ]);
+  const knowledgeById = new Map<string, (typeof generalKnowledge)[number]>();
+  for (const k of [...releaseKnowledge, ...openKnowledge, ...generalKnowledge]) {
+    if (!knowledgeById.has(k.id)) knowledgeById.set(k.id, k);
+  }
+  const knowledge = [...knowledgeById.values()];
 
   const decisions = decisionMemories
     .filter((m) => m.memory_type === "project_decision")

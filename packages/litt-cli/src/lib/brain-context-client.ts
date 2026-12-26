@@ -86,6 +86,7 @@ export interface BrainContextOptions {
 export function brainContextEnabled(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
+  if (env.LITT_LOCAL_ONLY === "1" || env.LITT_LOCAL_MODE === "1") return false;
   return env.LITT_BRAIN_CONTEXT === "1";
 }
 

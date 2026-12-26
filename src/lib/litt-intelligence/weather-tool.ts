@@ -33,6 +33,7 @@ export type WeatherToolResponse =
       success: true;
       data: WeatherResult;
       formatted: string;
+      provider?: "nws" | "open_meteo";
     }
   | {
       success: false;
@@ -57,9 +58,17 @@ function dayDiff(from: string, to: string): number {
   return Math.round(parse(to) - parse(from));
 }
 
+function locationTodayKey(periods: ForecastPeriod[]): string {
+  const m = periods[0]?.startTime.match(/([+-]\d{2}):(\d{2})$/);
+  const offsetMs = m
+    ? (m[1].startsWith("-") ? -1 : 1) * (Math.abs(Number(m[1])) * 60 + Number(m[2])) * 60_000
+    : 0;
+  return new Date(Date.now() + offsetMs).toISOString().slice(0, 10);
+}
+
 function periodsForDay(periods: ForecastPeriod[], dayOffset: number): ForecastPeriod[] {
   if (periods.length === 0) return [];
-  const base = periodDayKey(periods[0]);
+  const base = locationTodayKey(periods);
   return periods.filter((p) => dayDiff(base, periodDayKey(p)) === dayOffset);
 }
 
@@ -101,7 +110,7 @@ function formatConsolidatedWeather(
     tempC == null ? "unknown" : formatTemperature(ctx, tempC);
 
   if (type === "daily") {
-    const baseKey = periodDayKey(periods[0]);
+    const baseKey = locationTodayKey(periods);
     const targetDate = new Date(`${baseKey}T12:00:00Z`);
     targetDate.setUTCDate(targetDate.getUTCDate() + dayOffset);
     const wantedKey = targetDate.toISOString().slice(0, 10);
@@ -140,20 +149,24 @@ function formatConsolidatedWeather(
     return withFreshnessStamp(text + sourceLine(forecast), forecast.checkedAt ?? Date.now());
   }
 
-  const p = periods.find((x) => x.isDaytime) ?? periods[0];
+  const p = periods[0];
   const tempC = toCelsius(p.temperature, p.temperatureUnit);
   const wind = p.windSpeed ? `\nWind: ${p.windSpeed}` : "";
   let text: string;
   if (type === "hourly") {
-    const next = periods[1];
-    text = `Hourly forecast for ${locationName}:\n`;
-    text += `${p.name}: ${p.shortForecast ?? "unknown"}${tempC == null ? "" : `, ${ft(tempC)}`}${wind}`;
-    if (next) {
-      const nextC = toCelsius(next.temperature, next.temperatureUnit);
-      text += `\n${next.name}: ${next.shortForecast ?? "unknown"}${nextC == null ? "" : `, ${ft(nextC)}`}`;
+    const hourly = forecast.hourlyPeriods ?? [];
+    if (hourly.length === 0) {
+      text = `Hourly forecast for ${locationName}: hourly data unavailable from the provider; next period is ${p.name}: ${p.shortForecast ?? "unknown"}${tempC == null ? "" : `, ${ft(tempC)}`}${wind}`;
+    } else {
+      text = `Hourly forecast for ${locationName} (next ${Math.min(hourly.length, 12)} hours):`;
+      for (const h of hourly.slice(0, 12)) {
+        const hC = toCelsius(h.temperature, h.temperatureUnit);
+        const rain = h.probabilityOfPrecipitation == null ? "" : `, rain ${h.probabilityOfPrecipitation}%`;
+        text += `\n${h.startTime.slice(11, 16)}: ${h.shortForecast ?? "unknown"}${hC == null ? "" : `, ${ft(hC)}`}${rain}`;
+      }
     }
   } else {
-    text = `Weather for ${locationName}:\n`;
+    text = `Weather for ${locationName} — ${p.name} (from ${p.startTime.replace("T", " ").slice(0, 16)}):\n`;
     text += `${p.shortForecast ?? "Conditions unavailable"}${tempC == null ? "" : `, ${ft(tempC)}`}`;
     text += wind;
   }
@@ -210,7 +223,13 @@ function toWeatherResult(
       timezone: null,
     },
     current,
-    hourly: undefined,
+    hourly: forecast.hourlyPeriods?.map((h) => ({
+      time: h.startTime,
+      temperature: toCelsius(h.temperature, h.temperatureUnit) ?? 0,
+      precipitationProbability: h.probabilityOfPrecipitation ?? 0,
+      weatherCode: 0,
+      windSpeed: parseSpeed(h.windSpeed),
+    })),
     daily: daily.length > 0 ? daily : undefined,
     fetchedAt: Date.parse(forecast.checkedAt ?? new Date().toISOString()),
   };
@@ -313,7 +332,7 @@ export async function fetchWeatherForUser(
       },
     });
 
-    return { success: true, data, formatted };
+    return { success: true, data, formatted, provider };
   } catch (err) {
     const message = err instanceof Error ? err.message : "Weather fetch failed";
     await recordToolCall(ctx.userId, {

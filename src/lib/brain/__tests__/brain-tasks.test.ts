@@ -350,3 +350,22 @@ describe("live-check retention store", () => {
     ).rejects.toThrow(/secrets/i);
   });
 });
+
+describe("Greptile P1 regressions", () => {
+  it("ledger blocker and next action survive reconciliation", () => {
+    const { tasks } = reconcileChecklistWithLedger(
+      parseChecklistTasks(CHECKLIST), parseLedgerTasks(LEDGER));
+    expect(tasks[0]).toMatchObject({ blockedOn: "none", nextStep: "rotate carefully" });
+    expect(tasks[tasks.length - 1]).toMatchObject({ blockedOn: "testing", nextStep: "continue" });
+  });
+
+  it("expired live checks are not returned", async () => {
+    const client = makeFakeClient();
+    const old = new Date(Date.now() - 31 * 24 * 3600 * 1000).toISOString();
+    await saveLiveCheck(client, "user_a", {
+      capability: "weather.forecast", target: "Spring Lake", checkedAt: old,
+      resultSummary: "old", source: "nws",
+    });
+    expect(await queryLatestLiveCheck(client, "user_a", "weather.forecast", "Spring Lake")).toBeNull();
+  });
+});

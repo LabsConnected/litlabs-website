@@ -396,6 +396,8 @@ export interface ToolMetadata {
   provider: string;
   realtime: boolean;
   location: string | null;
+  /** Live-check target (query/URL) when location does not identify it. */
+  target?: string | null;
 }
 
 export interface ToolExecutionResult {
@@ -920,6 +922,9 @@ async function recordLiveCheckBestEffort(
 ): Promise<void> {
   if (process.env.LITT_BRAIN_V1_LIVE_CHECKS !== "1") return;
   if (!result.executed || !userId) return;
+  // Clarifications, denials, and provider errors are handled turns, not
+  // evidence: never let them overwrite a successful live check.
+  if (!result.raw || result.raw.success !== true) return;
   try {
     const [{ saveLiveCheck }, { getAdminSupabase }] = await Promise.all([
       import("@/lib/brain/live-check-store"),
@@ -927,7 +932,7 @@ async function recordLiveCheckBestEffort(
     ]);
     await saveLiveCheck(getAdminSupabase() as never, userId, {
       capability,
-      target: result.metadata.location ?? result.toolId,
+      target: result.metadata.target ?? result.metadata.location ?? result.toolId,
       checkedAt: new Date().toISOString(),
       resultSummary: result.text.split("\n")[0]?.slice(0, 200),
       source: result.metadata.provider || undefined,
@@ -1109,7 +1114,7 @@ async function executeWeatherTool(
 
   const metadata: ToolMetadata = {
     tool: "weather",
-    provider: "open_meteo",
+    provider: result.success ? (result.provider ?? "nws") : "nws",
     realtime: true,
     location: locationName,
   };
@@ -1309,6 +1314,7 @@ async function executeWebSearchTool(
     provider: result.success ? result.provider : "brave_search",
     realtime: true,
     location: null,
+    target: query,
   };
 
   if (result.success) {

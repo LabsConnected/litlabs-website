@@ -227,10 +227,11 @@ async function recallMemoriesViaRpc(
     agentMode?: string;
     limit?: number;
     includeSuperseded?: boolean;
+    memoryTypes?: string[];
   },
 ): Promise<MemoryRecord[] | null> {
   const limit = options.limit ?? 5;
-  const sharedTypes = ["user_preference", "project_fact", "project_decision", "architecture", "workflow", "constraint"];
+  const sharedTypes = options.memoryTypes ?? ["user_preference", "project_fact", "project_decision", "architecture", "workflow", "constraint"];
   const base = {
     projectId,
     agentSlug: options.agentSlug ?? null,
@@ -256,7 +257,11 @@ async function recallMemoriesViaRpc(
         });
         if (!byId.handled) return null;
         if (!byId.error && byId.data && byId.data.length > 0) {
-          return byId.data as unknown as MemoryRecord[];
+          const rows = byId.data as unknown as MemoryRecord[];
+          const filtered = options.memoryTypes
+            ? rows.filter((r) => r.memory_type != null && options.memoryTypes!.includes(r.memory_type))
+            : rows;
+          if (filtered.length > 0) return filtered;
         }
       }
     } catch (err) {
@@ -268,7 +273,7 @@ async function recallMemoriesViaRpc(
     ...base,
     memoryTypes: sharedTypes,
     query,
-    limit: Math.ceil(limit / 2),
+    limit: options.memoryTypes ? limit : Math.ceil(limit / 2),
   });
   if (!sharedText.handled) return null;
   if (sharedText.error) {
@@ -279,11 +284,13 @@ async function recallMemoriesViaRpc(
     conversationId: options.conversationId ?? null,
     conversationNull: !options.conversationId,
   };
-  const convText = await legacyListMemories(supabaseAdmin, ownerId, {
-    ...convBase,
-    query,
-    limit: Math.ceil(limit / 2),
-  });
+  const convText = options.memoryTypes
+    ? { handled: true, error: null, data: [] }
+    : await legacyListMemories(supabaseAdmin, ownerId, {
+        ...convBase,
+        query,
+        limit: Math.ceil(limit / 2),
+      });
   if (!convText.handled) return null;
   if (convText.error) {
     console.error("[memory:recall] Supabase conversation text search error:", convText.error.message ?? "unknown");
@@ -310,6 +317,7 @@ async function recallMemoriesViaRpc(
   if (!recentShared.error && recentShared.data && recentShared.data.length > 0) {
     return recentShared.data as unknown as MemoryRecord[];
   }
+  if (options.memoryTypes) return [];
   const recent = await legacyListMemories(supabaseAdmin, ownerId, { ...convBase, limit });
   if (!recent.handled) return null;
   if (recent.error) return [];
@@ -329,6 +337,8 @@ export async function recallMemories(
     limit?: number;
     /** Include superseded decisions/facts (history view). Default: live-only. */
     includeSuperseded?: boolean;
+    /** Restrict recall to these memory_type values (filter before limit). */
+    memoryTypes?: string[];
   } = {},
 ): Promise<MemoryRecord[]> {
   const limit = options.limit ?? 5;
@@ -338,7 +348,7 @@ export async function recallMemories(
 
   // SHARED memories: user_preference and project_fact — scoped by owner + project only
   // These are the only memories that cross conversation boundaries.
-  const sharedTypes = ["user_preference", "project_fact", "project_decision", "architecture", "workflow", "constraint"];
+  const sharedTypes = options.memoryTypes ?? ["user_preference", "project_fact", "project_decision", "architecture", "workflow", "constraint"];
 
   let sharedFilter = supabaseAdmin
     .from("memories")
@@ -354,6 +364,9 @@ export async function recallMemories(
     .select("*")
     .eq("owner_id", ownerId)
     .eq("project_id", projectId);
+  if (options.memoryTypes) {
+    conversationFilter = conversationFilter.in("memory_type", options.memoryTypes);
+  }
 
   if (options.conversationId) {
     conversationFilter = conversationFilter.eq("conversation_id", options.conversationId);

@@ -48,10 +48,17 @@ export function evidenceFromReleaseState(input: {
   let healthCommit: string | undefined;
   const deployed = input.content.match(/Deployed commit:\s*([0-9a-f]{7,40})/i);
   const current = input.content.match(/Current commit:\s*([0-9a-f]{7,40})/i);
-  if (deployed) {
+  const sameCommit = deployed && current
+    ? deployed[1].toLowerCase().startsWith(current[1].toLowerCase())
+      || current[1].toLowerCase().startsWith(deployed[1].toLowerCase())
+    : false;
+  if (deployed && (!current || sameCommit)) {
     provenState = "deployed";
     healthCommit = deployed[1];
   } else if (current) {
+    // A newer current commit with only an older deployed commit proves
+    // the latest change is built, not deployed.
+    if (deployed) healthCommit = deployed[1];
     provenState = "built";
   }
   return {

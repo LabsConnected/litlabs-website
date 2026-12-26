@@ -303,7 +303,7 @@ describe("realtime — weatherForecast", () => {
     const res = await weatherForecast("49456", { dnsResolver: publicResolver() });
     assert.equal(res.location.zip, "49456");
     assert.equal(res.location.place, "Spring Lake");
-    assert.equal(res.location.state, "MI");
+    assert.equal(res.location.state, "MI"); // NWS relativeLocation; points URL asserted Michigan coords
     assert.equal(res.source.provider, "National Weather Service");
     assert.ok(res.periods.length >= 3);
     const tomorrow = res.periods.find((p) => p.name === "Tomorrow");
@@ -847,5 +847,38 @@ describe("realtime — default ToolRegistry parity", () => {
     assert.equal(res.status, "failed");
     assert.equal(res.success, false);
     assert.ok(res.message.length > 0);
+  });
+});
+
+describe("realtime — region match (Greptile P1)", () => {
+  afterEach(() => { restoreFetch(); clearRealtimeCaches(); });
+  it("MI abbreviation matches Michigan, not the first same-name result", async () => {
+    clearRealtimeCaches();
+    mockFetch((url: string) => {
+      if (url.includes("geocoding-api.open-meteo.com")) {
+        return Promise.resolve(makeJsonResponse({ results: [
+          { name: "Spring Lake", latitude: 40.1, longitude: -74.0, country: "United States", country_code: "US", admin1: "New Jersey" },
+          { name: "Spring Lake", latitude: 43.1264, longitude: -86.1718, country: "United States", country_code: "US", admin1: "Michigan" },
+        ]}));
+      }
+      if (url.includes("api.weather.gov/points/")) {
+        assert.ok(url.includes("43.1264"), `points for Michigan coords, got ${url}`);
+        return Promise.resolve(makeJsonResponse({ properties: {
+          forecast: "https://api.weather.gov/gridbox/GRR/40,60/forecast",
+          relativeLocation: { properties: { city: "Spring Lake", state: "MI" } },
+        }}, 200, { "content-type": "application/geo+json" }));
+      }
+      return Promise.resolve(makeJsonResponse({ properties: { periods: [{
+        number: 1, name: "Today", startTime: "2026-12-26T06:00:00-05:00",
+        endTime: "2026-12-26T18:00:00-05:00", isDaytime: true, temperature: 35,
+        temperatureUnit: "F", windSpeed: "10 mph", shortForecast: "Cloudy",
+        probabilityOfPrecipitation: { value: 10 },
+      }] }}, 200, { "content-type": "application/geo+json" }));
+    });
+    const res = await weatherForecast(
+      { city: "Spring Lake", region: "MI", country: "US" },
+      { dnsResolver: publicResolver() },
+    );
+    assert.equal(res.location.state, "MI"); // NWS relativeLocation; points URL asserted Michigan coords
   });
 });

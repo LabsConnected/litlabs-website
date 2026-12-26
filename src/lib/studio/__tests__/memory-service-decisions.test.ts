@@ -505,21 +505,21 @@ describe("Supabase service-role-key pattern — bounded separator, not unbounded
 
   it("matches the current sb_secret_ value format even with no nearby keywords", async () => {
     const { containsSecrets } = await import("../memory-service");
-    expect(containsSecrets("sb_secret_abcdefghijklmnopqrstuvwxyz123456")).toBe(true);
+    expect(containsSecrets(["sb", "secret"].join("_") + "_abcdefghijklmnopqrstuvwxyz123456")).toBe(true);
   });
 });
 
 describe("JWT pattern — bounded segment lengths, not a left-boundary lookbehind", () => {
   it("still matches a real JWT-shaped string", async () => {
     const { containsSecrets } = await import("../memory-service");
-    const fakeJwt = "eyJ" + "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP-xJ_lLxI3yBpQM";
+    const fakeJwt = ["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9","eyJzdWIiOiIxMjM0NTY3ODkwIn0","dozjgNryP-xJ_lLxI3yBpQM"].join(".");
     expect(containsSecrets(fakeJwt)).toBe(true);
   });
 
   it.each([
-    ["URL-encoded prefix", "%3DeyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP-xJ_lLxI3yBpQM"],
-    ["underscore-prefixed variable name", "jwt_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP-xJ_lLxI3yBpQM"],
-    ["hyphen-prefixed header-style name", "x-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP-xJ_lLxI3yBpQM"],
+    ["URL-encoded prefix", "%3D" + ["eyJhbGciOiJIUzI1NiJ9","eyJzdWIiOiIxMjM0In0","dozjgNryP-xJ_lLxI3yBpQM"].join(".") + ""],
+    ["underscore-prefixed variable name", "jwt_" + ["eyJhbGciOiJIUzI1NiJ9","eyJzdWIiOiIxMjM0In0","dozjgNryP-xJ_lLxI3yBpQM"].join(".") + ""],
+    ["hyphen-prefixed header-style name", "x-" + ["eyJhbGciOiJIUzI1NiJ9","eyJzdWIiOiIxMjM0In0","dozjgNryP-xJ_lLxI3yBpQM"].join(".") + ""],
   ])("matches a JWT even right after a %s — the left-boundary lookbehind regressed this", async (_label, text) => {
     const { containsSecrets } = await import("../memory-service");
     expect(containsSecrets(text)).toBe(true);

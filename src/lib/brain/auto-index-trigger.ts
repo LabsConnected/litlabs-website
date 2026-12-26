@@ -50,7 +50,8 @@ export function extractAutoIndexEvent(
 
   if (event === "push") {
     const head = data.head_commit;
-    const branch = typeof data.ref === "string" ? data.ref.replace("refs/heads/", "") : "";
+    if (typeof data.ref !== "string" || !data.ref.startsWith("refs/heads/")) return null;
+    const branch = data.ref.replace("refs/heads/", "");
     if (!head?.id || !branch || data.deleted === true) return null;
     return {
       ownerId,
@@ -104,6 +105,8 @@ export interface AutoIndexDeps {
    * facts. Best-effort: a failure here never blocks commit indexing.
    */
   loadDocFacts?: (repoFullName: string) => Promise<AutoIndexDocFacts> | AutoIndexDocFacts;
+  /** Configured release branch; defaults to main/master. Other branches never overwrite release_state. */
+  releaseBranch?: string | ((repoFullName: string) => Promise<string | undefined> | string | undefined);
   env?: Record<string, string | undefined>;
 }
 
@@ -131,6 +134,16 @@ export async function runAutoIndexTrigger(
   if (!autoIndexEnabled(deps.env)) return { status: "disabled" };
   const extracted = extractAutoIndexEvent(event, data, ownerId);
   if (!extracted) return { status: "not_indexable" };
+  let configured: string | undefined;
+  try {
+    configured = typeof deps.releaseBranch === "function"
+      ? await deps.releaseBranch(extracted.repoFullName)
+      : deps.releaseBranch;
+  } catch {
+    configured = undefined;
+  }
+  const releaseBranches = configured ? [configured] : ["main", "master"];
+  if (!releaseBranches.includes(extracted.facts.branch)) return { status: "not_indexable" };
   try {
     const projectIds = await deps.resolveStudioProjectIds(ownerId, extracted.repoFullName);
     if (projectIds.length === 0) return { status: "no_studio_project" };

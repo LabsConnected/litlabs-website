@@ -109,9 +109,10 @@ export function getLatestLiveCheck(
   records: readonly LiveCheckRecord[],
   capability: string,
   target: string,
+  now: number | string | Date = Date.now(),
 ): LiveCheckRecord | null {
   let latest: LiveCheckRecord | null = null;
-  for (const record of records) {
+  for (const record of pruneLiveChecks(records, now)) {
     if (record.capability !== capability || record.target !== target) continue;
     if (!latest || Date.parse(record.checkedAt) > Date.parse(latest.checkedAt)) {
       latest = record;

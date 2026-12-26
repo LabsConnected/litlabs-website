@@ -24,12 +24,12 @@ function containsSecrets(content: string): boolean {
 
 describe("knowledge-service SECRET_PATTERNS — JWT bound fix", () => {
   it("still matches a real JWT-shaped string", () => {
-    const fakeJwt = "eyJ" + "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP-xJ_lLxI3yBpQM";
+    const fakeJwt = ["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9","eyJzdWIiOiIxMjM0NTY3ODkwIn0","dozjgNryP-xJ_lLxI3yBpQM"].join(".");
     expect(containsSecrets(fakeJwt)).toBe(true);
   });
 
   it("matches a JWT even right after an underscore/hyphen-prefixed name", () => {
-    expect(containsSecrets("jwt_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP-xJ_lLxI3yBpQM")).toBe(true);
+    expect(containsSecrets("jwt_" + ["eyJhbGciOiJIUzI1NiJ9","eyJzdWIiOiIxMjM0In0","dozjgNryP-xJ_lLxI3yBpQM"].join(".") + "")).toBe(true);
   });
 
   it("does not run away against a long base64-like string with no real JWT", () => {

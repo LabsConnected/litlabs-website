@@ -83,9 +83,24 @@ export function extractStatusClaim(
   if (!subject) return null;
 
   // Highest claimed state wins: "merged and deployed" claims deployed.
+  // Denied or conditional mentions assert nothing: "has not been
+  // deployed", "if it is merged" must not become claims.
+  const negatedOrConditional = (index: number): boolean => {
+    const before = text.slice(0, index).toLowerCase();
+    const clause = before.split(/[,;]|\bbut\b|\band\b/).pop() ?? before;
+    return /\b(not|never|no|hasn'?t|haven'?t|isn'?t|wasn'?t|aren'?t|weren'?t|didn'?t|doesn'?t|won'?t|without)\b/.test(clause)
+      || /^\s*(if|when|once|until|unless)\b/.test(text.toLowerCase())
+      || /\b(if|when|once|until|unless|would|could|should)\b[^.]*$/.test(clause);
+  };
   let claimedState: ClaimState | null = null;
   for (const { state, pattern } of STATE_PATTERNS) {
-    if (pattern.test(text)) {
+    const global = new RegExp(pattern.source, "gi");
+    let m: RegExpExecArray | null;
+    let asserted = false;
+    while ((m = global.exec(text)) !== null) {
+      if (!negatedOrConditional(m.index)) { asserted = true; break; }
+    }
+    if (asserted) {
       claimedState = state;
       break;
     }

@@ -195,17 +195,18 @@ describe("LiTT Weather Tool", () => {
   });
 
   function mockDailyWeatherResponse() {
+    const day = (n: number) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
     return {
       daily: {
-        time: ["2026-11-28", "2026-11-29"],
+        time: [day(0), day(1)],
         weather_code: [3, 61],
         temperature_2m_max: [8, 12],
         temperature_2m_min: [1, 4],
         precipitation_sum: [0, 2.1],
         precipitation_probability_max: [10, 80],
         wind_speed_10m_max: [15, 22],
-        sunrise: ["2026-11-28T07:45", "2026-11-29T07:46"],
-        sunset: ["2026-11-28T17:05", "2026-11-29T17:04"],
+        sunrise: [`${day(0)}T07:45`, `${day(1)}T07:46`],
+        sunset: [`${day(0)}T17:05`, `${day(1)}T17:04`],
       },
     };
   }
@@ -252,6 +253,50 @@ describe("LiTT Weather Tool", () => {
       expect(result.formatted).toContain("Today");
       expect(result.formatted).toContain("Overcast");
       expect(result.formatted).not.toContain("Humidity");
+    }
+  });
+});
+
+describe("current/hourly period honesty", () => {
+  it("current shows tonight first period, hourly shows hourly rows", async () => {
+    const ctx = makeCtx({ capabilities: { "weather.current": "ready", "weather.hourly": "ready" } });
+    const tonight = new Date(); tonight.setHours(20, 0, 0, 0);
+    const iso = (d: Date) => d.toISOString().replace("Z", "-05:00");
+    mockFetch.mockImplementation(async (url: string) => {
+      if (String(url).includes("api.weather.gov/points/")) {
+        return jsonResponse({ properties: {
+          forecast: "https://api.weather.gov/gridpoints/OKX/33,37/forecast",
+          forecastHourly: "https://api.weather.gov/gridpoints/OKX/33,37/forecast/hourly",
+        }});
+      }
+      if (String(url).includes("forecast/hourly")) {
+        return jsonResponse({ properties: { periods: [0, 1, 2].map((n) => ({
+          number: n + 1, name: "", startTime: iso(new Date(tonight.getTime() + n * 3600000)),
+          endTime: iso(new Date(tonight.getTime() + (n + 1) * 3600000)), isDaytime: false,
+          temperature: 30 - n, temperatureUnit: "F", windSpeed: "5 mph",
+          shortForecast: "Clear", probabilityOfPrecipitation: { value: 0 },
+        })) }});
+      }
+      return jsonResponse({ properties: { periods: [
+        { number: 1, name: "Tonight", startTime: iso(tonight), endTime: iso(new Date(tonight.getTime() + 12 * 3600000)),
+          isDaytime: false, temperature: 28, temperatureUnit: "F", windSpeed: "5 mph", shortForecast: "Clear tonight" },
+        { number: 2, name: "Tomorrow", startTime: iso(new Date(tonight.getTime() + 12 * 3600000)),
+          endTime: iso(new Date(tonight.getTime() + 24 * 3600000)), isDaytime: true,
+          temperature: 45, temperatureUnit: "F", windSpeed: "5 mph", shortForecast: "Sunny tomorrow" },
+      ] }});
+    });
+    const current = await fetchWeatherForUser(ctx, { type: "current" });
+    expect(current.success).toBe(true);
+    if (current.success) {
+      expect(current.formatted).toContain("Tonight");
+      expect(current.formatted).toContain("Clear tonight");
+      expect(current.formatted).not.toContain("Sunny tomorrow");
+    }
+    const hourly = await fetchWeatherForUser(ctx, { type: "hourly" });
+    expect(hourly.success).toBe(true);
+    if (hourly.success) {
+      expect(hourly.formatted).toContain("Hourly forecast");
+      expect(hourly.data.hourly?.length).toBe(3);
     }
   });
 });

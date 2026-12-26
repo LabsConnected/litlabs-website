@@ -78,6 +78,17 @@ BEGIN
     RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
   END IF;
 
+  -- FK ON DELETE SET NULL maintenance (agent removal): an UPDATE that
+  -- only nulls agent reference columns, owner unchanged, is not a
+  -- tenant write and must not roll back the parent delete.
+  IF actor IS NULL AND TG_OP = 'UPDATE' AND NEW.owner_id IS NOT DISTINCT FROM OLD.owner_id
+     AND (to_jsonb(NEW) - 'agent_id' - 'agent_instance_id' - 'updated_at')
+       = (to_jsonb(OLD) - 'agent_id' - 'agent_instance_id' - 'updated_at')
+     AND (to_jsonb(NEW)->>'agent_id') IS NULL
+     AND (to_jsonb(NEW)->>'agent_instance_id') IS NULL THEN
+    RETURN NEW;
+  END IF;
+
   IF actor IS NULL THEN
     RAISE WARNING 'brain tenant-guard denial: table=% op=% actor=<unset>', TG_TABLE_NAME, TG_OP;
     RAISE EXCEPTION 'tenant scope required on % (set app.current_user_id; service-role bypass is not a tenant grant)', TG_TABLE_NAME

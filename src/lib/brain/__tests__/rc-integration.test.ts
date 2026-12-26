@@ -511,3 +511,28 @@ describe("tenant-scope RPC preference", () => {
     });
   });
 });
+
+describe("Greptile P1 regressions", () => {
+  it("feature-branch and tag pushes never overwrite release state", async () => {
+    const index = vi.fn();
+    const deps = {
+      resolveStudioProjectIds: async () => ["proj_1"], index,
+      env: { LITT_BRAIN_V1_AUTO_INDEX: "1" },
+    };
+    expect((await runAutoIndexTrigger("push",
+      { ...PUSH, ref: "refs/heads/feature/x" }, "owner_1", deps)).status).toBe("not_indexable");
+    expect(extractAutoIndexEvent("push",
+      { ...PUSH, ref: "refs/tags/v1" }, "owner_1")).toBeNull();
+    expect(index).not.toHaveBeenCalled();
+  });
+
+  it("older deployed commit does not validate newer current commit", () => {
+    const ev = evidenceFromReleaseState({
+      subject: "LiTT",
+      content: "Current commit: def5678 on branch main. Deployed commit: abc1234.",
+      source: "git:HEAD", observedAt: "2026-12-26T00:00:00Z",
+    });
+    expect(ev.provenState).toBe("built");
+    expect(ev.healthCommit).toBe("abc1234");
+  });
+});
