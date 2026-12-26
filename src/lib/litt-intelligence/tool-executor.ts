@@ -523,7 +523,7 @@ const EXPLICIT_SEARCH_PATTERNS = [
   // Larry 2026-12-13: plain spoken search asks are explicit too.
   // "can you search up the nearest dog groomer" must run the search
   // tool, never reach a model that refuses live search.
-  /\b(?:can|could)\s+you\s+(?:search|google|look\s+up|find)\b/i,
+  /\b(?:can|could)\s+you\s+(?:search|google|look\s+(?:it\s+|this\s+|that\s+)?up|online|find)\b/i,
   /\bsearch\s+up\b/i,
   /\b(?:nearest|closest)\b/i,
   // Local places (Larry 2026-12-13: never invent locations): any
@@ -547,7 +547,7 @@ export function detectExplicitWebSearchIntent(message: string): boolean {
   // project?"). A real search directive still wins.
   if (
     isNonSearchHoursQuestion(message) &&
-    !/\b(search|google|look\s+up)\b/i.test(message)
+    !/\b(search|google|look\s+(?:it\s+|this\s+|that\s+)?up|online)\b/i.test(message)
   ) {
     return false;
   }
@@ -584,7 +584,11 @@ export function isNonSearchHoursQuestion(message: string): boolean {
     /\bhow long\b[^?]*\b(take|build|make|create|develop|design)\b/.test(lower) ||
     /\b(change|update|edit|set|add|remove|fix)\b[^?]*\bhours\b/.test(lower) ||
     /\bhours\b[^?]*\b(my|the|this)\s+(website|site|page|project|app)\b/.test(lower) ||
-    /\b(preview|board|chat|panel|window|button|deploy|terminal|files?|code)\b[^?]*\b(open|opens|close|closes)\b/.test(lower) ||
+    /\b(preview|board|chat|panel|window|button|deploy|terminal|files?|code|page|website|site|app|feature|project)\b[^?]*\b(open|opens|close|closes)\b/.test(lower) ||
+    /\bwhen\s+(?:you|i|we)\s+(?:open|close)\b/.test(lower) ||
+    /\b(?:i|we)\s+worked\b[^?]*\bhours\b/.test(lower) ||
+    /\bhours\b[^?]*\b(?:timesheet|worked)\b/.test(lower) ||
+    /\btimesheet\b/.test(lower) ||
     /\b(open|close)\b[^?]*\b(preview|board|panel|window|terminal)\b/.test(lower)
   );
 }
@@ -658,7 +662,11 @@ export function hasDanglingReference(message: string): boolean {
   if (trimmed.length >= 80) return false;
   if (!REFERENCE_PRONOUN.test(trimmed)) return false;
   const withoutFirstWord = trimmed.replace(/^\S+\s+/, "");
-  if (/[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+/.test(withoutFirstWord)) return false;
+  // Any proper noun names its own subject — including single-word
+  // places ("will it rain in Rome tomorrow"): the impersonal weather
+  // "it" must not be replaced by an earlier referent (PR #1378 review).
+  if (/[A-Z][a-z]+/.test(withoutFirstWord)) return false;
+  if (/\b(rain|raining|snow|snowing|weather|forecast|temperature|sunny|cloudy)\b/i.test(trimmed)) return false;
   return true;
 }
 

@@ -870,7 +870,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
         // Follow-ups ("Is it open tomorrow?") need the active
         // conversation's history to resolve the referent — empty
         // history lost it (PR #1378 review).
-        const fastHistory = (await listMessages(conversation.id, userId))
+        // Race the history read against Stop and a bound: a stalled
+        // read must not leave the turn waiting or start a search
+        // after Stop (PR #1378 review). On bound expiry proceed with
+        // no history rather than hanging.
+        const historyRows = await raceFastAbort(Promise.race([
+          listMessages(conversation.id, userId),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 10000)),
+        ]));
+        throwIfFastAborted();
+        const fastHistory = (historyRows ?? [])
           .filter((m) => m.id !== userMessage.id && m.status === "completed" && (m.role === "user" || m.role === "assistant"))
           .slice(-12)
           .map((m) => ({ role: m.role as "user" | "assistant", content: m.content }));
@@ -1756,17 +1765,26 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // provider layer). Reply allowance is inside the 6,500 budget.
   // Media hint and V1 inspection results land later; the assembled
   // prompt is re-fitted after enrichment via trimBrainFromPrompt.
-  const brainBaseChars =
-    built.fullPrompt.length +
-    runtimeContextBlock.length +
-    (createdProjectNote ? createdProjectNote.length + 1 : 0) +
-    (webBrowsingEnabled ? 0 : 220) +
-    4000 + // V2 tool-definition reserve
-    64; // separators
-  const brainBlock = fitBrainBlock(
+  const brainRaw =
     (brainText ? brainText + "\n\n" : "") +
-      (studioBrainBlock ? studioBrainBlock + "\n\n" : ""),
-    brainBaseChars,
+    (studioBrainBlock ? studioBrainBlock + "\n\n" : "");
+  // Fit PER LANE (PR #1378 review): the 4,000-char V2 tool-definition
+  // reserve must not drop Brain context from a V1 text turn that fits,
+  // and the V2 base is system+history (fullPrompt double-counts).
+  const brainBlock = fitBrainBlock(
+    brainRaw,
+    built.fullPrompt.length + runtimeContextBlock.length +
+      (createdProjectNote ? createdProjectNote.length + 1 : 0) + 64,
+  );
+  const brainBlockV2 = fitBrainBlock(
+    brainRaw,
+    built.systemPrompt.length +
+      history.reduce((n, m) => n + m.content.length + 16, 0) +
+      resolvedMessage.length + runtimeContextBlock.length +
+      (createdProjectNote ? createdProjectNote.length + 1 : 0) +
+      (webBrowsingEnabled ? 0 : 220) +
+      4000 + // V2 tool-definition reserve (exact-counted at provider layer)
+      64,
   );
 
   // Media-show resolution (FR-056 follow-on, 2026-12-05): a plain
@@ -2027,7 +2045,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   const buildV2Config = (): Partial<AgentLoopConfig> => ({
     webBrowsingEnabled,
     buildScopeApproved: retryBuildScopeApproved || undefined,
-    systemPrompt: brainBlock + built.systemPrompt + "\n\n" + runtimeContextBlock +
+    systemPrompt: brainBlockV2 + built.systemPrompt + "\n\n" + runtimeContextBlock +
       (createdProjectNote ? "\n" + createdProjectNote : "") +
       (webBrowsingEnabled
         ? ""
@@ -2832,7 +2850,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               reason: v2Result.pendingApproval.reason,
               pausedMessages: v2Result.pendingApproval.pausedMessages,
               executionMode: canonicalCtx.executionMode,
-              systemPrompt: brainBlock + built.systemPrompt + "\n\n" + runtimeContextBlock +
+              systemPrompt: brainBlockV2 + built.systemPrompt + "\n\n" + runtimeContextBlock +
                 (webBrowsingEnabled
                   ? ""
                   : "\n\nWeb browsing is OFF for this turn (the user turned the Web browsing switch off in chat). Do not search the web or claim live information; answer from your own knowledge and say plainly that browsing is off."),

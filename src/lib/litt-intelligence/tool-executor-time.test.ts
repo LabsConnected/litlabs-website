@@ -169,6 +169,24 @@ describe("store hours intent", () => {
     }
   });
 
+  it("planning, timesheet, explicit-search, unrelated-history cases", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, detectExplicitWebSearchIntent, buildSearchQuery } = await import("@/lib/litt-intelligence/tool-executor");
+    for (const msg of [
+      "how many hours of work for this feature",
+      "when does this page open",
+      "when you open the file",
+      "I worked eight hours today; summarize that for my timesheet",
+    ]) {
+      expect(detectStoreHoursIntent(msg)).toBe(false);
+      expect(detectToolIntent(msg)?.tool).not.toBe("web_search");
+    }
+    expect(detectExplicitWebSearchIntent("How many hours is the Louvre open on Sunday? Look it up online.")).toBe(true);
+    expect(detectToolIntent("How many hours is the Louvre open on Sunday? Look it up online.")?.tool).toBe("web_search");
+    const history = [{ role: "user" as const, content: "Tell me about Grand Haven Library" }];
+    expect(buildSearchQuery("will it rain in Rome tomorrow", history)).not.toContain("Grand Haven Library");
+    expect(buildSearchQuery("Is it open tomorrow?", history)).toContain("Grand Haven Library");
+  });
+
   it("resolves follow-up referent from history", async () => {
     const { detectToolIntent, buildSearchQuery } = await import("@/lib/litt-intelligence/tool-executor");
     const history = [

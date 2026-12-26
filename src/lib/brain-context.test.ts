@@ -310,7 +310,7 @@ describe("getBrainContextText", () => {
 describe("fitBrainBlock", () => {
   it("trims brain block to free-lane budget", () => {
     const out = fitBrainBlock("x".repeat(20000), 20000);
-    expect(20000 + out.length).toBeLessThanOrEqual(Math.floor(6500*4/1.2));
+    expect(20000 + out.length).toBeLessThanOrEqual(Math.floor(7400*4/1.2));
   });
   it("drops block when no room", () => {
     expect(fitBrainBlock("x".repeat(100), 999999)).toBe("");
@@ -322,7 +322,7 @@ describe("trimBrainFromPrompt (complete assembled request)", () => {
     const brain = "B".repeat(6000);
     const prompt = brain + "x".repeat(20000); // enriched final prompt
     const out = trimBrainFromPrompt(prompt, brain);
-    expect(estimatePromptTokens(out.length)).toBeLessThanOrEqual(6500);
+    expect(estimatePromptTokens(out.length)).toBeLessThanOrEqual(7400);
     expect(out.endsWith("x".repeat(20000))).toBe(true);
   });
   it("drops brain entirely when base alone exceeds budget, keeps user text", () => {
@@ -330,6 +330,22 @@ describe("trimBrainFromPrompt (complete assembled request)", () => {
     const prompt = brain + "User: hello" + "y".repeat(30000);
     const out = trimBrainFromPrompt(prompt, brain);
     expect(out.startsWith("User: hello")).toBe(true);
+  });
+  it("keeps brain context on a V1-sized request Groq can carry", () => {
+    // 18,000-char base + 2,000-char brain fits the 7,400 budget with
+    // no V2 reserve charged against it (PR #1378 review).
+    expect(fitBrainBlock("B".repeat(2000), 18000)).toHaveLength(2000);
+    // 19,000 base + 5,000 inspection = 7,200 est. tokens: fits.
+    expect(estimatePromptTokens(24000)).toBeLessThanOrEqual(7400);
+  });
+  it("caps inspection block when files.read pushes over budget", () => {
+    const brain = "B".repeat(500);
+    const prompt = brain + "x".repeat(19000) +
+      "\n=== LiTT AUTO-INSPECTION RESULTS ===\n" + "f".repeat(8000) +
+      "\nUser: what does it do?";
+    const out = trimBrainFromPrompt(prompt, brain);
+    expect(estimatePromptTokens(out.length)).toBeLessThanOrEqual(7400);
+    expect(out.endsWith("\nUser: what does it do?")).toBe(true);
   });
   it("leaves fitting prompts untouched", () => {
     const brain = "B".repeat(100);

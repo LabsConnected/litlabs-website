@@ -38,8 +38,13 @@ const BRAIN_MAX_CHARS = 6000;
  * Returns "" when no room — the turn proceeds without brain context
  * rather than failing every free provider.
  */
-/** Input budget: 8,000 free-lane ceiling minus ~1,500 reply allowance. */
-export const BRAIN_PROMPT_BUDGET_TOKENS = 6500;
+/**
+ * Input budget: 8,000 free-lane ceiling minus an 800-token reply
+ * allowance. The provider guard clamps declared output to whatever
+ * room remains (floor 256), so reserving 1,500 dropped Brain context
+ * from requests Groq could have carried (PR #1378 review).
+ */
+export const BRAIN_PROMPT_BUDGET_TOKENS = 7400;
 
 export function estimatePromptTokens(chars: number): number {
   return Math.ceil((chars / 4) * 1.2);
@@ -70,11 +75,29 @@ export function trimBrainFromPrompt(
   brainBlock: string,
   maxEstimatedTokens = BRAIN_PROMPT_BUDGET_TOKENS,
 ): string {
-  if (!brainBlock || !prompt.includes(brainBlock)) return prompt;
   const maxChars = Math.floor((maxEstimatedTokens * 4) / 1.2);
   if (prompt.length <= maxChars) return prompt;
-  const fitted = fitBrainBlock(brainBlock, prompt.length - brainBlock.length, maxEstimatedTokens);
-  return prompt.replace(brainBlock, fitted);
+  let out = prompt;
+  if (brainBlock && out.includes(brainBlock)) {
+    const fitted = fitBrainBlock(brainBlock, out.length - brainBlock.length, maxEstimatedTokens);
+    out = out.replace(brainBlock, fitted);
+  }
+  if (out.length <= maxChars) return out;
+  // Still over: the V1 auto-inspection block (files.read alone can add
+  // 8,000 chars) landed after the initial fit. Cap THAT block — never
+  // the user's message or history — so a request that fits the free
+  // ceiling is not skipped by Groq (PR #1378 review).
+  const marker = "=== LiTT AUTO-INSPECTION RESULTS";
+  const start = out.indexOf(marker);
+  if (start === -1) return out;
+  const userIdx = out.indexOf("\nUser:", start);
+  const end = userIdx === -1 ? out.length : userIdx;
+  const excess = out.length - maxChars;
+  const blockLen = end - start;
+  const note = "\n[inspection results truncated to fit the free provider budget]\n";
+  const keep = Math.max(0, blockLen - excess - note.length);
+  const capped = out.slice(start, start + keep) + note;
+  return out.slice(0, start) + capped + out.slice(end);
 }
 
 let cache: { text: string; fetchedAt: number } | null = null;
