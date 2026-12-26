@@ -273,6 +273,30 @@ describe("round 4 page-vs-place matrix", () => {
       expect(detectToolIntent(q)?.tool).not.toBe("web_search");
     }
   });
+  it("source attribution to a website still searches (round 5)", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    for (const q of [
+      "What time does the library open according to its website?",
+      "What time does Best Buy open according to its website?",
+      "When does the clinic close per its website?",
+      "What are the store's hours on their website?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q)).toBe(false);
+      expect(detectStoreHoursIntent(q)).toBe(true);
+      expect(detectToolIntent(q)?.tool).toBe("web_search");
+    }
+    // Digital artifact as subject stays Studio even with attribution,
+    // and edits/planning still win over attribution.
+    for (const q of [
+      "When does my store page open according to the analytics page?",
+      "Change the business hours on my website",
+      "How many hours for a website according to your estimate?",
+      "When does the preview open on the website?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q)).toBe(true);
+      expect(detectStoreHoursIntent(q)).toBe(false);
+    }
+  });
   it("bare facility still searches", async () => {
     const { detectStoreHoursIntent, detectToolIntent } = await import("@/lib/litt-intelligence/tool-executor");
     for (const q of [

@@ -39,6 +39,24 @@ describe("static approval preview", () => {
     expect(transport.startPreview).not.toHaveBeenCalled();
     expect(transport.getPreviewStatus).not.toHaveBeenCalled();
   });
+  it("forwards brainBlock to every agent-loop pass so Brain trimming can run (PR #1378 round 5)", async () => {
+    const transport = createMockTransport({
+      listFiles: vi.fn().mockResolvedValue({ entries: [{ name: "index.html", type: "file" }] }),
+      readFile: vi.fn().mockResolvedValueOnce({ content: "", size: 0 }).mockResolvedValueOnce({ content: "", size: 0 }).mockResolvedValue({ content: "<html>Repaired site</html>", size: 28 }),
+    });
+    const runAgentLoop = vi.fn().mockResolvedValue(successAgentResult());
+    const brainBlock = "BRAIN-CONTEXT\n\n";
+    const result = await runLaunchFlow(makeOptions({
+      transport, runAgentLoop, isStaticWorkspace: true,
+      systemPrompt: brainBlock + "base prompt", brainBlock,
+    }));
+    expect(result.success).toBe(true);
+    expect(runAgentLoop).toHaveBeenCalledTimes(2);
+    for (const call of runAgentLoop.mock.calls) {
+      expect(call[2].brainBlock).toBe(brainBlock);
+      expect(call[2].systemPrompt).toContain(brainBlock);
+    }
+  });
   it("verifies index.html without starting or polling a dev server", async () => {
     const { ensureProjectPreviewReady } = await import("@/lib/litt-intelligence/launch-flow");
     const transport = createMockTransport({

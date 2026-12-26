@@ -618,6 +618,24 @@ export function isNonSearchHoursQuestion(message: string): boolean {
   ) {
     return true;
   }
+  // Source attribution (round 5): "What time does the library open
+  // according to its website?" — the website only REPORTS the hours;
+  // the place opens. When the digital noun appears only inside an
+  // attribution clause (according to / on / from ... website/page/app)
+  // and the subject before it names no digital artifact, this is a
+  // live-fact lookup, not a Studio question. Hard classes above
+  // (edits, planning, preview) still win.
+  const attribution = lower.match(
+    /\b(?:according to|per|on|from)\b[^?]*\b(?:website|web\s?site|page|app)\b/,
+  );
+  if (
+    attribution?.index !== undefined &&
+    !/\b(?:page|website|web\s?site|app|feature|project)\b/.test(
+      lower.slice(0, attribution.index),
+    )
+  ) {
+    return false;
+  }
   // Digital-artifact subject (round 4): a facility word MODIFYING a
   // page/website/app/feature/project names the artifact, not the
   // place — "When does my store page open?", "library app hours",

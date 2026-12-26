@@ -2773,6 +2773,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           userId,
           transport,
           systemPrompt: cfg.systemPrompt,
+          brainBlock: cfg.brainBlock,
           model: cfg.model,
           executionMode: cfg.executionMode,
           enableBuildFix: true,
