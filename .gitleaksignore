@@ -73,3 +73,9 @@ f7c7b18344fa1550bd3aee97a09743f0f638e3de:src/app/(app)/studio/components/Approva
 # repository-wide scan; ignore only these exact commit/path/rule/line entries.
 098c42cfe521fd1083bcd3dbcc661a5856b55e8e:src/lib/litt-intelligence/provider-credentials.test.ts:generic-api-key:24
 464eb7de681d71d22427c025c25ab78bffdca61c:src/lib/litt-intelligence/provider-credentials.test.ts:generic-api-key:234
+
+# Synthetic secret-rejection fixture in Brain PR #1377 snapshot commit
+# 1f053c2 — made-up sk_test_ value proving KnowledgeService.store blocks
+# secret-shaped content. Split at the branch tip; the PR-range scan
+# still surfaces the first snapshot commit. Exact fingerprint only.
+1f053c2abd82b6f8b5b7027674dd63575a73037d:tests/litt-intelligence-knowledge.test.ts:stripe-access-token:95

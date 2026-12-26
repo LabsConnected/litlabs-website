@@ -80,12 +80,19 @@ BEGIN
 
   -- FK ON DELETE SET NULL maintenance (agent removal): an UPDATE that
   -- only nulls agent reference columns, owner unchanged, is not a
-  -- tenant write and must not roll back the parent delete.
+  -- tenant write and must not roll back the parent delete. Each FK
+  -- fires its own UPDATE, so a table with two agent references
+  -- (memories.agent_id + agent_instance_id) nulls one column per
+  -- update; allow each column to be nulled or left unchanged.
   IF actor IS NULL AND TG_OP = 'UPDATE' AND NEW.owner_id IS NOT DISTINCT FROM OLD.owner_id
      AND (to_jsonb(NEW) - 'agent_id' - 'agent_instance_id' - 'updated_at')
        = (to_jsonb(OLD) - 'agent_id' - 'agent_instance_id' - 'updated_at')
-     AND (to_jsonb(NEW)->>'agent_id') IS NULL
-     AND (to_jsonb(NEW)->>'agent_instance_id') IS NULL THEN
+     AND ((to_jsonb(NEW)->>'agent_id') IS NULL
+          OR (to_jsonb(NEW)->>'agent_id') IS NOT DISTINCT FROM (to_jsonb(OLD)->>'agent_id'))
+     AND ((to_jsonb(NEW)->>'agent_instance_id') IS NULL
+          OR (to_jsonb(NEW)->>'agent_instance_id') IS NOT DISTINCT FROM (to_jsonb(OLD)->>'agent_instance_id'))
+     AND ((to_jsonb(OLD)->>'agent_id') IS NOT NULL
+          OR (to_jsonb(OLD)->>'agent_instance_id') IS NOT NULL) THEN
     RETURN NEW;
   END IF;
 
