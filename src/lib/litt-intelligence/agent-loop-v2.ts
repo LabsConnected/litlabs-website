@@ -102,6 +102,7 @@ import { primaryFailureReason, settleRunOutcome, type RunFailureContributor } fr
 import { approvalReasonWithTarget } from "./approval-target";
 import { cleanSearchText } from "./search-text";
 import { MAX_MESSAGE_SOURCES } from "./search-sources";
+import { unwrapUntrustedContent } from "./untrusted-content";
 import type { MessageSource } from "@/lib/studio/types";
 import {
   createdFilesFromDiff,
@@ -1577,7 +1578,7 @@ export function hasSuccessfulFileWriteInHistory(messages: LLMMessage[]): boolean
   ));
   return messages.some((message) => {
     if (message.role !== "tool" || !message.tool_call_id || !writeIds.has(message.tool_call_id)) return false;
-    try { return JSON.parse(message.content)?.success === true; } catch { return false; }
+    try { return JSON.parse(unwrapUntrustedContent(message.content))?.success === true; } catch { return false; }
   });
 }
 
@@ -8418,7 +8419,7 @@ export function extractGroundedEvidence(
     if (responseName !== undefined && responseName !== wireName) continue;
     let parsed: unknown;
     try {
-      parsed = JSON.parse(message.content);
+      parsed = JSON.parse(unwrapUntrustedContent(message.content));
     } catch {
       continue;
     }

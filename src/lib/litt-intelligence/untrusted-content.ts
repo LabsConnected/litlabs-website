@@ -84,3 +84,18 @@ export function wrapUntrustedToolResult(
     typeof payload === "string" ? payload : JSON.stringify(payload ?? null);
   return wrapUntrustedContent(toolId, serialised);
 }
+
+/**
+ * Inverse of wrapUntrustedContent for TRUSTED internal readers (evidence
+ * extraction, sources channel): strip the data envelope so the original
+ * payload can be parsed. Never use this to feed content back into a
+ * prompt — model-facing text keeps the envelope.
+ */
+export function unwrapUntrustedContent(content: string): string {
+  const open = content.indexOf(UNTRUSTED_OPEN_TAG);
+  if (open === -1) return content;
+  const bodyStart = content.indexOf("\n", open);
+  const close = content.lastIndexOf(UNTRUSTED_CLOSE_TAG);
+  if (bodyStart === -1 || close === -1 || close <= bodyStart) return content;
+  return content.slice(bodyStart + 1, close).replace(/\n$/, "");
+}

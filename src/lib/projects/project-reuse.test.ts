@@ -208,6 +208,7 @@ function seedConversation(projectId: string, overrides: Record<string, unknown> 
 function seedMessage(conversationId: string): void {
   tables.studio_conversation_messages.push({
     id: `msg-${++state.counter}`,
+    owner_id: USER,
     conversation_id: conversationId,
     role: "user",
     content: "build me a bakery site",
