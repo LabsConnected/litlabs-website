@@ -55,8 +55,17 @@ export async function DELETE(
   const { data: row, error } = await sb.from("owner_documents").select("*").eq("id", id).single();
   if (error || !row) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-  await sb.storage.from(OWNER_DOCUMENTS_BUCKET).remove([row.storage_path]);
-  await sb.from("owner_documents").delete().eq("id", id);
+  const { error: removeError } = await sb.storage
+    .from(OWNER_DOCUMENTS_BUCKET)
+    .remove([row.storage_path]);
+  if (removeError) {
+    return NextResponse.json({ error: removeError.message ?? "Failed to remove storage object" }, { status: 500 });
+  }
+
+  const { error: deleteError } = await sb.from("owner_documents").delete().eq("id", id);
+  if (deleteError) {
+    return NextResponse.json({ error: deleteError.message ?? "Failed to delete document row" }, { status: 500 });
+  }
 
   return NextResponse.json({ deleted: true });
 }

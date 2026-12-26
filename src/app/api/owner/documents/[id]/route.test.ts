@@ -12,9 +12,11 @@ vi.mock("@/lib/owner-identity", () => ({
   isOwnerClerkId: vi.fn(() => ownerState.isOwner),
 }));
 
+type MaybeError = { error: { message: string } | null };
+
 const singleMock = vi.fn();
-const removeMock = vi.fn(async () => ({ error: null }));
-const dbDeleteEqMock = vi.fn(() => Promise.resolve({ error: null }));
+const removeMock = vi.fn(async (): Promise<MaybeError> => ({ error: null }));
+const dbDeleteEqMock = vi.fn((): Promise<MaybeError> => Promise.resolve({ error: null }));
 const dbDeleteMock = vi.fn(() => ({ eq: dbDeleteEqMock }));
 const updateEqMock = vi.fn(() => ({
   select: () => ({
@@ -128,6 +130,26 @@ describe("/api/owner/documents/[id]", () => {
       expect(removeMock.mock.invocationCallOrder[0]).toBeLessThan(
         dbDeleteMock.mock.invocationCallOrder[0],
       );
+    });
+
+    it("returns 500 and does not delete the row when storage removal fails", async () => {
+      singleMock.mockResolvedValue({ data: { storage_path: "owner/doc-1/r.md" }, error: null });
+      removeMock.mockResolvedValueOnce({ error: { message: "storage down" } });
+      const res = await deleteReq();
+      expect(res.status).toBe(500);
+      const body = await res.json();
+      expect(body.error).toBe("storage down");
+      expect(dbDeleteMock).not.toHaveBeenCalled();
+    });
+
+    it("returns 500 when the row delete fails, after storage removal already succeeded", async () => {
+      singleMock.mockResolvedValue({ data: { storage_path: "owner/doc-1/r.md" }, error: null });
+      dbDeleteEqMock.mockResolvedValueOnce({ error: { message: "db down" } });
+      const res = await deleteReq();
+      expect(res.status).toBe(500);
+      const body = await res.json();
+      expect(body.error).toBe("db down");
+      expect(removeMock).toHaveBeenCalledWith(["owner/doc-1/r.md"]);
     });
   });
 
