@@ -8,6 +8,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { assertHostExecutionPermitted } from "@/lib/host-execution-guard";
 
 export interface GitFacts {
   commitSha: string;
@@ -15,6 +16,7 @@ export interface GitFacts {
 }
 
 export function gatherGitFacts(repoPath: string): GitFacts {
+  assertHostExecutionPermitted("litt-intelligence/repo-git-facts");
   const commitSha = execFileSync("git", ["rev-parse", "HEAD"], {
     cwd: repoPath,
     encoding: "utf8",
