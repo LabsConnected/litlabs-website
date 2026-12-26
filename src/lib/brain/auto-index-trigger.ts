@@ -87,6 +87,8 @@ export function extractAutoIndexEvent(
 
 export interface AutoIndexDocFacts {
   openItems?: string[];
+  /** False = partial/unreadable/capped source; absent items must not retire. */
+  openItemsComplete?: boolean;
   deployedCommitSha?: string;
   deployedUrl?: string;
 }
@@ -156,7 +158,7 @@ export async function runAutoIndexTrigger(
         const docs = await deps.loadDocFacts(extracted.repoFullName);
         if (docs) {
           const seen = new Set<string>();
-          const openItems = [...(facts.openItems ?? []), ...(docs.openItems ?? [])]
+          const merged = [...(facts.openItems ?? []), ...(docs.openItems ?? [])]
             .map((item) => item.replace(/\s+/g, " ").trim())
             .filter((item) => {
               if (!item) return false;
@@ -164,11 +166,20 @@ export async function runAutoIndexTrigger(
               if (seen.has(key)) return false;
               seen.add(key);
               return true;
-            })
-            .slice(0, 25);
+            });
+          const openItems = merged.slice(0, 25);
           facts = {
             ...facts,
-            openItems,
+            // No doc snapshot at all = no openItems key, so the indexer
+            // retires nothing. A snapshot is complete only if the loader
+            // says so and the merge cap dropped nothing.
+            ...(docs.openItems !== undefined
+              ? {
+                  openItems,
+                  openItemsComplete:
+                    docs.openItemsComplete !== false && merged.length <= 25,
+                }
+              : {}),
             // Only an explicit ledger record (or caller value) proves a
             // deployed commit; the webhook itself still never sets one.
             ...(facts.deployedCommitSha

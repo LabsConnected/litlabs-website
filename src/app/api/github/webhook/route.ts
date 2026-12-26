@@ -29,10 +29,24 @@ async function maybeAutoIndex(event: string, data: any, userId: string) {
       // same push/merge event also refreshes open items (and any explicit
       // deployed commit the ledger records). Unset path = commit facts only.
       releaseBranch: async (repoFullName) => {
-        const { data: rows } = await supabaseAdmin.from("studio_projects")
-          .select("github_default_branch").eq("user_id", userId)
-          .eq("github_full_name", repoFullName).limit(1);
-        return (rows?.[0] as { github_default_branch?: string } | undefined)?.github_default_branch ?? undefined;
+        // Studio row wins when present, but a synced legacy-only repo has
+        // no studio_projects row — its default branch lives on
+        // projects.default_branch. Reading only the studio table skipped
+        // indexing for pushes to a non-main/master legacy default.
+        const [studio, legacy] = await Promise.all([
+          supabaseAdmin.from("studio_projects")
+            .select("github_default_branch").eq("user_id", userId)
+            .eq("github_full_name", repoFullName).limit(1),
+          supabaseAdmin.from("projects")
+            .select("default_branch").eq("user_id", userId)
+            .eq("repository_full_name", repoFullName).limit(1),
+        ]);
+        const studioBranch = (studio.data?.[0] as { github_default_branch?: string | null } | undefined)
+          ?.github_default_branch;
+        if (studioBranch) return studioBranch;
+        const legacyBranch = (legacy.data?.[0] as { default_branch?: string | null } | undefined)
+          ?.default_branch;
+        return legacyBranch ?? undefined;
       },
       loadDocFacts: process.env.LITT_BRAIN_DOCS_REPO_PATH
         ? (repoFullName) => {

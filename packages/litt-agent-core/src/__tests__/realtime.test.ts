@@ -23,6 +23,8 @@ import {
   isPrivateIp,
   webSearch,
   weatherForecast,
+  locationLocalTodayKey,
+  selectForecastDayPeriods,
   clearRealtimeCaches,
   SafeFetchError,
   createDefaultRegistry,
@@ -880,5 +882,149 @@ describe("realtime — region match (Greptile P1)", () => {
       { dnsResolver: publicResolver() },
     );
     assert.equal(res.location.state, "MI"); // NWS relativeLocation; points URL asserted Michigan coords
+  });
+});
+
+// ─── Greptile weather threads (PR #1377) ───────────────────────────
+
+describe("realtime — Greptile weather threads", () => {
+  afterEach(() => { restoreFetch(); clearRealtimeCaches(); });
+
+  const openMeteoDay = (over: Record<string, unknown> = {}) => ({
+    utc_offset_seconds: 39600,
+    timezone: "Australia/Sydney",
+    current: { time: "2026-12-27T02:00", temperature_2m: 24, wind_speed_10m: 10, wind_direction_10m: 90, weather_code: 61, is_day: 0 },
+    hourly: {
+      time: ["2026-12-27T02:00", "2026-12-27T03:00"],
+      temperature_2m: [24, 23], precipitation_probability: [80, 70],
+      weather_code: [61, 63], wind_speed_10m: [10, 9], is_day: [0, 0],
+    },
+    daily: {
+      time: ["2026-12-27", "2026-12-28", "2026-12-29"],
+      temperature_2m_max: [29, 31, 27], temperature_2m_min: [21, 22, 20],
+      weather_code: [61, 0, 3], precipitation_probability_max: [80, 0, 10],
+      wind_speed_10m_max: [18, 12, 14],
+    },
+    ...over,
+  });
+
+  it("Sydney: Open-Meteo local timestamps carry the UTC offset and WMO codes", async () => {
+    // 15:00 UTC on Dec 26 is already 02:00 Dec 27 in Sydney (AEDT, +11).
+    // Open-Meteo returns naive local timestamps; without the offset the
+    // day picker compared them against the UTC date, so "today" matched
+    // no periods and "tomorrow" returned Sydney's current day.
+    mockFetch((url: string) => {
+      if (url.includes("geocoding-api.open-meteo.com")) {
+        return Promise.resolve(makeJsonResponse({ results: [
+          { name: "Sydney", latitude: -33.87, longitude: 151.21, country: "Australia", country_code: "AU", admin1: "New South Wales" },
+        ]}));
+      }
+      if (url.includes("api.open-meteo.com/v1/forecast")) {
+        return Promise.resolve(makeJsonResponse(openMeteoDay()));
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    const res = await weatherForecast(
+      { city: "Sydney", region: "NSW", country: "Australia" },
+      { dnsResolver: publicResolver() },
+    );
+    assert.equal(res.provider, "open-meteo");
+    assert.equal(res.periods[0].startTime, "2026-12-27T02:00+11:00");
+    assert.ok(res.periods.every((p) => p.startTime.endsWith("+11:00")), "every period carries the offset");
+    // Rain must not be reported as clear (WMO 0) in structured data.
+    assert.equal(res.periods[0].weatherCode, 61);
+    assert.equal(res.periods.find((p) => p.name === "Today")?.weatherCode, 61);
+    assert.equal(res.periods.find((p) => p.name === "Tomorrow")?.weatherCode, 0);
+    assert.deepEqual(res.hourlyPeriods?.map((p) => p.weatherCode), [61, 63]);
+    assert.ok(res.hourlyPeriods?.every((p) => p.startTime.endsWith("+11:00")));
+  });
+
+  it("Perth, WA, Australia matches Western Australia, not Washington", async () => {
+    const forecastUrls: string[] = [];
+    mockFetch((url: string) => {
+      if (url.includes("geocoding-api.open-meteo.com")) {
+        return Promise.resolve(makeJsonResponse({ results: [
+          { name: "Perth", latitude: 56.4, longitude: -3.43, country: "United Kingdom", country_code: "GB", admin1: "Scotland" },
+          { name: "Perth", latitude: -31.95, longitude: 115.86, country: "Australia", country_code: "AU", admin1: "Western Australia" },
+        ]}));
+      }
+      if (url.includes("api.open-meteo.com/v1/forecast")) {
+        forecastUrls.push(url);
+        return Promise.resolve(makeJsonResponse(openMeteoDay({ utc_offset_seconds: 28800, timezone: "Australia/Perth" })));
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    const res = await weatherForecast(
+      { city: "Perth", region: "WA", country: "Australia" },
+      { dnsResolver: publicResolver() },
+    );
+    assert.equal(res.location.latitude, -31.95);
+    assert.equal(res.location.state, "Western Australia");
+    assert.ok(forecastUrls[0].includes("latitude=-31.95"), forecastUrls[0]);
+  });
+
+  it("WA with an explicit US country still means Washington (AU result refused)", async () => {
+    mockFetch((url: string) => {
+      if (url.includes("geocoding-api.open-meteo.com")) {
+        return Promise.resolve(makeJsonResponse({ results: [
+          { name: "Perth", latitude: -31.95, longitude: 115.86, country: "Australia", country_code: "AU", admin1: "Western Australia" },
+        ]}));
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    await assert.rejects(
+      () => weatherForecast({ city: "Perth", region: "WA", country: "US" }, { dnsResolver: publicResolver() }),
+      /refusing another place/,
+    );
+  });
+
+  it("Toronto, ON, Canada matches Ontario", async () => {
+    mockFetch((url: string) => {
+      if (url.includes("geocoding-api.open-meteo.com")) {
+        return Promise.resolve(makeJsonResponse({ results: [
+          { name: "Toronto", latitude: 43.7, longitude: -79.42, country: "Canada", country_code: "CA", admin1: "Ontario" },
+        ]}));
+      }
+      if (url.includes("api.open-meteo.com/v1/forecast")) {
+        return Promise.resolve(makeJsonResponse(openMeteoDay({ utc_offset_seconds: -18000, timezone: "America/Toronto" })));
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    const res = await weatherForecast(
+      { city: "Toronto", region: "ON", country: "Canada" },
+      { dnsResolver: publicResolver() },
+    );
+    assert.equal(res.location.state, "Ontario");
+    assert.ok(res.periods[0].startTime.endsWith("-05:00"), res.periods[0].startTime);
+  });
+});
+
+describe("realtime — location-local day selection", () => {
+  const period = (startTime: string) => ({
+    number: 1, name: "P", startTime, endTime: startTime, isDaytime: true,
+    temperature: 20, temperatureUnit: "C", windSpeed: null, windDirection: null,
+    shortForecast: null, detailedForecast: null, probabilityOfPrecipitation: null,
+  });
+  const sydneyNow = Date.parse("2026-12-26T15:00:00Z"); // 02:00 Dec 27 AEDT
+
+  it("offset timestamps: today is the location's date, not the UTC date", () => {
+    const periods = [
+      period("2026-12-27T02:00+11:00"),
+      period("2026-12-27T06:00+11:00"),
+      period("2026-12-28T06:00+11:00"),
+    ];
+    assert.equal(locationLocalTodayKey(periods, sydneyNow), "2026-12-27");
+    assert.equal(selectForecastDayPeriods(periods, 0, sydneyNow).length, 2);
+    assert.deepEqual(
+      selectForecastDayPeriods(periods, 1, sydneyNow).map((p) => p.startTime),
+      ["2026-12-28T06:00+11:00"],
+    );
+  });
+
+  it("naive local timestamps: first period's date is local today, not UTC", () => {
+    const periods = [period("2026-12-27T02:00"), period("2026-12-28T06:00")];
+    assert.equal(locationLocalTodayKey(periods, sydneyNow), "2026-12-27");
+    assert.equal(selectForecastDayPeriods(periods, 0, sydneyNow).length, 1);
+    assert.equal(selectForecastDayPeriods(periods, 1, sydneyNow).length, 1);
   });
 });

@@ -241,4 +241,49 @@ describe("phase-2 legacy table isolation migration", () => {
     expect(legacySql).toContain("CREATE OR REPLACE FUNCTION public.try_increment_conversation_revision");
     expect(legacySql).toMatch(/app\.current_user_id/);
   });
+
+  it("re-asserts the corrected phase-1 trigger bodies for the upgrade path", () => {
+    // 20261225130000 may already be recorded as applied with the pre-fix
+    // bodies; the runner will not re-run it, so this last migration must
+    // CREATE OR REPLACE the corrected bodies itself, byte-identical to
+    // 20261225130000, or agent removal (FK ON DELETE SET NULL) keeps
+    // failing on upgrade.
+    const tenantSql = readFileSync(MIGRATION_TENANT, "utf8");
+    const extract = (sql: string, name: string) => {
+      const start = sql.indexOf(`CREATE OR REPLACE FUNCTION public.${name}(`);
+      expect(start, `${name} definition`).toBeGreaterThanOrEqual(0);
+      const end = sql.indexOf("\n$$;\n", start);
+      expect(end, `${name} body end`).toBeGreaterThan(start);
+      return sql.slice(start, end + "\n$$;\n".length);
+    };
+    for (const fn of [
+      "brain_current_actor",
+      "brain_tenant_guard_enabled",
+      "brain_enforce_tenant_owner",
+      "brain_enforce_message_parent_owner",
+    ]) {
+      expect(extract(legacySql, fn)).toBe(extract(tenantSql, fn));
+    }
+    // The corrected tenant-owner body carries the FK SET NULL allowance.
+    expect(extract(legacySql, "brain_enforce_tenant_owner")).toContain("agent_instance_id");
+    // Parent-owner body allows untouched pre-existing project mismatches
+    // (status updates / FK cleanup) but still rejects introducing one.
+    expect(extract(legacySql, "brain_enforce_message_parent_owner")).toMatch(
+      /NEW\.project_id IS NOT DISTINCT FROM OLD\.project_id/,
+    );
+    expect(legacySql).toContain("trg_brain_message_parent_owner");
+  });
+
+  it("rebind moves the conversation's messages to the new project in the same RPC", () => {
+    const start = legacySql.indexOf("CREATE OR REPLACE FUNCTION public.brain_update_conversation(");
+    const end = legacySql.indexOf("\n$$;\n", start);
+    const body = legacySql.slice(start, end);
+    // Without the sync, messages keep the old project_id and the
+    // parent-owner trigger rejects every later message update.
+    expect(body).toMatch(/IF p_patch \? 'project_id' THEN[\s\S]*?UPDATE public\.studio_conversation_messages[\s\S]*?SET project_id = result\.project_id[\s\S]*?WHERE conversation_id = p_id[\s\S]*?AND owner_id = actor/);
+    // The sync needs the messages immutable-fields trigger relaxed the
+    // same actor-scoped way as conversations, or it rejects the sync.
+    expect(legacySql).toContain("CREATE OR REPLACE FUNCTION public.studio_messages_immutable_fields()");
+    expect(legacySql).toContain("CREATE OR REPLACE FUNCTION public.studio_conversations_immutable_fields()");
+  });
 });

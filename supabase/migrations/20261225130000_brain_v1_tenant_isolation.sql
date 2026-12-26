@@ -148,6 +148,21 @@ BEGIN
     RAISE EXCEPTION 'message owner does not match conversation owner' USING ERRCODE = '42501';
   END IF;
   IF NEW.project_id IS DISTINCT FROM parent_project THEN
+    -- Pre-existing mismatch, untouched by this update: a conversation
+    -- rebind (brain_update_conversation) that predates the message-sync
+    -- fix left messages on the old project_id. Owner already matched the
+    -- parent above, and conversation_id/owner_id/project_id are all
+    -- unchanged, so this is a status/content update or FK ON DELETE
+    -- SET NULL cleanup (agent_instance_id) on a legacy row — allow it
+    -- rather than bricking the row or rolling back the agent delete.
+    -- INTRODUCING a mismatch (INSERT, or an UPDATE that changes any of
+    -- conversation_id/owner_id/project_id into a mismatch) still fails.
+    IF TG_OP = 'UPDATE'
+       AND NEW.conversation_id IS NOT DISTINCT FROM OLD.conversation_id
+       AND NEW.owner_id IS NOT DISTINCT FROM OLD.owner_id
+       AND NEW.project_id IS NOT DISTINCT FROM OLD.project_id THEN
+      RETURN NEW;
+    END IF;
     RAISE WARNING 'brain tenant-guard denial: message project % <> conversation project %', NEW.project_id, parent_project;
     RAISE EXCEPTION 'message project does not match conversation project' USING ERRCODE = '42501';
   END IF;

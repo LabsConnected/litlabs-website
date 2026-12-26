@@ -29,6 +29,14 @@ export interface RepositoryFacts {
   deployedUrl?: string;
   /** One-line descriptions of known open items (defects, open questions). */
   openItems?: string[];
+  /**
+   * Whether openItems is a complete snapshot of its source. Set false when
+   * the source docs could not be read completely (unreadable, partial, or
+   * truncated by a cap): absence from an incomplete list is not proof an
+   * item resolved, so retirement is skipped and only present items index.
+   * Undefined = complete (direct callers supplying an explicit list).
+   */
+  openItemsComplete?: boolean;
   /** What this run's facts came from, e.g. "git:HEAD" or a ledger file path. */
   sourceReference: string;
 }
@@ -121,17 +129,23 @@ export async function indexProjectKnowledge(
   );
 
   if (facts.openItems !== undefined) {
-    // Snapshot semantics: items absent from this snapshot are resolved.
-    // Retire their previous open_question rows (superseded = excluded
-    // from every search) instead of leaving them open indefinitely.
-    const current = new Set(facts.openItems.map((i) => i.trim()));
-    const existingOpen = await knowledgeService.search(ownerId, projectId, {
-      category: "open_question",
-      limit: 100,
-    });
-    for (const record of existingOpen) {
-      if (!current.has(record.content.trim())) {
-        await knowledgeService.updateVerification(record.id, "superseded", ownerId);
+    // Snapshot semantics: items absent from a COMPLETE snapshot are
+    // resolved. Retire their previous open_question rows (superseded =
+    // excluded from every search) instead of leaving them open
+    // indefinitely. An incomplete snapshot (source docs unreadable,
+    // partial, or cap-truncated) proves nothing about absent items, so
+    // retirement is skipped — unfinished work must not disappear because
+    // a doc failed to read.
+    if (facts.openItemsComplete !== false) {
+      const current = new Set(facts.openItems.map((i) => i.trim()));
+      const existingOpen = await knowledgeService.search(ownerId, projectId, {
+        category: "open_question",
+        limit: 100,
+      });
+      for (const record of existingOpen) {
+        if (!current.has(record.content.trim())) {
+          await knowledgeService.updateVerification(record.id, "superseded", ownerId);
+        }
       }
     }
     for (const item of facts.openItems) {

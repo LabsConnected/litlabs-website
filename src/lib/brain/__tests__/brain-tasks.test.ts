@@ -359,6 +359,33 @@ describe("Greptile P1 regressions", () => {
     expect(tasks[tasks.length - 1]).toMatchObject({ blockedOn: "testing", nextStep: "continue" });
   });
 
+  it("a blocker-only ledger edit (and a cleared blocker) is saved on re-seed", async () => {
+    const client = makeFakeClient();
+    const ledger = (blocker: string) =>
+      "| Task | Priority | Status | Remaining blocker | Next action |\n" +
+      "|---|---|---|---|---|\n" +
+      `| Voice reliability | P1 | BLOCKED | ${blocker} | continue |\n`;
+    const seed = (blocker: string) =>
+      seedBrainTasks(
+        { ownerId: "user_a", projectId: "proj_1", ledgerMarkdown: ledger(blocker) },
+        { client },
+      );
+
+    await seed("testing");
+    // Only the blocker changes — title/status/priority/nextStep identical.
+    const edited = await seed("owner approval");
+    expect(edited.updated).toBe(1);
+    expect(edited.skippedUnchanged).toBe(0);
+    let tasks = await listBrainTasks(client, "user_a", "proj_1");
+    expect(tasks[0].blockedOn).toBe("owner approval");
+
+    // Clearing the blocker is also a change that must save.
+    const cleared = await seed("");
+    expect(cleared.updated).toBe(1);
+    tasks = await listBrainTasks(client, "user_a", "proj_1");
+    expect(tasks[0].blockedOn).toBeNull();
+  });
+
   it("expired live checks are not returned", async () => {
     const client = makeFakeClient();
     const old = new Date(Date.now() - 31 * 24 * 3600 * 1000).toISOString();

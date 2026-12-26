@@ -141,6 +141,49 @@ describe("repo doc reader", () => {
       const facts = loadDocFactsFromRepo(dir);
       expect(facts.openItems).toContain("Voice test (P1)");
       expect(facts.deployedCommitSha).toBeUndefined();
+      expect(facts.openItemsComplete).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("marks the snapshot incomplete when a source doc is unreadable or missing", () => {
+    const dir = mkdtempSync(join(tmpdir(), "brain-docs-"));
+    try {
+      // Neither doc readable.
+      expect(loadDocFactsFromRepo(dir).openItemsComplete).toBe(false);
+      // Only one doc readable — partial, must not retire the other's items.
+      writeFileSync(join(dir, "RELEASE-COMPLETION-LEDGER.md"), LEDGER);
+      const partial = loadDocFactsFromRepo(dir);
+      expect(partial.openItems).toContain("Alpha fix — IN PROGRESS");
+      expect(partial.openItemsComplete).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    // Same rule for facts built from markdown directly.
+    expect(buildRepoDocFacts({
+      commitSha: "abc1234", branch: "main", ledgerMarkdown: LEDGER, checklistMarkdown: null,
+    }).openItemsComplete).toBe(false);
+    expect(buildRepoDocFacts({
+      commitSha: "abc1234", branch: "main", ledgerMarkdown: LEDGER, checklistMarkdown: CHECKLIST,
+    }).openItemsComplete).toBe(true);
+  });
+
+  it("marks the snapshot incomplete when the 25-item cap drops items", () => {
+    const many = Array.from({ length: 30 }, (_, i) => `- [ ] Item ${i} (P1)`).join("\n");
+    const facts = buildRepoDocFacts({
+      commitSha: "abc1234", branch: "main", ledgerMarkdown: "", checklistMarkdown: many,
+    });
+    expect(facts.openItems).toHaveLength(25);
+    expect(facts.openItemsComplete).toBe(false);
+
+    const dir = mkdtempSync(join(tmpdir(), "brain-docs-"));
+    try {
+      writeFileSync(join(dir, "RELEASE-COMPLETION-LEDGER.md"), LEDGER);
+      writeFileSync(join(dir, "ACCEPTANCE-MATRIX.md"), many);
+      const loaded = loadDocFactsFromRepo(dir);
+      expect(loaded.openItems).toHaveLength(25);
+      expect(loaded.openItemsComplete).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -191,5 +234,42 @@ describe("auto-index trigger doc enrichment", () => {
     const facts = index.mock.calls[0][2];
     expect(facts.commitSha).toBe("abc1234def5678");
     expect(facts.deployedCommitSha).toBeUndefined();
+  });
+
+  it("propagates an incomplete doc snapshot so the indexer skips retirement", async () => {
+    const index = vi.fn().mockResolvedValue({ written: 1, skippedUnchanged: 0, recordIds: [] });
+    await runAutoIndexTrigger("push", PUSH, "owner_1", {
+      resolveStudioProjectIds: async () => ["proj_1"],
+      index,
+      loadDocFacts: async () => ({ openItems: [], openItemsComplete: false }),
+      env: { LITT_BRAIN_V1_AUTO_INDEX: "1" },
+    });
+    expect(index.mock.calls[0][2].openItemsComplete).toBe(false);
+  });
+
+  it("sends no open-item snapshot when doc facts carry none (nothing retires)", async () => {
+    const index = vi.fn().mockResolvedValue({ written: 1, skippedUnchanged: 0, recordIds: [] });
+    await runAutoIndexTrigger("push", PUSH, "owner_1", {
+      resolveStudioProjectIds: async () => ["proj_1"],
+      index,
+      loadDocFacts: async () => ({}),
+      env: { LITT_BRAIN_V1_AUTO_INDEX: "1" },
+    });
+    expect(index.mock.calls[0][2].openItems).toBeUndefined();
+  });
+
+  it("marks the snapshot incomplete when merging hits the 25-item cap", async () => {
+    const index = vi.fn().mockResolvedValue({ written: 1, skippedUnchanged: 0, recordIds: [] });
+    await runAutoIndexTrigger("push", PUSH, "owner_1", {
+      resolveStudioProjectIds: async () => ["proj_1"],
+      index,
+      loadDocFacts: async () => ({
+        openItems: Array.from({ length: 30 }, (_, i) => `Item ${i}`),
+        openItemsComplete: true,
+      }),
+      env: { LITT_BRAIN_V1_AUTO_INDEX: "1" },
+    });
+    expect(index.mock.calls[0][2].openItems).toHaveLength(25);
+    expect(index.mock.calls[0][2].openItemsComplete).toBe(false);
   });
 });

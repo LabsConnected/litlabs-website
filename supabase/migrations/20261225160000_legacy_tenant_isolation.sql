@@ -606,6 +606,22 @@ BEGIN
     AND (p_match_revision IS NULL OR revision = p_match_revision)
   RETURNING * INTO result;
   IF FOUND THEN
+    -- Confirmed project rebind: move the conversation's messages with it,
+    -- in the same transaction. Leaving them on the old project_id makes
+    -- brain_enforce_message_parent_owner reject every later message
+    -- update (status-only writes, FK SET NULL agent cleanup). Actor is
+    -- already set to the owner above, so the tenant-owner trigger passes,
+    -- and the conversation row already carries the new project_id, so
+    -- the parent-owner trigger passes for the synced messages. Scoped to
+    -- this conversation + owner; also heals rows mismatched by a rebind
+    -- that predates this sync when the rebind is re-issued.
+    IF p_patch ? 'project_id' THEN
+      UPDATE public.studio_conversation_messages
+         SET project_id = result.project_id
+       WHERE conversation_id = p_id
+         AND owner_id = actor
+         AND project_id IS DISTINCT FROM result.project_id;
+    END IF;
     RETURN NEXT result;
   END IF;
 END;
@@ -938,6 +954,152 @@ BEGIN
 END;
 $$;
 
+-- Upgrade-path re-assertion of the phase-1 trigger functions.
+-- 20261225130000 may already be recorded as applied with the pre-fix
+-- bodies (no FK ON DELETE SET NULL allowance in
+-- brain_enforce_tenant_owner, no pre-existing-mismatch allowance in
+-- brain_enforce_message_parent_owner); a migration runner will not
+-- re-run a recorded migration, so attaching those old bodies to the
+-- legacy tables below would keep agent removal failing on upgrade.
+-- This last migration therefore CREATE OR REPLACEs the corrected
+-- bodies — byte-identical to 20261225130000 — before attaching them.
+-- Helpers are re-asserted too so this file is self-sufficient if
+-- 20261225130000 was only partially applied by hand.
+
+CREATE OR REPLACE FUNCTION public.brain_current_actor()
+RETURNS text
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT NULLIF(current_setting('app.current_user_id', true), '');
+$$;
+
+CREATE OR REPLACE FUNCTION public.brain_tenant_guard_enabled()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT coalesce(current_setting('app.tenant_guard_bypass', true), 'off') = 'on';
+$$;
+
+CREATE OR REPLACE FUNCTION public.brain_enforce_tenant_owner()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  actor text := public.brain_current_actor();
+BEGIN
+  -- Explicit maintenance bypass only (transaction-local, off by default).
+  IF public.brain_tenant_guard_enabled() THEN
+    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+  END IF;
+
+  -- FK ON DELETE SET NULL maintenance (agent removal): an UPDATE that
+  -- only nulls agent reference columns, owner unchanged, is not a
+  -- tenant write and must not roll back the parent delete. Each FK
+  -- fires its own UPDATE, so a table with two agent references
+  -- (memories.agent_id + agent_instance_id) nulls one column per
+  -- update; allow each column to be nulled or left unchanged.
+  IF actor IS NULL AND TG_OP = 'UPDATE' AND NEW.owner_id IS NOT DISTINCT FROM OLD.owner_id
+     AND (to_jsonb(NEW) - 'agent_id' - 'agent_instance_id' - 'updated_at')
+       = (to_jsonb(OLD) - 'agent_id' - 'agent_instance_id' - 'updated_at')
+     AND ((to_jsonb(NEW)->>'agent_id') IS NULL
+          OR (to_jsonb(NEW)->>'agent_id') IS NOT DISTINCT FROM (to_jsonb(OLD)->>'agent_id'))
+     AND ((to_jsonb(NEW)->>'agent_instance_id') IS NULL
+          OR (to_jsonb(NEW)->>'agent_instance_id') IS NOT DISTINCT FROM (to_jsonb(OLD)->>'agent_instance_id'))
+     AND ((to_jsonb(OLD)->>'agent_id') IS NOT NULL
+          OR (to_jsonb(OLD)->>'agent_instance_id') IS NOT NULL) THEN
+    RETURN NEW;
+  END IF;
+
+  IF actor IS NULL THEN
+    RAISE WARNING 'brain tenant-guard denial: table=% op=% actor=<unset>', TG_TABLE_NAME, TG_OP;
+    RAISE EXCEPTION 'tenant scope required on % (set app.current_user_id; service-role bypass is not a tenant grant)', TG_TABLE_NAME
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF TG_OP IN ('INSERT', 'UPDATE') THEN
+    IF NEW.owner_id IS NULL OR NEW.owner_id <> actor THEN
+      RAISE WARNING 'brain tenant-guard denial: table=% op=% actor=% row_owner=%', TG_TABLE_NAME, TG_OP, actor, NEW.owner_id;
+      RAISE EXCEPTION 'cross-tenant write denied on %', TG_TABLE_NAME
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  IF TG_OP IN ('UPDATE', 'DELETE') THEN
+    IF OLD.owner_id IS NULL OR OLD.owner_id <> actor THEN
+      RAISE WARNING 'brain tenant-guard denial: table=% op=% actor=% row_owner=%', TG_TABLE_NAME, TG_OP, actor, OLD.owner_id;
+      RAISE EXCEPTION 'cross-tenant mutation denied on %', TG_TABLE_NAME
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.brain_enforce_message_parent_owner()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  parent_owner text;
+  parent_project uuid;
+BEGIN
+  IF public.brain_tenant_guard_enabled() THEN
+    RETURN NEW;
+  END IF;
+  SELECT owner_id, project_id INTO parent_owner, parent_project
+    FROM public.studio_conversations
+   WHERE id = NEW.conversation_id;
+  IF parent_owner IS NULL THEN
+    RAISE EXCEPTION 'message references missing conversation' USING ERRCODE = '23503';
+  END IF;
+  IF NEW.owner_id <> parent_owner THEN
+    RAISE WARNING 'brain tenant-guard denial: message owner % <> conversation owner %', NEW.owner_id, parent_owner;
+    RAISE EXCEPTION 'message owner does not match conversation owner' USING ERRCODE = '42501';
+  END IF;
+  IF NEW.project_id IS DISTINCT FROM parent_project THEN
+    -- Pre-existing mismatch, untouched by this update: a conversation
+    -- rebind (brain_update_conversation) that predates the message-sync
+    -- fix left messages on the old project_id. Owner already matched the
+    -- parent above, and conversation_id/owner_id/project_id are all
+    -- unchanged, so this is a status/content update or FK ON DELETE
+    -- SET NULL cleanup (agent_instance_id) on a legacy row — allow it
+    -- rather than bricking the row or rolling back the agent delete.
+    -- INTRODUCING a mismatch (INSERT, or an UPDATE that changes any of
+    -- conversation_id/owner_id/project_id into a mismatch) still fails.
+    IF TG_OP = 'UPDATE'
+       AND NEW.conversation_id IS NOT DISTINCT FROM OLD.conversation_id
+       AND NEW.owner_id IS NOT DISTINCT FROM OLD.owner_id
+       AND NEW.project_id IS NOT DISTINCT FROM OLD.project_id THEN
+      RETURN NEW;
+    END IF;
+    RAISE WARNING 'brain tenant-guard denial: message project % <> conversation project %', NEW.project_id, parent_project;
+    RAISE EXCEPTION 'message project does not match conversation project' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+-- Re-attach the parent-owner trigger too (idempotent; covers a
+-- hand-applied 20261225130000 that created the function but not the
+-- trigger). Guarded for databases missing the messages table.
+DO $$
+BEGIN
+  IF to_regclass('public.studio_conversation_messages') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS trg_brain_message_parent_owner ON public.studio_conversation_messages;
+    CREATE TRIGGER trg_brain_message_parent_owner
+      BEFORE INSERT OR UPDATE ON public.studio_conversation_messages
+      FOR EACH ROW EXECUTE FUNCTION public.brain_enforce_message_parent_owner();
+  END IF;
+END;
+$$;
+
 DO $$
 DECLARE
   t text;
@@ -961,11 +1123,14 @@ BEGIN
 END;
 $$;
 
--- Confirmed project rebind: the immutable-fields trigger (20260728210000)
--- blocks every project_id change, including the user-confirmed rebind the
+-- Confirmed project rebind: the immutable-fields triggers (20260728210000)
+-- block every project_id change, including the user-confirmed rebind the
 -- messages route persists through brain_update_conversation (which sets
--- app.current_user_id to the owner). Allow that one actor-scoped change;
--- owner_id stays immutable and direct updates without actor still fail.
+-- app.current_user_id to the owner) and that RPC's sync of the
+-- conversation's messages to the new project_id. Allow that one
+-- actor-scoped change on both tables; owner_id stays immutable and
+-- direct updates without actor still fail. The parent-owner trigger
+-- still constrains a message's project_id to its conversation's.
 DO $$
 BEGIN
   IF to_regprocedure('public.studio_conversations_immutable_fields()') IS NOT NULL THEN
@@ -979,6 +1144,23 @@ BEGIN
         IF NEW.project_id IS DISTINCT FROM OLD.project_id
            AND NULLIF(current_setting('app.current_user_id', true), '') IS DISTINCT FROM OLD.owner_id THEN
           RAISE EXCEPTION 'Cannot modify project_id on studio_conversations (immutable)';
+        END IF;
+        RETURN NEW;
+      END;
+      $body$ LANGUAGE plpgsql
+    $fn$;
+  END IF;
+  IF to_regprocedure('public.studio_messages_immutable_fields()') IS NOT NULL THEN
+    EXECUTE $fn$
+      CREATE OR REPLACE FUNCTION public.studio_messages_immutable_fields()
+      RETURNS TRIGGER AS $body$
+      BEGIN
+        IF NEW.owner_id IS DISTINCT FROM OLD.owner_id THEN
+          RAISE EXCEPTION 'Cannot modify owner_id on studio_conversation_messages (immutable)';
+        END IF;
+        IF NEW.project_id IS DISTINCT FROM OLD.project_id
+           AND NULLIF(current_setting('app.current_user_id', true), '') IS DISTINCT FROM OLD.owner_id THEN
+          RAISE EXCEPTION 'Cannot modify project_id on studio_conversation_messages (immutable)';
         END IF;
         RETURN NEW;
       END;

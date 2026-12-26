@@ -399,6 +399,12 @@ export interface ForecastPeriod {
   detailedForecast: string | null;
   /** Probability of precipitation (0-100), or null if unavailable. */
   probabilityOfPrecipitation: number | null;
+  /**
+   * WMO weather code (0 = clear sky, 61 = slight rain, …) when the
+   * provider supplies one (Open-Meteo). Null/absent when it does not
+   * (NWS) — never defaulted to 0, which would report rain as clear.
+   */
+  weatherCode?: number | null;
 }
 
 export interface WeatherForecastResult {
@@ -569,6 +575,54 @@ export function clearRealtimeCaches(): void {
   geoCache.clear();
   pointsCache.clear();
   forecastCache.clear();
+}
+
+/**
+ * The location-local calendar date ("YYYY-MM-DD") that counts as
+ * "today" for a forecast's periods.
+ *
+ * Period startTimes carry the location's UTC offset (NWS always;
+ * Open-Meteo via `utc_offset_seconds`, appended in
+ * openMeteoWeatherForecast), so local today is now shifted by that
+ * offset — NOT the UTC date and NOT blindly the first period's date
+ * (an NWS first period can already be tomorrow). At 15:00 UTC Sydney
+ * (AEDT, +11) is already 02:00 the next day; using the UTC date made
+ * "today" match no periods and "tomorrow" return Sydney's current day.
+ *
+ * Naive timestamps (no offset — only if a provider omitted it) are
+ * location-local by construction and their first period is current
+ * conditions / today's daily row, so its date is local today.
+ */
+export function locationLocalTodayKey(
+  periods: ForecastPeriod[],
+  nowMs: number = Date.now(),
+): string {
+  const first = periods[0]?.startTime ?? "";
+  const offsetMatch = first.match(/([+-]\d{2}):(\d{2})$/);
+  if (offsetMatch) {
+    const offsetMs =
+      (offsetMatch[1].startsWith("-") ? -1 : 1) *
+      (Math.abs(Number(offsetMatch[1])) * 60 + Number(offsetMatch[2])) *
+      60_000;
+    return new Date(nowMs + offsetMs).toISOString().slice(0, 10);
+  }
+  if (/^\d{4}-\d{2}-\d{2}/.test(first)) return first.slice(0, 10);
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+/** Periods for one requested day offset (0 = location-local today). */
+export function selectForecastDayPeriods(
+  periods: ForecastPeriod[],
+  dayOffset: number,
+  nowMs: number = Date.now(),
+): ForecastPeriod[] {
+  if (periods.length === 0) return [];
+  const dayIndex = (date: string) => {
+    const [y, m, d] = date.slice(0, 10).split("-").map(Number);
+    return Date.UTC(y, (m ?? 1) - 1, d ?? 1) / 86_400_000;
+  };
+  const base = dayIndex(locationLocalTodayKey(periods, nowMs));
+  return periods.filter((p) => dayIndex(p.startTime) - base === dayOffset);
 }
 
 /**
@@ -862,17 +916,45 @@ async function geocodeCityOpenMeteo(
   }
   const results = parsed.results ?? [];
   const norm = (value: string | null | undefined) => (value ?? "").trim().toLowerCase();
-  const US_STATES: Record<string, string> = { al:"alabama",ak:"alaska",az:"arizona",ar:"arkansas",ca:"california",co:"colorado",ct:"connecticut",de:"delaware",fl:"florida",ga:"georgia",hi:"hawaii",id:"idaho",il:"illinois",in:"indiana",ia:"iowa",ks:"kansas",ky:"kentucky",la:"louisiana",me:"maine",md:"maryland",ma:"massachusetts",mi:"michigan",mn:"minnesota",ms:"mississippi",mo:"missouri",mt:"montana",ne:"nebraska",nv:"nevada",nh:"new hampshire",nj:"new jersey",nm:"new mexico",ny:"new york",nc:"north carolina",nd:"north dakota",oh:"ohio",ok:"oklahoma",or:"oregon",pa:"pennsylvania",ri:"rhode island",sc:"south carolina",sd:"south dakota",tn:"tennessee",tx:"texas",ut:"utah",vt:"vermont",va:"virginia",wa:"washington",wv:"west virginia",wi:"wisconsin",wy:"wyoming",dc:"district of columbia" };
-  const wantedRegion = region ? (US_STATES[norm(region)] ?? norm(region)) : "";
+  // Region-code expansion is country-aware (mirrors place-region R8):
+  // "WA" is Washington only in US context (or with no country stated —
+  // the stated precedence, so "Perth, WA" alone fails honestly rather
+  // than guessing Australia). With an explicit non-US country the code
+  // expands inside THAT country: "Perth, WA, Australia" must match
+  // admin1 "Western Australia", never be rewritten to Washington and
+  // then compared against it. Unknown countries get no expansion —
+  // the region as stated must match admin1.
+  const REGION_CODES: Record<string, Record<string, string>> = {
+    us: { al:"alabama",ak:"alaska",az:"arizona",ar:"arkansas",ca:"california",co:"colorado",ct:"connecticut",de:"delaware",fl:"florida",ga:"georgia",hi:"hawaii",id:"idaho",il:"illinois",in:"indiana",ia:"iowa",ks:"kansas",ky:"kentucky",la:"louisiana",me:"maine",md:"maryland",ma:"massachusetts",mi:"michigan",mn:"minnesota",ms:"mississippi",mo:"missouri",mt:"montana",ne:"nebraska",nv:"nevada",nh:"new hampshire",nj:"new jersey",nm:"new mexico",ny:"new york",nc:"north carolina",nd:"north dakota",oh:"ohio",ok:"oklahoma",or:"oregon",pa:"pennsylvania",ri:"rhode island",sc:"south carolina",sd:"south dakota",tn:"tennessee",tx:"texas",ut:"utah",vt:"vermont",va:"virginia",wa:"washington",wv:"west virginia",wi:"wisconsin",wy:"wyoming",dc:"district of columbia" },
+    au: { nsw:"new south wales",vic:"victoria",qld:"queensland",sa:"south australia",wa:"western australia",tas:"tasmania",act:"australian capital territory",nt:"northern territory" },
+    ca: { on:"ontario",qc:"quebec",bc:"british columbia",ab:"alberta",mb:"manitoba",sk:"saskatchewan",ns:"nova scotia",nb:"new brunswick",nl:"newfoundland and labrador",pe:"prince edward island",nt:"northwest territories",yt:"yukon",nu:"nunavut" },
+  };
+  const COUNTRY_CODES: Record<string, string> = {
+    us: "us", usa: "us", "united states": "us", "united states of america": "us",
+    au: "au", australia: "au", ca: "ca", canada: "ca",
+  };
+  const wantedCountry = norm(country);
+  // No country stated → US precedence for code expansion (R8).
+  const expansion = REGION_CODES[country ? (COUNTRY_CODES[wantedCountry] ?? "") : "us"];
+  const regionVariants = region
+    ? [...new Set([norm(region), expansion?.[norm(region)]].filter(Boolean) as string[])]
+    : [];
   const match = results.find((r) => {
-    if (region && norm(r.admin1) !== wantedRegion && !norm(r.admin1).includes(wantedRegion)) return false;
     if (country) {
       const cc = norm(r.country_code);
       const cn = norm(r.country);
-      const wanted = norm(country);
-      const usAliases = new Set(["us", "usa", "united states", "united states of america"]);
-      const isUs = usAliases.has(wanted);
-      if (isUs ? !usAliases.has(cc) && cn !== "united states" : cc !== wanted && cn !== wanted) return false;
+      const isUs = COUNTRY_CODES[wantedCountry] === "us";
+      if (isUs ? cc !== "us" && cn !== "united states" : cc !== wantedCountry && cn !== wantedCountry) return false;
+    }
+    if (region) {
+      const admin1 = norm(r.admin1);
+      // Exact match, or admin1 containing a full region name ("York" in
+      // "New York"). Short codes never substring-match: "wa" inside
+      // "hawaii" is not Washington or Western Australia.
+      const regionOk = regionVariants.some(
+        (v) => admin1 === v || (v.length > 2 && admin1.includes(v)),
+      );
+      if (!regionOk) return false;
     }
     return true;
   }) ?? (region || country ? undefined : results[0]);
@@ -1026,6 +1108,8 @@ async function openMeteoWeatherForecast(
     throw new SafeFetchError(`Open-Meteo forecast failed (status ${res.status})`, "network");
   }
   let parsed: {
+    utc_offset_seconds?: number;
+    timezone?: string;
     current?: {
       time?: string;
       temperature_2m?: number;
@@ -1057,6 +1141,29 @@ async function openMeteoWeatherForecast(
     throw new SafeFetchError("Malformed Open-Meteo response", "network");
   }
 
+  // Open-Meteo with timezone=auto returns location-local timestamps
+  // WITHOUT a UTC offset ("2026-12-27T02:00" for Sydney). Append the
+  // offset it reports in utc_offset_seconds so every period timestamp
+  // is unambiguous and day selection can derive location-local today
+  // (see locationLocalTodayKey) instead of falling back to the UTC
+  // date, which is a day behind Sydney in the afternoon UTC.
+  const offsetSeconds =
+    typeof parsed.utc_offset_seconds === "number" && Number.isFinite(parsed.utc_offset_seconds)
+      ? parsed.utc_offset_seconds
+      : null;
+  const offsetSuffix = (() => {
+    if (offsetSeconds === null) return "";
+    const sign = offsetSeconds < 0 ? "-" : "+";
+    const abs = Math.abs(offsetSeconds);
+    const hh = String(Math.floor(abs / 3600)).padStart(2, "0");
+    const mm = String(Math.floor((abs % 3600) / 60)).padStart(2, "0");
+    return `${sign}${hh}:${mm}`;
+  })();
+  const localTime = (naive: string) =>
+    offsetSuffix && !/([+-]\d{2}:\d{2}|Z)$/.test(naive) ? `${naive}${offsetSuffix}` : naive;
+  const wmo = (code: number | undefined) =>
+    typeof code === "number" && Number.isFinite(code) ? code : null;
+
   const periods: ForecastPeriod[] = [];
   const weekdayName = (dateStr: string) => {
     const d = new Date(`${dateStr}T12:00:00`);
@@ -1065,9 +1172,12 @@ async function openMeteoWeatherForecast(
   let number = 1;
   const cur = parsed.current;
   if (cur && typeof cur.temperature_2m === "number") {
-    const startTime = typeof cur.time === "string" && cur.time
-      ? cur.time
-      : `${parsed.daily?.time?.[0] ?? new Date(now).toISOString().slice(0, 10)}T12:00`;
+    const startTime = localTime(
+      typeof cur.time === "string" && cur.time
+        ? cur.time
+        : `${parsed.daily?.time?.[0] ?? new Date(now).toISOString().slice(0, 10)}T12:00`,
+    );
+    const curCode = wmo(cur.weather_code);
     periods.push({
       number: number++,
       name: "Current conditions",
@@ -1078,25 +1188,26 @@ async function openMeteoWeatherForecast(
       temperatureUnit: "C",
       windSpeed: typeof cur.wind_speed_10m === "number" ? `${cur.wind_speed_10m} km/h` : null,
       windDirection: typeof cur.wind_direction_10m === "number" ? `${cur.wind_direction_10m}` : null,
-      shortForecast: describeWeatherCode(cur.weather_code ?? 0),
+      shortForecast: curCode === null ? null : describeWeatherCode(curCode),
       detailedForecast: null,
       probabilityOfPrecipitation: null,
+      weatherCode: curCode,
     });
   }
   const daily = parsed.daily;
   if (daily?.time?.length) {
     for (let i = 0; i < daily.time.length; i++) {
       const date = daily.time[i];
-      const code = daily.weather_code?.[i] ?? 0;
-      const desc = describeWeatherCode(code);
+      const code = wmo(daily.weather_code?.[i]);
+      const desc = code === null ? null : describeWeatherCode(code);
       const dayName = i === 0 ? "Today" : i === 1 ? "Tomorrow" : weekdayName(date);
       const nightName = i === 0 ? "Tonight" : i === 1 ? "Tomorrow Night" : `${weekdayName(date)} Night`;
       if (typeof daily.temperature_2m_max?.[i] === "number") {
         periods.push({
           number: number++,
           name: dayName,
-          startTime: `${date}T06:00`,
-          endTime: `${date}T18:00`,
+          startTime: localTime(`${date}T06:00`),
+          endTime: localTime(`${date}T18:00`),
           isDaytime: true,
           temperature: daily.temperature_2m_max[i],
           temperatureUnit: "C",
@@ -1105,14 +1216,15 @@ async function openMeteoWeatherForecast(
           shortForecast: desc,
           detailedForecast: null,
           probabilityOfPrecipitation: daily.precipitation_probability_max?.[i] ?? null,
+          weatherCode: code,
         });
       }
       if (typeof daily.temperature_2m_min?.[i] === "number") {
         periods.push({
           number: number++,
           name: nightName,
-          startTime: `${date}T18:00`,
-          endTime: `${date}T23:59`,
+          startTime: localTime(`${date}T18:00`),
+          endTime: localTime(`${date}T23:59`),
           isDaytime: false,
           temperature: daily.temperature_2m_min[i],
           temperatureUnit: "C",
@@ -1121,6 +1233,7 @@ async function openMeteoWeatherForecast(
           shortForecast: desc,
           detailedForecast: null,
           probabilityOfPrecipitation: daily.precipitation_probability_max?.[i] ?? null,
+          weatherCode: code,
         });
       }
     }
@@ -1134,17 +1247,19 @@ async function openMeteoWeatherForecast(
     const nowLocal = typeof cur?.time === "string" ? cur.time.slice(0, 13) : "";
     for (let i = 0; i < hourly.time.length && hourlyPeriods.length < 24; i++) {
       if (nowLocal && hourly.time[i].slice(0, 13) < nowLocal) continue;
+      const hourCode = wmo(hourly.weather_code?.[i]);
       hourlyPeriods.push({
         number: hourlyPeriods.length + 1,
         name: hourly.time[i].slice(11, 16),
-        startTime: hourly.time[i], endTime: hourly.time[i],
+        startTime: localTime(hourly.time[i]), endTime: localTime(hourly.time[i]),
         isDaytime: hourly.is_day?.[i] !== 0,
         temperature: hourly.temperature_2m?.[i] ?? null, temperatureUnit: "C",
         windSpeed: typeof hourly.wind_speed_10m?.[i] === "number" ? `${hourly.wind_speed_10m[i]} km/h` : null,
         windDirection: null,
-        shortForecast: describeWeatherCode(hourly.weather_code?.[i] ?? 0),
+        shortForecast: hourCode === null ? null : describeWeatherCode(hourCode),
         detailedForecast: null,
         probabilityOfPrecipitation: hourly.precipitation_probability?.[i] ?? null,
+        weatherCode: hourCode,
       });
     }
   }
@@ -1724,21 +1839,11 @@ const weatherForecastHandler: ToolHandler = async (_ctx, args) => {
     const res = await weatherForecast(input);
     const day = typeof args.day === "string" ? args.day : "today";
     const dayOffset = day === "tomorrow" ? 1 : day === "day_after_tomorrow" ? 2 : 0;
-    // Location-local today from the first period's UTC offset, not the
-    // first period's date (which may already be tomorrow).
-    const offsetMatch = res.periods[0]?.startTime.match(/([+-]\d{2}):(\d{2})$/);
-    const offsetMs = offsetMatch
-      ? (offsetMatch[1].startsWith("-") ? -1 : 1)
-        * (Math.abs(Number(offsetMatch[1])) * 60 + Number(offsetMatch[2])) * 60_000
-      : 0;
-    const localToday = new Date(Date.now() + offsetMs).toISOString().slice(0, 10);
-    const dayIndex = (date: string) => {
-      const [y, m, d] = date.slice(0, 10).split("-").map(Number);
-      return Date.UTC(y, (m ?? 1) - 1, d ?? 1) / 86_400_000;
-    };
-    const picked = res.periods.filter(
-      (p) => dayIndex(p.startTime) - dayIndex(localToday) === dayOffset,
-    );
+    // Location-local today (period UTC offset; naive Open-Meteo
+    // timestamps are local by construction) — never the UTC date,
+    // which is a day behind Sydney in the afternoon UTC.
+    const localToday = locationLocalTodayKey(res.periods);
+    const picked = selectForecastDayPeriods(res.periods, dayOffset);
     if (picked.length === 0) {
       return {
         status: "failed", success: false,

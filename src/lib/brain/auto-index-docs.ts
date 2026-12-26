@@ -118,16 +118,38 @@ export interface RepoDocFactsInput {
   maxOpenItems?: number;
 }
 
+/**
+ * Collect open items from both source docs, tracking completeness. The
+ * snapshot is complete only when BOTH docs were actually read (non-null;
+ * an empty string is a successful read of an empty doc) and the cap
+ * dropped nothing. Anything else must not retire absent items downstream.
+ */
+function collectOpenItems(
+  ledgerMarkdown: string | null | undefined,
+  checklistMarkdown: string | null | undefined,
+  max: number,
+): { openItems: string[]; openItemsComplete: boolean } {
+  const uncapped = dedupeItems(
+    [
+      ...(ledgerMarkdown ? extractOpenItemsFromLedger(ledgerMarkdown, Infinity) : []),
+      ...(checklistMarkdown ? extractOpenItemsFromChecklist(checklistMarkdown, Infinity) : []),
+    ],
+    Infinity,
+  );
+  return {
+    openItems: uncapped.slice(0, max),
+    openItemsComplete:
+      ledgerMarkdown != null && checklistMarkdown != null && uncapped.length <= max,
+  };
+}
+
 /** Build RepositoryFacts from resolved git facts + parsed repo docs. */
 export function buildRepoDocFacts(input: RepoDocFactsInput): RepositoryFacts {
   const max = input.maxOpenItems ?? MAX_INDEXED_OPEN_ITEMS;
   const ledger = input.ledgerMarkdown ?? "";
-  const checklist = input.checklistMarkdown ?? "";
-  const openItems = dedupeItems(
-    [
-      ...(ledger ? extractOpenItemsFromLedger(ledger, max) : []),
-      ...(checklist ? extractOpenItemsFromChecklist(checklist, max) : []),
-    ],
+  const { openItems, openItemsComplete } = collectOpenItems(
+    input.ledgerMarkdown,
+    input.checklistMarkdown,
     max,
   );
   const deployedCommitSha =
@@ -138,6 +160,7 @@ export function buildRepoDocFacts(input: RepoDocFactsInput): RepositoryFacts {
     ...(deployedCommitSha ? { deployedCommitSha } : {}),
     ...(input.deployedUrl ? { deployedUrl: input.deployedUrl } : {}),
     openItems,
+    openItemsComplete,
     sourceReference:
       input.sourceReference ?? `repo-docs@${input.commitSha.slice(0, 12)}`,
   };
@@ -175,27 +198,36 @@ export function readRepoDocs(
 
 export interface DocFactsSummary {
   openItems: string[];
+  /**
+   * False when either source doc was unreadable/missing or the item cap
+   * truncated the list — the indexer must not retire absent items then.
+   */
+  openItemsComplete: boolean;
   deployedCommitSha?: string;
 }
 
 /**
  * Load just the doc-derived facts for a repo checkout. Used by the webhook
  * auto-index trigger to enrich commit facts; fail-soft (returns empty
- * facts when docs are unreadable).
+ * facts when docs are unreadable, marked incomplete so the empty list is
+ * never treated as "everything resolved").
  */
 export function loadDocFactsFromRepo(
   repoPath: string,
   options: RepoDocsOptions = {},
 ): DocFactsSummary {
   const docs = readRepoDocs(repoPath, options);
-  const openItems = dedupeItems([
-    ...(docs.ledgerMarkdown ? extractOpenItemsFromLedger(docs.ledgerMarkdown) : []),
-    ...(docs.checklistMarkdown ? extractOpenItemsFromChecklist(docs.checklistMarkdown) : []),
-  ]);
+  const { openItems, openItemsComplete } = collectOpenItems(
+    docs.ledgerMarkdown,
+    docs.checklistMarkdown,
+    MAX_INDEXED_OPEN_ITEMS,
+  );
   const deployedCommitSha = docs.ledgerMarkdown
     ? extractDeployedCommitFromDocs(docs.ledgerMarkdown)
     : undefined;
-  return deployedCommitSha ? { openItems, deployedCommitSha } : { openItems };
+  return deployedCommitSha
+    ? { openItems, openItemsComplete, deployedCommitSha }
+    : { openItems, openItemsComplete };
 }
 
 /**

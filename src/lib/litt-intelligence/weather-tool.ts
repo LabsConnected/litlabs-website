@@ -24,7 +24,10 @@ import {
   type DailyForecast,
   type WeatherResult,
 } from "./weather-provider";
-import { weatherForecast as coreWeatherForecast } from "@litt/agent-core";
+import {
+  weatherForecast as coreWeatherForecast,
+  locationLocalTodayKey,
+} from "@litt/agent-core";
 import type { ForecastPeriod, WeatherForecastResult } from "@litt/agent-core";
 import { withFreshnessStamp } from "./live-check";
 
@@ -58,12 +61,15 @@ function dayDiff(from: string, to: string): number {
   return Math.round(parse(to) - parse(from));
 }
 
+/**
+ * Location-local today via the shared core helper: period UTC offset
+ * when present, naive-local first-period date otherwise — never the
+ * UTC date (a day behind Sydney in the afternoon UTC, which made
+ * "today" match no Open-Meteo periods and "tomorrow" answer with
+ * Sydney's current day).
+ */
 function locationTodayKey(periods: ForecastPeriod[]): string {
-  const m = periods[0]?.startTime.match(/([+-]\d{2}):(\d{2})$/);
-  const offsetMs = m
-    ? (m[1].startsWith("-") ? -1 : 1) * (Math.abs(Number(m[1])) * 60 + Number(m[2])) * 60_000
-    : 0;
-  return new Date(Date.now() + offsetMs).toISOString().slice(0, 10);
+  return locationLocalTodayKey(periods);
 }
 
 function periodsForDay(periods: ForecastPeriod[], dayOffset: number): ForecastPeriod[] {
@@ -189,7 +195,10 @@ function toWeatherResult(
     humidity: 0,
     windSpeed: parseSpeed(first?.windSpeed),
     windDirection: 0,
-    weatherCode: 0,
+    // Real WMO code from the provider period (Open-Meteo). Hardcoding
+    // 0 reported rain as clear sky in structured data; NWS periods
+    // carry no WMO code, so they keep the 0 placeholder.
+    weatherCode: first?.weatherCode ?? 0,
     isDay: first?.isDaytime !== false,
     time: first?.startTime ?? new Date().toISOString(),
   };
@@ -204,7 +213,7 @@ function toWeatherResult(
       date,
       tempMax: maxC,
       tempMin: minC,
-      weatherCode: 0,
+      weatherCode: dayP?.weatherCode ?? nightP?.weatherCode ?? 0,
       precipitationSum: 0,
       precipitationProbabilityMax: dayP?.probabilityOfPrecipitation ?? 0,
       windSpeedMax: parseSpeed(dayP?.windSpeed),
@@ -227,7 +236,7 @@ function toWeatherResult(
       time: h.startTime,
       temperature: toCelsius(h.temperature, h.temperatureUnit) ?? 0,
       precipitationProbability: h.probabilityOfPrecipitation ?? 0,
-      weatherCode: 0,
+      weatherCode: h.weatherCode ?? 0,
       windSpeed: parseSpeed(h.windSpeed),
     })),
     daily: daily.length > 0 ? daily : undefined,

@@ -516,6 +516,7 @@ export async function seedBrainTasks(
         prev.title === task.title &&
         prev.status === payload.status &&
         prev.priority === payload.priority &&
+        prev.blockedOn === task.blockedOn &&
         prev.nextStep === task.nextStep &&
         prev.parked === task.parked &&
         prev.sourceReference === payload.source_reference;

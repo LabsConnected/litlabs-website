@@ -300,3 +300,75 @@ describe("current/hourly period honesty", () => {
     }
   });
 });
+
+describe("Greptile weather threads (PR #1377)", () => {
+  function openMeteoSydney() {
+    return {
+      utc_offset_seconds: 39600,
+      timezone: "Australia/Sydney",
+      current: {
+        time: "2026-12-27T02:00", temperature_2m: 24, apparent_temperature: 24,
+        relative_humidity_2m: 80, wind_speed_10m: 10, wind_direction_10m: 90,
+        weather_code: 61, is_day: 0,
+      },
+      hourly: {
+        time: ["2026-12-27T02:00", "2026-12-27T03:00"],
+        temperature_2m: [24, 23], precipitation_probability: [80, 70],
+        weather_code: [61, 63], wind_speed_10m: [10, 9], is_day: [0, 0],
+      },
+      daily: {
+        time: ["2026-12-27", "2026-12-28"],
+        weather_code: [61, 0],
+        temperature_2m_max: [29, 31], temperature_2m_min: [21, 22],
+        precipitation_probability_max: [80, 0], wind_speed_10m_max: [18, 12],
+      },
+    };
+  }
+
+  function sydneyCtx() {
+    return makeCtx({
+      capabilities: { "weather.current": "ready", "weather.daily": "ready", "weather.hourly": "ready" },
+      location: {
+        city: "Sydney", region: "NSW", country: "Australia",
+        latitude: -33.87, longitude: 151.21, source: "manual_city",
+      },
+    });
+  }
+
+  it("Sydney at 15:00 UTC: today is Sydney's Dec 27, tomorrow is Dec 28", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-26T15:00:00Z")); // 02:00 Dec 27 AEDT
+    try {
+      mockFetch.mockImplementation(async () => jsonResponse(openMeteoSydney()));
+      const today = await fetchWeatherForUser(sydneyCtx(), { type: "daily", dayOffset: 0 });
+      expect(today.success).toBe(true);
+      if (today.success) {
+        expect(today.formatted).toContain("Today");
+        expect(today.formatted).toContain("Slight rain"); // Dec 27 code 61
+        expect(today.formatted).toContain("84°F"); // 29°C high
+      }
+      const tomorrow = await fetchWeatherForUser(sydneyCtx(), { type: "daily", dayOffset: 1 });
+      expect(tomorrow.success).toBe(true);
+      if (tomorrow.success) {
+        expect(tomorrow.formatted).toContain("Tomorrow");
+        expect(tomorrow.formatted).toContain("Clear sky"); // Dec 28 code 0
+        expect(tomorrow.formatted).toContain("88°F"); // 31°C high
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hourly/current/daily structured weatherCode carries the Open-Meteo WMO code, not 0", async () => {
+    mockFetch.mockImplementation(async () => jsonResponse(openMeteoSydney()));
+    const result = await fetchWeatherForUser(sydneyCtx(), { type: "hourly" });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.current.weatherCode).toBe(61);
+      expect(result.data.hourly?.map((h) => h.weatherCode)).toEqual([61, 63]);
+      expect(result.data.daily?.[0].weatherCode).toBe(61);
+      expect(result.data.daily?.[1].weatherCode).toBe(0);
+      expect(result.formatted).toContain("Slight rain");
+    }
+  });
+});

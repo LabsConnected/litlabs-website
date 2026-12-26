@@ -142,4 +142,23 @@ describe("resolved open items retire", () => {
     expect(resolved?.verificationStatus).toBe("superseded");
     expect(fake.updateVerification).toHaveBeenCalledWith(resolved?.id, "superseded", "owner_1");
   });
+
+  it("does not retire items absent from an incomplete snapshot (unreadable/partial/capped docs)", async () => {
+    const fake = makeFakeKnowledgeService();
+    await indexProjectKnowledge("owner_1", "proj_1",
+      { ...baseFacts, openItems: ["Still open.", "Maybe still open."] }, fake);
+    // Docs failed to read completely: the empty/partial list is not proof
+    // of resolution, so nothing retires — but items present still index.
+    await indexProjectKnowledge("owner_1", "proj_1",
+      { ...baseFacts, commitSha: "def5678", openItems: ["Still open.", "New item."], openItemsComplete: false }, fake);
+    const maybe = fake.records.find((r) => r.content === "Maybe still open.");
+    expect(maybe?.verificationStatus).not.toBe("superseded");
+    expect(fake.updateVerification).not.toHaveBeenCalled();
+    expect(fake.records.some((r) => r.content === "New item.")).toBe(true);
+
+    // A later complete snapshot retires it as before.
+    await indexProjectKnowledge("owner_1", "proj_1",
+      { ...baseFacts, commitSha: "ghi9012", openItems: ["Still open.", "New item."], openItemsComplete: true }, fake);
+    expect(maybe?.verificationStatus).toBe("superseded");
+  });
 });
