@@ -1,0 +1,23 @@
+
+[1m[7m[36m RUN [39m[27m[22m [36mv2.1.9 [39m[90mC:/Users/litbi/workspace/brain-v1-rc-20261225/packages/litt-cli[39m
+
+ [32m✓[39m src/__tests__/conversation-continuity.test.ts [2m([22m[2m6 tests[22m[2m)[22m[90m 13[2mms[22m[39m
+ [32m✓[39m src/__tests__/brain-context-client.test.ts [2m([22m[2m9 tests[22m[2m)[22m[90m 41[2mms[22m[39m
+ [32m✓[39m src/__tests__/controller-intent-routing.test.ts [2m([22m[2m10 tests[22m[2m)[22m[90m 172[2mms[22m[39m
+ [32m✓[39m src/__tests__/account-model-sync.test.ts [2m([22m[2m9 tests[22m[2m)[22m[90m 133[2mms[22m[39m
+ [32m✓[39m src/__tests__/canonical-runtime-path.test.ts [2m([22m[2m6 tests[22m[2m)[22m[33m 570[2mms[22m[39m
+   [33m[2m✓[22m[39m Canonical Runtime Path — one brain, one RuntimeStore[2m > [22mrunAgentLoop with canonical session store emits command_start/command_end to SessionEventBridge [33m549[2mms[22m[39m
+ [32m✓[39m src/__tests__/ask-exec-mode.test.ts [2m([22m[2m17 tests[22m[2m)[22m[33m 2712[2mms[22m[39m
+   [33m[2m✓[22m[39m exec-mode tool surface[2m > [22mCHAT gets zero tools, a chat system prompt, and directAnswer [33m443[2mms[22m[39m
+   [33m[2m✓[22m[39m exec-mode tool surface[2m > [22mCODE gets zero tools and a code system prompt [33m361[2mms[22m[39m
+   [33m[2m✓[22m[39m exec-mode tool surface[2m > [22mAGENT keeps the full tool surface and no directAnswer [33m358[2mms[22m[39m
+   [33m[2m✓[22m[39m exec-mode tool surface[2m > [22mexplicit --chat overrides codegen classification [33m334[2mms[22m[39m
+   [33m[2m✓[22m[39m exec-mode tool surface[2m > [22mLITT_EXEC_MODE env selects the lane [33m363[2mms[22m[39m
+   [33m[2m✓[22m[39m per-mode model selection[2m > [22mLITT_MODEL_<MODE> overrides LITT_MODEL for that lane [33m346[2mms[22m[39m
+   [33m[2m✓[22m[39m per-mode model selection[2m > [22mmode env does not leak into other lanes [33m346[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m6 passed[39m[22m[90m (6)[39m
+[2m      Tests [22m [1m[32m57 passed[39m[22m[90m (57)[39m
+[2m   Start at [22m 17:01:35
+[2m   Duration [22m 6.29s[2m (transform 2.75s, setup 0ms, collect 5.47s, tests 3.64s, environment 8ms, prepare 3.02s)[22m
+

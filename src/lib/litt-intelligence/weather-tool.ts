@@ -1,16 +1,12 @@
 /**
  * LiTT Weather Tool
  *
- * Combines user context, permission gate, and the Open-Meteo
- * weather provider into a single callable tool.
- *
- * Flow:
- *   1. Load user context (location, temperature unit)
- *   2. Check permission (weather.current capability + location set)
- *   3. Geocode city if needed
- *   4. Fetch weather from Open-Meteo
- *   5. Format result using user's temperature preference
- *   6. Audit log the call
+ * Combines user context, permission gate, and the ONE consolidated
+ * weather implementation in @litt/agent-core (`weatherForecast` —
+ * NWS primary, Open-Meteo internal fallback for non-US locations) into
+ * a single callable chat tool. This file no longer runs a second
+ * parallel Open-Meteo provider path; it resolves the user's location
+ * (region-aware geocode) and formats the shared result.
  */
 
 import "server-only";
@@ -24,23 +20,234 @@ import {
 } from "./place-region";
 import {
   geocodeCity,
-  getCurrentWeather,
-  getHourlyForecast,
-  getDailyForecast,
-  describeWeatherCode,
+  type CurrentWeather,
+  type DailyForecast,
   type WeatherResult,
 } from "./weather-provider";
+import {
+  weatherForecast as coreWeatherForecast,
+  locationLocalTodayKey,
+} from "@litt/agent-core";
+import type { ForecastPeriod, WeatherForecastResult } from "@litt/agent-core";
+import { withFreshnessStamp } from "./live-check";
 
 export type WeatherToolResponse =
   | {
       success: true;
       data: WeatherResult;
       formatted: string;
+      provider?: "nws" | "open_meteo";
     }
   | {
       success: false;
       error: string;
     };
+
+function toCelsius(temp: number | null | undefined, unit: string | null | undefined): number | null {
+  if (typeof temp !== "number" || !Number.isFinite(temp)) return null;
+  if (unit === "F" || unit === "°F") return ((temp - 32) * 5) / 9;
+  return temp;
+}
+
+function periodDayKey(period: ForecastPeriod): string {
+  return period.startTime.slice(0, 10);
+}
+
+function dayDiff(from: string, to: string): number {
+  const parse = (s: string) => {
+    const [y, m, d] = s.split("-").map(Number);
+    return Date.UTC(y, (m ?? 1) - 1, d ?? 1) / 86_400_000;
+  };
+  return Math.round(parse(to) - parse(from));
+}
+
+/**
+ * Location-local today via the shared core helper: period UTC offset
+ * when present, naive-local first-period date otherwise — never the
+ * UTC date (a day behind Sydney in the afternoon UTC, which made
+ * "today" match no Open-Meteo periods and "tomorrow" answer with
+ * Sydney's current day).
+ */
+function locationTodayKey(periods: ForecastPeriod[]): string {
+  return locationLocalTodayKey(periods);
+}
+
+function periodsForDay(periods: ForecastPeriod[], dayOffset: number): ForecastPeriod[] {
+  if (periods.length === 0) return [];
+  const base = locationTodayKey(periods);
+  return periods.filter((p) => dayDiff(base, periodDayKey(p)) === dayOffset);
+}
+
+function parseSpeed(value: string | null | undefined): number {
+  if (!value) return 0;
+  const match = value.match(/-?\d+(?:\.\d+)?/);
+  return match ? Number(match[0]) : 0;
+}
+
+function formatDayLabel(dateStr: string): string {
+  const d = new Date(`${dateStr}T12:00:00`);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+}
+
+function sourceLine(forecast: WeatherForecastResult): string {
+  const checked = forecast.checkedAt ?? new Date().toISOString();
+  const retrieved = `${new Date(checked).toISOString().slice(11, 16)} UTC`;
+  if (forecast.provider === "open-meteo") {
+    const observed = forecast.periods[0]?.startTime?.replace("T", " ").slice(0, 16);
+    return observed
+      ? `\nSource: Open-Meteo — observed ${observed} local · retrieved ${retrieved} · checked this turn`
+      : `\nSource: Open-Meteo · retrieved ${retrieved} · checked this turn`;
+  }
+  const issued = forecast.generatedAt ?? "timestamp missing";
+  return `\nSource: National Weather Service — issued ${issued} · retrieved ${retrieved} · checked this turn${forecast.stale ? " (STALE)" : ""}`;
+}
+
+function formatConsolidatedWeather(
+  forecast: WeatherForecastResult,
+  ctx: UserContext,
+  locationName: string,
+  type: "current" | "hourly" | "daily",
+  dayOffset: number,
+): string {
+  const periods = forecast.periods;
+  if (periods.length === 0) return `No forecast periods returned for ${locationName}. ${sourceLine(forecast)}`;
+  const ft = (tempC: number | null) =>
+    tempC == null ? "unknown" : formatTemperature(ctx, tempC);
+
+  if (type === "daily") {
+    const baseKey = locationTodayKey(periods);
+    const targetDate = new Date(`${baseKey}T12:00:00Z`);
+    targetDate.setUTCDate(targetDate.getUTCDate() + dayOffset);
+    const wantedKey = targetDate.toISOString().slice(0, 10);
+    const dayPeriods = periodsForDay(periods, dayOffset);
+    const dayPeriod =
+      dayPeriods.find((p) => p.isDaytime) ??
+      periods.find((p) => p.isDaytime && periodDayKey(p) === wantedKey) ??
+      dayPeriods[0] ??
+      periods[0];
+    const nightPeriod =
+      dayPeriods.find((p) => !p.isDaytime) ??
+      periods.find((p) => !p.isDaytime && periodDayKey(p) === periodDayKey(dayPeriod));
+    const highC = toCelsius(dayPeriod.temperature, dayPeriod.temperatureUnit);
+    const lowC = toCelsius(
+      nightPeriod?.temperature ?? dayPeriod.temperature,
+      nightPeriod?.temperatureUnit ?? dayPeriod.temperatureUnit,
+    );
+    const dateStr = periodDayKey(dayPeriod);
+    const label = dayOffset === 0 ? "Today" : dayOffset === 1 ? "Tomorrow" : formatDayLabel(dateStr);
+    const desc = dayPeriod.shortForecast ?? "Forecast unavailable";
+    const prob = dayPeriod.probabilityOfPrecipitation;
+    const wind = dayPeriod.windSpeed ?? "unknown";
+
+    let text = `Weather forecast for ${locationName} — ${label} (${formatDayLabel(dateStr)}):\n`;
+    text += `${desc}, high ${ft(highC)} / low ${ft(lowC)}\n`;
+    text += `Rain chance: ${prob == null ? "unknown" : `${prob}%`}, wind up to ${wind}`;
+    if (dayOffset !== 0) {
+      const today = periods.find((p) => p.isDaytime) ?? periods[0];
+      const todayHigh = toCelsius(today.temperature, today.temperatureUnit);
+      text += `\nFor reference, today: ${today.shortForecast ?? "unknown"}, ${ft(todayHigh)}`;
+      const todayNight = periods.find((p) => !p.isDaytime);
+      if (todayNight) {
+        text += ` / ${ft(toCelsius(todayNight.temperature, todayNight.temperatureUnit))}`;
+      }
+    }
+    return withFreshnessStamp(text + sourceLine(forecast), forecast.checkedAt ?? Date.now());
+  }
+
+  const p = periods[0];
+  const tempC = toCelsius(p.temperature, p.temperatureUnit);
+  const wind = p.windSpeed ? `\nWind: ${p.windSpeed}` : "";
+  let text: string;
+  if (type === "hourly") {
+    const hourly = forecast.hourlyPeriods ?? [];
+    if (hourly.length === 0) {
+      text = `Hourly forecast for ${locationName}: hourly data unavailable from the provider; next period is ${p.name}: ${p.shortForecast ?? "unknown"}${tempC == null ? "" : `, ${ft(tempC)}`}${wind}`;
+    } else {
+      text = `Hourly forecast for ${locationName} (next ${Math.min(hourly.length, 12)} hours):`;
+      for (const h of hourly.slice(0, 12)) {
+        const hC = toCelsius(h.temperature, h.temperatureUnit);
+        const rain = h.probabilityOfPrecipitation == null ? "" : `, rain ${h.probabilityOfPrecipitation}%`;
+        text += `\n${h.startTime.slice(11, 16)}: ${h.shortForecast ?? "unknown"}${hC == null ? "" : `, ${ft(hC)}`}${rain}`;
+      }
+    }
+  } else {
+    text = `Weather for ${locationName} — ${p.name} (from ${p.startTime.replace("T", " ").slice(0, 16)}):\n`;
+    text += `${p.shortForecast ?? "Conditions unavailable"}${tempC == null ? "" : `, ${ft(tempC)}`}`;
+    text += wind;
+  }
+  return withFreshnessStamp(text + sourceLine(forecast), forecast.checkedAt ?? Date.now());
+}
+
+/** Compatibility projection: keep the WeatherResult shape existing callers/tests read. */
+function toWeatherResult(
+  forecast: WeatherForecastResult,
+  lat: number,
+  lon: number,
+  locationName: string,
+): WeatherResult {
+  const periods = forecast.periods;
+  const first = periods[0];
+  const firstTempC = toCelsius(first?.temperature, first?.temperatureUnit) ?? 0;
+  const current: CurrentWeather = {
+    temperature: firstTempC,
+    apparentTemperature: firstTempC,
+    humidity: 0,
+    windSpeed: parseSpeed(first?.windSpeed),
+    windDirection: 0,
+    // Real WMO code from the provider period (Open-Meteo). Hardcoding
+    // 0 reported rain as clear sky in structured data; NWS periods
+    // carry no WMO code, so they keep the 0 placeholder.
+    weatherCode: first?.weatherCode ?? 0,
+    isDay: first?.isDaytime !== false,
+    time: first?.startTime ?? new Date().toISOString(),
+  };
+  const dayKeys = [...new Set(periods.map((p) => periodDayKey(p)))];
+  const daily: DailyForecast[] = dayKeys.map((date) => {
+    const allDayPeriods = periods.filter((p) => periodDayKey(p) === date);
+    // The Open-Meteo "Current conditions" row is not the day's forecast:
+    // clear now with rain later must report the daily code/high, not the
+    // current row's. Only fall back to it when nothing else exists.
+    const dayPeriods = allDayPeriods.filter((p) => p.name !== "Current conditions");
+    const usable = dayPeriods.length > 0 ? dayPeriods : allDayPeriods;
+    const dayP = usable.find((p) => p.isDaytime) ?? usable[0];
+    const nightP = usable.find((p) => !p.isDaytime);
+    const maxC = toCelsius(dayP?.temperature, dayP?.temperatureUnit) ?? 0;
+    const minC = toCelsius(nightP?.temperature ?? dayP?.temperature, nightP?.temperatureUnit ?? dayP?.temperatureUnit) ?? maxC;
+    return {
+      date,
+      tempMax: maxC,
+      tempMin: minC,
+      weatherCode: dayP?.weatherCode ?? nightP?.weatherCode ?? 0,
+      precipitationSum: 0,
+      precipitationProbabilityMax: dayP?.probabilityOfPrecipitation ?? 0,
+      windSpeedMax: parseSpeed(dayP?.windSpeed),
+      sunrise: "",
+      sunset: "",
+    };
+  });
+  return {
+    location: {
+      name: locationName,
+      latitude: lat,
+      longitude: lon,
+      country: "",
+      countryCode: null,
+      admin1: null,
+      timezone: null,
+    },
+    current,
+    hourly: forecast.hourlyPeriods?.map((h) => ({
+      time: h.startTime,
+      temperature: toCelsius(h.temperature, h.temperatureUnit) ?? 0,
+      precipitationProbability: h.probabilityOfPrecipitation ?? 0,
+      weatherCode: h.weatherCode ?? 0,
+      windSpeed: parseSpeed(h.windSpeed),
+    })),
+    daily: daily.length > 0 ? daily : undefined,
+    fetchedAt: Date.parse(forecast.checkedAt ?? new Date().toISOString()),
+  };
+}
 
 export async function fetchWeatherForUser(
   ctx: UserContext,
@@ -48,7 +255,8 @@ export async function fetchWeatherForUser(
 ): Promise<WeatherToolResponse> {
   const type = options?.type ?? "current";
   const dayOffset = options?.dayOffset ?? 0;
-  const capability = type === "current" ? "weather.current" : type === "hourly" ? "weather.hourly" : "weather.daily";
+  const capability =
+    type === "current" ? "weather.current" : type === "hourly" ? "weather.hourly" : "weather.daily";
 
   const perm = checkPermission(ctx, capability);
   if (!perm.allowed) {
@@ -69,25 +277,14 @@ export async function fetchWeatherForUser(
     // North Carolina, not Michigan. When the user stated a region,
     // only a result in that region may answer; no match is stated
     // plainly instead of silently serving another state's weather.
-    // A ZIP city value resolves directly through the geocoder.
-    // One normalization path, country-aware (round-1 claim 1,
-    // round-2 claim 3): a saved/platform region code ("MI")
-    // normalizes to the full name admin1 carries, exactly as an
-    // explicitly parsed region does — and a non-US country keeps
-    // the region as stated ("WA" + AU is Western Australia,
-    // never Washington). A stated country must match too.
     const region = normalizeRegion(ctx.location.region, ctx.location.country);
     const country = ctx.location.country;
-    const geo = await geocodeCity(
-      ctx.location.city,
-      region || country ? 10 : 1,
-    );
+    const geo = await geocodeCity(ctx.location.city, region || country ? 10 : 1);
     const match =
       region || country
         ? geo.find(
             (g) =>
-              (!region ||
-                regionMatchesAdmin1(region, g.admin1, country)) &&
+              (!region || regionMatchesAdmin1(region, g.admin1, country)) &&
               countryMatches(country, g.country, g.countryCode),
           )
         : geo[0];
@@ -106,51 +303,55 @@ export async function fetchWeatherForUser(
   } else {
     return {
       success: false,
-      error: "No location available. Set your city in Settings.",
+      error:
+        "No location available. Tell me the city, state, and country to check, or set your city in Settings.",
     };
   }
 
   try {
-    let result: WeatherResult;
-    if (type === "hourly") {
-      result = await getHourlyForecast(lat, lon);
-    } else if (type === "daily") {
-      result = await getDailyForecast(lat, lon);
-    } else {
-      result = await getCurrentWeather(lat, lon);
-    }
+    const forecast = await coreWeatherForecast({
+      latitude: lat,
+      longitude: lon,
+      place: locationName,
+      state: ctx.location.region ?? undefined,
+      country: ctx.location.country ?? undefined,
+      zip: /^\d{5}$/.test(ctx.location.city ?? "") ? (ctx.location.city ?? undefined) : undefined,
+    });
+    const data = toWeatherResult(forecast, lat, lon, locationName);
+    // IP-derived location is approximate (city-level at best): say so in
+    // the answer instead of presenting it as the user's exact place.
+    const approximate =
+      ctx.location.source === "vercel" ||
+      ctx.location.source === "ip_auto" ||
+      ctx.location.source === "ip_fallback";
+    const formatted =
+      formatConsolidatedWeather(forecast, ctx, locationName, type, dayOffset) +
+      (approximate
+        ? `\nLocation note: ${locationName} is approximate, auto-detected from your connection — tell me the city, state, and country if that is not where you are.`
+        : "");
+    const provider = forecast.provider === "open-meteo" ? "open_meteo" : "nws";
 
-    const formatted = formatWeatherResult(result, ctx, locationName, type, dayOffset);
-
-    // The audit summary must describe the day the user asked about,
-    // not the provider's synthetic "current" carrier for daily/hourly.
-    const summaryDay =
-      type === "daily" && result.daily && result.daily.length > 0
-        ? result.daily[
-            Math.min(Math.max(dayOffset, 0), result.daily.length - 1)
-          ]
-        : null;
+    const dayPeriods = periodsForDay(forecast.periods, dayOffset);
+    const summaryDay = dayPeriods.find((p) => p.isDaytime) ?? dayPeriods[0] ?? forecast.periods[0];
 
     await recordToolCall(ctx.userId, {
       capabilityId: capability,
-      provider: "open_meteo",
+      provider,
       action: `weather.${type}`,
       success: true,
       inputSummary: { lat, lon, locationName },
       outputSummary: {
-        tempC: summaryDay ? summaryDay.tempMax : result.current.temperature,
-        weatherCode: summaryDay
-          ? summaryDay.weatherCode
-          : result.current.weatherCode,
+        tempC: toCelsius(summaryDay?.temperature, summaryDay?.temperatureUnit),
+        checkedAt: forecast.checkedAt,
       },
     });
 
-    return { success: true, data: result, formatted };
+    return { success: true, data, formatted, provider };
   } catch (err) {
     const message = err instanceof Error ? err.message : "Weather fetch failed";
     await recordToolCall(ctx.userId, {
       capabilityId: capability,
-      provider: "open_meteo",
+      provider: "nws",
       action: `weather.${type}`,
       success: false,
       inputSummary: { lat, lon, locationName },
@@ -158,114 +359,4 @@ export async function fetchWeatherForUser(
     });
     return { success: false, error: message };
   }
-}
-
-/**
- * Provenance line for every weather answer: the provider, the
- * observation instant it reports, and when this server retrieved it.
- * A live-data answer must carry its source and timestamp — values
- * presented without them are indistinguishable from a guess or a
- * stale snippet (the 2026-12-05 live-data accuracy defect).
- */
-function weatherSourceLine(result: WeatherResult, observedLocal?: string): string {
-  const retrieved = `${new Date(result.fetchedAt).toISOString().slice(11, 16)} UTC`;
-  return observedLocal
-    ? `\nSource: Open-Meteo — observed ${observedLocal} local · retrieved ${retrieved}`
-    : `\nSource: Open-Meteo · retrieved ${retrieved}`;
-}
-
-function formatDayLabel(dateStr: string): string {
-  // Open-Meteo daily dates are YYYY-MM-DD in the location's timezone;
-  // anchor at noon so the label never shifts a day in US timezones.
-  const d = new Date(`${dateStr}T12:00:00`);
-  if (Number.isNaN(d.getTime())) return dateStr;
-  return d.toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  });
-}
-
-function formatDailyForecast(
-  result: WeatherResult,
-  ctx: UserContext,
-  locationName: string,
-  dayOffset: number,
-): string {
-  const days = result.daily!;
-  const idx = Math.min(Math.max(dayOffset, 0), days.length - 1);
-  const day = days[idx];
-  const label =
-    idx === 0 ? "Today" : idx === 1 ? "Tomorrow" : formatDayLabel(day.date);
-
-  let text = `Weather forecast for ${locationName} — ${label} (${formatDayLabel(day.date)}):\n`;
-  text += `${describeWeatherCode(day.weatherCode)}, high ${formatTemperature(ctx, day.tempMax)} / low ${formatTemperature(ctx, day.tempMin)}\n`;
-  text += `Rain chance: ${day.precipitationProbabilityMax}%, wind up to ${day.windSpeedMax} km/h`;
-
-  if (idx !== 0) {
-    const today = days[0];
-    text += `\nFor reference, today: ${describeWeatherCode(today.weatherCode)}, ${formatTemperature(ctx, today.tempMax)} / ${formatTemperature(ctx, today.tempMin)}`;
-  }
-
-  text += weatherSourceLine(result);
-  return text;
-}
-
-function formatHourlyForecast(
-  result: WeatherResult,
-  ctx: UserContext,
-  locationName: string,
-): string {
-  const hours = result.hourly!;
-  const first = hours[0];
-  const firstTime = new Date(first.time).toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-
-  let text = `Hourly forecast for ${locationName}:\n`;
-  text += `Around ${firstTime}: ${describeWeatherCode(first.weatherCode)}, ${formatTemperature(ctx, first.temperature)}, wind ${first.windSpeed} km/h`;
-
-  const nextRain = hours.find((h) => h.precipitationProbability >= 50);
-  if (nextRain) {
-    const rainTime = new Date(nextRain.time).toLocaleTimeString("en-US", {
-      hour: "numeric",
-      minute: "2-digit",
-    });
-    text += `\nRain likely around ${rainTime} (${nextRain.precipitationProbability}% chance).`;
-  }
-
-  text += weatherSourceLine(result);
-  return text;
-}
-
-function formatWeatherResult(
-  result: WeatherResult,
-  ctx: UserContext,
-  locationName: string,
-  type: "current" | "hourly" | "daily" = "current",
-  dayOffset = 0,
-): string {
-  // Daily and hourly answers are built ONLY from the forecast entries
-  // the user asked about. The provider's synthetic "current" carrier
-  // for those types (today's max relabeled, humidity hardcoded 0) must
-  // never be presented as current conditions.
-  if (type === "daily" && result.daily && result.daily.length > 0) {
-    return formatDailyForecast(result, ctx, locationName, dayOffset);
-  }
-  if (type === "hourly" && result.hourly && result.hourly.length > 0) {
-    return formatHourlyForecast(result, ctx, locationName);
-  }
-
-  const c = result.current;
-  const desc = describeWeatherCode(c.weatherCode);
-  const temp = formatTemperature(ctx, c.temperature);
-  const feels = formatTemperature(ctx, c.apparentTemperature);
-
-  let text = `Weather for ${locationName}:\n`;
-  text += `${desc}, ${temp} (feels like ${feels})\n`;
-  text += `Humidity: ${c.humidity}%, Wind: ${c.windSpeed} km/h`;
-  text += weatherSourceLine(result, c.time.replace("T", " "));
-
-  return text;
 }

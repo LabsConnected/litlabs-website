@@ -1,0 +1,151 @@
+{
+  "ranAt": "2026-12-25T22:02:16.914Z",
+  "checks": {
+    "weatherSpringLakeCity": {
+      "ok": true,
+      "provider": "nws",
+      "checkedAt": "2026-12-25T22:02:16.915Z",
+      "generatedAt": "2026-12-25T21:03:26+00:00",
+      "stale": false,
+      "location": {
+        "zip": "",
+        "place": "Spring Lake",
+        "state": "MI",
+        "latitude": 43.07696,
+        "longitude": -86.197
+      },
+      "periods": [
+        {
+          "name": "Christmas Day",
+          "startTime": "2026-12-25T16:00:00-05:00",
+          "temperature": 39,
+          "temperatureUnit": "F",
+          "shortForecast": "Sunny",
+          "isDaytime": true
+        },
+        {
+          "name": "Tonight",
+          "startTime": "2026-12-25T18:00:00-05:00",
+          "temperature": 35,
+          "temperatureUnit": "F",
+          "shortForecast": "Mostly Cloudy",
+          "isDaytime": false
+        },
+        {
+          "name": "Saturday",
+          "startTime": "2026-12-26T06:00:00-05:00",
+          "temperature": 42,
+          "temperatureUnit": "F",
+          "shortForecast": "Mostly Cloudy",
+          "isDaytime": true
+        }
+      ]
+    },
+    "weatherZip49456": {
+      "ok": true,
+      "provider": "nws",
+      "checkedAt": "2026-12-25T22:02:18.765Z",
+      "generatedAt": "2026-12-25T21:03:26+00:00",
+      "stale": false,
+      "location": {
+        "zip": "49456",
+        "place": "Ferrysburg",
+        "state": "MI",
+        "latitude": 43.0887,
+        "longitude": -86.1915
+      },
+      "periods": [
+        {
+          "name": "Christmas Day",
+          "startTime": "2026-12-25T16:00:00-05:00",
+          "temperature": 39,
+          "temperatureUnit": "F",
+          "shortForecast": "Sunny",
+          "isDaytime": true
+        },
+        {
+          "name": "Tonight",
+          "startTime": "2026-12-25T18:00:00-05:00",
+          "temperature": 35,
+          "temperatureUnit": "F",
+          "shortForecast": "Mostly Cloudy",
+          "isDaytime": false
+        },
+        {
+          "name": "Saturday",
+          "startTime": "2026-12-26T06:00:00-05:00",
+          "temperature": 42,
+          "temperatureUnit": "F",
+          "shortForecast": "Mostly Cloudy",
+          "isDaytime": true
+        }
+      ]
+    },
+    "nwsPointSpringLake": {
+      "ok": true,
+      "status": 200,
+      "relativeLocation": {
+        "city": "Spring Lake",
+        "state": "MI",
+        "distance": {
+          "unitCode": "wmoUnit:m",
+          "value": 0
+        },
+        "bearing": {
+          "unitCode": "wmoUnit:degree_(angle)",
+          "value": 0
+        }
+      },
+      "forecastOffice": "GRR",
+      "forecastZone": "https://api.weather.gov/zones/forecast/MIZ056",
+      "timeZone": "America/Detroit"
+    },
+    "geocodeSpringLakeMichigan": {
+      "ok": true,
+      "status": 200,
+      "totalMatches": 10,
+      "michiganMatches": [
+        {
+          "name": "Spring Lake",
+          "admin1": "Michigan",
+          "country": "United States",
+          "latitude": 43.07696,
+          "longitude": -86.197,
+          "timezone": "America/Detroit"
+        }
+      ],
+      "firstResultIfUnfiltered": {
+        "name": "Spring Lake",
+        "admin1": "North Carolina",
+        "country": "United States",
+        "latitude": 35.16794,
+        "longitude": -78.97281
+      }
+    },
+    "keylessStoreHoursSearch": {
+      "ok": true,
+      "empty": false,
+      "answer": null,
+      "abstract": null,
+      "results": [
+        {
+          "title": "Best Buy | Official Online Store | Shop Now & Save",
+          "url": "https://www.bestbuy.com/",
+          "snippet": "Shop Best Buy for electronics, computers, appliances, cell phones, video games & more new tech. Store pickup & free 2-day …"
+        },
+        {
+          "title": "Best Buy Store Locator: Store Hours, Directions & Events",
+          "url": "https://www.bestbuy.com/site/store-locator",
+          "snippet": "Use the Best Buy store locator to find stores in your area. Then, visit each Best Buy store's page to see store hours, directions, …"
+        },
+        {
+          "title": "Best Buy Store Directory | Search by State Across the U.S.",
+          "url": "https://stores.bestbuy.com/",
+          "snippet": "Whether you're shopping for laptops, home appliances or smart home solutions, there’s a Best Buy near you. Every location offers …"
+        }
+      ],
+      "via": "bing",
+      "braveConfigured": false
+    }
+  }
+}

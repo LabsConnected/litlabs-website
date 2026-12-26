@@ -4594,12 +4594,13 @@ export function buildDefaultSystemPrompt(
   - Branch: ${project.branch ?? "unknown"}
   - Authenticated: ${project.authenticated ?? "unknown"}${project.authenticated && project.authEmail ? ` (user: ${project.authEmail})` : ""}${project.authProvider ? ` via ${project.authProvider}` : ""}
   - REMOTE server: ${project.remoteUrl ?? "not configured"}${project.remoteReachable != null ? ` (${project.remoteReachable ? "reachable" : "unreachable"})` : ""}
-All tool calls execute in this project. Do not assume a different project.`
+All tool calls execute in this project. Do not assume a different project.${project.sharedBrainContext ? `\n\n${project.sharedBrainContext}` : ""}`
     : "";
 
   if (compact) {
     const compactProject = project
-      ? `Project: ${project.name} @ ${project.root} (branch ${project.branch ?? "unknown"}).`
+      ? `Project: ${project.name} @ ${project.root} (branch ${project.branch ?? "unknown"}).` +
+        (project.sharedBrainContext ? `\n${project.sharedBrainContext.slice(0, 1200)}` : "")
       : "";
 
     const editHint = platform === "windows"

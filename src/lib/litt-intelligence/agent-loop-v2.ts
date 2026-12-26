@@ -102,6 +102,7 @@ import { primaryFailureReason, settleRunOutcome, type RunFailureContributor } fr
 import { approvalReasonWithTarget } from "./approval-target";
 import { cleanSearchText } from "./search-text";
 import { MAX_MESSAGE_SOURCES } from "./search-sources";
+import { unwrapUntrustedContent } from "./untrusted-content";
 import type { MessageSource } from "@/lib/studio/types";
 import {
   createdFilesFromDiff,
@@ -1577,7 +1578,7 @@ export function hasSuccessfulFileWriteInHistory(messages: LLMMessage[]): boolean
   ));
   return messages.some((message) => {
     if (message.role !== "tool" || !message.tool_call_id || !writeIds.has(message.tool_call_id)) return false;
-    try { return JSON.parse(message.content)?.success === true; } catch { return false; }
+    try { return JSON.parse(unwrapUntrustedContent(message.content))?.success === true; } catch { return false; }
   });
 }
 
@@ -3556,7 +3557,7 @@ const PLACEMENT_TEXT_PARTS =
  *  authored scope no matter what else the request says. */
 function hasNegativeImageInstruction(text: string): boolean {
   const patterns = [
-    /\b(?:don'?t|do not|never)\b[^.!?]*\b(?:add|include|insert|put|use|change|touch|remove|replace|upload|swap)\b[^.!?]*\b(?:images?|photos?|pictures?|gallery|visuals?)\b/i,
+    /\b(?:don'?t|do not|never)\b[^.!?]*\b(?:add|include|insert|put|use|change|touch|remove|replace|upload|swap|generate|create|make|produce|render|draw)\b[^.!?]*\b(?:images?|photos?|pictures?|gallery|visuals?)\b/i,
     /\bno\s+(?:new\s+|more\s+|additional\s+)?(?:images?|photos?|pictures?)\b/i,
     /\bwithout\s+(?:adding|including|changing|touching|using|inserting)\b[^.!?]*\b(?:images?|photos?|pictures?)\b/i,
     /\bleave\b[^.!?]*\b(?:images?|photos?|pictures?|gallery)\b[^.!?]*\b(?:alone|unchanged|as\s+(?:they|it)\s+is)\b/i,
@@ -3686,12 +3687,15 @@ export function enrichPlacementScopeForRequest(
 export function isTextOnlyEditRequest(request: string | undefined | null): boolean {
   const text = (request ?? "").trim();
   if (!text) return false;
-  if (isStrongBuildRequest(text)) return false;
-  // The placement-scope precedence (item 1 there): an explicit
-  // no-image instruction wins over the image-work signal its own
-  // wording carries ("don't ADD any PHOTOS" matches the add-photo
-  // pattern while meaning the opposite).
+  // P0-4 negation fix: an explicit no-image instruction withholds image
+  // tools even when the request also has build shape ("Build the site but
+  // don't generate any photos"). The build still runs; only image work is
+  // withheld. The placement-scope precedence (item 1 there) applies here
+  // too: the instruction wins over the image-work wording it carries
+  // ("don't ADD any PHOTOS" matches the add-photo pattern while meaning
+  // the opposite).
   if (hasNegativeImageInstruction(text)) return true;
+  if (isStrongBuildRequest(text)) return false;
   if (isExplicitImageWork(text) || isSectionAddingRequest(text)) return false;
   return isEditShapedRequest(text);
 }
@@ -8415,7 +8419,7 @@ export function extractGroundedEvidence(
     if (responseName !== undefined && responseName !== wireName) continue;
     let parsed: unknown;
     try {
-      parsed = JSON.parse(message.content);
+      parsed = JSON.parse(unwrapUntrustedContent(message.content));
     } catch {
       continue;
     }

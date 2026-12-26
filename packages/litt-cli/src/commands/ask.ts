@@ -34,6 +34,7 @@ import {
 } from "@litt/agent-core";
 import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
 import { isConversationalPrompt, needsWorkspaceAccess, matchGreeting, chatSystemPrompt, CONVERSATIONAL_EVIDENCE_RE } from "../lib/conversational.js";
+import { getStartupBrainContextBlock } from "../lib/brain-context-client.js";
 import { isReportClause, planDirectOps, type DirectOp } from "../lib/direct-ops.js";
 import {
   executeReadTools,
@@ -1183,6 +1184,12 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       ? null
       : captureFilesystemMissionBaseline(projectRoot);
 
+    // Brain V1 shared context at session start (LITT_BRAIN_CONTEXT=1,
+    // fail-soft). Off, signed out, or offline returns null and the prompt
+    // and local context stay exactly as before.
+    const brainContextBlock = await getStartupBrainContextBlock().catch(() => null);
+    const brainSystemSuffix = brainContextBlock ? `\n\n${brainContextBlock}` : "";
+
     const loopOptions: AgentLoopOptions = {
       get model() {
         if (!model) throw new Error("Model adapter unavailable for a model-backed request");
@@ -1205,9 +1212,9 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         ? Number(process.env.LITT_ASK_TIMEOUT_MS)
         : 120000, // 2 min default — override with LITT_ASK_TIMEOUT_MS for slow local models
       systemPrompt: execMode === "chat"
-        ? chatSystemPrompt()
+        ? chatSystemPrompt() + brainSystemSuffix
         : execMode === "code"
-          ? CODE_SYSTEM_PROMPT()
+          ? CODE_SYSTEM_PROMPT() + brainSystemSuffix
           : undefined,
       directAnswer: directAnswerOnly,
       priorMessages: askSession ? sessionPriorMessages(askSession) : undefined,
@@ -1220,6 +1227,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         authEmail: authState.email,
         authProvider: authState.signedIn ? "Clerk OAuth" : null,
         remoteUrl,
+        sharedBrainContext: brainContextBlock,
       },
       store,
       onModelStream: (event) => {

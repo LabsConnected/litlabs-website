@@ -11,6 +11,7 @@
 
 import { randomUUID } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase";
+import { legacyCountProjectMessages } from "@/lib/brain/legacy-tenant-store";
 import { studioLog } from "@/lib/studio/logger";
 import {
   getPreviewStatusInternal,
@@ -241,6 +242,12 @@ async function countProjectMessages(
   userId: string,
   projectId: string,
 ): Promise<number> {
+  const viaRpc = await legacyCountProjectMessages(supabaseAdmin, userId, projectId);
+  if (viaRpc.handled) {
+    if (viaRpc.error || viaRpc.data === null || viaRpc.data === undefined) return Number.POSITIVE_INFINITY;
+    const count = Number(viaRpc.data);
+    return Number.isFinite(count) ? count : Number.POSITIVE_INFINITY;
+  }
   const { data: conversations, error } = await supabaseAdmin
     .from("studio_conversations")
     .select("id")
@@ -254,7 +261,8 @@ async function countProjectMessages(
     .in(
       "conversation_id",
       conversations.map((c) => c.id as string),
-    );
+    )
+    .eq("owner_id", userId);
   if (countError || count === null) return Number.POSITIVE_INFINITY;
   return count;
 }

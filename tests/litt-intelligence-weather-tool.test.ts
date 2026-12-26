@@ -44,6 +44,13 @@ const mockFetch = vi.fn();
 
 vi.stubGlobal("fetch", mockFetch);
 
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
 function mockGeocodeResponse(name: string, lat: number, lon: number) {
   return {
     results: [
@@ -111,10 +118,7 @@ describe("LiTT Weather Tool", () => {
 
   it("fetches weather using lat/lon from context", async () => {
     const ctx = makeCtx();
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => mockCurrentWeatherResponse(25, 1),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse(mockCurrentWeatherResponse(25, 1)));
 
     const result = await fetchWeatherForUser(ctx);
     expect(result.success).toBe(true);
@@ -137,14 +141,8 @@ describe("LiTT Weather Tool", () => {
       },
     });
     mockFetch
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => mockGeocodeResponse("Tokyo", 35.68, 139.69),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => mockCurrentWeatherResponse(30, 0),
-      });
+      .mockResolvedValueOnce(jsonResponse(mockGeocodeResponse("Tokyo", 35.68, 139.69)))
+      .mockImplementation(async () => jsonResponse(mockCurrentWeatherResponse(30, 0)));
 
     const result = await fetchWeatherForUser(ctx);
     expect(result.success).toBe(true);
@@ -165,10 +163,7 @@ describe("LiTT Weather Tool", () => {
         source: "manual_city",
       },
     });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ results: [] }),
-    });
+    mockFetch.mockResolvedValueOnce(jsonResponse({ results: [] }));
 
     const result = await fetchWeatherForUser(ctx);
     expect(result.success).toBe(false);
@@ -179,11 +174,7 @@ describe("LiTT Weather Tool", () => {
 
   it("returns error when weather API fails", async () => {
     const ctx = makeCtx();
-    mockFetch.mockResolvedValueOnce({
-      ok: false,
-      status: 500,
-      json: async () => ({}),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse({}, 500));
 
     const result = await fetchWeatherForUser(ctx);
     expect(result.success).toBe(false);
@@ -194,10 +185,7 @@ describe("LiTT Weather Tool", () => {
 
   it("uses celsius when user preference is celsius", async () => {
     const ctx = makeCtx({ temperatureUnit: "celsius" });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => mockCurrentWeatherResponse(25, 1),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse(mockCurrentWeatherResponse(25, 1)));
 
     const result = await fetchWeatherForUser(ctx);
     expect(result.success).toBe(true);
@@ -207,17 +195,18 @@ describe("LiTT Weather Tool", () => {
   });
 
   function mockDailyWeatherResponse() {
+    const day = (n: number) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
     return {
       daily: {
-        time: ["2026-11-28", "2026-11-29"],
+        time: [day(0), day(1)],
         weather_code: [3, 61],
         temperature_2m_max: [8, 12],
         temperature_2m_min: [1, 4],
         precipitation_sum: [0, 2.1],
         precipitation_probability_max: [10, 80],
         wind_speed_10m_max: [15, 22],
-        sunrise: ["2026-11-28T07:45", "2026-11-29T07:46"],
-        sunset: ["2026-11-28T17:05", "2026-11-29T17:04"],
+        sunrise: [`${day(0)}T07:45`, `${day(1)}T07:46`],
+        sunset: [`${day(0)}T17:05`, `${day(1)}T17:04`],
       },
     };
   }
@@ -226,10 +215,7 @@ describe("LiTT Weather Tool", () => {
     const ctx = makeCtx({
       capabilities: { "weather.current": "ready", "weather.daily": "ready" },
     });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => mockDailyWeatherResponse(),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse(mockDailyWeatherResponse()));
 
     const result = await fetchWeatherForUser(ctx, {
       type: "daily",
@@ -256,10 +242,7 @@ describe("LiTT Weather Tool", () => {
     const ctx = makeCtx({
       capabilities: { "weather.current": "ready", "weather.daily": "ready" },
     });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => mockDailyWeatherResponse(),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse(mockDailyWeatherResponse()));
 
     const result = await fetchWeatherForUser(ctx, {
       type: "daily",
@@ -270,6 +253,136 @@ describe("LiTT Weather Tool", () => {
       expect(result.formatted).toContain("Today");
       expect(result.formatted).toContain("Overcast");
       expect(result.formatted).not.toContain("Humidity");
+    }
+  });
+});
+
+describe("current/hourly period honesty", () => {
+  it("current shows tonight first period, hourly shows hourly rows", async () => {
+    const ctx = makeCtx({ capabilities: { "weather.current": "ready", "weather.hourly": "ready" } });
+    const tonight = new Date(); tonight.setHours(20, 0, 0, 0);
+    const iso = (d: Date) => d.toISOString().replace("Z", "-05:00");
+    mockFetch.mockImplementation(async (url: string) => {
+      if (String(url).includes("api.weather.gov/points/")) {
+        return jsonResponse({ properties: {
+          forecast: "https://api.weather.gov/gridpoints/OKX/33,37/forecast",
+          forecastHourly: "https://api.weather.gov/gridpoints/OKX/33,37/forecast/hourly",
+        }});
+      }
+      if (String(url).includes("forecast/hourly")) {
+        return jsonResponse({ properties: { periods: [0, 1, 2].map((n) => ({
+          number: n + 1, name: "", startTime: iso(new Date(tonight.getTime() + n * 3600000)),
+          endTime: iso(new Date(tonight.getTime() + (n + 1) * 3600000)), isDaytime: false,
+          temperature: 30 - n, temperatureUnit: "F", windSpeed: "5 mph",
+          shortForecast: "Clear", probabilityOfPrecipitation: { value: 0 },
+        })) }});
+      }
+      return jsonResponse({ properties: { periods: [
+        { number: 1, name: "Tonight", startTime: iso(tonight), endTime: iso(new Date(tonight.getTime() + 12 * 3600000)),
+          isDaytime: false, temperature: 28, temperatureUnit: "F", windSpeed: "5 mph", shortForecast: "Clear tonight" },
+        { number: 2, name: "Tomorrow", startTime: iso(new Date(tonight.getTime() + 12 * 3600000)),
+          endTime: iso(new Date(tonight.getTime() + 24 * 3600000)), isDaytime: true,
+          temperature: 45, temperatureUnit: "F", windSpeed: "5 mph", shortForecast: "Sunny tomorrow" },
+      ] }});
+    });
+    const current = await fetchWeatherForUser(ctx, { type: "current" });
+    expect(current.success).toBe(true);
+    if (current.success) {
+      expect(current.formatted).toContain("Tonight");
+      expect(current.formatted).toContain("Clear tonight");
+      expect(current.formatted).not.toContain("Sunny tomorrow");
+    }
+    const hourly = await fetchWeatherForUser(ctx, { type: "hourly" });
+    expect(hourly.success).toBe(true);
+    if (hourly.success) {
+      expect(hourly.formatted).toContain("Hourly forecast");
+      expect(hourly.data.hourly?.length).toBe(3);
+    }
+  });
+});
+
+describe("Greptile weather threads (PR #1377)", () => {
+  function openMeteoSydney() {
+    return {
+      utc_offset_seconds: 39600,
+      timezone: "Australia/Sydney",
+      current: {
+        time: "2026-12-27T02:00", temperature_2m: 24, apparent_temperature: 24,
+        relative_humidity_2m: 80, wind_speed_10m: 10, wind_direction_10m: 90,
+        weather_code: 61, is_day: 0,
+      },
+      hourly: {
+        time: ["2026-12-27T02:00", "2026-12-27T03:00"],
+        temperature_2m: [24, 23], precipitation_probability: [80, 70],
+        weather_code: [61, 63], wind_speed_10m: [10, 9], is_day: [0, 0],
+      },
+      daily: {
+        time: ["2026-12-27", "2026-12-28"],
+        weather_code: [61, 0],
+        temperature_2m_max: [29, 31], temperature_2m_min: [21, 22],
+        precipitation_probability_max: [80, 0], wind_speed_10m_max: [18, 12],
+      },
+    };
+  }
+
+  function sydneyCtx() {
+    return makeCtx({
+      capabilities: { "weather.current": "ready", "weather.daily": "ready", "weather.hourly": "ready" },
+      location: {
+        city: "Sydney", region: "NSW", country: "Australia",
+        latitude: -33.87, longitude: 151.21, source: "manual_city",
+      },
+    });
+  }
+
+  it("Sydney at 15:00 UTC: today is Sydney's Dec 27, tomorrow is Dec 28", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-26T15:00:00Z")); // 02:00 Dec 27 AEDT
+    try {
+      mockFetch.mockImplementation(async () => jsonResponse(openMeteoSydney()));
+      const today = await fetchWeatherForUser(sydneyCtx(), { type: "daily", dayOffset: 0 });
+      expect(today.success).toBe(true);
+      if (today.success) {
+        expect(today.formatted).toContain("Today");
+        expect(today.formatted).toContain("Slight rain"); // Dec 27 code 61
+        expect(today.formatted).toContain("84°F"); // 29°C high
+      }
+      const tomorrow = await fetchWeatherForUser(sydneyCtx(), { type: "daily", dayOffset: 1 });
+      expect(tomorrow.success).toBe(true);
+      if (tomorrow.success) {
+        expect(tomorrow.formatted).toContain("Tomorrow");
+        expect(tomorrow.formatted).toContain("Clear sky"); // Dec 28 code 0
+        expect(tomorrow.formatted).toContain("88°F"); // 31°C high
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hourly/current/daily structured weatherCode carries the Open-Meteo WMO code, not 0", async () => {
+    mockFetch.mockImplementation(async () => jsonResponse(openMeteoSydney()));
+    const result = await fetchWeatherForUser(sydneyCtx(), { type: "hourly" });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.current.weatherCode).toBe(61);
+      expect(result.data.hourly?.map((h) => h.weatherCode)).toEqual([61, 63]);
+      expect(result.data.daily?.[0].weatherCode).toBe(61);
+      expect(result.data.daily?.[1].weatherCode).toBe(0);
+      expect(result.formatted).toContain("Slight rain");
+    }
+  });
+
+  it("daily structured forecast uses the daily code/high, not clear current conditions", async () => {
+    const payload = openMeteoSydney();
+    // Daytime, clear right now; the day's forecast is still rain (61).
+    payload.current = { ...payload.current, time: "2026-12-27T10:00", temperature_2m: 26, weather_code: 0, is_day: 1 };
+    mockFetch.mockImplementation(async () => jsonResponse(payload));
+    const result = await fetchWeatherForUser(sydneyCtx(), { type: "daily", dayOffset: 0 });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.current.weatherCode).toBe(0);
+      expect(result.data.daily?.[0].weatherCode).toBe(61);
+      expect(result.data.daily?.[0].tempMax).toBe(29);
     }
   });
 });

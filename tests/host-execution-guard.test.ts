@@ -237,6 +237,11 @@ const GUARDED_FILES: Record<string, RegExp[]> = {
   // Operator-only RAM watchdog CLI backend: PowerShell probes are gated by a
   // module-load assert; nothing under src/app imports it.
   "src/lib/ram-watchdog/core.ts": [/assertHostExecutionPermitted\("ram-watchdog\/core"\)/],
+  // Brain auto-index git facts: read-only git rev-parse, argv array, gated
+  // fail-closed in production like every other host process.
+  "src/lib/litt-intelligence/repo-git-facts.ts": [
+    /assertHostExecutionPermitted\("litt-intelligence\/repo-git-facts"\)/,
+  ],
 };
 
 /**

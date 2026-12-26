@@ -52,6 +52,7 @@ vi.mock("@/lib/studio/conversation-service", () => ({
   insertMessage: vi.fn(),
   updateMessageStatus: vi.fn(),
   touchStreamingMessage: vi.fn(() => Promise.resolve(true)),
+  updateConversationFields: vi.fn(() => Promise.resolve()),
 }));
 
 vi.mock("@/lib/studio/agent-registry", () => ({
@@ -249,7 +250,7 @@ import { buildCanonicalRuntimeContext } from "@/lib/litt-intelligence/canonical-
 import { buildStudioContext, resolveProject } from "@/lib/studio/project-resolver";
 import { resolveCurrentProject } from "@/lib/projects/resolve-current-project";
 import { createBlankProject } from "@/lib/projects/project-repository";
-import { getConversation, insertMessage, listMessages, updateMessageStatus } from "@/lib/studio/conversation-service";
+import { getConversation, insertMessage, listMessages, updateConversationFields, updateMessageStatus } from "@/lib/studio/conversation-service";
 import { createPausedRun, getPendingPausedRunForConversation, getLatestPausedRunForConversation } from "@/lib/litt-intelligence/paused-run-store";
 import { persistMemory, recallMemories } from "@/lib/studio/memory-service";
 import { isValidAgentSlug } from "@/lib/studio/agent-registry";
@@ -2565,6 +2566,16 @@ describe("POST /api/studio/conversations/[conversationId]/messages — run proje
     vi.clearAllMocks();
     resetExecutionRegistryForTests();
     bindUpdates = [];
+    // Brain V1: binds persist via updateConversationFields (actor-scoped
+    // RPC), not a direct supabase update — record its fields the same way.
+    vi.mocked(updateConversationFields).mockImplementation((async (
+      _admin: unknown,
+      _id: unknown,
+      _user: unknown,
+      fields: Record<string, unknown>,
+    ) => {
+      bindUpdates.push(fields);
+    }) as never);
 
     vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
     // Global LiTT shape: the conversation exists but was never bound.
@@ -2803,6 +2814,16 @@ describe("POST /api/studio/conversations/[conversationId]/messages — project-c
     vi.clearAllMocks();
     resetExecutionRegistryForTests();
     bindUpdates = [];
+    // Brain V1: binds persist via updateConversationFields (actor-scoped
+    // RPC), not a direct supabase update — record its fields the same way.
+    vi.mocked(updateConversationFields).mockImplementation((async (
+      _admin: unknown,
+      _id: unknown,
+      _user: unknown,
+      fields: Record<string, unknown>,
+    ) => {
+      bindUpdates.push(fields);
+    }) as never);
     conversationProjectId = "proj-old";
     duplicateInsert = false;
 
@@ -5164,6 +5185,16 @@ describe("POST /api/studio/conversations/[conversationId]/messages — new-proje
     vi.clearAllMocks();
     resetExecutionRegistryForTests();
     bindUpdates = [];
+    // Brain V1: binds persist via updateConversationFields (actor-scoped
+    // RPC), not a direct supabase update — record its fields the same way.
+    vi.mocked(updateConversationFields).mockImplementation((async (
+      _admin: unknown,
+      _id: unknown,
+      _user: unknown,
+      fields: Record<string, unknown>,
+    ) => {
+      bindUpdates.push(fields);
+    }) as never);
 
     vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
     vi.mocked(getConversation).mockImplementation(async () => ({

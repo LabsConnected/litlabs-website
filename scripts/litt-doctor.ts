@@ -146,12 +146,20 @@ async function checkMemory(): Promise<void> {
     const { createClient } = await import("@supabase/supabase-js");
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
+    const isMissingRpc = (err: unknown): boolean => {
+      if (!err || typeof err !== "object") return false;
+      const e = err as { code?: string; message?: string };
+      return e.code === "PGRST202" || e.code === "42883" || /could not find the function/i.test(e.message ?? "");
+    };
+
     // memories table
     try {
-      const { error: memError } = await supabase
-        .from("memories")
-        .select("id")
-        .limit(1);
+      const rpc = await supabase.rpc("brain_list_memories", { p_actor: DIAG_USER, p_limit: 1 });
+      let memError = rpc.error;
+      if (memError && isMissingRpc(memError)) {
+        const direct = await supabase.from("memories").select("id").limit(1);
+        memError = direct.error;
+      }
       check("Memory", "memories table", memError ? "fail" : "pass", memError ? memError.message : "accessible");
     } catch (err) {
       check("Memory", "memories table", "fail", err instanceof Error ? err.message : String(err));
@@ -159,10 +167,12 @@ async function checkMemory(): Promise<void> {
 
     // project_knowledge table
     try {
-      const { error: pkError } = await supabase
-        .from("project_knowledge")
-        .select("id")
-        .limit(1);
+      const rpc = await supabase.rpc("brain_list_knowledge", { p_actor: DIAG_USER, p_limit: 1 });
+      let pkError = rpc.error;
+      if (pkError && isMissingRpc(pkError)) {
+        const direct = await supabase.from("project_knowledge").select("id").limit(1);
+        pkError = direct.error;
+      }
       check("Memory", "project_knowledge table", pkError ? "fail" : "pass", pkError ? pkError.message : "accessible");
     } catch (err) {
       check("Memory", "project_knowledge table", "fail", err instanceof Error ? err.message : String(err));
@@ -172,34 +182,56 @@ async function checkMemory(): Promise<void> {
     try {
       const testContent = `[${DIAG_NS}] round-trip test ${Date.now()}`;
       const dedupeKey = `${DIAG_NS}-${Date.now()}`;
+      const row = {
+        owner_id: DIAG_USER,
+        project_id: DIAG_PROJECT,
+        content: testContent,
+        memory_type: "agent_note",
+        dedupe_key: dedupeKey,
+        metadata: { source: DIAG_NS, diagnostic: true },
+        sync_status: "pending",
+      };
 
-      const { data: insertData, error: insertError } = await supabase
-        .from("memories")
-        .insert({
-          owner_id: DIAG_USER,
-          project_id: DIAG_PROJECT,
-          content: testContent,
-          memory_type: "agent_note",
-          dedupe_key: dedupeKey,
-          metadata: { source: DIAG_NS, diagnostic: true },
-          sync_status: "pending",
-        })
-        .select()
-        .single();
+      let insertData: { id: string; content?: string } | null = null;
+      let insertError: { message?: string } | null = null;
+      const rpcInsert = await supabase.rpc("brain_upsert_memory", { p_actor: DIAG_USER, p_row: row });
+      if (!rpcInsert.error || !isMissingRpc(rpcInsert.error)) {
+        insertError = rpcInsert.error;
+        const data = rpcInsert.data;
+        insertData = (Array.isArray(data) ? data[0] : data) ?? null;
+      } else {
+        const direct = await supabase.from("memories").insert(row).select().single();
+        insertError = direct.error;
+        insertData = direct.data as { id: string; content?: string } | null;
+      }
 
       if (insertError || !insertData) {
         check("Memory", "memory round-trip", "fail", `insert failed: ${insertError?.message}`);
       } else {
-        const { data: recalled } = await supabase
-          .from("memories")
-          .select("*")
-          .eq("id", insertData.id)
-          .single();
+        let recalled: { content?: string } | null = null;
+        const rpcRecall = await supabase.rpc("brain_get_memory", {
+          p_actor: DIAG_USER,
+          p_id: insertData.id,
+        });
+        if (!rpcRecall.error || !isMissingRpc(rpcRecall.error)) {
+          const data = rpcRecall.data;
+          recalled = (Array.isArray(data) ? data[0] : data) ?? null;
+        } else {
+          const direct = await supabase.from("memories").select("*").eq("id", insertData.id).single();
+          recalled = direct.data as { content?: string } | null;
+        }
 
         const roundTripOk = recalled?.content === testContent;
 
-        // Cleanup — always delete the diagnostic record
-        await supabase.from("memories").delete().eq("id", insertData.id);
+        // Cleanup — always delete the diagnostic record. Only fall back to a
+        // direct delete when the RPC is genuinely missing (pre-migration DB).
+        const rpcDel = await supabase.rpc("brain_delete_memory", {
+          p_actor: DIAG_USER,
+          p_id: insertData.id,
+        });
+        if (rpcDel.error && isMissingRpc(rpcDel.error)) {
+          await supabase.from("memories").delete().eq("id", insertData.id);
+        }
 
         check("Memory", "memory round-trip", roundTripOk ? "pass" : "fail",
           roundTripOk ? "insert + recall + cleanup OK" : "recall mismatch (cleaned up)");

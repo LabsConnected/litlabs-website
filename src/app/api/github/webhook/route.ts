@@ -1,6 +1,64 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyWebhookSignature } from "@/lib/github-app";
 import { supabaseAdmin } from "@/lib/supabase";
+import { runAutoIndexTrigger, type WebhookPayload } from "@/lib/brain/auto-index-trigger";
+import { loadDocFactsFromRepo } from "@/lib/brain/auto-index-docs";
+
+/**
+ * Brain V1 auto-indexing (gated OFF unless LITT_BRAIN_V1_AUTO_INDEX=1).
+ * Resolves the STUDIO project bound to this repo for this owner — the
+ * project space /api/brain/context reads — never the integration project.
+ * Fail-soft: indexing never fails the webhook.
+ */
+async function maybeAutoIndex(event: string, data: WebhookPayload, userId: string) {
+  try {
+    await runAutoIndexTrigger(event, data, userId, {
+      resolveStudioProjectIds: async (ownerId, repoFullName) => {
+        const [legacy, studio] = await Promise.all([
+          supabaseAdmin.from("projects").select("id")
+            .eq("user_id", ownerId).eq("repository_full_name", repoFullName),
+          supabaseAdmin.from("studio_projects").select("id, github_default_branch")
+            .eq("user_id", ownerId).eq("github_full_name", repoFullName),
+        ]);
+        const ids = new Set<string>();
+        for (const r of (legacy.data ?? []) as Array<{ id: string }>) ids.add(r.id);
+        for (const r of (studio.data ?? []) as Array<{ id: string }>) ids.add(r.id);
+        return [...ids];
+      },
+      // Automatic ledger/doc walk: when a repo checkout is configured, the
+      // same push/merge event also refreshes open items (and any explicit
+      // deployed commit the ledger records). Unset path = commit facts only.
+      releaseBranch: async (repoFullName) => {
+        // Studio row wins when present, but a synced legacy-only repo has
+        // no studio_projects row — its default branch lives on
+        // projects.default_branch. Reading only the studio table skipped
+        // indexing for pushes to a non-main/master legacy default.
+        const [studio, legacy] = await Promise.all([
+          supabaseAdmin.from("studio_projects")
+            .select("github_default_branch").eq("user_id", userId)
+            .eq("github_full_name", repoFullName).limit(1),
+          supabaseAdmin.from("projects")
+            .select("default_branch").eq("user_id", userId)
+            .eq("repository_full_name", repoFullName).limit(1),
+        ]);
+        const studioBranch = (studio.data?.[0] as { github_default_branch?: string | null } | undefined)
+          ?.github_default_branch;
+        if (studioBranch) return studioBranch;
+        const legacyBranch = (legacy.data?.[0] as { default_branch?: string | null } | undefined)
+          ?.default_branch;
+        return legacyBranch ?? undefined;
+      },
+      loadDocFacts: process.env.LITT_BRAIN_DOCS_REPO_PATH
+        ? (repoFullName) => {
+            void repoFullName;
+            return loadDocFactsFromRepo(process.env.LITT_BRAIN_DOCS_REPO_PATH as string);
+          }
+        : undefined,
+    });
+  } catch {
+    // Non-fatal by design (runAutoIndexTrigger already never throws).
+  }
+}
 
 async function findUserIdForInstallation(installationId: number): Promise<string | null> {
   try {
@@ -189,6 +247,7 @@ export async function POST(request: NextRequest) {
       "success", data.pusher?.name, headCommit?.url,
       { branch, commits: commits.length, repo: repoFullName },
     );
+    await maybeAutoIndex(event, data, userId);
     return NextResponse.json({ received: true, event, commits: commits.length });
   }
 
@@ -232,6 +291,7 @@ export async function POST(request: NextRequest) {
       severity, pr.user?.login, pr.html_url,
       { number: pr.number, action, merged: pr.merged, repo: repoFullName },
     );
+    await maybeAutoIndex(event, data, userId);
     return NextResponse.json({ received: true, event, action, number: pr.number });
   }
 

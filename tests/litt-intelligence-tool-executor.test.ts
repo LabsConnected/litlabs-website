@@ -43,6 +43,13 @@ const { getUserContext } = await import("@/lib/litt-intelligence/user-context");
 const mockFetch = vi.fn();
 vi.stubGlobal("fetch", mockFetch);
 
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
 function makeCtx(overrides: Partial<UserContext> = {}): UserContext {
   return {
     userId: "user_test1",
@@ -207,14 +214,12 @@ describe("LiTT Tool Executor — Intent Detection", () => {
 describe("LiTT Tool Executor — detectAndExecuteTool", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockFetch.mockReset();
   });
 
   it("invokes the weather tool for 'What's the weather like?'", async () => {
     vi.mocked(getUserContext).mockResolvedValue(makeCtx());
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => mockCurrentWeatherResponse(25, 1),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse(mockCurrentWeatherResponse(25, 1)));
 
     const result = await detectAndExecuteTool("user_test1", "What's the weather like?");
     expect(result.executed).toBe(true);
@@ -228,10 +233,7 @@ describe("LiTT Tool Executor — detectAndExecuteTool", () => {
 
   it("returns live weather when a stored city exists", async () => {
     vi.mocked(getUserContext).mockResolvedValue(makeCtx());
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => mockCurrentWeatherResponse(30, 2),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse(mockCurrentWeatherResponse(30, 2)));
 
     const result = await detectAndExecuteTool("user_test1", "How hot is it?");
     expect(result.executed).toBe(true);
@@ -261,11 +263,7 @@ describe("LiTT Tool Executor — detectAndExecuteTool", () => {
 
   it("returns an honest error when the provider fails", async () => {
     vi.mocked(getUserContext).mockResolvedValue(makeCtx());
-    mockFetch.mockResolvedValueOnce({
-      ok: false,
-      status: 500,
-      json: async () => ({}),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse({}, 500));
 
     const result = await detectAndExecuteTool("user_test1", "What's the temperature?");
     expect(result.executed).toBe(true);
@@ -297,10 +295,7 @@ describe("LiTT Tool Executor — detectAndExecuteTool", () => {
 
   it("includes structured metadata with tool, provider, realtime, and location", async () => {
     vi.mocked(getUserContext).mockResolvedValue(makeCtx());
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => mockCurrentWeatherResponse(20, 0),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse(mockCurrentWeatherResponse(20, 0)));
 
     const result = await detectAndExecuteTool("user_test1", "What's the weather?");
     expect(result.metadata).toEqual({
@@ -341,22 +336,17 @@ describe("LiTT Tool Executor — Explicit Location Extraction", () => {
 describe("LiTT Tool Executor — Explicit City Override", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockFetch.mockReset();
   });
 
   it("uses explicit city instead of saved city", async () => {
     vi.mocked(getUserContext).mockResolvedValue(makeCtx());
     // Geocode call for "Detroit"
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        results: [{ name: "Detroit", latitude: 42.33, longitude: -83.05, country: "US", admin1: "MI" }],
-      }),
-    });
+    mockFetch.mockResolvedValueOnce(jsonResponse({
+      results: [{ name: "Detroit", latitude: 42.33, longitude: -83.05, country: "US", admin1: "MI" }],
+    }));
     // Weather call
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => mockCurrentWeatherResponse(28, 1),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse(mockCurrentWeatherResponse(28, 1)));
 
     const result = await detectAndExecuteTool("user_test1", "What's the weather in Detroit?");
     expect(result.executed).toBe(true);
@@ -370,34 +360,29 @@ describe("LiTT Tool Executor — Explicit City Override", () => {
 describe("LiTT Tool Executor — Conversational Follow-ups", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockFetch.mockReset();
   });
 
   it("detects weather follow-up 'What about tomorrow?' with history", async () => {
     vi.mocked(getUserContext).mockResolvedValue(makeCtx());
     // Geocode for "Grand Haven" (from history)
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        results: [{ name: "Grand Haven", latitude: 43.06, longitude: -86.23, country: "US", admin1: "MI" }],
-      }),
-    });
+    mockFetch.mockResolvedValueOnce(jsonResponse({
+      results: [{ name: "Grand Haven", latitude: 43.06, longitude: -86.23, country: "US", admin1: "MI" }],
+    }));
     // Daily forecast call
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        daily: {
-          time: ["2026-08-10", "2026-08-11"],
-          weather_code: [1, 2],
-          temperature_2m_max: [28, 30],
-          temperature_2m_min: [18, 20],
-          precipitation_sum: [0, 0.5],
-          precipitation_probability_max: [10, 60],
-          wind_speed_10m_max: [15, 20],
-          sunrise: ["06:00", "06:01"],
-          sunset: ["20:00", "19:59"],
-        },
-      }),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse({
+      daily: {
+        time: ["2026-08-10", "2026-08-11"],
+        weather_code: [1, 2],
+        temperature_2m_max: [28, 30],
+        temperature_2m_min: [18, 20],
+        precipitation_sum: [0, 0.5],
+        precipitation_probability_max: [10, 60],
+        wind_speed_10m_max: [15, 20],
+        sunrise: ["06:00", "06:01"],
+        sunset: ["20:00", "19:59"],
+      },
+    }));
 
     const history: ConversationTurn[] = [
       { role: "user", content: "What's the weather in Grand Haven?" },
@@ -419,6 +404,7 @@ describe("LiTT Tool Executor — Conversational Follow-ups", () => {
 describe("LiTT Tool Executor — Missing Location (Conversational Fallback)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockFetch.mockReset();
   });
 
   it("asks 'what city?' conversationally when no location available", async () => {
@@ -446,26 +432,24 @@ describe("LiTT Tool Executor — Missing Location (Conversational Fallback)", ()
 describe("LiTT Tool Executor — Daily/Hourly Routing", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockFetch.mockReset();
   });
 
   it("routes 'forecast' to daily", async () => {
     vi.mocked(getUserContext).mockResolvedValue(makeCtx());
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        daily: {
-          time: ["2026-08-10"],
-          weather_code: [1],
-          temperature_2m_max: [28],
-          temperature_2m_min: [18],
-          precipitation_sum: [0],
-          precipitation_probability_max: [10],
-          wind_speed_10m_max: [15],
-          sunrise: ["06:00"],
-          sunset: ["20:00"],
-        },
-      }),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse({
+      daily: {
+        time: ["2026-08-10"],
+        weather_code: [1],
+        temperature_2m_max: [28],
+        temperature_2m_min: [18],
+        precipitation_sum: [0],
+        precipitation_probability_max: [10],
+        wind_speed_10m_max: [15],
+        sunrise: ["06:00"],
+        sunset: ["20:00"],
+      },
+    }));
 
     const result = await detectAndExecuteTool("user_test1", "What's the forecast for this week?");
     expect(result.executed).toBe(true);
@@ -474,18 +458,15 @@ describe("LiTT Tool Executor — Daily/Hourly Routing", () => {
 
   it("routes 'next few hours' to hourly", async () => {
     vi.mocked(getUserContext).mockResolvedValue(makeCtx());
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        hourly: {
-          time: ["2026-08-10T10:00", "2026-08-10T11:00"],
-          temperature_2m: [25, 26],
-          precipitation_probability: [10, 20],
-          weather_code: [1, 2],
-          wind_speed_10m: [12, 14],
-        },
-      }),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse({
+      hourly: {
+        time: ["2026-08-10T10:00", "2026-08-10T11:00"],
+        temperature_2m: [25, 26],
+        precipitation_probability: [10, 20],
+        weather_code: [1, 2],
+        wind_speed_10m: [12, 14],
+      },
+    }));
 
     const result = await detectAndExecuteTool("user_test1", "Will it rain in the next few hours?");
     expect(result.executed).toBe(true);
@@ -543,6 +524,7 @@ describe("LiTT Tool Executor — Web Search Intent Detection", () => {
 describe("LiTT Tool Executor — Web Search Execution", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockFetch.mockReset();
   });
 
   it("falls back to the keyless web search when BRAVE_SEARCH_API_KEY is not set", async () => {
@@ -590,11 +572,7 @@ describe("LiTT Tool Executor — Web Search Execution", () => {
       capabilities: { "web.search": "ready" },
     }));
 
-    mockFetch.mockResolvedValueOnce({
-      ok: false,
-      status: 500,
-      json: async () => ({}),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse({}, 500));
 
     const result = await detectAndExecuteTool("user_test1", "Search for something");
     expect(result.executed).toBe(true);
@@ -608,6 +586,7 @@ describe("LiTT Tool Executor — Web Search Execution", () => {
 describe("LiTT Tool Executor — Search Query Contamination", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockFetch.mockReset();
   });
 
   // Production, 2026-11-29 (fcff9669): in one conversation, a weather

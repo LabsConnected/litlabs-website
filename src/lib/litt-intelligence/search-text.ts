@@ -20,7 +20,7 @@
  */
 export function searchProvenanceLine(fetchedAt: number): string {
   const stamp = new Date(fetchedAt).toISOString().slice(0, 16).replace("T", " ");
-  return `Live web search · fetched ${stamp} UTC — snippets show each page as published and can be older than this fetch.`;
+  return `Live web search · fetched ${stamp} UTC — checked this turn — snippets show each page as published and can be older than this fetch.`;
 }
 
 const NAMED_ENTITIES: Record<string, string> = {

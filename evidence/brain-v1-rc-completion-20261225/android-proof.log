@@ -1,0 +1,38 @@
+=== Android CLI proof via Termux SSH over Tailscale (attempt 2: full dist) ===
+date_utc=2026-12-25T22:03:44Z
+host_alias=litt-phone (100.96.125.123:8022)
+local_sourceSha=64ea2807ae58adc5882b53de635d82ede74570f4
+--- copy full dist via tar over SSH ---
+TAR_COPY_OK
+__tests__
+ask-OFEJRIRT.js
+auth-server-ROS36ER7.js
+auth-session-GAVXIEV7.js
+build-27NA6W7C.js
+build-TKLIBOMN.js
+check-3LKS2X3B.js
+chunk-22GUS655.js
+chunk-26W245ME.js
+chunk-27KYAMCV.js
+--- remote runtime ---
+uname=Linux localhost 5.10.233-android12-9-00062-g49c66df526b8-ab13101360 #1 SMP PREEMPT Thu Feb 20 17:25:36 UTC 2025 aarch64 Android
+node=v24.23.0
+--- installed stable litt ---
+litt 0.1.1
+--- fresh RC bundle build-meta ---
+{
+  "sourceSha": "64ea2807ae58adc5882b53de635d82ede74570f4",
+  "builtAt": "2026-12-25T22:03:02.475Z",
+  "version": "0.1.1",
+  "nodeVersion": "v22.22.3"
+}
+--- fresh RC bundle runs ---
+litt 0.1.1
+[35mLiTT CLI[0m [32mv0.1.1[0m
+[2mNode v24.23.0 · android arm64[0m
+[2mPackage: @litlabs1/litt-cli[0m
+[2mUpgrade: npm install -g @litlabs1/litt-cli@latest[0m
+litt 0.1.1
+HELP_LINES=84
+LiTT CLI v0.1.1 — AI operating system for your terminal
+Commands:

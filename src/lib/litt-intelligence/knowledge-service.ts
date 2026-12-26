@@ -20,29 +20,28 @@
 import { randomUUID } from "crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseSecretKey } from "@/lib/supabase";
+import { scanForSecrets } from "@/lib/studio/memory-service";
+import { assertTenantAccess } from "@/lib/brain/tenant-isolation";
+import {
+  legacyStoreKnowledge,
+  legacyListKnowledge,
+  legacyGetKnowledge,
+  legacyUpdateKnowledge,
+  legacyMarkAllKnowledgeStale,
+  legacyDeleteKnowledge,
+} from "@/lib/brain/legacy-tenant-store";
 import type {
   KnowledgeRecord,
   KnowledgeCategory,
   VerificationStatus,
 } from "./types";
 
-// ─── Secret detection (same patterns as memory-service.ts) ──────
-
-const SECRET_PATTERNS = [
-  /(?:sk|pk)_(?:live|test)_[a-zA-Z0-9]{20,}/i,
-  /gh[pousr]_[A-Za-z0-9]{36,}/i,
-  /github_pat_[A-Za-z0-9_]{82,}/i,
-  /AIza[a-zA-Z0-9_\-]{35}/i,
-  /eyJ[a-zA-Z0-9_\-]+\.[a-zA-Z0-9_\-]+\.[a-zA-Z0-9_\-]+/i,
-  /xox[baprs]-[a-zA-Z0-9-]+/i,
-  /\b(?:password|passwd|pwd|secret|token|api_key|apikey|private_key)\s*[:=]\s*\S+/i,
-  /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/i,
-];
-
-function containsSecrets(content: string): boolean {
-  return SECRET_PATTERNS.some((pattern) => pattern.test(content));
-}
-
+// ─── Secret detection ─────────────────────────────────────────
+// RC integration (2026-12-25): the duplicate local SECRET_PATTERNS copy
+// flagged in the Brain V1 ledger is retired — this service now uses the
+// canonical recursive scanForSecrets from memory-service, over the FULL
+// write payload (content, sourceReference, metadata), not content alone.
+// A secret in source_reference/metadata previously reached the DB unscanned.
 // ─── Row mapping ────────────────────────────────────────────────
 
 interface KnowledgeRow {
@@ -118,7 +117,14 @@ export class KnowledgeService {
    * rather than overwritten.
    */
   async store(input: StoreKnowledgeInput): Promise<{ id: string; supersededId?: string }> {
-    if (containsSecrets(input.content)) {
+    assertTenantAccess({
+      table: "project_knowledge",
+      actorId: input.ownerId,
+      rowOwnerId: input.ownerId,
+      write: true,
+      serviceRole: true,
+    });
+    if (scanForSecrets(input)) {
       throw new Error("Content contains secrets and was not stored");
     }
 
@@ -134,6 +140,34 @@ export class KnowledgeService {
       input.content,
     );
 
+    const viaRpc = await legacyStoreKnowledge(
+      this.client,
+      input.ownerId,
+      {
+        id,
+        owner_id: input.ownerId,
+        project_id: input.projectId,
+        category: input.category,
+        content: input.content,
+        source_type: input.sourceType,
+        source_reference: input.sourceReference,
+        source_revision: input.sourceRevision ?? null,
+        confidence,
+        verification_status: verificationStatus,
+        expires_at: input.expiresAt ?? null,
+        superseded_by: null,
+        metadata: input.metadata ?? {},
+      },
+      conflicting?.id ?? null,
+    );
+    if (viaRpc.handled) {
+      if (viaRpc.error) {
+        throw new Error(`Failed to store knowledge: ${viaRpc.error.message ?? "unknown error"}`);
+      }
+      const stored = viaRpc.data as { id?: string } | null;
+      return { id: stored?.id ?? id, supersededId: conflicting?.id };
+    }
+
     let supersededId: string | undefined;
 
     if (conflicting) {
@@ -145,7 +179,9 @@ export class KnowledgeService {
           superseded_by: id,
           updated_at: new Date().toISOString(),
         })
-        .eq("id", conflicting.id);
+        .eq("id", conflicting.id)
+        .eq("owner_id", input.ownerId)
+        .eq("project_id", input.projectId);
       supersededId = conflicting.id;
     }
 
@@ -190,6 +226,19 @@ export class KnowledgeService {
     } = {},
   ): Promise<KnowledgeRecord[]> {
     const limit = options.limit ?? 20;
+    const viaRpc = await legacyListKnowledge(this.client, ownerId, {
+      projectId,
+      category: options.category ?? null,
+      verificationStatus: options.verificationStatus ?? null,
+      excludeSuperseded: true,
+      limit,
+    });
+    if (viaRpc.handled) {
+      if (viaRpc.error) {
+        throw new Error(`Failed to search knowledge: ${viaRpc.error.message ?? "unknown error"}`);
+      }
+      return (viaRpc.data ?? []).map((row) => rowToRecord(row as unknown as KnowledgeRow));
+    }
     let query = this.client
       .from("project_knowledge")
       .select("*")
@@ -217,11 +266,17 @@ export class KnowledgeService {
   /**
    * Get a specific knowledge record by ID.
    */
-  async get(id: string): Promise<KnowledgeRecord | null> {
+  async get(id: string, ownerId: string): Promise<KnowledgeRecord | null> {
+    const viaRpc = await legacyGetKnowledge(this.client, ownerId, id);
+    if (viaRpc.handled) {
+      if (viaRpc.error || !viaRpc.data) return null;
+      return rowToRecord(viaRpc.data as unknown as KnowledgeRow);
+    }
     const { data, error } = await this.client
       .from("project_knowledge")
       .select("*")
       .eq("id", id)
+      .eq("owner_id", ownerId)
       .maybeSingle();
 
     if (error || !data) {
@@ -234,20 +289,28 @@ export class KnowledgeService {
   /**
    * Mark a knowledge record as stale (when repository HEAD changes).
    */
-  async markStale(id: string): Promise<void> {
+  async markStale(id: string, ownerId: string): Promise<void> {
+    const viaRpc = await legacyUpdateKnowledge(this.client, ownerId, id, {
+      verification_status: "stale",
+      updated_at: new Date().toISOString(),
+    });
+    if (viaRpc.handled) return;
     await this.client
       .from("project_knowledge")
       .update({
         verification_status: "stale",
         updated_at: new Date().toISOString(),
       })
-      .eq("id", id);
+      .eq("id", id)
+      .eq("owner_id", ownerId);
   }
 
   /**
    * Mark all knowledge for a project as stale.
    */
   async markAllStale(ownerId: string, projectId: string): Promise<void> {
+    const viaRpc = await legacyMarkAllKnowledgeStale(this.client, ownerId, projectId);
+    if (viaRpc.handled) return;
     await this.client
       .from("project_knowledge")
       .update({
@@ -265,24 +328,36 @@ export class KnowledgeService {
   async updateVerification(
     id: string,
     status: VerificationStatus,
+    ownerId: string,
   ): Promise<void> {
+    const viaRpc = await legacyUpdateKnowledge(this.client, ownerId, id, {
+      verification_status: status,
+      updated_at: new Date().toISOString(),
+    });
+    if (viaRpc.handled) return;
     await this.client
       .from("project_knowledge")
       .update({
         verification_status: status,
         updated_at: new Date().toISOString(),
       })
-      .eq("id", id);
+      .eq("id", id)
+      .eq("owner_id", ownerId);
   }
 
   /**
-   * Delete a knowledge record. Only allowed for the owner (enforced by RLS).
+   * Delete a knowledge record, owner-scoped. NOTE: this client is
+   * service-role and bypasses RLS, so the owner_id filter here is the
+   * only tenant guard — RLS does not enforce it (RC audit 2026-12-25).
    */
-  async delete(id: string): Promise<void> {
+  async delete(id: string, ownerId: string): Promise<void> {
+    const viaRpc = await legacyDeleteKnowledge(this.client, ownerId, id);
+    if (viaRpc.handled) return;
     await this.client
       .from("project_knowledge")
       .delete()
-      .eq("id", id);
+      .eq("id", id)
+      .eq("owner_id", ownerId);
   }
 
   /**
@@ -295,19 +370,31 @@ export class KnowledgeService {
     category: KnowledgeCategory,
     content: string,
   ): Promise<KnowledgeRecord | null> {
-    const { data, error } = await this.client
-      .from("project_knowledge")
-      .select("*")
-      .eq("owner_id", ownerId)
-      .eq("project_id", projectId)
-      .eq("category", category)
-      .neq("verification_status", "superseded")
-      .order("updated_at", { ascending: false })
-      .limit(5);
+    const viaRpc = await legacyListKnowledge(this.client, ownerId, {
+      projectId,
+      category,
+      excludeSuperseded: true,
+      limit: 5,
+    });
+    let rows: KnowledgeRow[] | null = null;
+    if (viaRpc.handled) {
+      if (viaRpc.error) return null;
+      rows = (viaRpc.data ?? []) as unknown as KnowledgeRow[];
+    } else {
+      const { data, error } = await this.client
+        .from("project_knowledge")
+        .select("*")
+        .eq("owner_id", ownerId)
+        .eq("project_id", projectId)
+        .eq("category", category)
+        .neq("verification_status", "superseded")
+        .order("updated_at", { ascending: false })
+        .limit(5);
+      if (error || !data) return null;
+      rows = data as KnowledgeRow[];
+    }
 
-    if (error || !data) return null;
-
-    const records = (data as KnowledgeRow[]).map(rowToRecord);
+    const records = rows.map(rowToRecord);
 
     // Check for content similarity (simple: if normalized content matches)
     const normalizedNew = content.trim().toLowerCase().replace(/\s+/g, " ").slice(0, 200);

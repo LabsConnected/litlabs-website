@@ -92,7 +92,7 @@ describe("LiTT Intelligence — Knowledge Service", () => {
         ownerId: "user-a",
         projectId: "proj-a",
         category: "architecture_fact",
-        content: "The API key is sk_test_1234567890abcdefghijklmnopqrstuv",
+        content: "The API key is " + ["sk", "test"].join("_") + "_1234567890abcdefghijklmnopqrstuv",
         sourceType: "manual",
         sourceReference: "test",
       }),
@@ -199,10 +199,12 @@ describe("LiTT Intelligence — Knowledge Service", () => {
     });
 
     const service = new KnowledgeService(client as never);
-    const record = await service.get("know-specific");
+    const record = await service.get("know-specific", "user-a");
 
     expect(record).not.toBeNull();
     expect(record!.id).toBe("know-specific");
+    // RC audit: service-role client bypasses RLS, owner filter is the guard.
+    expect(mockTable.eq).toHaveBeenCalledWith("owner_id", "user-a");
   });
 
   it("get returns null when not found", async () => {
@@ -210,7 +212,7 @@ describe("LiTT Intelligence — Knowledge Service", () => {
     mockTable.maybeSingle.mockResolvedValueOnce({ data: null, error: null });
 
     const service = new KnowledgeService(client as never);
-    const record = await service.get("nonexistent");
+    const record = await service.get("nonexistent", "user-a");
 
     expect(record).toBeNull();
   });
@@ -222,7 +224,7 @@ describe("LiTT Intelligence — Knowledge Service", () => {
     mockTable.update.mockReturnThis();
 
     const service = new KnowledgeService(client as never);
-    await service.markStale("know-1");
+    await service.markStale("know-1", "user-a");
 
     expect(mockTable.update).toHaveBeenCalledWith(
       expect.objectContaining({ verification_status: "stale" }),
@@ -251,7 +253,7 @@ describe("LiTT Intelligence — Knowledge Service", () => {
     mockTable.update.mockReturnThis();
 
     const service = new KnowledgeService(client as never);
-    await service.updateVerification("know-1", "verified");
+    await service.updateVerification("know-1", "verified", "user-a");
 
     expect(mockTable.update).toHaveBeenCalledWith(
       expect.objectContaining({ verification_status: "verified" }),

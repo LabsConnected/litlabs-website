@@ -1,5 +1,20 @@
 import { supabaseAdmin } from "@/lib/supabase";
+import {
+  legacyCreateConversation,
+  legacyListConversations,
+  legacyGetConversation,
+  legacyUpdateConversation,
+  legacyCountConversationMessages,
+  legacyInsertMessage,
+  legacyGetMessageByClientRequest,
+  legacyListMessages,
+  legacyGetMessage,
+  legacyUpdateMessage,
+  legacyGetAwaitingApprovalMessage,
+  legacyGetActiveAssistantMessage,
+} from "@/lib/brain/legacy-tenant-store";
 import { resolveProject } from "./project-resolver";
+import type { TenantQueryBuilder } from "@/lib/brain/tenant-isolation";
 import type { Conversation, ConversationMessage, AgentSlug, AgentMode, MessageStatus, MessageSource } from "./types";
 
 interface DbConversation {
@@ -146,6 +161,18 @@ export async function createConversation(
   const project = await resolveProject(ownerId, projectId);
   if (!project) return null;
 
+  const createViaRpc = await legacyCreateConversation(supabaseAdmin, ownerId, {
+    owner_id: ownerId,
+    project_id: projectId,
+    title,
+    active_agent_slug: activeAgentSlug,
+    revision: 1,
+  });
+  if (createViaRpc.handled) {
+    if (createViaRpc.error || !createViaRpc.data) return null;
+    return mapConversation(createViaRpc.data as unknown as DbConversation);
+  }
+
   const { data, error } = await supabaseAdmin
     .from("studio_conversations")
     .insert({
@@ -170,6 +197,15 @@ export async function listConversations(
   ownerId: string,
   projectId?: string,
 ): Promise<Conversation[]> {
+  const listViaRpc = await legacyListConversations(supabaseAdmin, ownerId, {
+    projectId: projectId ?? null,
+    limit: 100,
+  });
+  if (listViaRpc.handled) {
+    if (listViaRpc.error) return [];
+    return ((listViaRpc.data ?? []) as unknown as DbConversation[]).map(mapConversation);
+  }
+
   let query = supabaseAdmin
     .from("studio_conversations")
     .select("*")
@@ -202,11 +238,20 @@ export function isPlaceholderConversationTitle(title: string | null | undefined)
 /** How many candidate conversations to emptiness-check per lookup. */
 const REUSE_CANDIDATE_LIMIT = 10;
 
-async function countConversationMessages(conversationId: string): Promise<number> {
+async function countConversationMessages(conversationId: string, ownerId: string): Promise<number> {
+  const countViaRpc = await legacyCountConversationMessages(supabaseAdmin, ownerId, conversationId);
+  if (countViaRpc.handled) {
+    if (countViaRpc.error || countViaRpc.data === null || countViaRpc.data === undefined) {
+      return Number.POSITIVE_INFINITY;
+    }
+    const count = Number(countViaRpc.data);
+    return Number.isFinite(count) ? count : Number.POSITIVE_INFINITY;
+  }
   const { count, error } = await supabaseAdmin
     .from("studio_conversation_messages")
     .select("id", { count: "exact", head: true })
-    .eq("conversation_id", conversationId);
+    .eq("conversation_id", conversationId)
+    .eq("owner_id", ownerId);
   // Unknown counts as non-empty: never reuse on uncertainty.
   if (error || count === null) return Number.POSITIVE_INFINITY;
   return count;
@@ -233,7 +278,7 @@ export async function findReusableEmptyConversation(
     if (!isPlaceholderConversationTitle(conversation.title)) continue;
     if (options?.activeAgentSlug && conversation.activeAgentSlug !== options.activeAgentSlug) continue;
     checked++;
-    if ((await countConversationMessages(conversation.id)) === 0) return conversation;
+    if ((await countConversationMessages(conversation.id, ownerId)) === 0) return conversation;
   }
   return null;
 }
@@ -246,6 +291,11 @@ export async function getConversation(
   conversationId: string,
   ownerId: string,
 ): Promise<Conversation | null> {
+  const getViaRpc = await legacyGetConversation(supabaseAdmin, ownerId, conversationId);
+  if (getViaRpc.handled) {
+    if (getViaRpc.error || !getViaRpc.data) return null;
+    return mapConversation(getViaRpc.data as unknown as DbConversation);
+  }
   const { data, error } = await supabaseAdmin
     .from("studio_conversations")
     .select("*")
@@ -276,6 +326,25 @@ export async function updateConversation(
   if (patch.title !== undefined) updateData.title = patch.title;
   if (patch.activeAgentSlug !== undefined) updateData.active_agent_slug = patch.activeAgentSlug;
 
+  const updateViaRpc = await legacyUpdateConversation(
+    supabaseAdmin,
+    ownerId,
+    conversationId,
+    updateData,
+    { expectedRevision },
+  );
+  if (updateViaRpc.handled) {
+    if (updateViaRpc.error || !updateViaRpc.data) {
+      const existing = await getConversation(conversationId, ownerId);
+      if (existing) return { conversation: null, conflict: true };
+      return { conversation: null, conflict: false };
+    }
+    return {
+      conversation: mapConversation(updateViaRpc.data as unknown as DbConversation),
+      conflict: false,
+    };
+  }
+
   const { data, error } = await supabaseAdmin
     .from("studio_conversations")
     .update(updateData)
@@ -304,6 +373,12 @@ export async function archiveConversation(
   conversationId: string,
   ownerId: string,
 ): Promise<boolean> {
+  const patch = {
+    archived_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+  const archiveViaRpc = await legacyUpdateConversation(supabaseAdmin, ownerId, conversationId, patch);
+  if (archiveViaRpc.handled) return !archiveViaRpc.error;
   const { error } = await supabaseAdmin
     .from("studio_conversations")
     .update({
@@ -340,16 +415,28 @@ export async function insertMessage(
 ): Promise<{ message: ConversationMessage | null; duplicate: boolean; error?: string }> {
   // Check for existing message with same client_request_id (idempotency)
   if (message.clientRequestId) {
-    const { data: existing } = await supabaseAdmin
-      .from("studio_conversation_messages")
-      .select("*")
-      .eq("owner_id", message.ownerId)
-      .eq("conversation_id", message.conversationId)
-      .eq("client_request_id", message.clientRequestId)
-      .limit(1);
+    const existingViaRpc = await legacyGetMessageByClientRequest(
+      supabaseAdmin,
+      message.ownerId,
+      message.conversationId,
+      message.clientRequestId,
+    );
+    if (existingViaRpc.handled) {
+      if (!existingViaRpc.error && existingViaRpc.data) {
+        return { message: mapMessage(existingViaRpc.data as unknown as DbMessage), duplicate: true };
+      }
+    } else {
+      const { data: existing } = await supabaseAdmin
+        .from("studio_conversation_messages")
+        .select("*")
+        .eq("owner_id", message.ownerId)
+        .eq("conversation_id", message.conversationId)
+        .eq("client_request_id", message.clientRequestId)
+        .limit(1);
 
-    if (existing && existing.length > 0) {
-      return { message: mapMessage(existing[0] as DbMessage), duplicate: true };
+      if (existing && existing.length > 0) {
+        return { message: mapMessage(existing[0] as DbMessage), duplicate: true };
+      }
     }
   }
 
@@ -382,6 +469,19 @@ export async function insertMessage(
   }
   if (message.sources != null) {
     insertPayload.sources = message.sources;
+  }
+
+  const insertViaRpc = await legacyInsertMessage(supabaseAdmin, message.ownerId, insertPayload);
+  if (insertViaRpc.handled) {
+    if (insertViaRpc.error || !insertViaRpc.data) {
+      const errMsg = insertViaRpc.error?.message || "Unknown error";
+      console.error("[conversation-service] insertMessage failed:", errMsg);
+      return { message: null, duplicate: false, error: errMsg };
+    }
+    return {
+      message: mapMessage(insertViaRpc.data as unknown as DbMessage),
+      duplicate: false,
+    };
   }
 
   const { data, error } = await supabaseAdmin
@@ -433,16 +533,21 @@ export async function listMessages(
   conversationId: string,
   ownerId: string,
 ): Promise<ConversationMessage[]> {
+  const listViaRpc = await legacyListMessages(supabaseAdmin, ownerId, conversationId, 500);
+  if (listViaRpc.handled) {
+    if (listViaRpc.error || !listViaRpc.data) return [];
+    return (listViaRpc.data as unknown as DbMessage[]).map(mapMessage);
+  }
   const { data, error } = await supabaseAdmin
     .from("studio_conversation_messages")
     .select("*")
     .eq("conversation_id", conversationId)
     .eq("owner_id", ownerId)
-    .order("created_at", { ascending: true })
+    .order("created_at", { ascending: false })
     .limit(500);
 
   if (error || !data) return [];
-  return (data as DbMessage[]).map(mapMessage);
+  return (data as DbMessage[]).reverse().map(mapMessage);
 }
 
 /**
@@ -452,6 +557,11 @@ export async function getMessage(
   messageId: string,
   ownerId: string,
 ): Promise<ConversationMessage | null> {
+  const getViaRpc = await legacyGetMessage(supabaseAdmin, ownerId, messageId);
+  if (getViaRpc.handled) {
+    if (getViaRpc.error || !getViaRpc.data) return null;
+    return mapMessage(getViaRpc.data as unknown as DbMessage);
+  }
   const { data, error } = await supabaseAdmin
     .from("studio_conversation_messages")
     .select("*")
@@ -488,6 +598,17 @@ export async function updateMessageStatus(
   };
   if (content !== undefined) updateData.content = content;
   if (sources !== undefined) updateData.sources = sources;
+
+  const updateViaRpc = await legacyUpdateMessage(supabaseAdmin, ownerId, messageId, updateData);
+  if (updateViaRpc.handled) {
+    if (updateViaRpc.error && updateViaRpc.error.code === "42703" && updateData.sources !== undefined) {
+      const fallbackData = { ...updateData };
+      delete fallbackData.sources;
+      const retry = await legacyUpdateMessage(supabaseAdmin, ownerId, messageId, fallbackData);
+      if (retry.handled) return !retry.error;
+    }
+    return !updateViaRpc.error;
+  }
 
   const { error } = await supabaseAdmin
     .from("studio_conversation_messages")
@@ -527,6 +648,14 @@ export async function touchStreamingMessage(
   messageId: string,
   ownerId: string,
 ): Promise<boolean> {
+  const touchViaRpc = await legacyUpdateMessage(
+    supabaseAdmin,
+    ownerId,
+    messageId,
+    { updated_at: new Date().toISOString() },
+    "streaming",
+  );
+  if (touchViaRpc.handled) return !touchViaRpc.error;
   const { error } = await supabaseAdmin
     .from("studio_conversation_messages")
     .update({ updated_at: new Date().toISOString() })
@@ -547,6 +676,15 @@ export async function getAwaitingApprovalAssistantMessage(
   conversationId: string,
   ownerId: string,
 ): Promise<ConversationMessage | null> {
+  const awaitingViaRpc = await legacyGetAwaitingApprovalMessage(
+    supabaseAdmin,
+    ownerId,
+    conversationId,
+  );
+  if (awaitingViaRpc.handled) {
+    if (awaitingViaRpc.error || !awaitingViaRpc.data) return null;
+    return mapMessage(awaitingViaRpc.data as unknown as DbMessage);
+  }
   const { data, error } = await supabaseAdmin
     .from("studio_conversation_messages")
     .select("*")
@@ -570,6 +708,16 @@ export async function getActiveAssistantMessage(
   ownerId: string,
   parentMessageId: string,
 ): Promise<ConversationMessage | null> {
+  const activeViaRpc = await legacyGetActiveAssistantMessage(
+    supabaseAdmin,
+    ownerId,
+    conversationId,
+    parentMessageId,
+  );
+  if (activeViaRpc.handled) {
+    if (activeViaRpc.error || !activeViaRpc.data) return null;
+    return mapMessage(activeViaRpc.data as unknown as DbMessage);
+  }
   // Find the latest assistant message that is a regeneration of a previous one,
   // or the original assistant message for this parent.
   const { data, error } = await supabaseAdmin
@@ -584,4 +732,30 @@ export async function getActiveAssistantMessage(
 
   if (error || !data || data.length === 0) return null;
   return mapMessage(data[0] as DbMessage);
+}
+
+/**
+ * Scoped conversation field update for route paths that already hold an
+ * admin client. Prefers the actor-scoped RPC, falls back to the caller's
+ * client only when the RPC is unavailable (pre-migration / test fakes).
+ */
+export async function updateConversationFields(
+  client: unknown,
+  conversationId: string,
+  ownerId: string,
+  patch: Record<string, unknown>,
+  opts: { expectedRevision?: number | null; matchRevision?: number | null } = {},
+): Promise<boolean> {
+  const viaRpc = await legacyUpdateConversation(client, ownerId, conversationId, patch, opts);
+  if (viaRpc.handled) return !viaRpc.error;
+  if (!client || typeof (client as { from?: unknown }).from !== "function") return false;
+  let query = (client as { from: (table: string) => TenantQueryBuilder })
+    .from("studio_conversations")
+    .update(patch)
+    .eq("id", conversationId)
+    .eq("owner_id", ownerId);
+  if (opts.expectedRevision != null) query = query.eq("revision", opts.expectedRevision);
+  if (opts.matchRevision != null) query = query.eq("revision", opts.matchRevision);
+  const { error } = await query;
+  return !error;
 }

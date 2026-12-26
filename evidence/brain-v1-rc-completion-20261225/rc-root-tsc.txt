@@ -1,0 +1,2 @@
+ROOT_TSC_EXIT=0
+Output: (empty — no TypeScript errors)

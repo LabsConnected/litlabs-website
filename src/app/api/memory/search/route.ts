@@ -2,6 +2,19 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { Supermemory } from "supermemory";
 import { supabaseAdmin } from "@/lib/supabase";
+import { legacyListMemories } from "@/lib/brain/legacy-tenant-store";
+
+/** A memories table row as returned by the actor RPC or direct select. */
+type MemoryRow = {
+  id: string;
+  owner_id: string;
+  project_id?: string | null;
+  scope?: string | null;
+  content: string;
+  supermemory_id?: string | null;
+  [key: string]: unknown;
+};
+
 
 function getSupermemory() {
   const key = process.env.SUPERMEMORY_API_KEY;
@@ -31,6 +44,23 @@ export async function GET(req: NextRequest) {
 
     if (!q.trim()) {
       try {
+        const listViaRpc = await legacyListMemories(supabaseAdmin, userId, {
+          scope: scope ?? null,
+          limit,
+          includeSuperseded: true,
+        });
+        if (listViaRpc.handled) {
+          if (listViaRpc.error) {
+            return NextResponse.json({
+              memories: [],
+              count: 0,
+              source: "supabase",
+              warning: "Memory table not initialized",
+            });
+          }
+          const rows = listViaRpc.data ?? [];
+          return NextResponse.json({ memories: rows, count: rows.length, source: "supabase" });
+        }
         const { data, error } = await supabaseAdmin
           .from("memories")
           .select("*")
@@ -85,25 +115,49 @@ export async function GET(req: NextRequest) {
       .filter(Boolean) as string[];
 
     if (supabaseIds.length) {
-      const { data, error } = await supabaseAdmin
-        .from("memories")
-        .select("*")
-        .in("id", supabaseIds)
-        .eq("owner_id", userId);
-      if (!error) memories = data || [];
+      const idsViaRpc = await legacyListMemories(supabaseAdmin, userId, {
+        ids: supabaseIds,
+        includeSuperseded: true,
+        limit: Math.min(Math.max(limit, supabaseIds.length), 1000),
+      });
+      if (idsViaRpc.handled) {
+        if (!idsViaRpc.error) memories = idsViaRpc.data ?? [];
+      } else {
+        const { data, error } = await supabaseAdmin
+          .from("memories")
+          .select("*")
+          .in("id", supabaseIds)
+          .eq("owner_id", userId);
+        if (!error) memories = data || [];
+      }
     }
 
     // Fallback: if Supermemory is missing, failed, or returned no matches,
     // search Supabase content directly and then fall back to recent memories.
     if (!memories.length) {
       source = "supabase";
-      const { data: textMatches, error: textError } = await supabaseAdmin
-        .from("memories")
-        .select("*")
-        .eq("owner_id", userId)
-        .ilike("content", `%${q}%`)
-        .order("created_at", { ascending: false })
-        .limit(limit);
+      const textViaRpc = await legacyListMemories(supabaseAdmin, userId, {
+        query: q,
+        scope: scope ?? null,
+        limit,
+        includeSuperseded: true,
+      });
+      let textMatches: MemoryRow[] | null = null;
+      let textError: { message?: string } | null = null;
+      if (textViaRpc.handled) {
+        textMatches = textViaRpc.error ? null : (textViaRpc.data as MemoryRow[] | null);
+        textError = textViaRpc.error;
+      } else {
+        const direct = await supabaseAdmin
+          .from("memories")
+          .select("*")
+          .eq("owner_id", userId)
+          .ilike("content", `%${q}%`)
+          .order("created_at", { ascending: false })
+          .limit(limit);
+        textMatches = direct.data as MemoryRow[] | null;
+        textError = direct.error;
+      }
       const textResults = textError
         ? []
         : (textMatches || []).filter((m) => (scope ? m.scope === scope : true));
@@ -111,12 +165,26 @@ export async function GET(req: NextRequest) {
       if (textResults.length) {
         memories = textResults;
       } else {
-        const { data: recent, error: recentError } = await supabaseAdmin
-          .from("memories")
-          .select("*")
-          .eq("owner_id", userId)
-          .order("created_at", { ascending: false })
-          .limit(limit);
+        const recentViaRpc = await legacyListMemories(supabaseAdmin, userId, {
+          scope: scope ?? null,
+          limit,
+          includeSuperseded: true,
+        });
+        let recent: MemoryRow[] | null = null;
+        let recentError: { message?: string } | null = null;
+        if (recentViaRpc.handled) {
+          recent = recentViaRpc.error ? null : (recentViaRpc.data as MemoryRow[] | null);
+          recentError = recentViaRpc.error;
+        } else {
+          const direct = await supabaseAdmin
+            .from("memories")
+            .select("*")
+            .eq("owner_id", userId)
+            .order("created_at", { ascending: false })
+            .limit(limit);
+          recent = direct.data as MemoryRow[] | null;
+          recentError = direct.error;
+        }
         memories = recentError
           ? []
           : (recent || []).filter((m) => (scope ? m.scope === scope : true));
