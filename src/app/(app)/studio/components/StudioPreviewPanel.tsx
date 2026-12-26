@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, Copy, Download, ExternalLink, Eye, Globe, KeyRound, Loader2, Monitor, MoreHorizontal, MousePointer2, RefreshCw, RotateCcw, Smartphone, Square, Tablet, X } from "lucide-react";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { formatSourceSummary, isRepoWorkspaceGated } from "@/lib/projects/project-source";
@@ -417,6 +417,41 @@ export default function StudioPreviewPanel({
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const [menuMaxHeight, setMenuMaxHeight] = useState<number | null>(null);
+  // Panel-based menu height cap (PR #1376 review): a viewport-based
+  // cap (100dvh) still overflows when the Board panel itself is
+  // shorter than the viewport — BoardPanel clips overflow, so the
+  // menu's scroll area extended past the panel bottom and the last
+  // actions could never scroll into view. Measure the actual space
+  // from the toolbar's bottom edge to the panel's bottom edge
+  // (minus the 6px menu offset and an 8px bottom margin), cap at
+  // 28rem, and re-measure on panel/toolbar resize while open.
+  useLayoutEffect(() => {
+    if (!menuOpen) return;
+    const measure = () => {
+      const panel = panelRef.current;
+      const toolbar = toolbarRef.current;
+      if (!panel || !toolbar) return;
+      const panelRect = panel.getBoundingClientRect();
+      if (panelRect.height <= 0) return;
+      const available = panelRect.bottom - toolbar.getBoundingClientRect().bottom - 14;
+      setMenuMaxHeight(Math.min(448, Math.max(0, available)));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(measure);
+      if (panelRef.current) observer.observe(panelRef.current);
+      if (toolbarRef.current) observer.observe(toolbarRef.current);
+    }
+    return () => {
+      window.removeEventListener("resize", measure);
+      observer?.disconnect();
+    };
+  }, [menuOpen]);
   // Escape ownership (PR #1376 review): CommandStudio's Board Escape
   // handler defers to any open [role="menu"], but this menu's own
   // onKeyDown only fires with focus inside it — focus stays on the
@@ -1714,7 +1749,7 @@ export default function StudioPreviewPanel({
       });
 
   return (
-    <div className={`flex h-full min-h-0 flex-col @container ${maximized ? (maximizeScope === "container" ? "absolute inset-0 z-[300] p-3" : "fixed inset-0 z-[300] p-3") : ""}`} data-testid="studio-preview-panel" data-project-id={projectId ?? ""}>
+    <div ref={panelRef} className={`flex h-full min-h-0 flex-col @container ${maximized ? (maximizeScope === "container" ? "absolute inset-0 z-[300] p-3" : "fixed inset-0 z-[300] p-3") : ""}`} data-testid="studio-preview-panel" data-project-id={projectId ?? ""}>
       {/* Compact header — optimized for permanent side column.
           Container-width responsive (live defect, 2026-12-25): the old
           hidden-scrollbar horizontal scroll strip crowded/truncated the
@@ -1723,7 +1758,7 @@ export default function StudioPreviewPanel({
           title, device mode, refresh and maximize; every secondary
           action moves into the labeled More menu below. No scroll strip,
           nothing clipped. */}
-      <div className="relative z-20 flex shrink-0 items-center gap-1.5 border-b px-2 py-1" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="preview-toolbar">
+      <div ref={toolbarRef} className="relative z-20 flex shrink-0 items-center gap-1.5 border-b px-2 py-1" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="preview-toolbar">
         {/* Runtime status dot */}
         <div
           className="h-2 w-2 shrink-0 rounded-full"
@@ -1980,13 +2015,17 @@ export default function StudioPreviewPanel({
             />
             {/* Height-capped + internally scrollable: up to ten 44px
                 items overflow short panels (landscape phone, split
-                Board); overflow-hidden cut the bottom actions off. */}
+                Board); overflow-hidden cut the bottom actions off.
+                The cap is measured from the panel itself (see
+                menuMaxHeight above) — a viewport cap still clipped
+                inside a short Board panel. max-h-[28rem] is only the
+                pre-measure fallback. */}
             <div
               role="menu"
               aria-label="Preview actions"
               data-testid="preview-toolbar-menu"
-              className="absolute right-2 top-[calc(100%+6px)] z-20 max-h-[min(28rem,calc(100dvh-120px))] w-56 max-w-[calc(100%-16px)] overflow-y-auto overscroll-contain rounded-xl border p-1 shadow-xl @min-[680px]:hidden"
-              style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }}
+              className="absolute right-2 top-[calc(100%+6px)] z-20 max-h-[28rem] w-56 max-w-[calc(100%-16px)] overflow-y-auto overscroll-contain rounded-xl border p-1 shadow-xl @min-[680px]:hidden"
+              style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)", ...(menuMaxHeight !== null ? { maxHeight: menuMaxHeight } : {}) }}
             >
               {/* Device modes live here below 420px panel width, where
                   the inline selector leaves the row (see above). */}

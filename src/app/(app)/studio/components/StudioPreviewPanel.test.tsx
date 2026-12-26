@@ -500,17 +500,34 @@ describe("StudioPreviewPanel", () => {
     // modes move into the menu. Menu itself can never exceed panel.
     expect(screen.getByTestId("preview-device-selector").className).toContain("@max-[420px]:hidden");
     const more = screen.getByTestId("preview-toolbar-more");
+    // Panel-based height cap: a 420px-tall Board panel inside a tall
+    // viewport — a viewport (100dvh) cap overflowed the panel and
+    // BoardPanel's overflow clip made the last actions unreachable.
+    // Stub the panel/toolbar geometry: panel bottom 420, toolbar
+    // bottom 46 → cap = 420 − 46 − 14 = 360px, scrolling inside.
+    const panel = screen.getByTestId("studio-preview-panel");
+    const toolbarEl = screen.getByTestId("preview-toolbar");
+    let panelBottom = 420;
+    panel.getBoundingClientRect = () => ({ bottom: panelBottom, height: panelBottom, top: 0, left: 0, right: 400, width: 400, x: 0, y: 0 }) as unknown as DOMRect;
+    toolbarEl.getBoundingClientRect = () => ({ bottom: 46, height: 46, top: 0, left: 0, right: 400, width: 400, x: 0, y: 0 }) as unknown as DOMRect;
     more.focus();
     fireEvent.click(more);
     const menu = screen.getByTestId("preview-toolbar-menu");
     expect(menu.className).toContain("max-w-[calc(100%-16px)]");
-    // Height: up to ten 44px items overflow short panels (landscape
-    // phone, split Board) and the bottom actions were cut off with
-    // overflow-hidden. Cap to the viewport and scroll inside.
-    expect(menu.className).toContain("max-h-[min(28rem,calc(100dvh-120px))]");
+    expect(menu.style.maxHeight).toBe("360px");
+    expect(menu.className).not.toContain("100dvh");
     expect(menu.className).toContain("overflow-y-auto");
     expect(menu.className).toContain("overscroll-contain");
     expect(menu.className).not.toContain("overflow-hidden");
+    // Tall panel: the cap stops at 28rem (448px), never the full
+    // panel height.
+    fireEvent.click(more);
+    panelBottom = 1000;
+    fireEvent.click(more);
+    expect(screen.getByTestId("preview-toolbar-menu").style.maxHeight).toBe("448px");
+    fireEvent.click(more);
+    panelBottom = 420;
+    fireEvent.click(more);
     for (const mode of ["desktop", "tablet", "mobile"]) {
       const item = screen.getByTestId(`preview-menu-device-${mode}`);
       expect(item.className).toContain("hidden");
