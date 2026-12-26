@@ -16,6 +16,7 @@
 import "server-only";
 
 import { createHash, randomUUID } from "crypto";
+import { trimBrainForToolRequest } from "@/lib/brain-context";
 import { postRunCheckpointLabel } from "@/lib/studio/checkpoint-pairs";
 import { emitUsageEvent, getMeteringContext } from "@/lib/metering";
 import { calculateLlmCost } from "@/lib/llm-cost-engine";
@@ -23,7 +24,7 @@ import type { CheckpointInfo, WorkspaceTransport } from "./workspace-transport";
 import { ProgressEmitter, type ProgressEvent } from "./progress-events";
 import { PermissionEngine, type ExecutionMode, type ToolPermissionInfo } from "./permission-engine";
 import { buildScopeApprovalReason, buildScopeCoversTool, isBuildScopeTool } from "./build-scope";
-import { callLLMWithTools, buildToolResultMessage, buildAssistantToolCallMessage, summarizeToolResult, AllRoutesFailedError, AgentBudgetExhaustedError, sanitizeRouteAttempts, type ToolDefinition, type ToolCallRequest, type ToolCallResult, type LLMMessage, type RoutePlanSummary, type ModelTransitionRecord, type RouteAttemptFailure } from "./llm-tool-calling";
+import { callLLMWithTools, toOpenRouterTools, buildToolResultMessage, buildAssistantToolCallMessage, summarizeToolResult, AllRoutesFailedError, AgentBudgetExhaustedError, sanitizeRouteAttempts, type ToolDefinition, type ToolCallRequest, type ToolCallResult, type LLMMessage, type RoutePlanSummary, type ModelTransitionRecord, type RouteAttemptFailure } from "./llm-tool-calling";
 // Re-exported so launch-flow can seed a continued loop's messages.
 export type { LLMMessage };
 import type { LLMCallMetadata } from "@/lib/evals/braintrust";
@@ -403,6 +404,14 @@ export interface AgentLoopConfig {
    * Undefined = browsing allowed (older clients).
    */
   webBrowsingEnabled?: boolean;
+  /**
+   * Exact Brain block embedded at the head of systemPrompt, when the
+   * caller put one there. The loop trims ONLY this block against the
+   * actual filtered tool catalog + messages before the first model
+   * call, so a free-lane (Groq) request that fits with Brain trimmed
+   * is not skipped carrying the full block (PR #1378 round 4).
+   */
+  brainBlock?: string;
 }
 
 /** Tools the composer's Web browsing switch controls (Larry, 2026-12-11). */
@@ -416,6 +425,35 @@ export function isWebBrowsingTool(toolId: string): boolean {
 
 export const WEB_BROWSING_OFF_PROMPT_NOTE =
   "Web browsing is OFF for this turn (the user turned the Web browsing switch off in chat). You cannot search the web, fetch pages, or use browser tools. Answer from your own knowledge and the conversation, say plainly that web browsing is off and you did not search, and never claim live or current information. If the user wants a lookup, tell them to turn Web browsing on in the composer.";
+
+/**
+ * Fit the Brain block to the real first request: non-Brain system
+ * prompt + seeded/user messages (counted as llm-tool-calling counts
+ * them) + serialized offered tools. No-op without a brainBlock.
+ */
+export function fitBrainToOfferedTools(
+  cfg: { systemPrompt: string; brainBlock?: string },
+  messages: LLMMessage[],
+  toolDefs: ToolDefinition[],
+): void {
+  if (!cfg.brainBlock) return;
+  const messageChars = messages.reduce(
+    (n, m) =>
+      n +
+      (m.content?.length ?? 0) +
+      Math.max(
+        JSON.stringify(m.tool_calls ?? []).length,
+        JSON.stringify(m.parts ?? []).length,
+      ),
+    0,
+  );
+  const toolChars = JSON.stringify(toOpenRouterTools(toolDefs)).length;
+  cfg.systemPrompt = trimBrainForToolRequest(
+    cfg.systemPrompt,
+    cfg.brainBlock,
+    messageChars + toolChars,
+  );
+}
 
 export const DEFAULT_LOOP_CONFIG: AgentLoopConfig = {
   maxSteps: 50,
@@ -5803,6 +5841,7 @@ async function runAgentLoopV2Inner(
   // Output-budget baseline: maxOutputChars counts only the model output
   // produced from here on (see modelOutputCharsSince). The seeded
   // history above is input to this run, not its output.
+  fitBrainToOfferedTools(cfg, llmMessages, toolDefs);
   const outputBaselineIndex = llmMessages.length;
 
   let finalText = "";
@@ -9987,6 +10026,7 @@ async function resumeAgentLoopV2Inner(
   // conversation with a build in its history cancelled with "Max
   // output exceeded" on the first post-approval tool result, before
   // the approved edit could be verified or finished.
+  fitBrainToOfferedTools(cfg, llmMessages, toolDefs);
   const outputBaselineIndex = llmMessages.length;
   if (qualitySession) {
     // Re-harvest agent stage markers from before the approval pause.

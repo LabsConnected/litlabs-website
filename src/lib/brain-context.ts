@@ -59,13 +59,14 @@ export const V1_ESTIMATE_SAFETY_FACTOR = 1.2;
 export const V2_ESTIMATE_SAFETY_FACTOR = 1.0;
 
 /**
- * Serialized V2 tool catalog size, measured 2026-12-26: 49 enabled
- * tools, 38,098 chars raw JSON. The offerable subset varies by mode,
- * so this is an upper-bound reserve — and it alone exceeds the free
- * ceiling, which is exactly why fitBrainBlock keeps Brain when the
- * base is already over budget (see below).
+ * Round 4: NO fixed V2 tool reserve. The full catalog serializes to
+ * ~38k chars — more than the whole free-lane target — so reserving it
+ * made fitBrainBlock keep the full Brain block on every V2 turn, and
+ * Groq then skipped turns whose ACTUAL filtered tool set (permissions,
+ * health, run type) would have fit with Brain trimmed. The loop now
+ * trims Brain against the serialized tools it really offers
+ * (trimBrainForToolRequest below, called from agent-loop-v2).
  */
-export const V2_TOOL_SCHEMA_RESERVE_CHARS = 38098;
 
 export function estimatePromptTokens(
   chars: number,
@@ -83,12 +84,18 @@ export function fitBrainBlock(
   if (!block) return "";
   const maxChars = Math.floor((maxEstimatedTokens * 4) / safetyFactor);
   if (baseChars + block.length <= maxChars) return block;
-  // Base alone already over the free ceiling: trimming Brain cannot
-  // admit Groq (its guard skips either way), it only starves the
-  // larger-context lanes that will actually carry the turn. Keep
-  // Brain whole (already capped at BRAIN_MAX_CHARS upstream).
-  if (baseChars >= maxChars) return block;
-  return block.slice(0, maxChars - baseChars);
+  if (baseChars < maxChars) return block.slice(0, maxChars - baseChars);
+  // Base alone is over the reply-allowance target but may still be
+  // ADMITTED by Groq: its guard clamps declared output to the room
+  // left (floor 256 tokens), so dropping Brain entirely admits the
+  // free lane whenever the base fits ceiling-minus-256. Free-first:
+  // a Groq answer without Brain beats a skipped Groq turn.
+  const ceiling = Number(process.env.GROQ_REQUEST_TOKEN_CEILING) || 8_000;
+  const hardChars = Math.floor(((ceiling - 256) * 4) / safetyFactor);
+  if (baseChars <= hardChars) return "";
+  // Base alone busts even hard admission: Groq skips either way, so
+  // keep Brain whole for the larger-context lanes carrying the turn.
+  return block;
 }
 
 /**
@@ -127,6 +134,30 @@ export function trimBrainFromPrompt(
   const keep = Math.max(0, blockLen - excess - note.length);
   const capped = out.slice(start, start + keep) + note;
   return out.slice(0, start) + capped + out.slice(end);
+}
+
+/**
+ * Trim the Brain block inside a V2 system prompt against the ACTUAL
+ * request the provider guard will judge: non-Brain prompt + messages
+ * + the serialized tool definitions really offered this run (after
+ * permission/health/run-type filtering in the loop). otherChars is
+ * messages + serialized tools, counted by the caller exactly as
+ * llm-tool-calling counts them (chars/4 flat).
+ */
+export function trimBrainForToolRequest(
+  systemPrompt: string,
+  brainBlock: string,
+  otherChars: number,
+): string {
+  if (!brainBlock || !systemPrompt.includes(brainBlock)) return systemPrompt;
+  const baseChars = systemPrompt.length - brainBlock.length + otherChars;
+  const fitted = fitBrainBlock(
+    brainBlock,
+    baseChars,
+    BRAIN_PROMPT_BUDGET_TOKENS,
+    V2_ESTIMATE_SAFETY_FACTOR,
+  );
+  return systemPrompt.replace(brainBlock, fitted);
 }
 
 let cache: { text: string; fetchedAt: number } | null = null;

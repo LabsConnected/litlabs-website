@@ -618,6 +618,20 @@ export function isNonSearchHoursQuestion(message: string): boolean {
   ) {
     return true;
   }
+  // Digital-artifact subject (round 4): a facility word MODIFYING a
+  // page/website/app/feature/project names the artifact, not the
+  // place — "When does my store page open?", "library app hours",
+  // "clinic website launch" are Studio questions. This must run
+  // BEFORE the physical override, or "store" steals the turn into
+  // web search. A bare facility ("when does the store open") has no
+  // digital noun and still searches below.
+  if (
+    /\b(?:page|website|app|feature|project)\b[^?]*\b(open|opens|close|closes|launch|live|hours)\b/.test(lower) ||
+    /\bhours\b[^?]*\b(?:page|website|app|feature|project)\b/.test(lower) ||
+    /\b(?:open|close|launch)\b[^?]*\b(?:page|website|app|feature|project)\b/.test(lower)
+  ) {
+    return true;
+  }
   // Physical place override (round 3): "the Northside vaccination
   // site", "the library", "construction site" are live-fact lookups,
   // never Studio artifacts — even though "site" also names a website.

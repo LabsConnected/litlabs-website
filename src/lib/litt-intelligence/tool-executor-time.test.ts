@@ -256,3 +256,33 @@ describe("round 3 routing matrix", () => {
     }
   });
 });
+
+describe("round 4 page-vs-place matrix", () => {
+  it("facility word modifying a digital artifact does not search", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    for (const q of [
+      "When does my store page open?",
+      "What time does the library app open?",
+      "When does the clinic website launch?",
+      "What are the hours for my shop page?",
+      "When does the restaurant feature go live?",
+      "When does my store website close for maintenance?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q)).toBe(true);
+      expect(detectStoreHoursIntent(q)).toBe(false);
+      expect(detectToolIntent(q)?.tool).not.toBe("web_search");
+    }
+  });
+  it("bare facility still searches", async () => {
+    const { detectStoreHoursIntent, detectToolIntent } = await import("@/lib/litt-intelligence/tool-executor");
+    for (const q of [
+      "When does my store open tomorrow?",
+      "What time does the library close today?",
+      "When does the clinic open?",
+      "What time does the Northside vaccination site open tomorrow?",
+    ]) {
+      expect(detectStoreHoursIntent(q)).toBe(true);
+      expect(detectToolIntent(q)?.tool).toBe("web_search");
+    }
+  });
+});

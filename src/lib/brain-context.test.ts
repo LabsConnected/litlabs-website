@@ -4,6 +4,7 @@ import {
   getBrainContextText,
   fitBrainBlock,
   trimBrainFromPrompt,
+  trimBrainForToolRequest,
   estimatePromptTokens,
   V2_ESTIMATE_SAFETY_FACTOR,
 } from "./brain-context";
@@ -318,6 +319,18 @@ describe("fitBrainBlock", () => {
     // for the larger lanes that carry the turn. Never starve them.
     expect(fitBrainBlock("x".repeat(100), 999999)).toBe("x".repeat(100));
   });
+  it("drops brain when base fits hard Groq admission but not target", () => {
+    // Round 4: base 30,000 chars V2 = 7,500 est. tokens: over the
+    // 7,400 target, under 8,000-256 hard admission. Dropping Brain
+    // admits Groq with clamped output; keeping it skips the lane.
+    expect(fitBrainBlock("B".repeat(6000), 30000, 7400, V2_ESTIMATE_SAFETY_FACTOR)).toBe("");
+    // Base beyond hard admission (30,976 chars): Groq impossible
+    // either way, larger lanes keep the context.
+    expect(fitBrainBlock("B".repeat(6000), 32000, 7400, V2_ESTIMATE_SAFETY_FACTOR)).toHaveLength(6000);
+    // V1 estimator: hard chars = floor(7744*4/1.2) = 25,813.
+    expect(fitBrainBlock("B".repeat(6000), 25000)).toBe("");
+    expect(fitBrainBlock("B".repeat(6000), 26000)).toHaveLength(6000);
+  });
   it("V2 estimator (chars/4 flat) keeps brain V1 factor would trim", () => {
     // Base 23,000 + brain 2,000 = 25,000 chars. V2 guard: 6,250 est.
     // tokens, fits. V1 factor caps at 24,666 chars, trims to 1,666.
@@ -363,5 +376,30 @@ describe("trimBrainFromPrompt (complete assembled request)", () => {
   it("leaves fitting prompts untouched", () => {
     const brain = "B".repeat(100);
     expect(trimBrainFromPrompt(brain + "hi", brain)).toBe(brain + "hi");
+  });
+});
+
+describe("trimBrainForToolRequest (actual filtered V2 tools)", () => {
+  const brain = "B".repeat(6000);
+  const prompt = brain + "S".repeat(10000);
+  it("trims brain so prompt+messages+actual tools fit the target", () => {
+    // Non-brain 10k + messages/tools 12k = 22k base; target 29,600
+    // chars leaves 7,600 — full brain fits, untouched.
+    expect(trimBrainForToolRequest(prompt, brain, 12000)).toBe(prompt);
+    // Actual tools larger: base 26k leaves 3,600 of brain.
+    const out = trimBrainForToolRequest(prompt, brain, 16000);
+    expect(out).toHaveLength(10000 + 3600);
+    expect(out.endsWith("S".repeat(10000))).toBe(true);
+  });
+  it("drops brain when actual tools leave only clamped-output room", () => {
+    // Base 10k + 20k = 30k: over target, under hard admission.
+    expect(trimBrainForToolRequest(prompt, brain, 20000)).toBe("S".repeat(10000));
+  });
+  it("keeps brain when actual request busts hard admission anyway", () => {
+    expect(trimBrainForToolRequest(prompt, brain, 25000)).toBe(prompt);
+  });
+  it("no-ops without a brain block in the prompt", () => {
+    expect(trimBrainForToolRequest("hello", brain, 99999)).toBe("hello");
+    expect(trimBrainForToolRequest(prompt, "", 99999)).toBe(prompt);
   });
 });

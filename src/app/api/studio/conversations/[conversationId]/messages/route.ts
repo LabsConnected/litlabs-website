@@ -23,7 +23,7 @@ import { resolveCurrentProject } from "@/lib/projects/resolve-current-project";
 import { HOST_EXECUTION_UNAVAILABLE_MESSAGE } from "@/lib/projects/runtime-state";
 import { recallMemories, persistMemory, formatMemoryContext, harvestUserPreferences } from "@/lib/studio/memory-service";
 import { studioLog } from "@/lib/studio/logger";
-import { getBrainContextText, fitBrainBlock, trimBrainFromPrompt, BRAIN_PROMPT_BUDGET_TOKENS, V2_ESTIMATE_SAFETY_FACTOR, V2_TOOL_SCHEMA_RESERVE_CHARS } from "@/lib/brain-context";
+import { getBrainContextText, fitBrainBlock, trimBrainFromPrompt } from "@/lib/brain-context";
 import type { AgentSlug, MessageSource, MessageStatus } from "@/lib/studio/types";
 import { parseAgentSelection } from "@/lib/agent-selection";
 import { resolveRuntimeAgent, type RuntimeAgent } from "@/lib/agent-runtime";
@@ -1768,30 +1768,19 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   const brainRaw =
     (brainText ? brainText + "\n\n" : "") +
     (studioBrainBlock ? studioBrainBlock + "\n\n" : "");
-  // Fit PER LANE with each lane's own estimator (round 3 audit):
-  // V1 guard = chars/4 x1.2; V2 ceiling guard = chars/4 flat, and
-  // its serialized tool catalog (~38k chars measured, not the old
-  // 4,000 guess) is counted in the V2 base. When that base alone
-  // busts the free ceiling, fitBrainBlock keeps Brain for the
-  // larger lanes instead of dropping it for a Groq skip that
-  // happens either way.
+  // V1 fits here with its guard's estimator (chars/4 x1.2). V2 fits
+  // inside the loop against its actual offered tools (chars/4 flat).
   const brainBlock = fitBrainBlock(
     brainRaw,
     built.fullPrompt.length + runtimeContextBlock.length +
       (createdProjectNote ? createdProjectNote.length + 1 : 0) + 64,
   );
-  const brainBlockV2 = fitBrainBlock(
-    brainRaw,
-    built.systemPrompt.length +
-      history.reduce((n, m) => n + m.content.length + 16, 0) +
-      resolvedMessage.length + runtimeContextBlock.length +
-      (createdProjectNote ? createdProjectNote.length + 1 : 0) +
-      (webBrowsingEnabled ? 0 : 220) +
-      V2_TOOL_SCHEMA_RESERVE_CHARS +
-      64,
-    BRAIN_PROMPT_BUDGET_TOKENS,
-    V2_ESTIMATE_SAFETY_FACTOR,
-  );
+  // V2 Brain is NOT fitted here (round 4): the route cannot know the
+  // filtered tool catalog, and reserving the full ~38k-char catalog
+  // kept the whole block on every turn so Groq skipped turns that
+  // would have fit trimmed. The loop trims brainBlock against the
+  // tools it actually offers (fitBrainToOfferedTools).
+  const brainBlockV2 = brainRaw;
 
   // Media-show resolution (FR-056 follow-on, 2026-12-05): a plain
   // "show me <file>" request for an image that already exists in this
@@ -2049,6 +2038,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   }
 
   const buildV2Config = (): Partial<AgentLoopConfig> => ({
+    brainBlock: brainBlockV2 || undefined,
     webBrowsingEnabled,
     buildScopeApproved: retryBuildScopeApproved || undefined,
     systemPrompt: brainBlockV2 + built.systemPrompt + "\n\n" + runtimeContextBlock +
