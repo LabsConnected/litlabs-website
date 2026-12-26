@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, Download, ExternalLink, Eye, Globe, KeyRound, Loader2, Monitor, MousePointer2, RefreshCw, RotateCcw, Smartphone, Square, Tablet, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Check, Copy, Download, ExternalLink, Eye, Globe, KeyRound, Loader2, Monitor, MoreHorizontal, MousePointer2, RefreshCw, RotateCcw, Smartphone, Square, Tablet, X } from "lucide-react";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { formatSourceSummary, isRepoWorkspaceGated } from "@/lib/projects/project-source";
 import { HOST_EXECUTION_DISABLED_CODE, extractEmbeddedErrorCode } from "@/lib/host-execution-guard";
@@ -416,6 +416,62 @@ export default function StudioPreviewPanel({
   const [selectedElement, setSelectedElement] = useState<PreviewSelection | null>(null);
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const moreButtonRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const [menuMaxHeight, setMenuMaxHeight] = useState<number | null>(null);
+  // Panel-based menu height cap (PR #1376 review): a viewport-based
+  // cap (100dvh) still overflows when the Board panel itself is
+  // shorter than the viewport — BoardPanel clips overflow, so the
+  // menu's scroll area extended past the panel bottom and the last
+  // actions could never scroll into view. Measure the actual space
+  // from the toolbar's bottom edge to the panel's bottom edge
+  // (minus the 6px menu offset and an 8px bottom margin), cap at
+  // 28rem, and re-measure on panel/toolbar resize while open.
+  useLayoutEffect(() => {
+    if (!menuOpen) return;
+    const measure = () => {
+      const panel = panelRef.current;
+      const toolbar = toolbarRef.current;
+      if (!panel || !toolbar) return;
+      const panelRect = panel.getBoundingClientRect();
+      if (panelRect.height <= 0) return;
+      const available = panelRect.bottom - toolbar.getBoundingClientRect().bottom - 14;
+      setMenuMaxHeight(Math.min(448, Math.max(0, available)));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(measure);
+      if (panelRef.current) observer.observe(panelRef.current);
+      if (toolbarRef.current) observer.observe(toolbarRef.current);
+    }
+    return () => {
+      window.removeEventListener("resize", measure);
+      observer?.disconnect();
+    };
+  }, [menuOpen]);
+  // Escape ownership (PR #1376 review): CommandStudio's Board Escape
+  // handler defers to any open [role="menu"], but this menu's own
+  // onKeyDown only fires with focus inside it — focus stays on the
+  // More button after a click, so Escape dead-ended (menu stayed
+  // open, Board never closed). While open, the menu owns Escape at
+  // window capture: close, swallow the event so the Board handler
+  // does not also fire, and return focus to the More button. A
+  // second Escape then reaches the Board handler as before.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setMenuOpen(false);
+      moreButtonRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [menuOpen]);
   const [startPhase, setStartPhase] = useState<StartPhase>(null);
   // Serve mode reported by the runtime's status payloads (health-fix):
   // a production-build start gets the longer poll bound and the
@@ -1693,12 +1749,16 @@ export default function StudioPreviewPanel({
       });
 
   return (
-    <div className={`flex h-full min-h-0 flex-col ${maximized ? (maximizeScope === "container" ? "absolute inset-0 z-[300] p-3" : "fixed inset-0 z-[300] p-3") : ""}`} data-testid="studio-preview-panel" data-project-id={projectId ?? ""}>
+    <div ref={panelRef} className={`flex h-full min-h-0 flex-col @container ${maximized ? (maximizeScope === "container" ? "absolute inset-0 z-[300] p-3" : "fixed inset-0 z-[300] p-3") : ""}`} data-testid="studio-preview-panel" data-project-id={projectId ?? ""}>
       {/* Compact header — optimized for permanent side column.
-          Horizontally scrollable: on narrow phones the action buttons
-          (refresh/restart/stop/copy/maximize) would otherwise be cut off
-          with no way to reach them. */}
-      <div className="no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b px-2 py-1" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="preview-toolbar">
+          Container-width responsive (live defect, 2026-12-25): the old
+          hidden-scrollbar horizontal scroll strip crowded/truncated the
+          title and left actions off-screen with no affordance on narrow
+          panels. Below 680px panel width the primary row keeps status,
+          title, device mode, refresh and maximize; every secondary
+          action moves into the labeled More menu below. No scroll strip,
+          nothing clipped. */}
+      <div ref={toolbarRef} className="relative z-20 flex shrink-0 items-center gap-1.5 border-b px-2 py-1" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="preview-toolbar">
         {/* Runtime status dot */}
         <div
           className="h-2 w-2 shrink-0 rounded-full"
@@ -1709,16 +1769,16 @@ export default function StudioPreviewPanel({
           aria-label={`Runtime status: ${displayLabel}`}
           data-testid="preview-status-dot"
         />
-        <div className="min-w-[96px] flex-1">
+        <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1">
-            <span className="truncate text-[10px] font-bold" style={{ color: "var(--text-primary)" }} title={projectId ? `${projectName ?? "Project"} · ${projectId}` : undefined}>{projectName ?? "Static View"}</span>
+            <span className="truncate text-[11px] font-bold" style={{ color: "var(--text-primary)" }} title={projectId ? `${projectName ?? "Project"} · ${projectId}` : undefined}>{projectName ?? "Static View"}</span>
             {/*
               `framework` is the RUNTIME technology (static, nextjs, vite,
               expo) — never source ownership. Titled so that "STATIC"
               sitting above the source line cannot read as "no source".
             */}
             {framework && (
-              <span className="shrink-0 rounded px-1 py-0.5 text-[8px] font-bold uppercase" style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 12%, transparent)", color: "var(--color-accent-strong)" }} title={`Runtime: ${framework}`} data-testid="preview-runtime-badge">
+              <span className="shrink-0 rounded px-1 py-0.5 text-[8px] font-bold uppercase @max-[679px]:hidden" style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 12%, transparent)", color: "var(--color-accent-strong)" }} title={`Runtime: ${framework}`} data-testid="preview-runtime-badge">
                 {framework}
               </span>
             )}
@@ -1729,11 +1789,15 @@ export default function StudioPreviewPanel({
             must never render "No repository · —" — that reads as "this
             project is empty" for a perfectly healthy project.
           */}
-          <div className="truncate text-[9px]" style={{ color: "var(--text-muted)" }} title={sourceSummary} data-testid="preview-source-summary">{sourceSummary}</div>
+          <div className="truncate text-[9px] @max-[679px]:hidden" style={{ color: "var(--text-muted)" }} title={sourceSummary} data-testid="preview-source-summary">{sourceSummary}</div>
         </div>
-        {/* Device mode selector — compact */}
+        {/* Device mode selector — compact. Below 420px panel width it
+            leaves the row (PR #1376 review: at 320px its ~114px plus
+            refresh/maximize/More crowded the title to nothing and
+            clipped More at the card edge); the same three modes move
+            into the More menu there. */}
         {isLive && (
-          <div className="flex items-center gap-0.5 rounded-lg border p-0.5" style={{ borderColor: "var(--studio-border)" }}>
+          <div className="flex items-center gap-0.5 rounded-lg border p-0.5 @max-[420px]:hidden" style={{ borderColor: "var(--studio-border)" }} data-testid="preview-device-selector">
             {([
               { mode: "desktop" as const, icon: Monitor, label: "Desktop (1280×720)" },
               { mode: "tablet" as const, icon: Tablet, label: "Tablet (768×1024)" },
@@ -1776,7 +1840,7 @@ export default function StudioPreviewPanel({
                 attachSelection();
               }
             }}
-            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent @max-[679px]:hidden"
             style={{
               backgroundColor: selectionMode ? "color-mix(in srgb, var(--color-accent) 12%, transparent)" : "transparent",
               color: selectionMode ? "var(--color-accent-strong)" : "var(--text-muted)",
@@ -1810,7 +1874,7 @@ export default function StudioPreviewPanel({
           <button
             type="button"
             onClick={() => void preparePreview(state === "failed" ? { forceRestart: true } : undefined)}
-            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
+            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 @max-[679px]:hidden"
             aria-label="Restart Static View"
             title="Restart preview runtime"
             data-testid="preview-restart"
@@ -1823,7 +1887,7 @@ export default function StudioPreviewPanel({
           <button
             type="button"
             onClick={() => void stopPreview()}
-            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
+            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 @max-[679px]:hidden"
             aria-label="Stop Static View"
             title="Stop preview runtime"
             data-testid="preview-stop"
@@ -1836,7 +1900,7 @@ export default function StudioPreviewPanel({
           <button
             type="button"
             onClick={() => void handleCopyUrl()}
-            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
+            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 @max-[679px]:hidden"
             aria-label="Copy Static View URL"
             title="Copy Static View URL"
             data-testid="preview-copy-url"
@@ -1863,7 +1927,7 @@ export default function StudioPreviewPanel({
                 new CustomEvent(STUDIO_EVENT_REQUEST_DEPLOY, { detail: { target: "litt", autoSend: true } }),
               )
             }
-            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
+            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 @max-[679px]:hidden"
             style={{ color: "var(--text-muted)" }}
             aria-label="Publish site"
             title="Publish site to a public URL"
@@ -1878,7 +1942,7 @@ export default function StudioPreviewPanel({
             type="button"
             onClick={() => void handleExport()}
             disabled={exporting}
-            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 disabled:opacity-40"
+            className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 disabled:opacity-40 @max-[679px]:hidden"
             aria-label="Export project source as ZIP"
             title="Export project source (.zip)"
             data-testid="preview-export"
@@ -1896,7 +1960,7 @@ export default function StudioPreviewPanel({
           type="button"
           onClick={() => setSecretsOpen((v) => !v)}
           disabled={!projectId}
-          className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 disabled:opacity-40"
+          className="grid min-h-9 min-w-9 lg:min-h-7 lg:min-w-7 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 disabled:opacity-40 @max-[679px]:hidden"
           style={{
             backgroundColor: secretsOpen ? "rgba(114,242,56,0.12)" : "transparent",
             color: secretsOpen ? "var(--litt-primary)" : "var(--text-muted)",
@@ -1921,6 +1985,96 @@ export default function StudioPreviewPanel({
           >
             {maximized ? <span className="text-[12px]">⤓</span> : <span className="text-[12px]">⤢</span>}
           </button>
+        )}
+        {/* Narrow-panel overflow: every secondary action above, labeled,
+            with the same guards and handlers as its inline twin. Only
+            rendered below 680px panel width, where the inline twins hide. */}
+        <button
+          type="button"
+          ref={moreButtonRef}
+          onClick={() => setMenuOpen((v) => !v)}
+          className="grid min-h-9 min-w-9 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 @min-[680px]:hidden"
+          style={{ color: "var(--text-muted)" }}
+          aria-label="More preview actions"
+          aria-expanded={menuOpen}
+          aria-haspopup="menu"
+          title="More preview actions"
+          data-testid="preview-toolbar-more"
+        >
+          <MoreHorizontal size={14} className="pointer-events-none" />
+        </button>
+        {menuOpen && (
+          <>
+            <button
+              type="button"
+              aria-label="Close preview actions menu"
+              data-testid="preview-toolbar-menu-backdrop"
+              tabIndex={-1}
+              className="fixed inset-0 z-10 cursor-default @min-[680px]:hidden"
+              onClick={() => setMenuOpen(false)}
+            />
+            {/* Height-capped + internally scrollable: up to ten 44px
+                items overflow short panels (landscape phone, split
+                Board); overflow-hidden cut the bottom actions off.
+                The cap is measured from the panel itself (see
+                menuMaxHeight above) — a viewport cap still clipped
+                inside a short Board panel. max-h-[28rem] is only the
+                pre-measure fallback. */}
+            <div
+              role="menu"
+              aria-label="Preview actions"
+              data-testid="preview-toolbar-menu"
+              className="absolute right-2 top-[calc(100%+6px)] z-20 max-h-[28rem] w-56 max-w-[calc(100%-16px)] overflow-y-auto overscroll-contain rounded-xl border p-1 shadow-xl @min-[680px]:hidden"
+              style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)", ...(menuMaxHeight !== null ? { maxHeight: menuMaxHeight } : {}) }}
+            >
+              {/* Device modes live here below 420px panel width, where
+                  the inline selector leaves the row (see above). */}
+              {isLive && ([
+                { mode: "desktop" as const, icon: Monitor, label: "Desktop preview" },
+                { mode: "tablet" as const, icon: Tablet, label: "Tablet preview" },
+                { mode: "mobile" as const, icon: Smartphone, label: "Mobile preview" },
+              ]).map(({ mode, icon: Icon, label }) => (
+                <button key={mode} type="button" role="menuitemradio" data-testid={`preview-menu-device-${mode}`} aria-checked={deviceMode === mode} className="hidden min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium hover:bg-black/5 @max-[420px]:flex" style={{ color: "var(--text-primary)" }} onClick={() => { setMenuOpen(false); setDeviceMode(mode); }}>
+                  <Icon size={13} aria-hidden /> {label}{deviceMode === mode ? " ✓" : ""}
+                </button>
+              ))}
+              {isLive && !lockSelection && (
+                <button type="button" role="menuitemcheckbox" data-testid="preview-menu-select" aria-checked={selectionMode} className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium hover:bg-black/5" style={{ color: "var(--text-primary)" }} onClick={() => { setMenuOpen(false); const next = !selectionMode; setSelectionMode(next); if (!next) { clearSelection(); postInspectorCommand("disable"); } else { attachSelection(); } }}>
+                  <MousePointer2 size={13} aria-hidden /> {selectionMode ? "Element selection on" : "Select an element"}
+                </button>
+              )}
+              {(isLive || state === "failed") && !isStaticProject && !hostExecKnown && (
+                <button type="button" role="menuitem" data-testid="preview-menu-restart" className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium hover:bg-black/5" style={{ color: "var(--text-primary)" }} onClick={() => { setMenuOpen(false); void preparePreview(state === "failed" ? { forceRestart: true } : undefined); }}>
+                  <RotateCcw size={13} aria-hidden /> Restart preview
+                </button>
+              )}
+              {isLive && !isStaticProject && (
+                <button type="button" role="menuitem" data-testid="preview-menu-stop" className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium hover:bg-black/5" style={{ color: "var(--text-primary)" }} onClick={() => { setMenuOpen(false); void stopPreview(); }}>
+                  <Square size={13} aria-hidden /> Stop preview
+                </button>
+              )}
+              {isLive && effectivePreviewUrl && (
+                <button type="button" role="menuitem" data-testid="preview-menu-copy-url" className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium hover:bg-black/5" style={{ color: "var(--text-primary)" }} onClick={() => { setMenuOpen(false); void handleCopyUrl(); }}>
+                  {urlCopied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />} {urlCopied ? "URL copied" : "Copy preview URL"}
+                </button>
+              )}
+              {projectId && (
+                <button type="button" role="menuitem" data-testid="preview-menu-publish" className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium hover:bg-black/5" style={{ color: "var(--text-primary)" }} onClick={() => { setMenuOpen(false); window.dispatchEvent(new CustomEvent(STUDIO_EVENT_REQUEST_DEPLOY, { detail: { target: "litt", autoSend: true } })); }}>
+                  <Globe size={13} aria-hidden /> Publish site
+                </button>
+              )}
+              {projectId && (
+                <button type="button" role="menuitem" data-testid="preview-menu-export" disabled={exporting} className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium hover:bg-black/5 disabled:opacity-40" style={{ color: "var(--text-primary)" }} onClick={() => { setMenuOpen(false); void handleExport(); }}>
+                  {exporting ? <Loader2 size={13} className="animate-spin" aria-hidden /> : <Download size={13} aria-hidden />} Export project ZIP
+                </button>
+              )}
+              {!repoWorkspaceGated && (
+                <button type="button" role="menuitemcheckbox" data-testid="preview-menu-secrets" disabled={!projectId} aria-checked={secretsOpen} className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium hover:bg-black/5 disabled:opacity-40" style={{ color: "var(--text-primary)" }} onClick={() => { setMenuOpen(false); setSecretsOpen((v) => !v); }}>
+                  <KeyRound size={13} aria-hidden /> Project secrets
+                </button>
+              )}
+            </div>
+          </>
         )}
       </div>
       {/* Project secrets section — collapsible, above the preview surface.

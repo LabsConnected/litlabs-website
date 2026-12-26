@@ -840,7 +840,16 @@ export default function StudioBoard({
                 );
             }}
             onBringToFront={(id) => store.getState().bringToFront(scope, id)}
-            onMinimize={(id) => store.getState().minimizePanel(scope, id)}
+            onMinimize={(id) => {
+              store.getState().minimizePanel(scope, id);
+              // Narrow one-tool sheet (live defect, 2026-12-25):
+              // minimizing Files revealed the panel underneath plus a
+              // floating tray chip over it. On the phone, minimize
+              // means "put this tool away" — hand the screen back to
+              // chat. The bottom nav / More sheet restores the tool;
+              // no tray floats over the next panel.
+              if (narrow) returnToChat();
+            }}
             onToggleMaximize={(id) =>
               store.getState().toggleMaximize(scope, id, {
                 // Walk fix (2026-12-18): a maximized panel filled the
@@ -921,7 +930,7 @@ export default function StudioBoard({
       {/* Empty-board state (Kimi wiring item 10): every panel closed
           and nothing minimized to restore. Pointer-events stay off so
           the message never blocks pan or the background menu. */}
-      {visibleNow.length === 0 && minimized.length === 0 && (
+      {visibleNow.length === 0 && (narrow || minimized.length === 0) && (
         <div
           data-board-chrome
           data-testid="board-empty-state"
@@ -1169,12 +1178,15 @@ export default function StudioBoard({
         </div>
       )}
 
-      {/* Minimize tray: restore returns the panel's exact rect. */}
-      {minimized.length > 0 && (
+      {/* Minimize tray: restore returns the panel's exact rect.
+          Desktop only — on the phone the bottom nav / More sheet is
+          the restore path, and a floating tray chip over the focused
+          tool was the 2026-12-25 live defect. */}
+      {!narrow && minimized.length > 0 && (
         <div
           data-board-chrome
           data-testid="board-tray"
-          className={`absolute left-1/2 z-[9999] flex -translate-x-1/2 items-center gap-1.5 rounded-full border px-2 py-1.5 shadow-md ${narrow ? "bottom-24" : "bottom-3"}`}
+          className="absolute bottom-3 left-1/2 z-[9999] flex -translate-x-1/2 items-center gap-1.5 rounded-full border px-2 py-1.5 shadow-md"
           style={{ backgroundColor: tokens.surface, borderColor: tokens.border }}
         >
           {minimized.map((panel) => (

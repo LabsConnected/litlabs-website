@@ -719,6 +719,34 @@ describe("StudioBoard phone layout (Finish Spec)", () => {
     vi.unstubAllGlobals();
   });
 
+  it("phone: minimizing Files returns to chat — no panel revealed underneath, no floating tray chip (live defect 2026-12-25)", () => {
+    mockPhoneViewport();
+    const onReturnToChat = vi.fn();
+    render(
+      <ThemeProvider>
+        <StudioBoard
+          userId={USER}
+          projectId={PROJECT}
+          projectType="website"
+          onReturnToChat={onReturnToChat}
+        />
+      </ThemeProvider>,
+    );
+    // Focus Files, then minimize it: the old behavior revealed
+    // Static View underneath with a floating "Files" tray chip.
+    fireEvent.click(screen.getByTestId("board-mobile-nav-files"));
+    fireEvent.click(screen.getByTestId("board-panel-minimize-files"));
+    expect(onReturnToChat).toHaveBeenCalledTimes(1);
+    expect(store.getState().scopes[SCOPE].panels.files.minimized).toBe(true);
+    expect(screen.queryByTestId("board-tray")).toBeNull();
+    expect(screen.queryByTestId("board-tray-restore-files")).toBeNull();
+    // Restore path on the phone is the bottom nav, not a tray chip.
+    fireEvent.click(screen.getByTestId("board-mobile-nav-files"));
+    expect(store.getState().scopes[SCOPE].panels.files.minimized).toBe(false);
+    expect(screen.getByTestId("board-panel-files").classList.contains("hidden")).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
   it("hybrid: the nav Chat entry returns to the chat column and opens no panel", () => {
     mockPhoneViewport();
     const onReturnToChat = vi.fn();
