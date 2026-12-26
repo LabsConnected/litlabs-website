@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __resetBrainContextCacheForTests,
   getBrainContextText,
+  fitBrainBlock,
 } from "./brain-context";
 
 const WEBHOOK_URL =
@@ -301,5 +302,15 @@ describe("getBrainContextText", () => {
     expect(parsedLines(errorSpy)).toEqual([
       { message: "brain_context_unavailable", event: "brain_context_unavailable", reason: "empty" },
     ]);
+  });
+});
+
+describe("fitBrainBlock", () => {
+  it("trims brain block to free-lane budget", () => {
+    const out = fitBrainBlock("x".repeat(20000), 20000);
+    expect(20000 + out.length).toBeLessThanOrEqual(Math.floor(6500*4/1.2));
+  });
+  it("drops block when no room", () => {
+    expect(fitBrainBlock("x".repeat(100), 999999)).toBe("");
   });
 });

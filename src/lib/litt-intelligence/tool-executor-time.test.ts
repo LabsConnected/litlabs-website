@@ -86,7 +86,7 @@ describe("detectToolIntent — time routing", () => {
     expect(
       detectToolIntent("Search the web for the current time in London")?.tool,
     ).toBe("web_search");
-    expect(detectToolIntent("What time does the store open?")).toBeNull();
+    expect(detectToolIntent("What time does the store open?")?.tool).toBe("web_search");
     expect(detectToolIntent("What is the capital of France?")).toBeNull();
   });
 });
@@ -136,5 +136,14 @@ describe("detectAndExecuteTool — time execution", () => {
     expect(result.toolId).toBe("time");
     expect(result.text).toContain("won't guess");
     expect(result.text).not.toMatch(/\d{1,2}:\d{2}\s?(AM|PM)/);
+  });
+});
+
+describe("store hours intent", () => {
+  it("routes Best Buy hours to web search", async () => {
+    const { detectStoreHoursIntent, detectToolIntent } = await import("@/lib/litt-intelligence/tool-executor");
+    expect(detectStoreHoursIntent("what time does Best Buy open tomorrow")).toBe(true);
+    expect(detectToolIntent("what time does Best Buy open tomorrow")?.tool).toBe("web_search");
+    expect(detectStoreHoursIntent("what time is it")).toBe(false);
   });
 });

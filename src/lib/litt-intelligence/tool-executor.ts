@@ -556,10 +556,27 @@ export function extractWeatherDayOffset(message: string): number {
   return 0;
 }
 
+/**
+ * Store/business hours are live facts (Larry, 2026-12-26: "what time
+ * does Best Buy open tomorrow" fell through to the free model lanes,
+ * which failed the whole turn instead of searching). Route them to
+ * web search deterministically, like weather/time.
+ */
+export function detectStoreHoursIntent(message: string): boolean {
+  const lower = message.toLowerCase();
+  if (/\b(code|function|bug|error|build|deploy|component|typescript|python|node)\b/.test(lower)) return false;
+  return (
+    /\b(what time|when)\b[^?]*\b(open|opens|opening|close|closes|closing)\b/.test(lower) ||
+    /\b(hours|opening hours|business hours)\b[^?]*\b(for|at|of)\b/.test(lower) ||
+    /\bis\b[^?]*\bopen\b[^?]*\b(now|today|tomorrow|tonight)\b/.test(lower)
+  );
+}
+
 export function detectWebSearchIntent(message: string): boolean {
   const lower = message.toLowerCase();
   // Don't fire for weather queries (those are handled by weather tool)
   if (WEATHER_KEYWORDS.some((kw) => lower.includes(kw))) return false;
+  if (detectStoreHoursIntent(message)) return true;
   // Don't fire for coding/project queries
   if (/\b(code|function|bug|error|build|deploy|component|typescript|python|node)\b/i.test(lower)) return false;
   return WEB_SEARCH_KEYWORDS.some((kw) => lower.includes(kw));

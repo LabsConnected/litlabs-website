@@ -25,9 +25,30 @@ const BRAIN_WEBHOOK_URL =
   "https://n8n-production-313dbc71.up.railway.app/webhook/litt-brain-reader";
 const BRAIN_CACHE_TTL_MS = 5 * 60 * 1000;
 const BRAIN_FETCH_TIMEOUT_MS = 4000;
-// The Brain core is intentionally short (a few thousand characters in
-// practice); the cap only guards against a runaway response.
-const BRAIN_MAX_CHARS = 20000;
+// Free-lane budget (2026-12-26 live failure): Groq free caps a request
+// at 8,000 tokens; brain text at the old 20k-char cap pushed a Studio
+// turn to an estimated 9,613 tokens, Groq 413'd, Gemini 401'd and
+// OpenRouter-free 429'd — the whole turn died. Cap brain text hard and
+// fit the assembled block to the remaining prompt budget.
+const BRAIN_MAX_CHARS = 6000;
+
+/**
+ * Trim a brain block so baseChars + block fits the free-lane prompt
+ * budget (estimated tokens, chars/4 × 1.2 safety, matching llm.ts).
+ * Returns "" when no room — the turn proceeds without brain context
+ * rather than failing every free provider.
+ */
+export function fitBrainBlock(
+  block: string,
+  baseChars: number,
+  maxEstimatedTokens = 6500,
+): string {
+  if (!block) return "";
+  const maxChars = Math.floor((maxEstimatedTokens * 4) / 1.2);
+  const room = maxChars - baseChars;
+  if (room <= 0) return "";
+  return block.length <= room ? block : block.slice(0, room);
+}
 
 let cache: { text: string; fetchedAt: number } | null = null;
 

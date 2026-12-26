@@ -23,7 +23,7 @@ import { resolveCurrentProject } from "@/lib/projects/resolve-current-project";
 import { HOST_EXECUTION_UNAVAILABLE_MESSAGE } from "@/lib/projects/runtime-state";
 import { recallMemories, persistMemory, formatMemoryContext, harvestUserPreferences } from "@/lib/studio/memory-service";
 import { studioLog } from "@/lib/studio/logger";
-import { getBrainContextText } from "@/lib/brain-context";
+import { getBrainContextText, fitBrainBlock } from "@/lib/brain-context";
 import type { AgentSlug, MessageSource, MessageStatus } from "@/lib/studio/types";
 import { parseAgentSelection } from "@/lib/agent-selection";
 import { resolveRuntimeAgent, type RuntimeAgent } from "@/lib/agent-runtime";
@@ -1742,9 +1742,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       studioBrainBlock = null;
     }
   }
-  const brainBlock =
+  const brainBlock = fitBrainBlock(
     (brainText ? brainText + "\n\n" : "") +
-    (studioBrainBlock ? studioBrainBlock + "\n\n" : "");
+      (studioBrainBlock ? studioBrainBlock + "\n\n" : ""),
+    built.fullPrompt.length + runtimeContextBlock.length,
+  );
 
   // Media-show resolution (FR-056 follow-on, 2026-12-05): a plain
   // "show me <file>" request for an image that already exists in this

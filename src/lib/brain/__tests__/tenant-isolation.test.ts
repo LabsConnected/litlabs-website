@@ -25,6 +25,10 @@ const MIGRATION_STUDIO = path.resolve(
   process.cwd(),
   "supabase/migrations/20260728200000_command_studio_v12_conversations_memory.sql",
 );
+const MIGRATION_DRIFT_REPAIR = path.resolve(
+  process.cwd(),
+  "supabase/migrations/20261226170000_brain_prod_schema_drift_repair.sql",
+);
 
 describe("adversarial cross-customer isolation (service-role bypass)", () => {
   it("denies a cross-customer write even when serviceRole=true (RLS bypass is not a tenant grant)", () => {
@@ -285,5 +289,24 @@ describe("phase-2 legacy table isolation migration", () => {
     // same actor-scoped way as conversations, or it rejects the sync.
     expect(legacySql).toContain("CREATE OR REPLACE FUNCTION public.studio_messages_immutable_fields()");
     expect(legacySql).toContain("CREATE OR REPLACE FUNCTION public.studio_conversations_immutable_fields()");
+  });
+});
+
+describe("production schema-drift repair migration", () => {
+  const repairSql = readFileSync(MIGRATION_DRIFT_REPAIR, "utf8");
+  const legacySql = readFileSync(MIGRATION_LEGACY, "utf8");
+
+  it("adds every post-history column the Brain RPC bodies reference", () => {
+    // RPC bodies resolve columns at call time; production history stops
+    // 2026-11-26, so sources (20261203) may be absent there and every
+    // chat insert fails 42703 once direct-table fallback is revoked.
+    expect(legacySql).toContain("sources");
+    expect(repairSql).toMatch(/studio_conversation_messages[\s\S]*?ADD COLUMN IF NOT EXISTS sources jsonb/);
+    expect(repairSql).toMatch(/ADD COLUMN IF NOT EXISTS agent_mode text/);
+    expect(repairSql).toMatch(/studio_conversations[\s\S]*?ADD COLUMN IF NOT EXISTS active_agent_mode text/);
+  });
+
+  it("reloads the PostgREST schema cache after hand-applied DDL", () => {
+    expect(repairSql).toContain("NOTIFY pgrst, 'reload schema'");
   });
 });
