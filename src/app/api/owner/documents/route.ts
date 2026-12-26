@@ -25,6 +25,21 @@ const MIME_TO_FILE_TYPE: Record<string, string> = {
   "image/gif": "image",
 };
 
+/**
+ * Sanitizes a client-supplied filename before it is used to build a
+ * Supabase Storage object key. Mirrors src/app/api/upload/route.ts's
+ * uploadObjectPath() — strips anything that isn't alphanumeric, '.', '_'
+ * or '-' and caps the length, so a crafted name (e.g. containing `..` or
+ * `/`) can't escape the intended `owner/<id>/` prefix (Supabase Storage's
+ * client does not strip `..` segments on its own). Also guards against a
+ * name that sanitizes down to empty or to dots only (e.g. "..", "...")
+ * which would otherwise still resolve as a traversal segment.
+ */
+function sanitizeFileName(name: string): string {
+  const safe = name.replace(/[^a-zA-Z0-9._-]/g, "-").slice(-120);
+  return !safe || /^\.+$/.test(safe) ? "upload" : safe;
+}
+
 interface OwnerDocumentRow {
   id: string; title: string; storage_path: string; mime_type: string;
   file_type: string; category: string | null; tags: string[]; is_favorite: boolean;
@@ -122,7 +137,7 @@ export async function POST(req: NextRequest) {
   const duplicateOf = dupRows?.[0]?.id ?? null;
 
   const id = randomUUID();
-  const storagePath = `owner/${id}/${file.name}`;
+  const storagePath = `owner/${id}/${sanitizeFileName(file.name)}`;
   const { error: uploadError } = await sb.storage
     .from(OWNER_DOCUMENTS_BUCKET)
     .upload(storagePath, bytes, { contentType: file.type, upsert: false });

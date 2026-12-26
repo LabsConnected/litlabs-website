@@ -3,9 +3,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const ownerState = { isOwner: true };
+const authState: { userId: string | null } = { userId: "clerk-owner-1" };
 
 vi.mock("@/lib/auth", () => ({
-  auth: vi.fn(async () => ({ userId: "clerk-owner-1" })),
+  auth: vi.fn(async () => ({ userId: authState.userId })),
 }));
 vi.mock("@/lib/owner-identity", () => ({
   isOwnerClerkId: vi.fn(() => ownerState.isOwner),
@@ -28,10 +29,30 @@ function listReq() {
   );
 }
 
+function uploadForm(): FormData {
+  const form = new FormData();
+  form.append("title", "Copy");
+  form.append("file", new File(["same bytes"], "copy.md", { type: "text/markdown" }));
+  return form;
+}
+
+function postReq(form: FormData = uploadForm()) {
+  return POST(
+    new Request("https://x.test/api/owner/documents", { method: "POST", body: form }) as unknown as import("next/server").NextRequest,
+  );
+}
+
 describe("GET /api/owner/documents", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     ownerState.isOwner = true;
+    authState.userId = "clerk-owner-1";
+  });
+
+  it("returns 401 when there is no session", async () => {
+    authState.userId = null;
+    const res = await listReq();
+    expect(res.status).toBe(401);
   });
 
   it("returns 403 for a non-owner", async () => {
@@ -71,6 +92,19 @@ describe("POST /api/owner/documents", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     ownerState.isOwner = true;
+    authState.userId = "clerk-owner-1";
+  });
+
+  it("returns 401 when there is no session", async () => {
+    authState.userId = null;
+    const res = await postReq();
+    expect(res.status).toBe(401);
+  });
+
+  it("returns 403 for a non-owner", async () => {
+    ownerState.isOwner = false;
+    const res = await postReq();
+    expect(res.status).toBe(403);
   });
 
   it("flags but does not block a duplicate upload", async () => {
