@@ -416,6 +416,27 @@ export default function StudioPreviewPanel({
   const [selectedElement, setSelectedElement] = useState<PreviewSelection | null>(null);
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const moreButtonRef = useRef<HTMLButtonElement>(null);
+  // Escape ownership (PR #1376 review): CommandStudio's Board Escape
+  // handler defers to any open [role="menu"], but this menu's own
+  // onKeyDown only fires with focus inside it — focus stays on the
+  // More button after a click, so Escape dead-ended (menu stayed
+  // open, Board never closed). While open, the menu owns Escape at
+  // window capture: close, swallow the event so the Board handler
+  // does not also fire, and return focus to the More button. A
+  // second Escape then reaches the Board handler as before.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setMenuOpen(false);
+      moreButtonRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [menuOpen]);
   const [startPhase, setStartPhase] = useState<StartPhase>(null);
   // Serve mode reported by the runtime's status payloads (health-fix):
   // a production-build start gets the longer poll bound and the
@@ -1735,9 +1756,13 @@ export default function StudioPreviewPanel({
           */}
           <div className="truncate text-[9px] @max-[679px]:hidden" style={{ color: "var(--text-muted)" }} title={sourceSummary} data-testid="preview-source-summary">{sourceSummary}</div>
         </div>
-        {/* Device mode selector — compact */}
+        {/* Device mode selector — compact. Below 420px panel width it
+            leaves the row (PR #1376 review: at 320px its ~114px plus
+            refresh/maximize/More crowded the title to nothing and
+            clipped More at the card edge); the same three modes move
+            into the More menu there. */}
         {isLive && (
-          <div className="flex items-center gap-0.5 rounded-lg border p-0.5" style={{ borderColor: "var(--studio-border)" }}>
+          <div className="flex items-center gap-0.5 rounded-lg border p-0.5 @max-[420px]:hidden" style={{ borderColor: "var(--studio-border)" }} data-testid="preview-device-selector">
             {([
               { mode: "desktop" as const, icon: Monitor, label: "Desktop (1280×720)" },
               { mode: "tablet" as const, icon: Tablet, label: "Tablet (768×1024)" },
@@ -1931,6 +1956,7 @@ export default function StudioPreviewPanel({
             rendered below 680px panel width, where the inline twins hide. */}
         <button
           type="button"
+          ref={moreButtonRef}
           onClick={() => setMenuOpen((v) => !v)}
           className="grid min-h-9 min-w-9 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 @min-[680px]:hidden"
           style={{ color: "var(--text-muted)" }}
@@ -1948,6 +1974,7 @@ export default function StudioPreviewPanel({
               type="button"
               aria-label="Close preview actions menu"
               data-testid="preview-toolbar-menu-backdrop"
+              tabIndex={-1}
               className="fixed inset-0 z-10 cursor-default @min-[680px]:hidden"
               onClick={() => setMenuOpen(false)}
             />
@@ -1955,10 +1982,20 @@ export default function StudioPreviewPanel({
               role="menu"
               aria-label="Preview actions"
               data-testid="preview-toolbar-menu"
-              className="absolute right-2 top-[calc(100%+6px)] z-20 w-56 overflow-hidden rounded-xl border p-1 shadow-xl @min-[680px]:hidden"
+              className="absolute right-2 top-[calc(100%+6px)] z-20 w-56 max-w-[calc(100%-16px)] overflow-hidden rounded-xl border p-1 shadow-xl @min-[680px]:hidden"
               style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }}
-              onKeyDown={(e) => { if (e.key === "Escape") setMenuOpen(false); }}
             >
+              {/* Device modes live here below 420px panel width, where
+                  the inline selector leaves the row (see above). */}
+              {isLive && ([
+                { mode: "desktop" as const, icon: Monitor, label: "Desktop preview" },
+                { mode: "tablet" as const, icon: Tablet, label: "Tablet preview" },
+                { mode: "mobile" as const, icon: Smartphone, label: "Mobile preview" },
+              ]).map(({ mode, icon: Icon, label }) => (
+                <button key={mode} type="button" role="menuitemradio" data-testid={`preview-menu-device-${mode}`} aria-checked={deviceMode === mode} className="hidden min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium hover:bg-black/5 @max-[420px]:flex" style={{ color: "var(--text-primary)" }} onClick={() => { setMenuOpen(false); setDeviceMode(mode); }}>
+                  <Icon size={13} aria-hidden /> {label}{deviceMode === mode ? " ✓" : ""}
+                </button>
+              ))}
               {isLive && !lockSelection && (
                 <button type="button" role="menuitemcheckbox" data-testid="preview-menu-select" aria-checked={selectionMode} className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs font-medium hover:bg-black/5" style={{ color: "var(--text-primary)" }} onClick={() => { setMenuOpen(false); const next = !selectionMode; setSelectionMode(next); if (!next) { clearSelection(); postInspectorCommand("disable"); } else { attachSelection(); } }}>
                   <MousePointer2 size={13} aria-hidden /> {selectionMode ? "Element selection on" : "Select an element"}

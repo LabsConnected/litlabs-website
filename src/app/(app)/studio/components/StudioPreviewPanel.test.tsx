@@ -491,6 +491,37 @@ describe("StudioPreviewPanel", () => {
     expect(screen.queryByTestId("preview-toolbar-menu")).toBeNull();
   });
 
+  it("320px row + Escape ownership: device selector leaves the row, menu owns Escape from the More button (PR #1376 review)", async () => {
+    mockFetch(() => jsonResponse({ runtimeStatus: "ready", previewUrl: "/api/studio-projects/project-1/preview/proxy", runtimeError: null }));
+    render(<StudioPreviewPanel projectId="project-1" projectName="Demo" repositoryName={null} branch="main" workspaceStatus="ready" />);
+    await screen.findByTestId("preview-toolbar");
+    // At 320px the inline device selector (~114px) crowded the row
+    // and clipped More; below 420px panel width it hides and the
+    // modes move into the menu. Menu itself can never exceed panel.
+    expect(screen.getByTestId("preview-device-selector").className).toContain("@max-[420px]:hidden");
+    const more = screen.getByTestId("preview-toolbar-more");
+    more.focus();
+    fireEvent.click(more);
+    const menu = screen.getByTestId("preview-toolbar-menu");
+    expect(menu.className).toContain("max-w-[calc(100%-16px)]");
+    for (const mode of ["desktop", "tablet", "mobile"]) {
+      const item = screen.getByTestId(`preview-menu-device-${mode}`);
+      expect(item.className).toContain("hidden");
+      expect(item.className).toContain("@max-[420px]:flex");
+    }
+    fireEvent.click(screen.getByTestId("preview-menu-device-mobile"));
+    expect(screen.queryByTestId("preview-toolbar-menu")).toBeNull();
+    fireEvent.click(more);
+    expect(screen.getByTestId("preview-menu-device-mobile").getAttribute("aria-checked")).toBe("true");
+    // Escape with focus on More (where a click leaves it) closes the
+    // menu and returns focus — previously it dead-ended: the Board
+    // handler deferred to the open menu and the menu never saw it.
+    more.focus();
+    fireEvent.keyDown(more, { key: "Escape" });
+    expect(screen.queryByTestId("preview-toolbar-menu")).toBeNull();
+    expect(document.activeElement).toBe(more);
+  });
+
   describe("workspace content truth gate (preview must not auto-start early)", () => {
     it("does not auto-start while workspace truth is still unresolved", async () => {
       let postCount = 0;
