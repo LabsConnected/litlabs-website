@@ -632,16 +632,46 @@ export function fitUntouchedDesktopPanels(
   // instead; side-by-side splits never squeeze the secondary below
   // the panel minimum width.
   const stacked = usableW < BOARD_MIN_PANEL_WIDTH * 2 + DESKTOP_FIT_GAP;
-  const previewStackH = Math.round((height - DESKTOP_FIT_GAP) * 0.58);
-  const previewTripleH = Math.round((height - DESKTOP_FIT_GAP * 2) * 0.5);
-  const secondaryTripleH = Math.round((height - DESKTOP_FIT_GAP * 2 - previewTripleH) / 2);
+  // Height floor (PR #1375 short-height claim): the store clamps
+  // every committed rect to BOARD_MIN_PANEL_HEIGHT, so a stacked
+  // tile shorter than the floor GROWS on commit and overlaps its
+  // neighbour — the game triple at a 498x500 Board tiled World and
+  // Media at 107px, clamped to 120px over each other. Every share
+  // below floors at the panel minimum; Preview (the largest share)
+  // gives up height first, and when the Board is too short for the
+  // floored stack at all the stack extends past the bottom edge
+  // for the opening camera to frame instead of overlapping.
+  const previewStackH = Math.min(
+    Math.max(BOARD_MIN_PANEL_HEIGHT, Math.round((height - DESKTOP_FIT_GAP) * 0.58)),
+    Math.max(BOARD_MIN_PANEL_HEIGHT, height - DESKTOP_FIT_GAP - BOARD_MIN_PANEL_HEIGHT),
+  );
+  const secondaryStackH = Math.max(
+    BOARD_MIN_PANEL_HEIGHT,
+    height - DESKTOP_FIT_GAP - previewStackH,
+  );
+  const previewTripleShare = Math.round((height - DESKTOP_FIT_GAP * 2) * 0.5);
+  const secondaryTripleH = Math.max(
+    BOARD_MIN_PANEL_HEIGHT,
+    Math.round((height - DESKTOP_FIT_GAP * 2 - previewTripleShare) / 2),
+  );
+  const previewTripleH = Math.max(
+    BOARD_MIN_PANEL_HEIGHT,
+    height - DESKTOP_FIT_GAP * 2 - secondaryTripleH * 2,
+  );
   const previewW = Math.min(
     Math.round((usableW - DESKTOP_FIT_GAP) * 0.58),
     usableW - DESKTOP_FIT_GAP - BOARD_MIN_PANEL_WIDTH,
   );
   const secondaryW = usableW - DESKTOP_FIT_GAP - previewW;
   const secondaryX = originX + DESKTOP_FIT_MARGIN + previewW + DESKTOP_FIT_GAP;
-  const secondarySplitH = Math.round((height - DESKTOP_FIT_GAP) * 0.62);
+  const secondarySplitH = Math.min(
+    Math.max(BOARD_MIN_PANEL_HEIGHT, Math.round((height - DESKTOP_FIT_GAP) * 0.62)),
+    Math.max(BOARD_MIN_PANEL_HEIGHT, height - DESKTOP_FIT_GAP - BOARD_MIN_PANEL_HEIGHT),
+  );
+  const mediaSplitH = Math.max(
+    BOARD_MIN_PANEL_HEIGHT,
+    height - DESKTOP_FIT_GAP - secondarySplitH,
+  );
   // The exact tiles this fit produces for the current area, per
   // role. Recognizing them (not only the caller's fittedRects
   // memory) keeps a persisted tile eligible after a reload, when
@@ -664,7 +694,7 @@ export function fitUntouchedDesktopPanels(
           x: originX + DESKTOP_FIT_MARGIN,
           y: y + previewStackH + DESKTOP_FIT_GAP,
           width: usableW,
-          height: height - DESKTOP_FIT_GAP - previewStackH,
+          height: secondaryStackH,
         },
         {
           x: originX + DESKTOP_FIT_MARGIN,
@@ -680,13 +710,13 @@ export function fitUntouchedDesktopPanels(
           x: secondaryX,
           y: y + secondarySplitH + DESKTOP_FIT_GAP,
           width: secondaryW,
-          height: height - DESKTOP_FIT_GAP - secondarySplitH,
+          height: mediaSplitH,
         },
         {
           x: originX + DESKTOP_FIT_MARGIN,
           y: y + previewTripleH + DESKTOP_FIT_GAP * 2 + secondaryTripleH,
           width: usableW,
-          height: height - DESKTOP_FIT_GAP * 2 - previewTripleH - secondaryTripleH,
+          height: secondaryTripleH,
         },
       ];
     }
@@ -884,9 +914,7 @@ export function fitUntouchedDesktopPanels(
           x: originX + DESKTOP_FIT_MARGIN,
           y: y + (tertiary ? previewTripleH : previewStackH) + DESKTOP_FIT_GAP,
           width: usableW,
-          height: tertiary
-            ? secondaryTripleH
-            : height - DESKTOP_FIT_GAP - previewStackH,
+          height: tertiary ? secondaryTripleH : secondaryStackH,
         },
       }
     : {
@@ -904,13 +932,13 @@ export function fitUntouchedDesktopPanels(
           x: originX + DESKTOP_FIT_MARGIN,
           y: y + previewTripleH + DESKTOP_FIT_GAP * 2 + secondaryTripleH,
           width: usableW,
-          height: height - DESKTOP_FIT_GAP * 2 - previewTripleH - secondaryTripleH,
+          height: secondaryTripleH,
         }
       : {
           x: secondaryX,
           y: y + secondaryH + DESKTOP_FIT_GAP,
           width: secondaryW,
-          height: height - DESKTOP_FIT_GAP - secondaryH,
+          height: mediaSplitH,
         };
   }
   // A third open window already sitting in the tile area keeps its
