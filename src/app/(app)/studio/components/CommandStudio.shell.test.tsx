@@ -544,9 +544,11 @@ describe("Hybrid shell — chat column left, board right", () => {
     for (const label of ["Preview","Files","Code","Media","Browser","Terminal","Deploy","Focus"]) {
       expect(rail.textContent).toContain(label);
     }
-    // Rail sits right of the divider, never covering its drag surface.
-    expect(rail.className).toContain("left-3");
-    expect(rail.className).not.toContain("right-1");
+    // Rail is an in-flow strip: reserves its own width, never overlays
+    // the divider drag surface or blocks the Preview beneath it.
+    expect(rail.className).toContain("relative");
+    expect(rail.className).toContain("shrink-0");
+    expect(rail.className).not.toContain("absolute");
   });
 
   it("PR #1373: divider drag ends on pointercancel — no resize after release", async () => {
@@ -656,7 +658,8 @@ describe("Hybrid shell — chat column left, board right", () => {
   it("PR #1375 family: Escape exits focus to split, rail stays visible", async () => {
     await renderStudioShell();
     fireEvent.click(screen.getByTestId("studio-preview-focus-toggle"));
-    expect(screen.getByTestId("studio-board-rail").className).toContain("left-2");
+    expect(screen.getByTestId("studio-board-rail").className).not.toContain("absolute");
+    expect(screen.getByTestId("studio-preview-focus-toggle").textContent).toContain("Exit focus");
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.getByTestId("studio-hybrid-chat-column").className).not.toContain("hidden");
     expect(screen.getByTestId("studio-hybrid-board-region").className).not.toContain("hidden");

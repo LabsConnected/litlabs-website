@@ -5327,7 +5327,10 @@ function CommandStudioContent() {
                       }
                     }}
                   />
-                  <div data-testid="studio-board-rail" aria-label="Board tools" className={`absolute top-1/2 z-40 flex -translate-y-1/2 flex-col gap-1.5 ${previewFocus ? "left-2 items-start" : "left-3 items-start"}`}>
+                  </div>
+                )}
+                {!boardNarrow && (
+                  <div data-testid="studio-board-rail" aria-label="Board tools" className="relative z-40 flex shrink-0 flex-col items-stretch justify-center gap-1.5 px-1.5">
                     {([
                       ["preview", Eye, "Open Preview"],
                       ["files", FolderOpen, "Open Files"],
@@ -5337,15 +5340,14 @@ function CommandStudioContent() {
                       ["terminal", Terminal, "Open Terminal"],
                       ["deploy", Rocket, "Open Deploy"],
                     ] as const).map(([id, Icon, label]) => (
-                      <button key={id} type="button" data-testid={`studio-summon-${id}`} aria-label={label} title={label} className="flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 text-[12px] font-bold text-white/85 shadow-lg backdrop-blur hover:bg-black/75 hover:text-white" onClick={() => summonBoardPanel(id)}>
+                      <button key={id} type="button" data-testid={`studio-summon-${id}`} aria-label={label} title={label} className="flex h-9 w-full items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 text-[12px] font-bold text-white/85 shadow-lg backdrop-blur hover:bg-black/75 hover:text-white" onClick={() => summonBoardPanel(id)}>
                         <Icon size={15} aria-hidden />
                         <span>{label.replace("Open ","")}</span>
                       </button>
                     ))}
-                    <button type="button" data-testid="studio-preview-focus-toggle" aria-label={previewFocus ? "Exit Preview focus" : "Focus Preview"} aria-pressed={previewFocus} title={previewFocus ? "Exit Preview focus" : "Focus Preview"} className="flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 text-[12px] font-bold text-white/85 shadow-lg backdrop-blur hover:bg-black/75 hover:text-white" onClick={() => { if (!previewFocus) { summonBoardPanel("preview"); dispatchWorkspace({ type: "FOCUS_TOOL" }); } else dispatchWorkspace({ type: "EXIT_FOCUS" }); }}>
+                    <button type="button" data-testid="studio-preview-focus-toggle" aria-label={previewFocus ? "Exit Preview focus" : "Focus Preview"} aria-pressed={previewFocus} title={previewFocus ? "Exit Preview focus" : "Focus Preview"} className="flex h-9 w-full items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 text-[12px] font-bold text-white/85 shadow-lg backdrop-blur hover:bg-black/75 hover:text-white" onClick={() => { if (!previewFocus) { summonBoardPanel("preview"); dispatchWorkspace({ type: "FOCUS_TOOL" }); } else dispatchWorkspace({ type: "EXIT_FOCUS" }); }}>
                       <Eye size={15} aria-hidden /><span>{previewFocus ? "Exit focus" : "Focus"}</span>
                     </button>
-                  </div>
                   </div>
                 )}
                 <div

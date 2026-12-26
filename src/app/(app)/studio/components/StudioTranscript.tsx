@@ -1256,14 +1256,18 @@ export default function StudioTranscript({
                 {isCollapsible && (
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      // Expanding is reading, not following the tail:
+                      // unpin so the resize observer does not jump
+                      // past the newly revealed text to the bottom.
+                      if (!longExpanded) scrollPinnedRef.current = false;
                       setExpandedLongIds((prev) => {
                         const next = new Set(prev);
                         if (next.has(key)) next.delete(key);
                         else next.add(key);
                         return next;
-                      })
-                    }
+                      });
+                    }}
                     className="inline-flex min-h-11 items-center px-1 text-[11px] font-bold transition hover:opacity-80 lg:hidden"
                     style={{ color: "var(--litt-primary)" }}
                     aria-expanded={longExpanded}
