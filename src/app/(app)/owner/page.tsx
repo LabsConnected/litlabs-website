@@ -5,6 +5,7 @@ export const dynamic = "force-dynamic";
 import { useCallback, useEffect, useState } from "react";
 import { useTheme } from "@/context/ThemeContext";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
+import { OverviewTiles } from "./_components/overview/OverviewTiles";
 
 // ── Types ──
 
@@ -199,39 +200,23 @@ export default function OwnerConsole() {
   // resolution window so the console doesn't flash before the session loads.
   if (!isLoaded || !isSignedIn) {
     return (
-      <div
-        className="min-h-screen grid place-items-center"
-        style={{ backgroundColor: T.bgColor, color: T.textMuted }}
-      >
+      <div className="min-h-screen grid place-items-center" style={{ color: T.textMuted }}>
         Loading Owner Console...
       </div>
     );
   }
 
   return (
-    <div
-      className="min-h-screen p-4 sm:p-6"
-      style={{
-        background: `radial-gradient(circle at 10% 0%, ${T.accentColor}14, transparent 30%), radial-gradient(circle at 90% 10%, ${T.headerColor}12, transparent 28%), linear-gradient(180deg, ${T.bgColor}, ${T.boxBg})`,
-        color: T.textColor,
-      }}
-    >
-      <div className="mx-auto flex min-h-screen max-w-4xl flex-col gap-4">
-        <header
-          className="rounded-3xl border px-5 py-4 sm:px-6"
-          style={{
-            backgroundColor: T.boxBg + "78",
-            borderColor: T.borderColor + "24",
-          }}
-        >
-          <div className="text-[10px] font-black uppercase tracking-[0.24em]" style={{ color: T.textMuted }}>
-            Owner Console
-          </div>
-          <div className="mt-1 text-2xl font-black sm:text-3xl">Automation & Integrations</div>
-        </header>
+    <div className="flex flex-col gap-4">
+      <header className="rounded-3xl border px-5 py-4 sm:px-6" style={{ backgroundColor: "var(--dash-surface)", borderColor: "var(--dash-border)" }}>
+        <div className="text-[10px] font-black uppercase tracking-[0.24em]" style={{ color: "var(--dash-text-muted)" }}>
+          Owner Command Center
+        </div>
+        <div className="mt-1 text-2xl font-black sm:text-3xl" style={{ color: "var(--dash-text-primary)" }}>Overview</div>
+      </header>
 
-        <N8nStatusCard />
-      </div>
+      <N8nStatusCard />
+      <OverviewTiles />
     </div>
   );
 }
