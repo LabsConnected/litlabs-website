@@ -1054,8 +1054,8 @@ describe("StudioTranscript — Signature chat surfaces (chat beauty, 2026-11-11)
       />,
     );
 
-    const userBubble = screen.getByText("Build a landing page").closest(".rounded-2xl") as HTMLElement;
-    const assistantBubble = screen.getByText("I'm ready to help.").closest(".rounded-2xl") as HTMLElement;
+    const userBubble = screen.getByText("Build a landing page").closest(".rounded-3xl") as HTMLElement;
+    const assistantBubble = screen.getByText("I'm ready to help.").closest(".rounded-3xl") as HTMLElement;
     expect(userBubble.style.backgroundColor).not.toContain("20, 15, 31");
     expect(assistantBubble.style.backgroundColor).not.toContain("20, 15, 31");
     expect(assistantBubble.style.backgroundColor).toBe("var(--studio-card)");

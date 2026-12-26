@@ -544,6 +544,9 @@ describe("Hybrid shell — chat column left, board right", () => {
     for (const label of ["Preview","Files","Code","Media","Browser","Terminal","Deploy","Focus"]) {
       expect(rail.textContent).toContain(label);
     }
+    // Rail sits right of the divider, never covering its drag surface.
+    expect(rail.className).toContain("left-3");
+    expect(rail.className).not.toContain("right-1");
   });
 
   it("PR #1373: divider drag ends on pointercancel — no resize after release", async () => {

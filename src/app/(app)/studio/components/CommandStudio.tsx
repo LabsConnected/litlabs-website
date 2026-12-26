@@ -5327,7 +5327,7 @@ function CommandStudioContent() {
                       }
                     }}
                   />
-                  <div data-testid="studio-board-rail" aria-label="Board tools" className={`absolute top-1/2 z-40 flex -translate-y-1/2 flex-col gap-1.5 ${previewFocus ? "left-2 items-start" : "right-1 items-end"}`}>
+                  <div data-testid="studio-board-rail" aria-label="Board tools" className={`absolute top-1/2 z-40 flex -translate-y-1/2 flex-col gap-1.5 ${previewFocus ? "left-2 items-start" : "left-3 items-start"}`}>
                     {([
                       ["preview", Eye, "Open Preview"],
                       ["files", FolderOpen, "Open Files"],
