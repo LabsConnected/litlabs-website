@@ -447,21 +447,79 @@ describe("StudioPreviewPanel", () => {
     });
   });
 
-  it("header toolbar scrolls horizontally so action buttons stay reachable on narrow phones", async () => {
+  it("narrow toolbar: no hidden scroll strip — secondary actions move into a labeled More menu (live defect 2026-12-25)", async () => {
     mockFetch(() => jsonResponse({ runtimeStatus: "ready", previewUrl: "/api/studio-projects/project-1/preview/proxy", runtimeError: null }));
     render(<StudioPreviewPanel projectId="project-1" projectName="Demo" repositoryName={null} branch="main" workspaceStatus="ready" />);
 
     const toolbar = await screen.findByTestId("preview-toolbar");
-    // The row holds the runtime badge, device-mode buttons, refresh,
-    // restart, stop, copy-URL and maximize — on a 390px phone these
-    // overflow, so the toolbar must scroll instead of clipping them.
-    expect(toolbar.className).toContain("overflow-x-auto");
-    // The action buttons must not shrink away when the row overflows.
-    for (const testid of ["preview-refresh", "preview-restart", "preview-stop", "preview-copy-url", "preview-maximize"]) {
+    // The old overflow-x-auto + no-scrollbar strip crowded/truncated
+    // the title and hid actions off-screen with no affordance.
+    expect(toolbar.className).not.toContain("overflow-x-auto");
+    expect(toolbar.className).not.toContain("no-scrollbar");
+    // Panel is the container-query context; below 680px panel width
+    // every secondary inline action hides and the More button shows.
+    expect(screen.getByTestId("studio-preview-panel").className).toContain("@container");
+    for (const testid of ["preview-select", "preview-restart", "preview-stop", "preview-copy-url", "publish-button", "preview-export", "preview-secrets-toggle"]) {
       const btn = toolbar.querySelector(`[data-testid="${testid}"]`);
       expect(btn, testid).toBeTruthy();
-      expect(btn!.className).toContain("shrink-0");
+      expect(btn!.className).toContain("@max-[679px]:hidden");
     }
+    // Primary row stays: refresh + maximize never hide.
+    for (const testid of ["preview-refresh", "preview-maximize"]) {
+      const btn = toolbar.querySelector(`[data-testid="${testid}"]`);
+      expect(btn!.className).not.toContain("@max-[679px]:hidden");
+    }
+    const more = screen.getByTestId("preview-toolbar-more");
+    expect(more.className).toContain("@min-[680px]:hidden");
+    // Menu carries the same actions, labeled; choosing one runs it
+    // (secrets editor opens) and closes the menu.
+    expect(screen.queryByTestId("preview-toolbar-menu")).toBeNull();
+    fireEvent.click(more);
+    const menu = screen.getByTestId("preview-toolbar-menu");
+    for (const label of ["Copy preview URL", "Publish site", "Export project ZIP", "Project secrets"]) {
+      expect(menu).toHaveTextContent(label);
+    }
+    fireEvent.click(screen.getByTestId("preview-menu-secrets"));
+    await waitFor(() => {
+      expect(screen.getByTestId("preview-secrets-section")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("preview-toolbar-menu")).toBeNull();
+    // Backdrop dismisses without running anything.
+    fireEvent.click(more);
+    expect(screen.getByTestId("preview-toolbar-menu")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("preview-toolbar-menu-backdrop"));
+    expect(screen.queryByTestId("preview-toolbar-menu")).toBeNull();
+  });
+
+  it("320px row + Escape ownership: device selector leaves the row, menu owns Escape from the More button (PR #1376 review)", async () => {
+    mockFetch(() => jsonResponse({ runtimeStatus: "ready", previewUrl: "/api/studio-projects/project-1/preview/proxy", runtimeError: null }));
+    render(<StudioPreviewPanel projectId="project-1" projectName="Demo" repositoryName={null} branch="main" workspaceStatus="ready" />);
+    await screen.findByTestId("preview-toolbar");
+    // At 320px the inline device selector (~114px) crowded the row
+    // and clipped More; below 420px panel width it hides and the
+    // modes move into the menu. Menu itself can never exceed panel.
+    expect(screen.getByTestId("preview-device-selector").className).toContain("@max-[420px]:hidden");
+    const more = screen.getByTestId("preview-toolbar-more");
+    more.focus();
+    fireEvent.click(more);
+    const menu = screen.getByTestId("preview-toolbar-menu");
+    expect(menu.className).toContain("max-w-[calc(100%-16px)]");
+    for (const mode of ["desktop", "tablet", "mobile"]) {
+      const item = screen.getByTestId(`preview-menu-device-${mode}`);
+      expect(item.className).toContain("hidden");
+      expect(item.className).toContain("@max-[420px]:flex");
+    }
+    fireEvent.click(screen.getByTestId("preview-menu-device-mobile"));
+    expect(screen.queryByTestId("preview-toolbar-menu")).toBeNull();
+    fireEvent.click(more);
+    expect(screen.getByTestId("preview-menu-device-mobile").getAttribute("aria-checked")).toBe("true");
+    // Escape with focus on More (where a click leaves it) closes the
+    // menu and returns focus — previously it dead-ended: the Board
+    // handler deferred to the open menu and the menu never saw it.
+    more.focus();
+    fireEvent.keyDown(more, { key: "Escape" });
+    expect(screen.queryByTestId("preview-toolbar-menu")).toBeNull();
+    expect(document.activeElement).toBe(more);
   });
 
   describe("workspace content truth gate (preview must not auto-start early)", () => {
