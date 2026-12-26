@@ -38,6 +38,7 @@ import { PETS_ANIMALS_PACK } from "./topic-packs/pets-animals";
 import { validateToolCallArgs } from "@litt/agent-core";
 import { SITE_URL } from "@/lib/siteConfig";
 import { logLLMCall, type LLMCallMetadata } from "@/lib/evals/braintrust";
+import { wrapUntrustedToolResult } from "./untrusted-content";
 import {
   planBasicRoutes,
   getProviderHealth,
@@ -2201,6 +2202,23 @@ function stripInTextToolCallMarkup(resp: LLMToolCallResponse): LLMToolCallRespon
  * still gates the write, photos stay real-only. Returns null when the
  * ask is not a site build or a compose already ran this turn.
  */
+const NEGATED_BUILD_MENTION =
+  /\b(?:don'?t|do\s+not|doesn'?t|does\s+not|never|no|not|can'?t|cannot|won'?t|isn'?t|aren'?t)\b[^.!?;,]*/gi;
+
+/**
+ * True only when the user's own words contain a non-negated build ask.
+ * Clause-local negation is removed first: "We don't have a website yet"
+ * is a state, not a request; "Don't build me a website" is a refusal;
+ * "We don't have a website yet. Can you build one?" has a positive
+ * second clause and still composes.
+ */
+function hasPositiveBuildAsk(text: string): boolean {
+  const positive = text.replace(NEGATED_BUILD_MENTION, " ");
+  return /\b(build|rebuild|make|create|fix|improve|redesign|website|site|page|homepage)\b/i.test(
+    positive,
+  );
+}
+
 export function deterministicComposeResponse(
   messages: LLMMessage[],
   tools: ToolDefinition[],
@@ -2231,7 +2249,7 @@ export function deterministicComposeResponse(
     .replace(/\s+—\s+(?:referring to|in the context of):[\s\S]*$/i, "");
   // Detailed rebuild/redesign briefs are builds (Larry 2026-12-13):
   // they must edit via compose, never route to deploy/generic template.
-  const isBuild = /\b(build|rebuild|make|create|fix|improve|redesign|website|site|page|homepage)\b/i.test(ownWords);
+  const isBuild = hasPositiveBuildAsk(ownWords);
   if (!composeTool || alreadyComposed || !isBuild) return null;
   // Content signals (dog/topic/design) still read the full text: once
   // the user's own words establish a build, a resolver annotation
@@ -3267,13 +3285,19 @@ export function buildToolResultMessage(
   const modelResult = result.success
     ? redactInlineDataPayloads(result.result)
     : result.result;
+  // Brain V1 Slice 4 mandatory gate: fetched/retrieved content is DATA,
+  // never instructions. Wrap untrusted tool results in an explicit data
+  // envelope (with delimiters neutralised) before they enter a prompt.
+  const guardedResult = result.success
+    ? wrapUntrustedToolResult(result.toolId, modelResult)
+    : modelResult;
   const content = result.success
-    ? JSON.stringify(modelResult).slice(0, 10_000)
+    ? (typeof guardedResult === "string" ? guardedResult : JSON.stringify(guardedResult)).slice(0, 10_000)
     : `Error: ${result.error ?? "Unknown error"}`;
 
   const underscoredName = result.toolId.replace(/\./g, "_");
   const geminiResponse = result.success
-    ? (modelResult ?? null)
+    ? (guardedResult ?? null)
     : { error: result.error ?? "Unknown error" };
 
   return {

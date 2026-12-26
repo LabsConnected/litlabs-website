@@ -9,6 +9,7 @@ import {
   listMessages,
   insertMessage,
   updateMessageStatus,
+  updateConversationFields,
   touchStreamingMessage,
 } from "@/lib/studio/conversation-service";
 import { resolveAgent, isValidAgentSlug } from "@/lib/studio/agent-registry";
@@ -516,12 +517,13 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   if (!userMessage) {
     // Rollback the revision increment so the conversation isn't bricked
     // (every retry would otherwise get a 409 "Stale revision").
-    await admin
-      .from("studio_conversations")
-      .update({ revision: expectedRevision })
-      .eq("id", conversation.id)
-      .eq("owner_id", userId)
-      .eq("revision", newRevision);
+    await updateConversationFields(
+      admin,
+      conversation.id,
+      userId,
+      { revision: expectedRevision },
+      { matchRevision: newRevision },
+    );
     return NextResponse.json(
       { error: "Failed to insert message", detail: insertError || undefined },
       { status: 500 },
@@ -1393,11 +1395,9 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // without an authorization, any would-be change already stopped at
   // a 409 above.
   if (effectiveProjectId && effectiveProjectId !== boundProjectId) {
-    await admin
-      .from("studio_conversations")
-      .update({ project_id: effectiveProjectId })
-      .eq("id", conversation.id)
-      .eq("owner_id", userId);
+    await updateConversationFields(admin, conversation.id, userId, {
+      project_id: effectiveProjectId,
+    });
   }
 
   // The ONE project identity for this run's execution (step 5). Every
@@ -1730,7 +1730,21 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // timeout, non-200), and the turn then proceeds exactly as before —
   // no user-visible error, no paid fallback.
   const brainText = await getBrainContextText().catch(() => null);
-  const brainBlock = brainText ? brainText + "\n\n" : "";
+  // Brain V1 RC: cross-session planner + evidence block, gated OFF by
+  // default (LITT_BRAIN_V1_STUDIO_BLOCK=1) and fail-soft — dynamic import
+  // only when enabled, so the default turn is byte-identical to before.
+  let studioBrainBlock: string | null = null;
+  if (process.env.LITT_BRAIN_V1_STUDIO_BLOCK === "1" && runProjectId) {
+    try {
+      const { getStudioBrainBlock } = await import("@/lib/brain/studio-brain-block");
+      studioBrainBlock = await getStudioBrainBlock(userId, runProjectId);
+    } catch {
+      studioBrainBlock = null;
+    }
+  }
+  const brainBlock =
+    (brainText ? brainText + "\n\n" : "") +
+    (studioBrainBlock ? studioBrainBlock + "\n\n" : "");
 
   // Media-show resolution (FR-056 follow-on, 2026-12-05): a plain
   // "show me <file>" request for an image that already exists in this
@@ -2486,6 +2500,24 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       (livenessTimer as { unref?: () => void }).unref?.();
 
       let assistantText = "";
+      // Brain V1 final-text claim verification (both lanes below): check
+      // status claims against the project's stored release-state evidence
+      // before the answer is persisted and sent in `done`. Fail-soft and
+      // idempotent — no evidence or any error leaves the text unchanged.
+      let claimEvidencePromise: Promise<import("@/lib/litt-intelligence/claim-verification").EvidenceRecord[]> | null = null;
+      const applyFinalClaims = async (text: string): Promise<{ text: string; appended: string | null }> => {
+        if (!text.trim() || !runProjectId) return { text, appended: null };
+        try {
+          const { applyFinalClaimCheck, loadFinalClaimEvidence } = await import("@/lib/brain/final-claim-check");
+          if (!claimEvidencePromise) {
+            claimEvidencePromise = loadFinalClaimEvidence(userId, runProjectId, ctx?.projectName ?? "project");
+          }
+          const evidence = await claimEvidencePromise;
+          return applyFinalClaimCheck(text, evidence);
+        } catch {
+          return { text, appended: null };
+        }
+      };
       // Actual provider that produced the last model response — surfaced
       // through model_routing events from the provider-neutral router.
       let routedProvider = "auto";
@@ -3004,6 +3036,15 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
         // failure-honest — no success imagery pasted onto them.
         if (mediaShowHit && finalMessageStatus === "completed") {
           assistantText = appendMediaShowToFinalText(assistantText, mediaShowHit);
+        }
+
+        // Brain V1 claim verification (V2 lane): correct any status claim
+        // that stored evidence contradicts or does not prove, before the
+        // text is persisted and sent in `done`.
+        const v2ClaimCheck = await applyFinalClaims(assistantText);
+        if (v2ClaimCheck.text !== assistantText) {
+          assistantText = v2ClaimCheck.text;
+          if (v2ClaimCheck.appended) safeEvent({ type: "text", text: v2ClaimCheck.appended });
         }
 
         // Sources channel (Round 2 diagnosis, defect 2): the loop
@@ -3585,6 +3626,17 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               // settled message includes the image without a reload.
               assistantText = extended;
               safeEvent({ type: "text", text: `\n\n${mediaShowMarkdown(mediaShowHit)}` });
+            }
+          }
+          // Brain V1 claim verification (V1 lane): same evidence check as
+          // V2, before persistence and the done event; keep assistantText
+          // identical to the persisted record.
+          if (v1FinalContent) {
+            const v1ClaimCheck = await applyFinalClaims(v1FinalContent);
+            if (v1ClaimCheck.text !== v1FinalContent) {
+              v1FinalContent = v1ClaimCheck.text;
+              assistantText = v1FinalContent;
+              if (v1ClaimCheck.appended) safeEvent({ type: "text", text: v1ClaimCheck.appended });
             }
           }
           // Sources persist through the finalize write (fifth

@@ -44,6 +44,13 @@ const mockFetch = vi.fn();
 
 vi.stubGlobal("fetch", mockFetch);
 
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
 function mockGeocodeResponse(name: string, lat: number, lon: number) {
   return {
     results: [
@@ -111,10 +118,7 @@ describe("LiTT Weather Tool", () => {
 
   it("fetches weather using lat/lon from context", async () => {
     const ctx = makeCtx();
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => mockCurrentWeatherResponse(25, 1),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse(mockCurrentWeatherResponse(25, 1)));
 
     const result = await fetchWeatherForUser(ctx);
     expect(result.success).toBe(true);
@@ -137,14 +141,8 @@ describe("LiTT Weather Tool", () => {
       },
     });
     mockFetch
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => mockGeocodeResponse("Tokyo", 35.68, 139.69),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => mockCurrentWeatherResponse(30, 0),
-      });
+      .mockResolvedValueOnce(jsonResponse(mockGeocodeResponse("Tokyo", 35.68, 139.69)))
+      .mockImplementation(async () => jsonResponse(mockCurrentWeatherResponse(30, 0)));
 
     const result = await fetchWeatherForUser(ctx);
     expect(result.success).toBe(true);
@@ -165,10 +163,7 @@ describe("LiTT Weather Tool", () => {
         source: "manual_city",
       },
     });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ results: [] }),
-    });
+    mockFetch.mockResolvedValueOnce(jsonResponse({ results: [] }));
 
     const result = await fetchWeatherForUser(ctx);
     expect(result.success).toBe(false);
@@ -179,11 +174,7 @@ describe("LiTT Weather Tool", () => {
 
   it("returns error when weather API fails", async () => {
     const ctx = makeCtx();
-    mockFetch.mockResolvedValueOnce({
-      ok: false,
-      status: 500,
-      json: async () => ({}),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse({}, 500));
 
     const result = await fetchWeatherForUser(ctx);
     expect(result.success).toBe(false);
@@ -194,10 +185,7 @@ describe("LiTT Weather Tool", () => {
 
   it("uses celsius when user preference is celsius", async () => {
     const ctx = makeCtx({ temperatureUnit: "celsius" });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => mockCurrentWeatherResponse(25, 1),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse(mockCurrentWeatherResponse(25, 1)));
 
     const result = await fetchWeatherForUser(ctx);
     expect(result.success).toBe(true);
@@ -226,10 +214,7 @@ describe("LiTT Weather Tool", () => {
     const ctx = makeCtx({
       capabilities: { "weather.current": "ready", "weather.daily": "ready" },
     });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => mockDailyWeatherResponse(),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse(mockDailyWeatherResponse()));
 
     const result = await fetchWeatherForUser(ctx, {
       type: "daily",
@@ -256,10 +241,7 @@ describe("LiTT Weather Tool", () => {
     const ctx = makeCtx({
       capabilities: { "weather.current": "ready", "weather.daily": "ready" },
     });
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      json: async () => mockDailyWeatherResponse(),
-    });
+    mockFetch.mockImplementation(async () => jsonResponse(mockDailyWeatherResponse()));
 
     const result = await fetchWeatherForUser(ctx, {
       type: "daily",

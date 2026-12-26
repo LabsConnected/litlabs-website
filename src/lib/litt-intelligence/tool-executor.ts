@@ -905,6 +905,39 @@ export function detectToolIntent(
 /* ── Tool execution ─────────────────────────────────────────────── */
 
 /**
+ * Brain V1 live-check retention wiring (Slice 5 store, Slice 6 reader).
+ * Gated OFF by default (LITT_BRAIN_V1_LIVE_CHECKS=1): brain_live_checks
+ * does not exist until its migration is applied. Fail-soft and dynamic
+ * import only when enabled, so the default turn is unchanged. Stores
+ * capability + target + timestamp + a short first-line summary — never
+ * the raw user message (saveLiveCheck also runs the canonical secret
+ * scan over the payload).
+ */
+async function recordLiveCheckBestEffort(
+  userId: string,
+  capability: string,
+  result: ToolExecutionResult,
+): Promise<void> {
+  if (process.env.LITT_BRAIN_V1_LIVE_CHECKS !== "1") return;
+  if (!result.executed || !userId) return;
+  try {
+    const [{ saveLiveCheck }, { getAdminSupabase }] = await Promise.all([
+      import("@/lib/brain/live-check-store"),
+      import("@/lib/supabase-admin"),
+    ]);
+    await saveLiveCheck(getAdminSupabase() as never, userId, {
+      capability,
+      target: result.metadata.location ?? result.toolId,
+      checkedAt: new Date().toISOString(),
+      resultSummary: result.text.split("\n")[0]?.slice(0, 200),
+      source: result.metadata.provider || undefined,
+    });
+  } catch {
+    // Retention is evidence, never a reason to fail the answer.
+  }
+}
+
+/**
  * Detects tool intent and, if matched, executes the tool with the
  * authenticated user's context. Returns a ToolExecutionResult.
  *
@@ -959,7 +992,9 @@ export async function detectAndExecuteTool(
   }
 
   if (intent.tool === "weather") {
-    return executeWeatherTool(userId, message, intent.weatherType ?? "current", intent.weatherDayOffset ?? 0, options?.headers, options?.history, intent.placeAnswer);
+    const result = await executeWeatherTool(userId, message, intent.weatherType ?? "current", intent.weatherDayOffset ?? 0, options?.headers, options?.history, intent.placeAnswer);
+    await recordLiveCheckBestEffort(userId, "weather.forecast", result);
+    return result;
   }
 
   if (intent.tool === "time") {
@@ -985,7 +1020,9 @@ export async function detectAndExecuteTool(
   }
 
   if (intent.tool === "web_search") {
-    return executeWebSearchTool(userId, message, options?.headers, options?.history);
+    const result = await executeWebSearchTool(userId, message, options?.headers, options?.history);
+    await recordLiveCheckBestEffort(userId, "web.search", result);
+    return result;
   }
 
   if (intent.tool === "browser_screenshot") {
@@ -1047,7 +1084,11 @@ async function executeWeatherTool(
     return {
       executed: true,
       toolId: "weather",
-      text: "Sure — what city should I check?",
+      // Complete-place ask (parked place-capture fallback): city alone
+      // geocodes to the wrong same-name place, so ask for state/country
+      // too. Keeps the WEATHER_CITY_ASK substring the follow-up detector
+      // matches on.
+      text: "Sure — what city should I check? Give me the city, state, and country so I check the right place and do not guess.",
       metadata: {
         tool: "weather",
         provider: "open_meteo",

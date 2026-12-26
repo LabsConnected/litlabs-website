@@ -1,0 +1,212 @@
+=== Brain V1 RC isolated Postgres migration test ===
+--- 1. prerequisite roles + existing tables (Supabase-like grants) ---
+--- 2. apply migrations in order 120 -> 130 -> 140 -> 150 ---
+PASS applied: 20261225120000_memory_decision_supersede.sql
+PASS applied: 20261225130000_brain_v1_tenant_isolation.sql
+PASS applied: 20261225140000_brain_tasks_and_live_checks.sql
+PASS applied: 20261225150000_brain_v1_read_isolation.sql
+PASS applied: 20261225160000_legacy_tenant_isolation.sql
+--- 3. re-apply in order (idempotency) ---
+PASS re-applied: 20261225120000_memory_decision_supersede.sql
+PASS re-applied: 20261225130000_brain_v1_tenant_isolation.sql
+PASS re-applied: 20261225140000_brain_tasks_and_live_checks.sql
+PASS re-applied: 20261225150000_brain_v1_read_isolation.sql
+PASS re-applied: 20261225160000_legacy_tenant_isolation.sql
+--- 4. table privileges / TRUNCATE lockdown / RLS enabled ---
+PASS t: trigger installed on brain_tasks
+PASS t: trigger installed on brain_live_checks
+PASS t: phase-2 owner trigger installed on memories
+PASS t: phase-2 owner trigger installed on project_knowledge
+PASS t: phase-2 owner trigger installed on studio_conversations
+PASS t: phase-2 owner trigger installed on studio_conversation_messages
+PASS t: message parent trigger installed
+PASS t: RLS enabled on brain_tasks
+PASS t: RLS enabled on brain_live_checks
+PASS f: anon TRUNCATE brain_tasks revoked
+PASS f: authenticated TRUNCATE brain_tasks revoked
+PASS f: service_role TRUNCATE brain_tasks revoked
+PASS t: service_role write DML on brain_tasks granted
+PASS f: service_role SELECT brain_tasks revoked (read isolation)
+PASS f: service_role SELECT brain_live_checks revoked (read isolation)
+PASS f: anon SELECT brain_tasks denied
+PASS f: authenticated SELECT brain_tasks denied
+PASS f: authenticated SELECT brain_live_checks denied
+PASS f: anon TRUNCATE memories revoked
+PASS f: audit SELECT revoked from authenticated
+PASS t: deny RLS policies present
+--- 5. write trigger enforcement (service_role, unset actor / cross-tenant) ---
+PASS denied (tenant scope required): insert without actor fails closed
+PASS ok: own-tenant insert with actor succeeds
+PASS denied (cross-tenant): cross-tenant insert denied
+PASS ok: other tenant insert for later rejection
+PASS denied (cross-tenant): cross-tenant delete denied
+PASS denied (cross-tenant): cross-tenant update denied
+PASS ok: maintenance bypass allows explicit backfill
+--- 6. RPC wrappers (service_role only, actor enforced) ---
+PASS ok: brain_upsert_task matching owner succeeds
+PASS denied (cross-tenant): brain_upsert_task mismatched owner denied
+PASS denied (tenant scope): brain_upsert_task blank actor denied
+PASS denied (permission denied): anon cannot execute brain_upsert_task
+PASS denied (permission denied): authenticated cannot execute brain_upsert_task
+PASS denied (permission denied): anon cannot execute brain_set_tenant_scope
+PASS ok: brain_save_live_check succeeds and sets actor
+PASS denied (cross-tenant): brain_save_live_check mismatched owner denied
+PASS denied (permission denied): anon cannot truncate brain_tasks
+PASS denied (permission denied): authenticated cannot truncate brain_live_checks
+PASS denied (permission denied): service_role cannot truncate brain_tasks
+PASS t: rpc-inserted task visible
+PASS t: live check row stored
+--- 7. message parent owner/project invariant (via actor-scoped RPC) ---
+PASS ok: seed parent conversation
+PASS ok: matching message owner+project allowed
+PASS denied (does not match conversation owner): message owner mismatch denied
+PASS denied (does not match conversation project): message project mismatch denied
+PASS denied (missing conversation): message missing conversation denied
+--- 8. audit table + documented read gap ---
+PASS ok: service_role can write audit denial row
+PASS denied (permission denied): anon cannot read audit table
+PASS denied (permission denied): authenticated cannot read audit table
+PASS denied (permission denied): service_role cannot read audit table (append-only)
+--- 8b. DB-level tenant READ isolation (actor-scoped RPCs; direct reads denied) ---
+PASS denied (permission denied): service_role direct SELECT brain_tasks denied
+PASS denied (permission denied): service_role direct SELECT brain_live_checks denied
+PASS ok: service_role executes brain_list_tasks for own tenant
+PASS 2: brain_list_tasks(user_a) returns only user_a rows
+PASS 0: brain_list_tasks(user_a) contains zero user_b rows
+PASS 1: brain_list_tasks(user_b) returns only user_b rows
+PASS 0: brain_list_tasks(user_b) contains zero user_a rows
+PASS denied (tenant scope): brain_list_tasks blank actor denied
+PASS denied (permission denied): anon cannot execute brain_list_tasks
+PASS denied (permission denied): authenticated cannot execute brain_list_tasks
+PASS ok: service_role executes brain_list_live_checks for own tenant
+PASS 1: brain_list_live_checks(user_a) returns own row
+PASS 0: brain_list_live_checks(user_b) returns zero rows
+PASS denied (tenant scope): brain_list_live_checks blank actor denied
+PASS denied (permission denied): anon cannot execute brain_list_live_checks
+--- 8c. phase-2 legacy table DB isolation (RPC reads/writes, revoked direct access) ---
+PASS f: service_role SELECT revoked on memories
+PASS f: service_role INSERT revoked on memories
+PASS f: service_role UPDATE revoked on memories
+PASS f: service_role DELETE revoked on memories
+PASS f: anon SELECT revoked on memories
+PASS f: authenticated SELECT revoked on memories
+PASS f: service_role SELECT revoked on project_knowledge
+PASS f: service_role INSERT revoked on project_knowledge
+PASS f: service_role UPDATE revoked on project_knowledge
+PASS f: service_role DELETE revoked on project_knowledge
+PASS f: anon SELECT revoked on project_knowledge
+PASS f: authenticated SELECT revoked on project_knowledge
+PASS f: service_role SELECT revoked on studio_conversations
+PASS f: service_role INSERT revoked on studio_conversations
+PASS f: service_role UPDATE revoked on studio_conversations
+PASS f: service_role DELETE revoked on studio_conversations
+PASS f: anon SELECT revoked on studio_conversations
+PASS f: authenticated SELECT revoked on studio_conversations
+PASS f: service_role SELECT revoked on studio_conversation_messages
+PASS f: service_role INSERT revoked on studio_conversation_messages
+PASS f: service_role UPDATE revoked on studio_conversation_messages
+PASS f: service_role DELETE revoked on studio_conversation_messages
+PASS f: anon SELECT revoked on studio_conversation_messages
+PASS f: authenticated SELECT revoked on studio_conversation_messages
+PASS f: service_role TRUNCATE revoked on memories
+PASS t: service_role EXECUTE granted on brain_list_memories
+PASS f: anon EXECUTE revoked on brain_list_memories
+PASS f: authenticated EXECUTE revoked on brain_list_memories
+PASS denied (permission denied): service_role direct SELECT memories denied
+PASS denied (permission denied): service_role direct INSERT memories denied
+PASS denied (permission denied): service_role direct SELECT project_knowledge denied
+PASS denied (permission denied): service_role direct SELECT studio_conversations denied
+PASS denied (permission denied): service_role direct SELECT studio_conversation_messages denied
+PASS ok: service_role upserts memory for user_a
+PASS ok: service_role upserts memory for user_b
+PASS denied (cross-tenant write denied): memory cross-tenant RPC write denied
+PASS denied (tenant scope): brain_list_memories blank actor denied
+PASS denied (permission denied): anon cannot execute brain_list_memories
+PASS denied (permission denied): authenticated cannot execute brain_list_memories
+PASS 1: brain_list_memories(user_a) returns own row
+PASS 0: brain_list_memories(user_a) contains zero user_b rows
+PASS 1: brain_list_memories(user_b) returns own row
+PASS 1: memory scope filter matches profile
+PASS 0: memory scope filter excludes preference
+PASS 1: memory query filter matches own content
+PASS 0: memory query filter never matches other tenant
+PASS ok: service_role inserts second memory for user_a
+PASS t: brain_supersede_memory own tenant succeeds
+PASS 1: superseded memory hidden by default
+PASS 2: superseded memory visible with include_superseded
+PASS 0: brain_get_memory cross-tenant returns zero rows
+PASS 0: brain_update_memory cross-tenant updates zero rows
+PASS f: brain_delete_memory cross-tenant returns false
+PASS 1: cross-tenant delete left memory intact
+PASS denied (cross-tenant write denied): brain_supersede_memory cross-tenant new id denied
+PASS ok: brain_store_knowledge user_a
+PASS ok: brain_store_knowledge user_b
+PASS denied (cross-tenant write denied): knowledge cross-tenant store denied
+PASS denied (tenant scope): brain_list_knowledge blank actor denied
+PASS denied (permission denied): anon cannot execute brain_list_knowledge
+PASS 1: brain_list_knowledge(user_a) returns own row
+PASS 0: brain_list_knowledge(user_a) contains zero user_b rows
+PASS 1: knowledge category filter matches
+PASS 0: knowledge category filter excludes other category
+PASS 0: knowledge verification filter excludes unverified
+PASS 0: brain_get_knowledge cross-tenant returns zero rows
+PASS f: brain_update_knowledge cross-tenant returns false
+PASS 1: cross-tenant knowledge update left row intact
+PASS f: brain_delete_knowledge cross-tenant returns false
+PASS ok: brain_store_knowledge supersedes prior row
+PASS 0: superseded knowledge hidden from list
+PASS t: superseded knowledge row marked superseded
+PASS 1: mark all stale updates own verified row
+PASS 1: mark all stale leaves other tenant verified
+PASS ok: brain_create_conversation user_a
+PASS ok: brain_create_conversation user_b
+PASS denied (cross-tenant write denied): conversation cross-tenant create denied
+PASS denied (tenant scope): brain_list_conversations blank actor denied
+PASS denied (permission denied): anon cannot execute brain_list_conversations
+PASS 1: brain_list_conversations(user_a) returns own row
+PASS 0: brain_list_conversations(user_a) contains zero user_b rows
+PASS 1: brain_list_conversations(user_b) returns own row
+PASS 0: brain_get_conversation cross-tenant returns zero rows
+PASS 1: brain_update_conversation own tenant updates row
+PASS 0: brain_update_conversation stale revision updates zero rows
+PASS 0: brain_update_conversation cross-tenant updates zero rows
+PASS t: cross-tenant conversation update left title intact
+PASS ok: brain_insert_message user_a
+PASS ok: brain_insert_message user_b
+PASS ok: brain_insert_message awaiting approval user_a
+PASS denied (): message cross-tenant parent conversation denied
+PASS 0: cross-tenant message insert added no row to conv B
+PASS 2: brain_list_messages(user_a) returns own conversation rows
+PASS 0: brain_list_messages(user_a) on other tenant conversation returns zero
+PASS 0: brain_list_messages(user_b) on user_a conversation returns zero
+PASS 1: brain_get_message_by_client_request scoped to actor
+PASS 0: brain_get_message_by_client_request cross-tenant zero
+PASS 1: brain_get_awaiting_approval_message(user_a) returns own
+PASS 0: brain_get_awaiting_approval_message cross-tenant zero
+PASS 1: brain_get_active_assistant_message(user_a) returns own
+PASS 0: brain_get_active_assistant_message cross-tenant zero
+PASS 0: brain_get_message cross-tenant returns zero rows
+PASS 0: brain_update_message cross-tenant updates zero rows
+PASS 1: cross-tenant message update left status unchanged
+PASS 1: brain_update_message own tenant updates row
+PASS 1: own message update applied
+PASS 2: brain_count_conversation_messages(user_a) own count
+PASS 0: brain_count_conversation_messages cross-tenant zero
+PASS 2: brain_count_project_messages(user_a) own project count
+PASS 0: brain_count_project_messages(user_b) cannot count user_a project
+PASS t: try_increment_conversation_revision own actor succeeds
+PASS t: try_increment_conversation_revision cross-tenant returns null
+PASS 1: brain_list_knowledge user_b still has own row after cross-tenant attempts
+--- 9. backup/restore recovery test (pg_dump -> new DB -> pg_restore) ---
+PASS pg_dump
+PASS pg_restore
+PASS restore count tasks=4
+PASS restore count live_checks=1
+PASS restore count audit=1
+PASS restored read RPC count user_a=2
+PASS restored direct SELECT denied
+PASS restored read RPC count user_b=1
+PASS restored trigger denies unset actor
+PASS restored trigger allows own-tenant write
+PASS restored RPC works
+=== SUMMARY PASS=199 FAIL=0 ===

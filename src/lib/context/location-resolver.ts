@@ -69,8 +69,16 @@ function fromManual(
 function fromVercelGeo(geo: VercelGeo): LocationResolution | null {
   if (!geo.city && !geo.latitude) return null;
 
-  const lat = geo.latitude ? parseFloat(geo.latitude) : null;
-  const lon = geo.longitude ? parseFloat(geo.longitude) : null;
+  // Validate coordinates: NaN/out-of-range header values are dropped,
+  // and a lone latitude without longitude is not a location.
+  const rawLat = geo.latitude ? Number(geo.latitude) : null;
+  const rawLon = geo.longitude ? Number(geo.longitude) : null;
+  const lat =
+    rawLat != null && Number.isFinite(rawLat) && rawLat >= -90 && rawLat <= 90 &&
+    rawLon != null && Number.isFinite(rawLon) && rawLon >= -180 && rawLon <= 180
+      ? rawLat
+      : null;
+  const lon = lat != null ? rawLon : null;
 
   return {
     city: geo.city ?? null,

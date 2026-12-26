@@ -126,16 +126,32 @@ const DEFAULT_CAPS_TO_CHECK: CapabilityId[] = [
  *
  * @see https://vercel.com/changelog/ip-geolocation-for-serverless-functions
  */
-function parseVercelGeoHeaders(headers: Headers): UserLocation | null {
-  const city = headers.get("x-vercel-ip-city");
-  const latitude = headers.get("x-vercel-ip-latitude");
-  const longitude = headers.get("x-vercel-ip-longitude");
+/** Valid WGS84 coordinate or null — NaN/out-of-range header values are dropped, never trusted. */
+export function parseCoordinate(raw: string | null, min: number, max: number): number | null {
+  if (raw == null || raw.trim() === "") return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= min && value <= max ? value : null;
+}
 
-  if (!city && !latitude) return null;
+function parseVercelGeoHeaders(headers: Headers): UserLocation | null {
+  const rawCity = headers.get("x-vercel-ip-city");
+  // Vercel URL-encodes the city header (e.g. "Grand%20Haven").
+  let city: string | null = null;
+  if (rawCity) {
+    try {
+      city = decodeURIComponent(rawCity).trim() || null;
+    } catch {
+      city = rawCity.trim() || null;
+    }
+  }
+  const latitude = parseCoordinate(headers.get("x-vercel-ip-latitude"), -90, 90);
+  const longitude = parseCoordinate(headers.get("x-vercel-ip-longitude"), -180, 180);
+
+  if (!city && latitude == null) return null;
 
   const country = headers.get("x-vercel-ip-country-code") ?? null;
   return {
-    city: city ?? null,
+    city,
     // Platform geo region is a code ("MI") — normalize through the
     // one country-aware path so admin1 comparisons never miss it
     // and a non-US code is never rewritten to a US state
@@ -145,8 +161,9 @@ function parseVercelGeoHeaders(headers: Headers): UserLocation | null {
       country,
     ),
     country,
-    latitude: latitude ? parseFloat(latitude) : null,
-    longitude: longitude ? parseFloat(longitude) : null,
+    // Both coordinates or neither: a lone latitude is not a location.
+    latitude: latitude != null && longitude != null ? latitude : null,
+    longitude: latitude != null && longitude != null ? longitude : null,
     source: "vercel",
   };
 }

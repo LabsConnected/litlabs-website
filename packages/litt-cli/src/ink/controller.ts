@@ -73,6 +73,7 @@ import {
 import { matchLocalFastPath } from "../lib/local-fast-lane.js";
 import { formatPriorConversationContext } from "../lib/conversation-continuity.js";
 import { isConversationalPrompt, needsWorkspaceAccess, chatSystemPrompt } from "../lib/conversational.js";
+import { getStartupBrainContextBlock } from "../lib/brain-context-client.js";
 import {
   matchMachineLane,
   classifyMachineCommand,
@@ -3448,6 +3449,9 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           const conversationalChat =
             !needsWorkspaceAccess(modelInput) &&
             (intent === "chat" || isConversationalPrompt(modelInput));
+          // Brain V1 shared context (gated LITT_BRAIN_CONTEXT=1, fail-soft):
+          // null when off/signed out/offline leaves this turn unchanged.
+          const brainContextBlock = await getStartupBrainContextBlock().catch(() => null);
           const result = await runAgentLoop(modelInput, {
             model, tools: conversationalChat ? EMPTY_CHAT_TOOL_REGISTRY : tools, shell: session.getShell(),
             gateway,
@@ -3455,14 +3459,16 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             mode: session.getMode(), maxRounds: 4,
             abortSignal: chatAbort,
             directAnswer: conversationalChat,
-            systemPrompt: conversationalChat ? chatSystemPrompt() : undefined,
+            systemPrompt: conversationalChat
+              ? chatSystemPrompt() + (brainContextBlock ? `\n\n${brainContextBlock}` : "")
+              : undefined,
             // Whole-loop deadline — same bound the MISSION lane gets.
             // Without it a stalled stream/tool between rounds could
             // leave the cockpit RUNNING indefinitely (the adapter's
             // per-stream idle watchdog only covers silence WITHIN one
             // stream, not time burned across rounds).
             totalTimeoutMs: missionTimeoutFromEnv(),
-            projectContext: { name: projectName ?? "chat", root: projectRoot, branch: freshBranch ?? branch ?? "unknown" },
+            projectContext: { name: projectName ?? "chat", root: projectRoot, branch: freshBranch ?? branch ?? "unknown", sharedBrainContext: brainContextBlock },
             store: agentStore,
             // Prior completed turns from THIS cockpit session — without
             // this, every chat message is a fresh, context-free request
@@ -4057,6 +4063,8 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         // not hang the mission in "verifying" forever.
         const missionBudgetMs = missionTimeoutFromEnv();
         const missionDeadlineTs = Date.now() + missionBudgetMs;
+        // Brain V1 shared context (gated LITT_BRAIN_CONTEXT=1, fail-soft).
+        const brainContextBlock = await getStartupBrainContextBlock().catch(() => null);
         const result = await runAgentLoop(modelInput, {
           model, tools, shell: session.getShell(),
           gateway,
@@ -4071,6 +4079,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             name: projectName ?? "unnamed",
             root: projectRoot,
             branch: freshBranch ?? branch ?? "unknown",
+            sharedBrainContext: brainContextBlock,
           },
           store: agentStore,
           // Prior completed chat turns from THIS cockpit session — a

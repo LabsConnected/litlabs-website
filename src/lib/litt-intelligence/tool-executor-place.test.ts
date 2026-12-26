@@ -141,12 +141,14 @@ function stubProviderFetch() {
               : name.toLowerCase().includes("new york")
                 ? [{ name: "New York", latitude: 40.71427, longitude: -74.00597, country: "United States", admin1: "New York", timezone: "America/New_York" }]
                 : [];
-      return { ok: true, json: async () => ({ results }) };
+      return new Response(JSON.stringify({ results }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
     }
     if (url.includes("api.open-meteo.com")) {
-      return {
-        ok: true,
-        json: async () => ({
+      return new Response(
+        JSON.stringify({
           current: {
             time: "2026-12-23T16:12",
             temperature_2m: 1,
@@ -169,9 +171,13 @@ function stubProviderFetch() {
             sunset: ["2026-12-23T17:12", "2026-12-24T17:13", "2026-12-25T17:14"],
           },
         }),
-      };
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
     }
-    return { ok: true, json: async () => ({ results: [] }) };
+    return new Response(JSON.stringify({ results: [] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
   });
 }
 

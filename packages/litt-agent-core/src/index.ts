@@ -119,6 +119,7 @@ export type {
   SafeFetchResult,
   ForecastPeriod,
   WeatherForecastResult,
+  WeatherLocationInput,
   WebSearchResult,
   UrlSafetyViolation,
   DnsResolver,

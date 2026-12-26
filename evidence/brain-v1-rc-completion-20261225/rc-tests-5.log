@@ -1,0 +1,847 @@
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+
+[1m[7m[36m RUN [39m[27m[22m [36mv2.1.9 [39m[90mC:/Users/litbi/workspace/brain-v1-rc-20261225[39m
+
+ [32m✓[39m src/lib/brain/__tests__/final-claim-check.test.ts [2m([22m[2m6 tests[22m[2m)[22m[90m 24[2mms[22m[39m
+ [32m✓[39m src/lib/brain/__tests__/rc-integration.test.ts [2m([22m[2m22 tests[22m[2m)[22m[90m 78[2mms[22m[39m
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2msubmit calls the real send controller exactly once
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at upgradeElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\custom-elements.js:110:34)
+    at invokeCEReactions (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\custom-elements.js:186:13)
+    at ceReactionsPostSteps (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\custom-elements.js:54:3)
+    at CustomElementRegistry.define (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementRegistry.js:139:9)
+    at Module.registerLittVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:427:20) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mshows the model chip on desktop (non-compact) and phone (compact) alike (walk fix, 2026-12-18)
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+Error: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mbusy state exposes cancellation instead of submitting again
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mtags the send-button Stop as composer_stop (voice round 3)
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mtags the status-header Stop as status_header_stop (voice round 3)
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mclears text after successful submission
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mdoes not submit when input is empty and no attachments
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mrejected send restores text
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mdoes not restore a detached request into a different project's draft
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mshows an actionable message for errorKind=auth
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mshows an actionable message for errorKind=loading
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mshows an actionable message for errorKind=provider
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mshows an actionable message for errorKind=network
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mshows an actionable message for errorKind=validation
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mshows an actionable message for errorKind=conflict
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mdoes not show an error for a user-initiated cancellation
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mclears a shown error as soon as the user edits the restored text
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2maccepted local command clears text without restoring
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstdout[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mtwo rapid clicks invoke controller once
+[22m[39m[MobileDiag:composer] submit_blocked_busy { busy: [33mfalse[39m, alreadySubmitting: [33mtrue[39m }
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mtwo rapid clicks invoke controller once
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mrenders exactly one composer (no duplicate)
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mkeeps the message input on a full-width row
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mrenders the active workspace context above the composer
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mkeeps workspace context, input, and send control reachable on narrow sheets
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mhides the workspace context line when hideContextLine is set (mobile)
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mcompact mode shrinks composer chrome while keeping 44px action targets
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mshows no model picker and no execution-mode dropdown in the composer row (chat-bar cleanup, 2026-11-20)
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mrenders the clean composer row: text box, attach, mic, send
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Phase 1.1 functional tests[2m > [22m[2mcamera button opens camera preview popover
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — mobile input sizing (Phase 1 #8)[2m > [22m[2muses the studio-command-input class instead of an inline 14px font size
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — mode pills removed (auto is permanent)[2m > [22m[2mdoes not render a Auto mode pill
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — mode pills removed (auto is permanent)[2m > [22m[2mdoes not render a Image mode pill
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — mode pills removed (auto is permanent)[2m > [22m[2mdoes not render a Music mode pill
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — mode pills removed (auto is permanent)[2m > [22m[2mdoes not render a Video mode pill
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — mode pills removed (auto is permanent)[2m > [22m[2mdoes not render a Code mode pill
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — mode pills removed (auto is permanent)[2m > [22m[2mdoes not render a Website mode pill
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — mode pills removed (auto is permanent)[2m > [22m[2mplaceholder is the default agent placeholder — never mode-specific
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — F1 selection context chips (slice B)[2m > [22m[2mrenders one chip per selection with label + source file
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — F1 selection context chips (slice B)[2m > [22m[2maccepts a single (non-array) selection object
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — F1 selection context chips (slice B)[2m > [22m[2mrenders route as the source when no sourceFile is present
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — F1 selection context chips (slice B)[2m > [22m[2mrenders no source element when neither sourceFile nor route is present
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — F1 selection context chips (slice B)[2m > [22m[2mchip clear calls onClearSelectionItem with (index, item)
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — F1 selection context chips (slice B)[2m > [22m[2mchip clear falls back to onClearSelectedElement when onClearSelectionItem is absent
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — F1 selection context chips (slice B)[2m > [22m[2mstructured selection takes precedence over the legacy selectedElement strip
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — F1 selection context chips (slice B)[2m > [22m[2mlegacy selectedElement strip still renders when no structured selection is given
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — F1 selection context chips (slice B)[2m > [22m[2mrenders neither chips nor legacy strip when selection is null
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — F1 selection context chips (slice B)[2m > [22m[2mchips row is viewport-safe (wraps, never forces page overflow)
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — composer row cleanup (spec §2c)[2m > [22m[2mthe glowing presence circle between mic and send is gone; mic and send stay
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — composer row cleanup (spec §2c)[2m > [22m[2mbusy state still offers cancel on the send button (no presence ring needed)
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Larry phone voice correction (2026-12-11)[2m > [22m[2mvoice replies live on the bottom icon, no pill
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Larry phone voice correction (2026-12-11)[2m > [22m[2mauto-send sends finalized dictation and speaks the reply as a voice turn
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Larry phone voice correction (2026-12-11)[2m > [22m[2mtyping over a dictated draft cancels the voice reply — the typed send is NOT spoken as a voice turn (2026-12-19)
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Larry phone voice correction (2026-12-11)[2m > [22m[2ma detached send consumes the voice flag — the next typed send is not spoken as a voice turn (2026-12-19)
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Larry phone voice correction (2026-12-11)[2m > [22m[2mreview mode lands dictation in the composer with a labeled Send button
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Larry phone voice correction (2026-12-11)[2m > [22m[2mthe C+ status header carries listening with its Stop when auto-send is on
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — Larry phone voice correction (2026-12-11)[2m > [22m[2mevery control sits in ONE nowrap controls row — the send arrow can never wrap to its own row (walk follow-up, Larry 2026-12-18)
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — one Reply Speech sheet (Larry 2026-12-16)[2m > [22m[2mspeaker opens the Reply Speech sheet, not the old clutter panel — and there is no settings gear
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — one Reply Speech sheet (Larry 2026-12-16)[2m > [22m[2mshows exactly the six named presets with Andrew selected by default
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — one Reply Speech sheet (Larry 2026-12-16)[2m > [22m[2mtapping Christopher selects him, clears any raw voice pick, and previews by ear
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — one Reply Speech sheet (Larry 2026-12-16)[2m > [22m[2mkeeps the compact status and Live Site switch in the same sheet
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — one Reply Speech sheet (Larry 2026-12-16)[2m > [22m[2mHear replays the already-selected voice and clears a legacy raw pick
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — one Reply Speech sheet (Larry 2026-12-16)[2m > [22m[2mvoice presets live in one dropdown, not a tile grid
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — browser without voice support (in-app WebView)[2m > [22m[2mthe Reply Speech sheet shows a plain note, not dead spoken-reply controls
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+[90mstderr[2m | src/app/(app)/studio/components/CommandComposer.test.tsx[2m > [22m[2mCommandComposer — browser without voice support (in-app WebView)[2m > [22m[2mthe unsupported mic state renders as a grey note, never the red error
+[22m[39mError: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at new LiTTVoiceOrb (C:\Users\litbi\workspace\brain-v1-rc-20261225\src\features\voice\lib\litt-voice-orb-element.ts:144:71)
+    at Function.invokeTheCallbackFunction.construct (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\CustomElementConstructor.js:23:30)
+    at createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\helpers\create-element.js:207:33)
+    at DocumentImpl.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\nodes\Document-impl.js:718:12)
+    at Document.createElement (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\jsdom@25.0.1_bufferutil@4.1.0\node_modules\jsdom\lib\jsdom\living\generated\Document.js:278:60)
+    at completeWork (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:12610:42)
+    at runWithFiberInDEV (C:\Users\litbi\workspace\brain-v1-rc-20261225\node_modules\.pnpm\react-dom@19.2.7_react@19.2.7\node_modules\react-dom\cjs\react-dom-client.development.js:874:13) [90mundefined[39m
+
+ [32m✓[39m src/app/(app)/studio/components/CommandComposer.test.tsx [2m([22m[2m67 tests[22m[2m)[22m[33m 3961[2mms[22m[39m
+   [33m[2m✓[22m[39m CommandComposer — Phase 1.1 functional tests[2m > [22msubmit calls the real send controller exactly once [33m414[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m3 passed[39m[22m[90m (3)[39m
+[2m      Tests [22m [1m[32m95 passed[39m[22m[90m (95)[39m
+[2m   Start at [22m 17:00:03
+[2m   Duration [22m 11.52s[2m (transform 2.34s, setup 2.07s, collect 5.26s, tests 4.06s, environment 6.73s, prepare 1.25s)[22m
+

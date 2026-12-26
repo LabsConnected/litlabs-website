@@ -2,9 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { orchestrator } from "@/lib/agents";
 import { generateText } from "@/lib/llm";
-import { supabaseAdmin } from "@/lib/supabase";
 import { getUserByClerkId } from "@/lib/user-db";
-import { Supermemory } from "supermemory";
+import { persistMemory, recallMemories } from "@/lib/agents/director-memory";
 import { getStudioContext, buildCapabilityContextForChat } from "@/lib/capabilities/studio-context";
 import { detectAndExecuteTool } from "@/lib/litt-intelligence/tool-executor";
 import {
@@ -21,123 +20,6 @@ import {
   scanToollessOutput,
 } from "@/lib/litt-intelligence/toolless-lane-guard";
 import { stripToolCallMarkupText } from "@/lib/litt-intelligence/tool-call-markup";
-
-function getSupermemory() {
-  const key = process.env.SUPERMEMORY_API_KEY;
-  if (!key) throw new Error("SUPERMEMORY_API_KEY is not configured");
-  return new Supermemory({ apiKey: key });
-}
-
-function hasSupermemory() {
-  return Boolean(process.env.SUPERMEMORY_API_KEY?.trim());
-}
-
-async function recallMemories(
-  userId: string,
-  query: string,
-  limit: number = 5,
-) {
-  try {
-    if (hasSupermemory()) {
-      try {
-        const results = (await getSupermemory().search.memories({
-          q: query,
-          containerTag: `${userId}:conversation`,
-          limit,
-        })) as {
-          memories?: { metadata?: { supabaseMemoryId?: string }; content?: string }[];
-          results?: { metadata?: { supabaseMemoryId?: string }; content?: string }[];
-        };
-        const hits = results.memories || results.results || [];
-        const ids = hits
-          .map((h) => h.metadata?.supabaseMemoryId)
-          .filter(Boolean) as string[];
-        if (ids.length) {
-          const { data } = await supabaseAdmin
-            .from("memories")
-            .select("*")
-            .in("id", ids)
-            .eq("owner_id", userId)
-            .limit(limit);
-          if (data?.length) return data;
-        }
-      } catch (_err) {
-      }
-    }
-    const { data } = await supabaseAdmin
-      .from("memories")
-      .select("*")
-      .eq("owner_id", userId)
-      .order("created_at", { ascending: false })
-      .limit(limit);
-    return data || [];
-  } catch (_err) {
-    return [];
-  }
-}
-
-async function persistMemory(
-  userId: string,
-  content: string,
-  options: { agentId?: string; scope?: string; source?: string; reason?: string } = {},
-) {
-  try {
-    const scope = options.scope || "conversation";
-    const source = options.source || "agent-chat";
-    const containerTag = scope ? `${userId}:${scope}` : userId;
-
-    const { data: record, error: insertError } = await supabaseAdmin
-      .from("memories")
-      .insert({
-        owner_id: userId,
-        agent_id: options.agentId || null,
-        content,
-        scope,
-        source,
-        reason: options.reason || null,
-        sync_status: "pending",
-      })
-      .select()
-      .single();
-
-    if (insertError || !record) {
-      return null;
-    }
-
-    let supermemoryId: string | null = null;
-    if (hasSupermemory()) {
-      try {
-        const metadata: Record<string, string | number | boolean | string[]> = {
-          ownerId: userId,
-          scope,
-          source,
-          supabaseMemoryId: record.id,
-        };
-        if (options.agentId) metadata.agentId = options.agentId;
-        const result = (await getSupermemory().add({
-          content,
-          containerTag,
-          metadata,
-        })) as { id?: string; memoryId?: string; memory_id?: string; externalId?: string };
-        supermemoryId = result.id || result.memoryId || result.memory_id || result.externalId || null;
-      } catch (_err) {
-      }
-    }
-
-    await supabaseAdmin
-      .from("memories")
-      .update({
-        supermemory_id: supermemoryId,
-        sync_status: supermemoryId ? "synced" : "failed",
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", record.id);
-
-    return record.id;
-  } catch (_err) {
-    return null;
-  }
-}
 
 const PROJECT_CONTEXT = `
 You operate inside the LiTTree-LabStudios platform (also called LiTT for the agent layer). The current project is the litlab monorepo:

@@ -1,0 +1,114 @@
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+
+[1m[7m[36m RUN [39m[27m[22m [36mv2.1.9 [39m[90mC:/Users/litbi/workspace/brain-v1-rc-20261225[39m
+
+[90mstderr[2m | src/lib/studio/__tests__/memory-service-decisions.test.ts[2m > [22m[2mmemory-service decisions (Slice 1)[2m > [22m[2ma concurrent-write race on the same old record is detected, not silently lost
+[22m[39m[memory:persist] Supersede lost a race or target was invalid: 1
+
+[90mstderr[2m | src/lib/studio/__tests__/memory-service-decisions.test.ts[2m > [22m[2mmemory-service decisions (Slice 1)[2m > [22m[2ma supersede target that does not exist is reported, not silently ignored
+[22m[39m[memory:persist] Supersede lost a race or target was invalid: does-not-exist
+
+[90mstderr[2m | src/lib/studio/__tests__/memory-service-decisions.test.ts[2m > [22m[2mmemory-service decisions (Slice 1)[2m > [22m[2mcaptureDecision still blocks content containing secrets
+[22m[39m[memory:persist] Blocked attempt to store content with secrets for user owner_1
+
+[90mstderr[2m | src/lib/studio/__tests__/memory-service-decisions.test.ts[2m > [22m[2mmemory-service decisions (Slice 1)[2m > [22m[2mpersistMemory blocks when the secret is in metadata, not content
+[22m[39m[memory:persist] Blocked attempt to store content with secrets for user owner_1
+
+[90mstderr[2m | src/lib/studio/__tests__/memory-service-decisions.test.ts[2m > [22m[2mmemory-service decisions (Slice 1)[2m > [22m[2mpersistMemory blocks a bare keyword-labeled secret in metadata ({password: 'hunter2'}) — the JSON.stringify approach missed this
+[22m[39m[memory:persist] Blocked attempt to store content with secrets for user owner_1
+
+[90mstderr[2m | src/lib/studio/__tests__/memory-service-decisions.test.ts[2m > [22m[2mmemory-service decisions (Slice 1)[2m > [22m[2mpersistMemory blocks a secret nested inside an array inside metadata
+[22m[39m[memory:persist] Blocked attempt to store content with secrets for user owner_1
+
+[90mstderr[2m | src/lib/studio/__tests__/memory-service-decisions.test.ts[2m > [22m[2mmemory-service decisions (Slice 1)[2m > [22m[2mpersistMemory blocks a secret in extraColumns, not just content/metadata
+[22m[39m[memory:persist] Blocked attempt to store content with secrets for user owner_1
+
+[90mstderr[2m | src/lib/studio/__tests__/memory-service-decisions.test.ts[2m > [22m[2mmemory-service decisions (Slice 1)[2m > [22m[2mpersistMemory blocks a secret value nested inside an array under a credential-named key
+[22m[39m[memory:persist] Blocked attempt to store content with secrets for user owner_1
+
+[90mstderr[2m | src/lib/studio/__tests__/memory-service-decisions.test.ts[2m > [22m[2mmemory-service decisions (Slice 1)[2m > [22m[2mpersistMemory blocks a secret value nested inside an object under a credential-named key
+[22m[39m[memory:persist] Blocked attempt to store content with secrets for user owner_1
+
+[90mstderr[2m | src/lib/studio/__tests__/memory-service-decisions.test.ts[2m > [22m[2mmemory-service decisions (Slice 1)[2m > [22m[2mpersistMemory blocks a compound credential-shaped key name: accessToken
+[22m[39m[memory:persist] Blocked attempt to store content with secrets for user owner_1
+
+[90mstderr[2m | src/lib/studio/__tests__/memory-service-decisions.test.ts[2m > [22m[2mmemory-service decisions (Slice 1)[2m > [22m[2mpersistMemory blocks a compound credential-shaped key name: client_secret
+[22m[39m[memory:persist] Blocked attempt to store content with secrets for user owner_1
+
+[90mstderr[2m | src/lib/studio/__tests__/memory-service-decisions.test.ts[2m > [22m[2mmemory-service decisions (Slice 1)[2m > [22m[2mpersistMemory blocks a compound credential-shaped key name: dbPassword
+[22m[39m[memory:persist] Blocked attempt to store content with secrets for user owner_1
+
+[90mstderr[2m | src/lib/studio/__tests__/memory-service-decisions.test.ts[2m > [22m[2mmemory-service decisions (Slice 1)[2m > [22m[2mpersistMemory blocks a compound credential-shaped key name: access_token
+[22m[39m[memory:persist] Blocked attempt to store content with secrets for user owner_1
+
+[90mstderr[2m | src/lib/studio/__tests__/memory-service-decisions.test.ts[2m > [22m[2mmemory-service decisions (Slice 1)[2m > [22m[2mpersistMemory blocks a compound credential-shaped key name: apiKey
+[22m[39m[memory:persist] Blocked attempt to store content with secrets for user owner_1
+
+[90mstderr[2m | src/lib/studio/__tests__/memory-service-decisions.test.ts[2m > [22m[2mmemory-service decisions (Slice 1)[2m > [22m[2mpersistMemory blocks a compound credential-shaped key name: privateKey
+[22m[39m[memory:persist] Blocked attempt to store content with secrets for user owner_1
+
+[90mstderr[2m | src/lib/studio/__tests__/memory-service-decisions.test.ts[2m > [22m[2mmemory-service decisions (Slice 1)[2m > [22m[2mcaptureDecision blocks when the secret is in scopeStatement, not content
+[22m[39m[memory:persist] Blocked attempt to store content with secrets for user owner_1
+
+ [32m✓[39m src/lib/studio/__tests__/memory-service-decisions.test.ts [2m([22m[2m62 tests[22m[2m)[22m[33m 320[2mms[22m[39m
+ [32m✓[39m tests/litt-intelligence-knowledge.test.ts [2m([22m[2m17 tests[22m[2m)[22m[90m 68[2mms[22m[39m
+ [32m✓[39m tests/litt-intelligence-action-loop.test.ts [2m([22m[2m18 tests[22m[2m)[22m[90m 75[2mms[22m[39m
+ [32m✓[39m src/lib/brain/__tests__/brain-tasks.test.ts [2m([22m[2m8 tests[22m[2m)[22m[90m 102[2mms[22m[39m
+ [32m✓[39m src/lib/brain/__tests__/rc-integration.test.ts [2m([22m[2m22 tests[22m[2m)[22m[90m 92[2mms[22m[39m
+ [32m✓[39m src/lib/brain/__tests__/tenant-isolation.test.ts [2m([22m[2m13 tests[22m[2m)[22m[90m 48[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/tool-health.test.ts [2m([22m[2m19 tests[22m[2m)[22m[90m 64[2mms[22m[39m
+ [32m✓[39m tests/security-isolation.test.ts [2m([22m[2m23 tests[22m[2m)[22m[90m 99[2mms[22m[39m
+ [32m✓[39m src/lib/brain/__tests__/auto-index-docs.test.ts [2m([22m[2m8 tests[22m[2m)[22m[90m 71[2mms[22m[39m
+ [32m✓[39m tests/litt-intelligence-weather-tool.test.ts [2m([22m[2m9 tests[22m[2m)[22m[33m 540[2mms[22m[39m
+ [32m✓[39m tests/litt-intelligence-tool-executor.test.ts [2m([22m[2m63 tests[22m[2m)[22m[33m 1180[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/tool-executor-place.test.ts [2m([22m[2m46 tests[22m[2m)[22m[33m 1200[2mms[22m[39m
+   [33m[2m✓[22m[39m detectAndExecuteTool — stated place is honored[2m > [22manswers weather for the stated Spring Lake, Michigan — no re-ask, no wrong state [33m425[2mms[22m[39m
+[90mstderr[2m | src/lib/voice/call-authorization-repo.supabase.test.ts[2m > [22m[2mcreateSupabaseCallAuthorizationRepo[2m > [22m[2mgetAttemptsToday / recordAttempt[2m > [22m[2mrecordAttempt does not throw when the upsert errors (logs instead)
+[22m[39m[call-authorization] failed to record attempt: simulated upsert error on call_attempts
+
+ [32m✓[39m src/lib/voice/call-authorization-repo.supabase.test.ts [2m([22m[2m14 tests[22m[2m)[22m[90m 34[2mms[22m[39m
+ [32m✓[39m tests/agent-instance-isolation.test.ts [2m([22m[2m13 tests[22m[2m)[22m[90m 152[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/prose-tool-intent.test.ts [2m([22m[2m11 tests[22m[2m)[22m[90m 33[2mms[22m[39m
+ [32m✓[39m src/app/api/brain/context/route.test.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 815[2mms[22m[39m
+   [33m[2m✓[22m[39m GET /api/brain/context[2m > [22mresolves the caller's Global LiTT project when no projectId is given [33m668[2mms[22m[39m
+ [32m✓[39m src/lib/studio/__tests__/conversation-service.test.ts [2m([22m[2m6 tests[22m[2m)[22m[90m 36[2mms[22m[39m
+ [32m✓[39m src/lib/studio/__tests__/memory-service-supermemory.test.ts [2m([22m[2m4 tests[22m[2m)[22m[90m 49[2mms[22m[39m
+ [32m✓[39m src/lib/voice/call-authorization.test.ts [2m([22m[2m9 tests[22m[2m)[22m[90m 34[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/capability-planner.test.ts [2m([22m[2m12 tests[22m[2m)[22m[90m 44[2mms[22m[39m
+ [32m✓[39m src/lib/brain/__tests__/final-claim-check.test.ts [2m([22m[2m6 tests[22m[2m)[22m[90m 37[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/__tests__/project-knowledge-indexer.test.ts [2m([22m[2m6 tests[22m[2m)[22m[90m 27[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/live-data-provenance.test.ts [2m([22m[2m4 tests[22m[2m)[22m[90m 218[2mms[22m[39m
+ [32m✓[39m src/lib/studio/__tests__/memory-service.test.ts [2m([22m[2m14 tests[22m[2m)[22m[90m 29[2mms[22m[39m
+ [32m✓[39m src/lib/studio/__tests__/agent-registry.test.ts [2m([22m[2m19 tests[22m[2m)[22m[90m 42[2mms[22m[39m
+ [32m✓[39m src/lib/studio/__tests__/decision-detector.test.ts [2m([22m[2m10 tests[22m[2m)[22m[90m 31[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/tool-executor-time.test.ts [2m([22m[2m5 tests[22m[2m)[22m[90m 134[2mms[22m[39m
+ [32m✓[39m src/lib/studio/__tests__/shutdown.test.ts [2m([22m[2m5 tests[22m[2m)[22m[90m 114[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/claim-verification.test.ts [2m([22m[2m9 tests[22m[2m)[22m[90m 24[2mms[22m[39m
+ [32m✓[39m src/lib/voice/twilio-number-lookup.test.ts [2m([22m[2m6 tests[22m[2m)[22m[90m 20[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/tool-executor-fetch.test.ts [2m([22m[2m10 tests[22m[2m)[22m[90m 32[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/__tests__/live-check.test.ts [2m([22m[2m7 tests[22m[2m)[22m[90m 22[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/location-accuracy.test.ts [2m([22m[2m4 tests[22m[2m)[22m[90m 19[2mms[22m[39m
+ [32m✓[39m src/lib/voice/replay-guard.test.ts [2m([22m[2m7 tests[22m[2m)[22m[90m 20[2mms[22m[39m
+ [32m✓[39m src/lib/studio/__tests__/project-resolver.test.ts [2m([22m[2m5 tests[22m[2m)[22m[90m 13[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/__tests__/untrusted-content.test.ts [2m([22m[2m6 tests[22m[2m)[22m[90m 31[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/__tests__/knowledge-service.test.ts [2m([22m[2m4 tests[22m[2m)[22m[90m 14[2mms[22m[39m
+ [32m✓[39m src/lib/voice/providers/mock-twilio-provider.test.ts [2m([22m[2m3 tests[22m[2m)[22m[90m 13[2mms[22m[39m
+ [32m✓[39m tests/brain-bridge-runtime-context.test.ts [2m([22m[2m3 tests[22m[2m)[22m[90m 12[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/brain-v1-acceptance-matrix.test.ts [2m([22m[2m4 tests[22m[2m)[22m[90m 22[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/search-intent.test.ts [2m([22m[2m4 tests[22m[2m)[22m[90m 13[2mms[22m[39m
+ [32m✓[39m src/lib/voice/dex-call-config.test.ts [2m([22m[2m3 tests[22m[2m)[22m[90m 10[2mms[22m[39m
+ [32m✓[39m tests/cross-user-isolation.test.ts [2m([22m[2m11 tests[22m[2m)[22m[90m 42[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/tool-registry.weather-day.test.ts [2m([22m[2m8 tests[22m[2m)[22m[90m 20[2mms[22m[39m
+[90mstderr[2m | tests/global-litt-normal-project-isolation.test.ts[2m > [22m[2mrejects workspace, runtime, provisioning and workspace-type mutations
+[22m[39m{"timestamp":"2026-12-25T22:01:28.734Z","message":"updateProjectWorkspace:no_match","projectId":"system","userId":"owner","errorClass":"UPDATE matched no owned studio_projects row and no legacy project could be migrated"}
+{"timestamp":"2026-12-25T22:01:28.740Z","message":"ensureCanonical:not_found","projectId":"system","userId":"owner","errorClass":"Project not found in studio_projects or legacy projects table"}
+
+ [32m✓[39m tests/global-litt-normal-project-isolation.test.ts [2m([22m[2m3 tests[22m[2m)[22m[90m 54[2mms[22m[39m
+ [32m✓[39m src/lib/litt-intelligence/__tests__/negation-regression-matrix.test.ts [2m([22m[2m6 tests[22m[2m)[22m[90m 56[2mms[22m[39m
+ [32m✓[39m tests/global-litt-count-isolation.test.ts [2m([22m[2m3 tests[22m[2m)[22m[90m 54[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m47 passed[39m[22m[90m (47)[39m
+[2m      Tests [22m [1m[32m559 passed[39m[22m[90m (559)[39m
+[2m   Start at [22m 17:00:40
+[2m   Duration [22m 49.42s[2m (transform 16.97s, setup 41.72s, collect 63.52s, tests 6.18s, environment 144.11s, prepare 24.81s)[22m
+

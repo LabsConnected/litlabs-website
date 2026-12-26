@@ -107,21 +107,23 @@ describe("weather answers carry source + timestamps", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        current: {
-          time: "2026-12-05T18:00",
-          temperature_2m: 7.8,
-          apparent_temperature: 3.3,
-          relative_humidity_2m: 89,
-          wind_speed_10m: 19.8,
-          wind_direction_10m: 270,
-          weather_code: 3,
-          is_day: 0,
-        },
-      }),
-    });
+    mockFetch.mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          current: {
+            time: "2026-12-05T18:00",
+            temperature_2m: 7.8,
+            apparent_temperature: 3.3,
+            relative_humidity_2m: 89,
+            wind_speed_10m: 19.8,
+            wind_direction_10m: 270,
+            weather_code: 3,
+            is_day: 0,
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
   });
 
   it("current-weather output names Open-Meteo, the observation time, and the retrieval time", async () => {

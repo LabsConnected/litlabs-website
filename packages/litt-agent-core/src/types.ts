@@ -207,6 +207,13 @@ export interface ProjectContext {
   remoteUrl?: string | null;
   /** Whether the REMOTE terminal server is reachable. */
   remoteReachable?: boolean;
+  /**
+   * Brain V1 shared context block for session start (decisions, release
+   * state, open items, tasks, evidence). Optional and bounded; omitted or
+   * null when the Brain read is disabled or unavailable — the prompt is
+   * then unchanged.
+   */
+  sharedBrainContext?: string | null;
 }
 
 // ─── Runtime State ────────────────────────────────────────────────

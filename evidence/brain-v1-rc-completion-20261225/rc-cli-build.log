@@ -1,0 +1,6 @@
+
+> @litlabs1/litt-cli@0.1.1 build C:\Users\litbi\workspace\brain-v1-rc-20261225\packages\litt-cli
+> tsc && node scripts/bundle.mjs && node scripts/write-build-meta.mjs
+
+[bundle] dist/index.js rewritten as bundled entry
+[build-meta] sourceSha: 64ea2807  version: 0.1.1  → dist/.build-meta.json

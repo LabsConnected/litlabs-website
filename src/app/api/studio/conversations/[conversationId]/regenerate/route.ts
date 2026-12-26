@@ -8,6 +8,7 @@ import {
   listMessages,
   insertMessage,
   updateMessageStatus,
+  updateConversationFields,
 } from "@/lib/studio/conversation-service";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { resolveAgent } from "@/lib/studio/agent-registry";
@@ -381,14 +382,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     if (!newRevision) {
       const admin = getSupabaseAdmin();
       if (admin) {
-        await admin
-          .from("studio_conversations")
-          .update({
-            revision: finalRevision,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", conversation.id)
-          .eq("owner_id", userId);
+        await updateConversationFields(admin, conversation.id, userId, {
+          revision: finalRevision,
+          updated_at: new Date().toISOString(),
+        });
       }
     }
 

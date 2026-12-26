@@ -439,6 +439,83 @@ describe("realtime — weatherForecast", () => {
   });
 });
 
+// ─── weatherForecast: resolved location + Open-Meteo fallback ──────
+
+describe("realtime — weatherForecast consolidated locations", () => {
+  afterEach(() => {
+    restoreFetch();
+    clearRealtimeCaches();
+  });
+
+  it("accepts resolved lat/lon directly (NWS primary, no ZIP geocode step)", async () => {
+    const urls: string[] = [];
+    mockFetch((url: string) => {
+      urls.push(url);
+      if (url.includes("api.weather.gov/points/")) {
+        return Promise.resolve(makeJsonResponse({
+          properties: {
+            forecast: "https://api.weather.gov/gridbox/GRR/40,60/forecast",
+            relativeLocation: { properties: { city: "Spring Lake", state: "MI" } },
+          },
+        }, 200, { "content-type": "application/geo+json" }));
+      }
+      return Promise.resolve(makeJsonResponse({
+        properties: {
+          updateTime: "2026-12-25T10:00:00+00:00",
+          periods: [{
+            number: 1, name: "Today", startTime: "2026-12-25T06:00:00-05:00",
+            endTime: "2026-12-25T18:00:00-05:00", isDaytime: true, temperature: 35,
+            temperatureUnit: "F", windSpeed: "10 mph", windDirection: "W",
+            shortForecast: "Cloudy", detailedForecast: "Cloudy.",
+            probabilityOfPrecipitation: { value: 10 },
+          }],
+        },
+      }, 200, { "content-type": "application/geo+json" }));
+    });
+    const res = await weatherForecast(
+      { latitude: 43.1264, longitude: -86.1718, place: "Spring Lake", state: "MI", zip: "49456" },
+      { dnsResolver: publicResolver() },
+    );
+    assert.equal(res.provider, "nws");
+    assert.equal(res.source.provider, "National Weather Service");
+    assert.equal(res.location.place, "Spring Lake");
+    assert.ok(res.checkedAt, "freshness stamp present");
+    assert.equal(urls.some((u) => u.includes("zippopotam")), false);
+  });
+
+  it("falls back internally to Open-Meteo for non-US locations", async () => {
+    mockFetch((url: string) => {
+      if (url.includes("geocoding-api.open-meteo.com")) {
+        return Promise.resolve(makeJsonResponse({
+          results: [{ name: "Paris", latitude: 48.85, longitude: 2.35, country: "France", country_code: "FR", admin1: "Ile-de-France" }],
+        }));
+      }
+      if (url.includes("api.open-meteo.com/v1/forecast")) {
+        return Promise.resolve(makeJsonResponse({
+          current: { time: "2026-12-25T13:00", temperature_2m: 8, wind_speed_10m: 12, wind_direction_10m: 240, weather_code: 3, is_day: 1 },
+          daily: {
+            time: ["2026-12-25", "2026-12-26"],
+            temperature_2m_max: [9, 10], temperature_2m_min: [3, 4],
+            weather_code: [3, 61], precipitation_probability_max: [20, 60],
+            wind_speed_10m_max: [15, 18],
+          },
+        }));
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    const res = await weatherForecast(
+      { city: "Paris", country: "France" },
+      { dnsResolver: publicResolver() },
+    );
+    assert.equal(res.provider, "open-meteo");
+    assert.equal(res.source.provider, "Open-Meteo");
+    assert.equal(res.location.place, "Paris");
+    assert.ok(res.periods.some((p) => p.name === "Today"));
+    assert.ok(res.periods.some((p) => p.name === "Tomorrow"));
+    assert.ok(res.checkedAt, "freshness stamp present");
+  });
+});
+
 // ─── webSearch (mocked upstream) ───────────────────────────────────
 
 describe("realtime — webSearch", () => {

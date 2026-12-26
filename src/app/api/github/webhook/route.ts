@@ -1,6 +1,40 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyWebhookSignature } from "@/lib/github-app";
 import { supabaseAdmin } from "@/lib/supabase";
+import { runAutoIndexTrigger } from "@/lib/brain/auto-index-trigger";
+import { loadDocFactsFromRepo } from "@/lib/brain/auto-index-docs";
+
+/**
+ * Brain V1 auto-indexing (gated OFF unless LITT_BRAIN_V1_AUTO_INDEX=1).
+ * Resolves the STUDIO project bound to this repo for this owner — the
+ * project space /api/brain/context reads — never the integration project.
+ * Fail-soft: indexing never fails the webhook.
+ */
+async function maybeAutoIndex(event: string, data: any, userId: string) {
+  try {
+    await runAutoIndexTrigger(event, data, userId, {
+      resolveStudioProjectIds: async (ownerId, repoFullName) => {
+        const { data: rows } = await supabaseAdmin
+          .from("projects")
+          .select("id")
+          .eq("user_id", ownerId)
+          .eq("repository_full_name", repoFullName);
+        return ((rows ?? []) as Array<{ id: string }>).map((r) => r.id);
+      },
+      // Automatic ledger/doc walk: when a repo checkout is configured, the
+      // same push/merge event also refreshes open items (and any explicit
+      // deployed commit the ledger records). Unset path = commit facts only.
+      loadDocFacts: process.env.LITT_BRAIN_DOCS_REPO_PATH
+        ? (repoFullName) => {
+            void repoFullName;
+            return loadDocFactsFromRepo(process.env.LITT_BRAIN_DOCS_REPO_PATH as string);
+          }
+        : undefined,
+    });
+  } catch {
+    // Non-fatal by design (runAutoIndexTrigger already never throws).
+  }
+}
 
 async function findUserIdForInstallation(installationId: number): Promise<string | null> {
   try {
@@ -189,6 +223,7 @@ export async function POST(request: NextRequest) {
       "success", data.pusher?.name, headCommit?.url,
       { branch, commits: commits.length, repo: repoFullName },
     );
+    await maybeAutoIndex(event, data, userId);
     return NextResponse.json({ received: true, event, commits: commits.length });
   }
 
@@ -232,6 +267,7 @@ export async function POST(request: NextRequest) {
       severity, pr.user?.login, pr.html_url,
       { number: pr.number, action, merged: pr.merged, repo: repoFullName },
     );
+    await maybeAutoIndex(event, data, userId);
     return NextResponse.json({ received: true, event, action, number: pr.number });
   }
 
