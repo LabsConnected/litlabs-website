@@ -67,7 +67,8 @@ export interface LaunchFlowOptions {
    * fitBrainToOfferedTools can trim ONLY the Brain text against the
    * tools actually offered; without it the loop cannot tell Brain
    * text from the base prompt and trimming silently no-ops, which
-   * pushed launch turns past the free lane's token ceiling.
+   * pushed launch turns past the free lane's token ceiling. Guarded
+   * build passes keep the full block (Groq is excluded there).
    */
   brainBlock?: string;
   model?: string;

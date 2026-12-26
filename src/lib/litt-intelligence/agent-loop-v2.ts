@@ -410,6 +410,8 @@ export interface AgentLoopConfig {
    * actual filtered tool catalog + messages before the first model
    * call, so a free-lane (Groq) request that fits with Brain trimmed
    * is not skipped carrying the full block (PR #1378 round 4).
+   * Guarded build runs skip trimming: Groq is excluded there by the
+   * proven-file-writer requirement (round 6).
    */
   brainBlock?: string;
 }
@@ -432,11 +434,19 @@ export const WEB_BROWSING_OFF_PROMPT_NOTE =
  * them) + serialized offered tools. No-op without a brainBlock.
  */
 export function fitBrainToOfferedTools(
-  cfg: { systemPrompt: string; brainBlock?: string },
+  cfg: Pick<AgentLoopConfig, "systemPrompt" | "brainBlock" | "buildCapabilityGuard">,
   messages: LLMMessage[],
   toolDefs: ToolDefinition[],
 ): void {
   if (!cfg.brainBlock) return;
+  // Guarded BUILD runs require a proven file writer
+  // (requireReliableFileWriting), which excludes both Groq models —
+  // the only routes carrying a per-request token ceiling. Trimming
+  // Brain to that ceiling on a build run buys no admission and only
+  // starves the eligible local/cloud writer of saved context
+  // (PR #1378 round 6). Unguarded runs (chat, read-only, repair)
+  // still trim: Groq is eligible there.
+  if (cfg.buildCapabilityGuard) return;
   const messageChars = messages.reduce(
     (n, m) =>
       n +

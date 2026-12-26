@@ -297,6 +297,42 @@ describe("round 4 page-vs-place matrix", () => {
       expect(detectStoreHoursIntent(q)).toBe(false);
     }
   });
+  it("day qualifiers and modal hours edits stay in Studio (round 6)", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    // A day/source preposition before a digital-artifact subject must
+    // not turn the artifact into a source attribution.
+    for (const q of [
+      "What time on Sunday does my store page open?",
+      "When on Monday does the library app close?",
+      "What time on Friday does my shop website launch?",
+      "On Sunday, what time does my store page open?",
+      "What time from Monday does my clinic page open?",
+      "What are the hours on Sunday for my store page?",
+      // Modal edit intent: hours named before the edit verb.
+      "What hours should I set for my store on my website?",
+      "What hours should I put on my website?",
+      "Which opening hours should we list on our site?",
+      "What hours do I set for my store page?",
+      "What hours should be on my website?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(true);
+      expect(detectStoreHoursIntent(q), q).toBe(false);
+      expect(detectToolIntent(q)?.tool, q).not.toBe("web_search");
+    }
+    // Real source attribution and posted-hours questions still search,
+    // including with day qualifiers and non-modal "set".
+    for (const q of [
+      "What time on Sunday does the library open according to its website?",
+      "According to its website, what time does the library open?",
+      "On their website, what time does the store open?",
+      "What hours are set for the library on Sunday?",
+      "What are Best Buy's hours today?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(false);
+      expect(detectStoreHoursIntent(q), q).toBe(true);
+      expect(detectToolIntent(q)?.tool, q).toBe("web_search");
+    }
+  });
   it("bare facility still searches", async () => {
     const { detectStoreHoursIntent, detectToolIntent } = await import("@/lib/litt-intelligence/tool-executor");
     for (const q of [

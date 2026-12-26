@@ -609,12 +609,33 @@ export function isNonSearchHoursQuestion(message: string): boolean {
     /\bhow many hours\b/.test(lower) ||
     /\bhow long\b[^?]*\b(take|build|make|create|develop|design)\b/.test(lower) ||
     /\b(change|update|edit|set|add|remove|fix)\b[^?]*\bhours\b/.test(lower) ||
+    // Modal edit intent with hours named first (round 6): "What
+    // hours should I set for my store on my website?" is a Studio
+    // edit, not a lookup. Non-modal "hours are set for the library"
+    // still searches below.
+    /\bhours\b[^?]*\b(?:should|do|can|could|would)\s+(?:i|we|you)\s+(?:set|put|list|show|display|change|update|edit|add|use)\b/.test(lower) ||
+    /\bhours\b[^?]*\bshould\s+be\s+(?:on|in|for)\b[^?]*\b(?:website|web\s?site|page|app|site)\b/.test(lower) ||
     /\bwhen\s+(?:you|i|we)\s+(?:open|close)\b/.test(lower) ||
     /\b(?:i|we)\s+worked\b[^?]*\bhours\b/.test(lower) ||
     /\bhours\b[^?]*\b(?:timesheet|worked)\b/.test(lower) ||
     /\btimesheet\b/.test(lower) ||
     /\b(preview|board|chat|panel|window|button|deploy|terminal|files?|code)\b[^?]*\b(open|opens|close|closes)\b/.test(lower) ||
     /\b(open|close)\b[^?]*\b(preview|board|panel|window|terminal)\b/.test(lower)
+  ) {
+    return true;
+  }
+  // Digital-artifact subject adjacency (round 6): the artifact noun
+  // directly carries the open/close/launch verb — "my store page
+  // open", "the library app close", "feature go live" — or the hours
+  // are FOR the artifact ("hours on Sunday for my store page"). This
+  // must run BEFORE source attribution: a day qualifier ("What time
+  // on Sunday does my store page open?") otherwise lets the
+  // attribution pattern consume "on Sunday ... page" and hide the
+  // artifact subject. Attribution digital nouns carry no such verb
+  // ("according to its website"), so real lookups still search.
+  if (
+    /\b(?:page|website|web\s?site|app|feature|project)\s+(?:go\s+)?(?:open|opens|close|closes|launch|launches|live)\b/.test(lower) ||
+    /\bhours\b[^?]*\bfor\b[^?]*\b(?:page|app|feature|project)\b/.test(lower)
   ) {
     return true;
   }
