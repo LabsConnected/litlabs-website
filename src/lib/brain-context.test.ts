@@ -5,6 +5,7 @@ import {
   fitBrainBlock,
   trimBrainFromPrompt,
   estimatePromptTokens,
+  V2_ESTIMATE_SAFETY_FACTOR,
 } from "./brain-context";
 
 const WEBHOOK_URL =
@@ -312,8 +313,18 @@ describe("fitBrainBlock", () => {
     const out = fitBrainBlock("x".repeat(20000), 20000);
     expect(20000 + out.length).toBeLessThanOrEqual(Math.floor(7400*4/1.2));
   });
-  it("drops block when no room", () => {
-    expect(fitBrainBlock("x".repeat(100), 999999)).toBe("");
+  it("keeps block when base alone busts ceiling (trimming cannot admit Groq)", () => {
+    // Round 3: base over budget -> Groq skips either way; Brain is
+    // for the larger lanes that carry the turn. Never starve them.
+    expect(fitBrainBlock("x".repeat(100), 999999)).toBe("x".repeat(100));
+  });
+  it("V2 estimator (chars/4 flat) keeps brain V1 factor would trim", () => {
+    // Base 23,000 + brain 2,000 = 25,000 chars. V2 guard: 6,250 est.
+    // tokens, fits. V1 factor caps at 24,666 chars, trims to 1,666.
+    expect(fitBrainBlock("B".repeat(2000), 23000, 7400, V2_ESTIMATE_SAFETY_FACTOR)).toHaveLength(2000);
+    expect(fitBrainBlock("B".repeat(2000), 23000)).toHaveLength(1666);
+    // Greptile example: 19,000 base + 5,000 inspection fits whole.
+    expect(estimatePromptTokens(24000)).toBeLessThanOrEqual(7400);
   });
 });
 
@@ -325,11 +336,13 @@ describe("trimBrainFromPrompt (complete assembled request)", () => {
     expect(estimatePromptTokens(out.length)).toBeLessThanOrEqual(7400);
     expect(out.endsWith("x".repeat(20000))).toBe(true);
   });
-  it("drops brain entirely when base alone exceeds budget, keeps user text", () => {
+  it("keeps brain when base alone exceeds budget, keeps user text", () => {
+    // Round 3: dropping Brain cannot admit Groq when the base alone
+    // busts the ceiling; larger lanes still get the context.
     const brain = "B".repeat(1000);
     const prompt = brain + "User: hello" + "y".repeat(30000);
     const out = trimBrainFromPrompt(prompt, brain);
-    expect(out.startsWith("User: hello")).toBe(true);
+    expect(out.startsWith(brain + "User: hello")).toBe(true);
   });
   it("keeps brain context on a V1-sized request Groq can carry", () => {
     // 18,000-char base + 2,000-char brain fits the 7,400 budget with

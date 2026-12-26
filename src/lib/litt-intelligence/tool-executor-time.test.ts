@@ -198,3 +198,61 @@ describe("store hours intent", () => {
     expect(buildSearchQuery("What time does it close that day?", history)).toContain("Grand Haven Library");
   });
 });
+
+describe("round 3 routing matrix", () => {
+  it("calendar words do not steal the referent; named subjects do", async () => {
+    const { buildSearchQuery, hasDanglingReference } = await import("@/lib/litt-intelligence/tool-executor");
+    const history = [{ role: "user" as const, content: "Tell me about Grand Haven Library" }];
+    for (const q of [
+      "What time does it close on Sunday?",
+      "Is it open on Christmas Day?",
+      "What time does it close on Sunday in Michigan?",
+      "Is it open in January?",
+    ]) {
+      expect(hasDanglingReference(q)).toBe(true);
+      expect(buildSearchQuery(q, history)).toContain("Grand Haven Library");
+    }
+    // Named subject in-message: no history splice.
+    expect(hasDanglingReference("Best Buy, does it open early?")).toBe(false);
+    expect(buildSearchQuery("will it rain in Rome tomorrow", history)).not.toContain("Grand Haven Library");
+  });
+
+  it("local source scope beats generic look-up; web directive beats local", async () => {
+    const { detectToolIntent, detectExplicitWebSearchIntent, detectWebSearchIntent } = await import("@/lib/litt-intelligence/tool-executor");
+    for (const q of [
+      "Can you look this up in the project files: the default font size?",
+      "Search the codebase for the retry limit",
+      "Look it up in my docs",
+      "Can you search in the project for the logo color?",
+    ]) {
+      expect(detectExplicitWebSearchIntent(q)).toBe(false);
+      expect(detectWebSearchIntent(q)).toBe(false);
+      expect(detectToolIntent(q)?.tool).not.toBe("web_search");
+    }
+    expect(detectToolIntent("Look it up online: default font size")?.tool).toBe("web_search");
+    expect(detectToolIntent("Search the web for project files examples")?.tool).toBe("web_search");
+  });
+
+  it("physical site/facility hours search; digital site does not", async () => {
+    const { detectStoreHoursIntent, detectToolIntent } = await import("@/lib/litt-intelligence/tool-executor");
+    for (const q of [
+      "What time does the Northside vaccination site open tomorrow?",
+      "What time does the construction site open?",
+      "When does the library close today?",
+      "What time does the clinic open tomorrow?",
+    ]) {
+      expect(detectStoreHoursIntent(q)).toBe(true);
+      expect(detectToolIntent(q)?.tool).toBe("web_search");
+    }
+    for (const q of [
+      "When does my site go live?",
+      "When does the website launch?",
+      "Change the business hours for my website",
+      "How many hours for this project?",
+      "When does the preview open?",
+    ]) {
+      expect(detectStoreHoursIntent(q)).toBe(false);
+      expect(detectToolIntent(q)?.tool).not.toBe("web_search");
+    }
+  });
+});

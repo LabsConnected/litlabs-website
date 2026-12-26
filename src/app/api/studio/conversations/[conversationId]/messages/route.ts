@@ -23,7 +23,7 @@ import { resolveCurrentProject } from "@/lib/projects/resolve-current-project";
 import { HOST_EXECUTION_UNAVAILABLE_MESSAGE } from "@/lib/projects/runtime-state";
 import { recallMemories, persistMemory, formatMemoryContext, harvestUserPreferences } from "@/lib/studio/memory-service";
 import { studioLog } from "@/lib/studio/logger";
-import { getBrainContextText, fitBrainBlock, trimBrainFromPrompt } from "@/lib/brain-context";
+import { getBrainContextText, fitBrainBlock, trimBrainFromPrompt, BRAIN_PROMPT_BUDGET_TOKENS, V2_ESTIMATE_SAFETY_FACTOR, V2_TOOL_SCHEMA_RESERVE_CHARS } from "@/lib/brain-context";
 import type { AgentSlug, MessageSource, MessageStatus } from "@/lib/studio/types";
 import { parseAgentSelection } from "@/lib/agent-selection";
 import { resolveRuntimeAgent, type RuntimeAgent } from "@/lib/agent-runtime";
@@ -1762,15 +1762,19 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // review): full prompt (system+history+message) or V2 system+history,
   // runtime block, created-project note, browsing-off notice, and a
   // reserve for V2 tool definitions (exact-counted again at the
-  // provider layer). Reply allowance is inside the 6,500 budget.
+  // provider layer). Reply allowance is inside the 7,400 budget.
   // Media hint and V1 inspection results land later; the assembled
   // prompt is re-fitted after enrichment via trimBrainFromPrompt.
   const brainRaw =
     (brainText ? brainText + "\n\n" : "") +
     (studioBrainBlock ? studioBrainBlock + "\n\n" : "");
-  // Fit PER LANE (PR #1378 review): the 4,000-char V2 tool-definition
-  // reserve must not drop Brain context from a V1 text turn that fits,
-  // and the V2 base is system+history (fullPrompt double-counts).
+  // Fit PER LANE with each lane's own estimator (round 3 audit):
+  // V1 guard = chars/4 x1.2; V2 ceiling guard = chars/4 flat, and
+  // its serialized tool catalog (~38k chars measured, not the old
+  // 4,000 guess) is counted in the V2 base. When that base alone
+  // busts the free ceiling, fitBrainBlock keeps Brain for the
+  // larger lanes instead of dropping it for a Groq skip that
+  // happens either way.
   const brainBlock = fitBrainBlock(
     brainRaw,
     built.fullPrompt.length + runtimeContextBlock.length +
@@ -1783,8 +1787,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       resolvedMessage.length + runtimeContextBlock.length +
       (createdProjectNote ? createdProjectNote.length + 1 : 0) +
       (webBrowsingEnabled ? 0 : 220) +
-      4000 + // V2 tool-definition reserve (exact-counted at provider layer)
+      V2_TOOL_SCHEMA_RESERVE_CHARS +
       64,
+    BRAIN_PROMPT_BUDGET_TOKENS,
+    V2_ESTIMATE_SAFETY_FACTOR,
   );
 
   // Media-show resolution (FR-056 follow-on, 2026-12-05): a plain

@@ -46,20 +46,49 @@ const BRAIN_MAX_CHARS = 6000;
  */
 export const BRAIN_PROMPT_BUDGET_TOKENS = 7400;
 
-export function estimatePromptTokens(chars: number): number {
-  return Math.ceil((chars / 4) * 1.2);
+/**
+ * Lane estimators differ and the fit must match the guard that will
+ * judge the request (round 3 budget audit):
+ * - V1 (llm.ts groqMaxTokensForRequest): chars/4 x 1.2 safety.
+ * - V2 (llm-tool-calling ceiling): chars/4, NO safety factor (the
+ *   1.2 factor there applies only to context-window checks).
+ * Charging V2 the V1 factor dropped Brain from requests Groq's V2
+ * guard would have carried.
+ */
+export const V1_ESTIMATE_SAFETY_FACTOR = 1.2;
+export const V2_ESTIMATE_SAFETY_FACTOR = 1.0;
+
+/**
+ * Serialized V2 tool catalog size, measured 2026-12-26: 49 enabled
+ * tools, 38,098 chars raw JSON. The offerable subset varies by mode,
+ * so this is an upper-bound reserve — and it alone exceeds the free
+ * ceiling, which is exactly why fitBrainBlock keeps Brain when the
+ * base is already over budget (see below).
+ */
+export const V2_TOOL_SCHEMA_RESERVE_CHARS = 38098;
+
+export function estimatePromptTokens(
+  chars: number,
+  safetyFactor = V1_ESTIMATE_SAFETY_FACTOR,
+): number {
+  return Math.ceil((chars / 4) * safetyFactor);
 }
 
 export function fitBrainBlock(
   block: string,
   baseChars: number,
   maxEstimatedTokens = BRAIN_PROMPT_BUDGET_TOKENS,
+  safetyFactor = V1_ESTIMATE_SAFETY_FACTOR,
 ): string {
   if (!block) return "";
-  const maxChars = Math.floor((maxEstimatedTokens * 4) / 1.2);
-  const room = maxChars - baseChars;
-  if (room <= 0) return "";
-  return block.length <= room ? block : block.slice(0, room);
+  const maxChars = Math.floor((maxEstimatedTokens * 4) / safetyFactor);
+  if (baseChars + block.length <= maxChars) return block;
+  // Base alone already over the free ceiling: trimming Brain cannot
+  // admit Groq (its guard skips either way), it only starves the
+  // larger-context lanes that will actually carry the turn. Keep
+  // Brain whole (already capped at BRAIN_MAX_CHARS upstream).
+  if (baseChars >= maxChars) return block;
+  return block.slice(0, maxChars - baseChars);
 }
 
 /**

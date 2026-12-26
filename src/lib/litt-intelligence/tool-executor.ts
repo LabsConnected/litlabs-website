@@ -541,7 +541,28 @@ const EXPLICIT_SEARCH_PATTERNS = [
  * tool: if they said to search, we search — even when the question is
  * about the weather.
  */
+/**
+ * Explicit LOCAL source scope (PR #1378 round 3 audit): "look this up
+ * in the project files", "search the codebase", "check in my docs".
+ * The named source wins over generic look-up/search verbs — only an
+ * explicit WEB directive (web/internet/online/google) overrides it.
+ * Matrix: look up online = web; look up in project = local; search
+ * the web for X = web even if X mentions project files.
+ */
+export function hasLocalScopeLookup(message: string): boolean {
+  return (
+    /\b(?:in|from|inside|within|through)\s+(?:the\s+|my\s+|this\s+|our\s+)?(?:project(?:\s+files?)?|codebase|repo(?:sitory)?|workspace|files?|code|docs?|documentation|memory|brain|notes?)\b/i.test(message) ||
+    /\b(?:search|look(?:\s+\w+)?\s+up|check|find|grep)\b[^?]*\b(?:project\s+files?|codebase|repository)\b/i.test(message)
+  );
+}
+
+const EXPLICIT_WEB_DIRECTIVE =
+  /\b(?:search\s+(?:the\s+)?(?:web|internet|online)|web\s+search|google\b|online|on\s+the\s+(?:web|internet))\b/i;
+
 export function detectExplicitWebSearchIntent(message: string): boolean {
+  if (hasLocalScopeLookup(message) && !EXPLICIT_WEB_DIRECTIVE.test(message)) {
+    return false;
+  }
   // "hours for" is an explicit-search pattern, but planning / website-edit /
   // Studio-UI hours questions are not searches ("How many hours for this
   // project?"). A real search directive still wins.
@@ -577,19 +598,39 @@ export function extractWeatherDayOffset(message: string): number {
  * website-content edits ("Change the business hours for my website"),
  * and Studio UI ("When does the preview open?").
  */
+const PHYSICAL_FACILITY =
+  /\b(?:vaccination|testing|construction|job|work)\s+site\b|\b(?:clinic|library|store|shop|restaurant|cafe|museum|park|office|pharmacy|school|church|gym|pool|cent(?:er|re)|station|airport|hospital|market|branch|location|facility|building|salon|bakery|diner|bar|hotel|motel|theat(?:er|re)|cinema|bank|post\s+office|fire\s+station|police\s+station)\b/;
+
 export function isNonSearchHoursQuestion(message: string): boolean {
   const lower = message.toLowerCase();
-  return (
+  // Hard non-search classes first: planning estimates, timesheets,
+  // content edits, and unambiguous Studio-UI artifacts.
+  if (
     /\bhow many hours\b/.test(lower) ||
     /\bhow long\b[^?]*\b(take|build|make|create|develop|design)\b/.test(lower) ||
     /\b(change|update|edit|set|add|remove|fix)\b[^?]*\bhours\b/.test(lower) ||
-    /\bhours\b[^?]*\b(my|the|this)\s+(website|site|page|project|app)\b/.test(lower) ||
-    /\b(preview|board|chat|panel|window|button|deploy|terminal|files?|code|page|website|site|app|feature|project)\b[^?]*\b(open|opens|close|closes)\b/.test(lower) ||
     /\bwhen\s+(?:you|i|we)\s+(?:open|close)\b/.test(lower) ||
     /\b(?:i|we)\s+worked\b[^?]*\bhours\b/.test(lower) ||
     /\bhours\b[^?]*\b(?:timesheet|worked)\b/.test(lower) ||
     /\btimesheet\b/.test(lower) ||
+    /\b(preview|board|chat|panel|window|button|deploy|terminal|files?|code)\b[^?]*\b(open|opens|close|closes)\b/.test(lower) ||
     /\b(open|close)\b[^?]*\b(preview|board|panel|window|terminal)\b/.test(lower)
+  ) {
+    return true;
+  }
+  // Physical place override (round 3): "the Northside vaccination
+  // site", "the library", "construction site" are live-fact lookups,
+  // never Studio artifacts — even though "site" also names a website.
+  if (PHYSICAL_FACILITY.test(lower)) return false;
+  return (
+    /\bhours\b[^?]*\b(my|the|this)\s+(website|page|project|app)\b/.test(lower) ||
+    // "site" is digital only with digital context: possessive, launch
+    // verbs, or web vocabulary. Bare "the site open tomorrow" is a
+    // place until proven digital.
+    /\bhours\b[^?]*\bmy\s+(?:web)?site\b/.test(lower) ||
+    /\b(my|our)\s+(?:web)?site\b[^?]*\b(open|opens|close|closes|launch|live)\b/.test(lower) ||
+    /\b(?:web)?site\b[^?]*\b(?:go(?:es)?\s+live|launch(?:es)?|deploy(?:s|ed)?|publish(?:es|ed)?)\b/.test(lower) ||
+    /\b(page|website|app|feature|project)\b[^?]*\b(open|opens|close|closes)\b/.test(lower)
   );
 }
 
@@ -614,6 +655,7 @@ export function detectWebSearchIntent(message: string): boolean {
   const lower = message.toLowerCase();
   // Don't fire for weather queries (those are handled by weather tool)
   if (WEATHER_KEYWORDS.some((kw) => lower.includes(kw))) return false;
+  if (hasLocalScopeLookup(message) && !EXPLICIT_WEB_DIRECTIVE.test(message)) return false;
   if (detectStoreHoursIntent(message)) return true;
   // Don't fire for coding/project queries
   if (/\b(code|function|bug|error|build|deploy|component|typescript|python|node)\b/i.test(lower)) return false;
@@ -657,16 +699,35 @@ const REFERENCE_PRONOUN = /\b(it|its|that|this)\b/i;
  * pronoun ("…for Grand Haven State Park…and where you found it") — its
  * query must be built from its own words alone.
  */
+const CALENDAR_WORDS =
+  /\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December|Christmas|Thanksgiving|Easter|Halloween|Day|Eve|Year)\b/g;
+
 export function hasDanglingReference(message: string): boolean {
   const trimmed = message.trim();
   if (trimmed.length >= 80) return false;
   if (!REFERENCE_PRONOUN.test(trimmed)) return false;
-  const withoutFirstWord = trimmed.replace(/^\S+\s+/, "");
-  // Any proper noun names its own subject — including single-word
-  // places ("will it rain in Rome tomorrow"): the impersonal weather
-  // "it" must not be replaced by an earlier referent (PR #1378 review).
-  if (/[A-Z][a-z]+/.test(withoutFirstWord)) return false;
   if (/\b(rain|raining|snow|snowing|weather|forecast|temperature|sunny|cloudy)\b/i.test(trimmed)) return false;
+  // Calendar words are capitalized but name WHEN, not WHAT (round 3:
+  // "What time does it close on Sunday?" dropped Grand Haven Library
+  // because Sunday read as a proper-noun subject). Strip them before
+  // the proper-noun check; same for the pronoun "I".
+  const withoutCalendar = trimmed.replace(CALENDAR_WORDS, " ").replace(/\bI\b/g, " ");
+  const pronounIdx = withoutCalendar.search(REFERENCE_PRONOUN);
+  const beforePronoun = withoutCalendar.slice(0, pronounIdx).replace(/^\S+\s+/, "");
+  // A proper noun BEFORE the pronoun names the subject in-message
+  // ("Best Buy — does it open early?"); one after it is a modifier
+  // (place/day) and the pronoun still leans on history.
+  if (/[A-Z][a-z]+/.test(beforePronoun)) return false;
+  const afterPronoun = withoutCalendar.slice(pronounIdx).replace(/^\S+\s+/, "");
+  // Pronoun-subject live-fact questions dangle even with a trailing
+  // place modifier ("does it close on Sunday in Michigan?").
+  if (/\b(?:it|that|this)\b[^?]*\b(?:open|opens|close|closes|hours|phone|address|located|costs?|price)\b/i.test(trimmed)) {
+    return true;
+  }
+  // Any other proper noun names its own subject — including
+  // single-word places ("will it rain in Rome tomorrow" is already
+  // weather-guarded; "is that near Rome?" names Rome).
+  if (/[A-Z][a-z]+/.test(afterPronoun)) return false;
   return true;
 }
 
