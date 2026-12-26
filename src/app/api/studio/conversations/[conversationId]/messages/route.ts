@@ -23,7 +23,7 @@ import { resolveCurrentProject } from "@/lib/projects/resolve-current-project";
 import { HOST_EXECUTION_UNAVAILABLE_MESSAGE } from "@/lib/projects/runtime-state";
 import { recallMemories, persistMemory, formatMemoryContext, harvestUserPreferences } from "@/lib/studio/memory-service";
 import { studioLog } from "@/lib/studio/logger";
-import { getBrainContextText, fitBrainBlock } from "@/lib/brain-context";
+import { getBrainContextText, fitBrainBlock, trimBrainFromPrompt } from "@/lib/brain-context";
 import type { AgentSlug, MessageSource, MessageStatus } from "@/lib/studio/types";
 import { parseAgentSelection } from "@/lib/agent-selection";
 import { resolveRuntimeAgent, type RuntimeAgent } from "@/lib/agent-runtime";
@@ -867,8 +867,15 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       const searchAbort = beginFastExecution();
       try {
         throwIfFastAborted();
+        // Follow-ups ("Is it open tomorrow?") need the active
+        // conversation's history to resolve the referent — empty
+        // history lost it (PR #1378 review).
+        const fastHistory = (await listMessages(conversation.id, userId))
+          .filter((m) => m.id !== userMessage.id && m.status === "completed" && (m.role === "user" || m.role === "assistant"))
+          .slice(-12)
+          .map((m) => ({ role: m.role as "user" | "assistant", content: m.content }));
         const searched = await raceFastAbort(Promise.race([
-          detectAndExecuteTool(userId, message, { headers: req.headers, history: [], webBrowsingEnabled }),
+          detectAndExecuteTool(userId, message, { headers: req.headers, history: fastHistory, webBrowsingEnabled }),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 25000)),
         ]));
         throwIfFastAborted();
@@ -1742,10 +1749,24 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       studioBrainBlock = null;
     }
   }
+  // Count the COMPLETE outgoing request on both lanes (PR #1378
+  // review): full prompt (system+history+message) or V2 system+history,
+  // runtime block, created-project note, browsing-off notice, and a
+  // reserve for V2 tool definitions (exact-counted again at the
+  // provider layer). Reply allowance is inside the 6,500 budget.
+  // Media hint and V1 inspection results land later; the assembled
+  // prompt is re-fitted after enrichment via trimBrainFromPrompt.
+  const brainBaseChars =
+    built.fullPrompt.length +
+    runtimeContextBlock.length +
+    (createdProjectNote ? createdProjectNote.length + 1 : 0) +
+    (webBrowsingEnabled ? 0 : 220) +
+    4000 + // V2 tool-definition reserve
+    64; // separators
   const brainBlock = fitBrainBlock(
     (brainText ? brainText + "\n\n" : "") +
       (studioBrainBlock ? studioBrainBlock + "\n\n" : ""),
-    built.fullPrompt.length + runtimeContextBlock.length,
+    brainBaseChars,
   );
 
   // Media-show resolution (FR-056 follow-on, 2026-12-05): a plain
@@ -2091,6 +2112,9 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     if (runProjectId && built.kernelResult.decision.routing.anaphoricFollowUp) {
       finalPrompt = `${ANAPHORIC_CLARIFICATION_NUDGE}\n\n${finalPrompt}`;
     }
+    // Inspection results + nudge + media hint are in now: re-fit the
+    // complete assembled prompt so the free lane still fits.
+    finalPrompt = trimBrainFromPrompt(finalPrompt, brainBlock);
   }
 
   // 11. Insert pending assistant message

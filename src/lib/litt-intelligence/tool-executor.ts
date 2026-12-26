@@ -542,6 +542,15 @@ const EXPLICIT_SEARCH_PATTERNS = [
  * about the weather.
  */
 export function detectExplicitWebSearchIntent(message: string): boolean {
+  // "hours for" is an explicit-search pattern, but planning / website-edit /
+  // Studio-UI hours questions are not searches ("How many hours for this
+  // project?"). A real search directive still wins.
+  if (
+    isNonSearchHoursQuestion(message) &&
+    !/\b(search|google|look\s+up)\b/i.test(message)
+  ) {
+    return false;
+  }
   return EXPLICIT_SEARCH_PATTERNS.some((re) => re.test(message));
 }
 
@@ -562,13 +571,38 @@ export function extractWeatherDayOffset(message: string): number {
  * which failed the whole turn instead of searching). Route them to
  * web search deterministically, like weather/time.
  */
+/**
+ * Hours questions that are NOT store-hours lookups (PR #1378 review):
+ * planning estimates ("How many hours for a simple one-page website?"),
+ * website-content edits ("Change the business hours for my website"),
+ * and Studio UI ("When does the preview open?").
+ */
+export function isNonSearchHoursQuestion(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    /\bhow many hours\b/.test(lower) ||
+    /\bhow long\b[^?]*\b(take|build|make|create|develop|design)\b/.test(lower) ||
+    /\b(change|update|edit|set|add|remove|fix)\b[^?]*\bhours\b/.test(lower) ||
+    /\bhours\b[^?]*\b(my|the|this)\s+(website|site|page|project|app)\b/.test(lower) ||
+    /\b(preview|board|chat|panel|window|button|deploy|terminal|files?|code)\b[^?]*\b(open|opens|close|closes)\b/.test(lower) ||
+    /\b(open|close)\b[^?]*\b(preview|board|panel|window|terminal)\b/.test(lower)
+  );
+}
+
 export function detectStoreHoursIntent(message: string): boolean {
   const lower = message.toLowerCase();
+  if (isNonSearchHoursQuestion(message)) return false;
   if (/\b(code|function|bug|error|build|deploy|component|typescript|python|node)\b/.test(lower)) return false;
   return (
     /\b(what time|when)\b[^?]*\b(open|opens|opening|close|closes|closing)\b/.test(lower) ||
     /\b(hours|opening hours|business hours)\b[^?]*\b(for|at|of)\b/.test(lower) ||
-    /\bis\b[^?]*\bopen\b[^?]*\b(now|today|tomorrow|tonight)\b/.test(lower)
+    // Possessive: "What are Best Buy's hours today?"
+    /['’]s\s+(?:opening\s+|business\s+)?hours\b/.test(lower) ||
+    // Fragment: "Best Buy hours tomorrow" / "library hours today"
+    /\bhours\b[^?]*\b(today|tomorrow|tonight|now|this weekend)\b/.test(lower) ||
+    /\bis\b[^?]*\bopen\b[^?]*\b(now|today|tomorrow|tonight)\b/.test(lower) ||
+    // Follow-up: "What time does it close that day?"
+    /\bwhat time does it\b[^?]*\b(open|close)\b/.test(lower)
   );
 }
 

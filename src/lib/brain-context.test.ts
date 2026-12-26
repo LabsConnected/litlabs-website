@@ -3,6 +3,8 @@ import {
   __resetBrainContextCacheForTests,
   getBrainContextText,
   fitBrainBlock,
+  trimBrainFromPrompt,
+  estimatePromptTokens,
 } from "./brain-context";
 
 const WEBHOOK_URL =
@@ -312,5 +314,25 @@ describe("fitBrainBlock", () => {
   });
   it("drops block when no room", () => {
     expect(fitBrainBlock("x".repeat(100), 999999)).toBe("");
+  });
+});
+
+describe("trimBrainFromPrompt (complete assembled request)", () => {
+  it("shrinks brain block after inspection enrichment pushes over budget", () => {
+    const brain = "B".repeat(6000);
+    const prompt = brain + "x".repeat(20000); // enriched final prompt
+    const out = trimBrainFromPrompt(prompt, brain);
+    expect(estimatePromptTokens(out.length)).toBeLessThanOrEqual(6500);
+    expect(out.endsWith("x".repeat(20000))).toBe(true);
+  });
+  it("drops brain entirely when base alone exceeds budget, keeps user text", () => {
+    const brain = "B".repeat(1000);
+    const prompt = brain + "User: hello" + "y".repeat(30000);
+    const out = trimBrainFromPrompt(prompt, brain);
+    expect(out.startsWith("User: hello")).toBe(true);
+  });
+  it("leaves fitting prompts untouched", () => {
+    const brain = "B".repeat(100);
+    expect(trimBrainFromPrompt(brain + "hi", brain)).toBe(brain + "hi");
   });
 });

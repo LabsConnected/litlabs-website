@@ -38,16 +38,43 @@ const BRAIN_MAX_CHARS = 6000;
  * Returns "" when no room — the turn proceeds without brain context
  * rather than failing every free provider.
  */
+/** Input budget: 8,000 free-lane ceiling minus ~1,500 reply allowance. */
+export const BRAIN_PROMPT_BUDGET_TOKENS = 6500;
+
+export function estimatePromptTokens(chars: number): number {
+  return Math.ceil((chars / 4) * 1.2);
+}
+
 export function fitBrainBlock(
   block: string,
   baseChars: number,
-  maxEstimatedTokens = 6500,
+  maxEstimatedTokens = BRAIN_PROMPT_BUDGET_TOKENS,
 ): string {
   if (!block) return "";
   const maxChars = Math.floor((maxEstimatedTokens * 4) / 1.2);
   const room = maxChars - baseChars;
   if (room <= 0) return "";
   return block.length <= room ? block : block.slice(0, room);
+}
+
+/**
+ * Re-fit an ASSEMBLED prompt (V1 lane after auto-inspection results and
+ * nudges are injected) by shrinking only the brain block inside it.
+ * Counts the complete outgoing request, not the pre-inspection base.
+ * If the prompt is over budget even without brain text, brain is dropped
+ * entirely and the provider-layer guard owns the rest — never truncate
+ * the user's message or history here.
+ */
+export function trimBrainFromPrompt(
+  prompt: string,
+  brainBlock: string,
+  maxEstimatedTokens = BRAIN_PROMPT_BUDGET_TOKENS,
+): string {
+  if (!brainBlock || !prompt.includes(brainBlock)) return prompt;
+  const maxChars = Math.floor((maxEstimatedTokens * 4) / 1.2);
+  if (prompt.length <= maxChars) return prompt;
+  const fitted = fitBrainBlock(brainBlock, prompt.length - brainBlock.length, maxEstimatedTokens);
+  return prompt.replace(brainBlock, fitted);
 }
 
 let cache: { text: string; fetchedAt: number } | null = null;

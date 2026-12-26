@@ -304,6 +304,10 @@ describe("production schema-drift repair migration", () => {
     expect(repairSql).toMatch(/studio_conversation_messages[\s\S]*?ADD COLUMN IF NOT EXISTS sources jsonb/);
     expect(repairSql).toMatch(/ADD COLUMN IF NOT EXISTS agent_mode text/);
     expect(repairSql).toMatch(/studio_conversations[\s\S]*?ADD COLUMN IF NOT EXISTS active_agent_mode text/);
+    // Memory decision columns (120000) re-asserted idempotently.
+    expect(repairSql).toMatch(/memories ADD COLUMN IF NOT EXISTS decided_at/);
+    expect(repairSql).toMatch(/memories ADD COLUMN IF NOT EXISTS scope_statement/);
+    expect(repairSql).toMatch(/memories ADD COLUMN IF NOT EXISTS superseded_by/);
   });
 
   it("reloads the PostgREST schema cache after hand-applied DDL", () => {

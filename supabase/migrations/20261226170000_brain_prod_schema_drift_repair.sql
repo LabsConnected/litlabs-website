@@ -27,6 +27,15 @@ ALTER TABLE public.studio_conversations
   ADD COLUMN IF NOT EXISTS active_agent_mode text NOT NULL DEFAULT 'standard'
   CHECK (active_agent_mode IN ('standard', 'builder', 'research', 'spark'));
 
+-- Memory decision columns (20261225120000): idempotent re-assert so a
+-- partial Brain migration (120000 interrupted) self-heals here instead
+-- of failing memory reads/writes on missing columns.
+ALTER TABLE public.memories ADD COLUMN IF NOT EXISTS decided_at timestamptz;
+ALTER TABLE public.memories ADD COLUMN IF NOT EXISTS scope_statement text;
+ALTER TABLE public.memories ADD COLUMN IF NOT EXISTS superseded_by uuid REFERENCES public.memories(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_memories_superseded_by ON public.memories(superseded_by) WHERE superseded_by IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_memories_decided_at ON public.memories(owner_id, project_id, decided_at DESC) WHERE decided_at IS NOT NULL;
+
 NOTIFY pgrst, 'reload schema';
 
 -- === Full post-2026-11-26 drift sweep (verbatim idempotent migrations) ===

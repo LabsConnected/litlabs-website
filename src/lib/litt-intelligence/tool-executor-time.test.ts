@@ -146,4 +146,37 @@ describe("store hours intent", () => {
     expect(detectToolIntent("what time does Best Buy open tomorrow")?.tool).toBe("web_search");
     expect(detectStoreHoursIntent("what time is it")).toBe(false);
   });
+
+  it("routes possessive and fragment store-hours to web search", async () => {
+    const { detectStoreHoursIntent, detectToolIntent } = await import("@/lib/litt-intelligence/tool-executor");
+    expect(detectStoreHoursIntent("What are Best Buy's hours today?")).toBe(true);
+    expect(detectToolIntent("What are Best Buy's hours today?")?.tool).toBe("web_search");
+    expect(detectStoreHoursIntent("Best Buy hours tomorrow")).toBe(true);
+    expect(detectToolIntent("Best Buy hours tomorrow")?.tool).toBe("web_search");
+  });
+
+  it("keeps planning, preview, and website-edit hours out of search", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, detectExplicitWebSearchIntent } = await import("@/lib/litt-intelligence/tool-executor");
+    for (const msg of [
+      "How many hours for a simple one-page website?",
+      "How many hours for this project?",
+      "When does the preview open?",
+      "Change the business hours for my website",
+    ]) {
+      expect(detectStoreHoursIntent(msg)).toBe(false);
+      expect(detectExplicitWebSearchIntent(msg)).toBe(false);
+      expect(detectToolIntent(msg)?.tool).not.toBe("web_search");
+    }
+  });
+
+  it("resolves follow-up referent from history", async () => {
+    const { detectToolIntent, buildSearchQuery } = await import("@/lib/litt-intelligence/tool-executor");
+    const history = [
+      { role: "user" as const, content: "Tell me about Grand Haven Library" },
+      { role: "assistant" as const, content: "It is a public library." },
+    ];
+    expect(detectToolIntent("Is it open tomorrow?", history)?.tool).toBe("web_search");
+    expect(buildSearchQuery("Is it open tomorrow?", history)).toContain("Grand Haven Library");
+    expect(buildSearchQuery("What time does it close that day?", history)).toContain("Grand Haven Library");
+  });
 });
