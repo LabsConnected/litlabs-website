@@ -2,7 +2,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const ownerState = { isOwner: true };
-vi.mock("@/lib/auth", () => ({ auth: vi.fn(async () => ({ userId: "clerk-owner-1" })) }));
+const authState: { userId: string | null } = { userId: "clerk-owner-1" };
+vi.mock("@/lib/auth", () => ({ auth: vi.fn(async () => ({ userId: authState.userId })) }));
 vi.mock("@/lib/owner-identity", () => ({ isOwnerClerkId: vi.fn(() => ownerState.isOwner) }));
 
 import { GET } from "./route";
@@ -13,8 +14,14 @@ function req() {
 
 describe("GET /api/owner/local-bridge", () => {
   const originalEnv = process.env.OWNER_BRIDGE_APPROVED_PATHS;
-  beforeEach(() => { vi.clearAllMocks(); ownerState.isOwner = true; });
+  beforeEach(() => { vi.clearAllMocks(); ownerState.isOwner = true; authState.userId = "clerk-owner-1"; });
   afterEach(() => { process.env.OWNER_BRIDGE_APPROVED_PATHS = originalEnv; });
+
+  it("returns 401 for no session", async () => {
+    authState.userId = null;
+    const res = await req();
+    expect(res.status).toBe(401);
+  });
 
   it("returns 403 for a non-owner", async () => {
     ownerState.isOwner = false;
