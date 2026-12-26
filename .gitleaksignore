@@ -79,3 +79,8 @@ f7c7b18344fa1550bd3aee97a09743f0f638e3de:src/app/(app)/studio/components/Approva
 # secret-shaped content. Split at the branch tip; the PR-range scan
 # still surfaces the first snapshot commit. Exact fingerprint only.
 1f053c2abd82b6f8b5b7027674dd63575a73037d:tests/litt-intelligence-knowledge.test.ts:stripe-access-token:95
+# Same Brain PR #1377 snapshot commit 1f053c2 — synthetic JWT-shaped
+# fixture (jwt.io textbook example segments) proving memory-service
+# secret detection. Split at the branch tip in 5aebae7; the PR-range
+# scan still surfaces the first snapshot commit. Exact fingerprint only.
+1f053c2abd82b6f8b5b7027674dd63575a73037d:src/lib/studio/__tests__/memory-service-decisions.test.ts:jwt:522
