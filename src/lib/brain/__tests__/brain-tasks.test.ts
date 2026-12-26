@@ -272,7 +272,7 @@ describe("brain_tasks seeding", () => {
 
   it("rejects a task payload containing a secret (canonical scanForSecrets)", async () => {
     const client = makeFakeClient();
-    const secretChecklist = "- [ ] Rotate key sk_live_" + "1234567890abcdefghij1234 (P0)\n";
+    const secretChecklist = "- [ ] Rotate key " + ["sk", "live"].join("_") + "_1234567890abcdefghij1234 (P0)\n";
     await expect(
       seedBrainTasks(
         { ownerId: "user_a", projectId: "proj_1", checklistMarkdown: secretChecklist },
@@ -345,7 +345,7 @@ describe("live-check retention store", () => {
         capability: "hours",
         target: "Best Buy",
         checkedAt: "2026-12-25T12:00:00.000Z",
-        resultSummary: "token: sk_live_" + "1234567890abcdefghij1234",
+        resultSummary: "token: " + ["sk", "live"].join("_") + "_1234567890abcdefghij1234",
       }),
     ).rejects.toThrow(/secrets/i);
   });
