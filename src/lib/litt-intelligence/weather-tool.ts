@@ -204,9 +204,14 @@ function toWeatherResult(
   };
   const dayKeys = [...new Set(periods.map((p) => periodDayKey(p)))];
   const daily: DailyForecast[] = dayKeys.map((date) => {
-    const dayPeriods = periods.filter((p) => periodDayKey(p) === date);
-    const dayP = dayPeriods.find((p) => p.isDaytime) ?? dayPeriods[0];
-    const nightP = dayPeriods.find((p) => !p.isDaytime);
+    const allDayPeriods = periods.filter((p) => periodDayKey(p) === date);
+    // The Open-Meteo "Current conditions" row is not the day's forecast:
+    // clear now with rain later must report the daily code/high, not the
+    // current row's. Only fall back to it when nothing else exists.
+    const dayPeriods = allDayPeriods.filter((p) => p.name !== "Current conditions");
+    const usable = dayPeriods.length > 0 ? dayPeriods : allDayPeriods;
+    const dayP = usable.find((p) => p.isDaytime) ?? usable[0];
+    const nightP = usable.find((p) => !p.isDaytime);
     const maxC = toCelsius(dayP?.temperature, dayP?.temperatureUnit) ?? 0;
     const minC = toCelsius(nightP?.temperature ?? dayP?.temperature, nightP?.temperatureUnit ?? dayP?.temperatureUnit) ?? maxC;
     return {

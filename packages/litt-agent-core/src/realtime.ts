@@ -934,10 +934,19 @@ async function geocodeCityOpenMeteo(
     au: "au", australia: "au", ca: "ca", canada: "ca",
   };
   const wantedCountry = norm(country);
-  // No country stated → US precedence for code expansion (R8).
+  // No country stated → US precedence for codes the US table knows
+  // ("Perth, WA" reads Washington). A code the US table does NOT know
+  // ("Toronto, ON", "Sydney, NSW") expands in the other tables instead
+  // of failing a lookup that worked before country-aware expansion.
   const expansion = REGION_CODES[country ? (COUNTRY_CODES[wantedCountry] ?? "") : "us"];
+  const regionKey = norm(region);
+  const expansions = country
+    ? [expansion?.[regionKey]]
+    : expansion?.[regionKey]
+      ? [expansion[regionKey]]
+      : Object.values(REGION_CODES).map((table) => table[regionKey]);
   const regionVariants = region
-    ? [...new Set([norm(region), expansion?.[norm(region)]].filter(Boolean) as string[])]
+    ? [...new Set([regionKey, ...expansions].filter(Boolean) as string[])]
     : [];
   const match = results.find((r) => {
     if (country) {

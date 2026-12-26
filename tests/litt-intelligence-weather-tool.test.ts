@@ -371,4 +371,18 @@ describe("Greptile weather threads (PR #1377)", () => {
       expect(result.formatted).toContain("Slight rain");
     }
   });
+
+  it("daily structured forecast uses the daily code/high, not clear current conditions", async () => {
+    const payload = openMeteoSydney();
+    // Daytime, clear right now; the day's forecast is still rain (61).
+    payload.current = { ...payload.current, time: "2026-12-27T10:00", temperature_2m: 26, weather_code: 0, is_day: 1 };
+    mockFetch.mockImplementation(async () => jsonResponse(payload));
+    const result = await fetchWeatherForUser(sydneyCtx(), { type: "daily", dayOffset: 0 });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.current.weatherCode).toBe(0);
+      expect(result.data.daily?.[0].weatherCode).toBe(61);
+      expect(result.data.daily?.[0].tempMax).toBe(29);
+    }
+  });
 });

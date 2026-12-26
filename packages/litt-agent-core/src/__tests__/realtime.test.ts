@@ -997,6 +997,25 @@ describe("realtime — Greptile weather threads", () => {
     assert.equal(res.location.state, "Ontario");
     assert.ok(res.periods[0].startTime.endsWith("-05:00"), res.periods[0].startTime);
   });
+
+  it("Toronto, ON with no country still matches Ontario", async () => {
+    mockFetch((url: string) => {
+      if (url.includes("geocoding-api.open-meteo.com")) {
+        return Promise.resolve(makeJsonResponse({ results: [
+          { name: "Toronto", latitude: 43.7, longitude: -79.42, country: "Canada", country_code: "CA", admin1: "Ontario" },
+        ]}));
+      }
+      if (url.includes("api.open-meteo.com/v1/forecast")) {
+        return Promise.resolve(makeJsonResponse(openMeteoDay({ utc_offset_seconds: -18000, timezone: "America/Toronto" })));
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    const res = await weatherForecast(
+      { city: "Toronto", region: "ON" },
+      { dnsResolver: publicResolver() },
+    );
+    assert.equal(res.location.state, "Ontario");
+  });
 });
 
 describe("realtime — location-local day selection", () => {
