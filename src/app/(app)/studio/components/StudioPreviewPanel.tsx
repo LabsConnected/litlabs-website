@@ -1978,11 +1978,14 @@ export default function StudioPreviewPanel({
               className="fixed inset-0 z-10 cursor-default @min-[680px]:hidden"
               onClick={() => setMenuOpen(false)}
             />
+            {/* Height-capped + internally scrollable: up to ten 44px
+                items overflow short panels (landscape phone, split
+                Board); overflow-hidden cut the bottom actions off. */}
             <div
               role="menu"
               aria-label="Preview actions"
               data-testid="preview-toolbar-menu"
-              className="absolute right-2 top-[calc(100%+6px)] z-20 w-56 max-w-[calc(100%-16px)] overflow-hidden rounded-xl border p-1 shadow-xl @min-[680px]:hidden"
+              className="absolute right-2 top-[calc(100%+6px)] z-20 max-h-[min(28rem,calc(100dvh-120px))] w-56 max-w-[calc(100%-16px)] overflow-y-auto overscroll-contain rounded-xl border p-1 shadow-xl @min-[680px]:hidden"
               style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }}
             >
               {/* Device modes live here below 420px panel width, where

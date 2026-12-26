@@ -504,6 +504,13 @@ describe("StudioPreviewPanel", () => {
     fireEvent.click(more);
     const menu = screen.getByTestId("preview-toolbar-menu");
     expect(menu.className).toContain("max-w-[calc(100%-16px)]");
+    // Height: up to ten 44px items overflow short panels (landscape
+    // phone, split Board) and the bottom actions were cut off with
+    // overflow-hidden. Cap to the viewport and scroll inside.
+    expect(menu.className).toContain("max-h-[min(28rem,calc(100dvh-120px))]");
+    expect(menu.className).toContain("overflow-y-auto");
+    expect(menu.className).toContain("overscroll-contain");
+    expect(menu.className).not.toContain("overflow-hidden");
     for (const mode of ["desktop", "tablet", "mobile"]) {
       const item = screen.getByTestId(`preview-menu-device-${mode}`);
       expect(item.className).toContain("hidden");
