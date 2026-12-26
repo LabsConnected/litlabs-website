@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyWebhookSignature } from "@/lib/github-app";
 import { supabaseAdmin } from "@/lib/supabase";
-import { runAutoIndexTrigger } from "@/lib/brain/auto-index-trigger";
+import { runAutoIndexTrigger, type WebhookPayload } from "@/lib/brain/auto-index-trigger";
 import { loadDocFactsFromRepo } from "@/lib/brain/auto-index-docs";
 
 /**
@@ -10,7 +10,7 @@ import { loadDocFactsFromRepo } from "@/lib/brain/auto-index-docs";
  * project space /api/brain/context reads — never the integration project.
  * Fail-soft: indexing never fails the webhook.
  */
-async function maybeAutoIndex(event: string, data: any, userId: string) {
+async function maybeAutoIndex(event: string, data: WebhookPayload, userId: string) {
   try {
     await runAutoIndexTrigger(event, data, userId, {
       resolveStudioProjectIds: async (ownerId, repoFullName) => {

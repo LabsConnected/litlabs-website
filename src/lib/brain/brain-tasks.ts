@@ -19,6 +19,7 @@ import {
   isMissingTenantRpcError,
   isTenantDenialError,
   recordTenantGuardDenial,
+  type TenantQueryBuilder,
 } from "./tenant-isolation";
 
 export type BrainTaskStatus = "queued" | "active" | "blocked" | "done" | "parked";
@@ -107,7 +108,7 @@ export interface BrainTask {
 
 /** Minimal Supabase-like client shape (real client or in-memory test fake). */
 export interface BrainTasksClient {
-  from(table: string): any;
+  from(table: string): TenantQueryBuilder;
   /**
    * PostgREST RPC (real supabase-js client). When present, brain writes go
    * through the tenant-scope RPC wrappers from migration

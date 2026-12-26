@@ -135,8 +135,34 @@ export function isTenantDenialError(error: unknown): boolean {
   );
 }
 
+export interface TenantQueryResult {
+  data: unknown;
+  error: { message: string; code?: string } | null;
+}
+
+/**
+ * Minimal PostgREST query-builder shape the Brain stores use (real
+ * supabase-js client or in-memory test fake). Chainable filters return the
+ * builder; awaiting it yields { data, error }.
+ */
+export interface TenantQueryBuilder extends PromiseLike<TenantQueryResult> {
+  select(columns?: string): TenantQueryBuilder;
+  insert(row: Record<string, unknown>): PromiseLike<TenantQueryResult>;
+  update(patch: Record<string, unknown>): TenantQueryBuilder;
+  upsert(
+    row: Record<string, unknown>,
+    options?: { onConflict?: string },
+  ): PromiseLike<TenantQueryResult>;
+  delete(): TenantQueryBuilder;
+  eq(column: string, value: unknown): TenantQueryBuilder;
+  is(column: string, value: unknown): TenantQueryBuilder;
+  lt(column: string, value: unknown): TenantQueryBuilder;
+  order(column: string, options?: { ascending?: boolean }): TenantQueryBuilder;
+  limit(count: number): TenantQueryBuilder;
+}
+
 export interface TenantGuardAuditClient {
-  from(table: string): any;
+  from(table: string): TenantQueryBuilder;
 }
 
 export interface TenantGuardDenialInput {

@@ -4,6 +4,18 @@ import { Supermemory } from "supermemory";
 import { supabaseAdmin } from "@/lib/supabase";
 import { legacyListMemories } from "@/lib/brain/legacy-tenant-store";
 
+/** A memories table row as returned by the actor RPC or direct select. */
+type MemoryRow = {
+  id: string;
+  owner_id: string;
+  project_id?: string | null;
+  scope?: string | null;
+  content: string;
+  supermemory_id?: string | null;
+  [key: string]: unknown;
+};
+
+
 function getSupermemory() {
   const key = process.env.SUPERMEMORY_API_KEY;
   if (!key) throw new Error("SUPERMEMORY_API_KEY is not configured");
@@ -130,10 +142,10 @@ export async function GET(req: NextRequest) {
         limit,
         includeSuperseded: true,
       });
-      let textMatches: any[] | null = null;
+      let textMatches: MemoryRow[] | null = null;
       let textError: { message?: string } | null = null;
       if (textViaRpc.handled) {
-        textMatches = textViaRpc.error ? null : textViaRpc.data;
+        textMatches = textViaRpc.error ? null : (textViaRpc.data as MemoryRow[] | null);
         textError = textViaRpc.error;
       } else {
         const direct = await supabaseAdmin
@@ -143,7 +155,7 @@ export async function GET(req: NextRequest) {
           .ilike("content", `%${q}%`)
           .order("created_at", { ascending: false })
           .limit(limit);
-        textMatches = direct.data;
+        textMatches = direct.data as MemoryRow[] | null;
         textError = direct.error;
       }
       const textResults = textError
@@ -158,10 +170,10 @@ export async function GET(req: NextRequest) {
           limit,
           includeSuperseded: true,
         });
-        let recent: any[] | null = null;
+        let recent: MemoryRow[] | null = null;
         let recentError: { message?: string } | null = null;
         if (recentViaRpc.handled) {
-          recent = recentViaRpc.error ? null : recentViaRpc.data;
+          recent = recentViaRpc.error ? null : (recentViaRpc.data as MemoryRow[] | null);
           recentError = recentViaRpc.error;
         } else {
           const direct = await supabaseAdmin
@@ -170,7 +182,7 @@ export async function GET(req: NextRequest) {
             .eq("owner_id", userId)
             .order("created_at", { ascending: false })
             .limit(limit);
-          recent = direct.data;
+          recent = direct.data as MemoryRow[] | null;
           recentError = direct.error;
         }
         memories = recentError

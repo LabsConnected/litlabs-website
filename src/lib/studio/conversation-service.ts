@@ -14,6 +14,7 @@ import {
   legacyGetActiveAssistantMessage,
 } from "@/lib/brain/legacy-tenant-store";
 import { resolveProject } from "./project-resolver";
+import type { TenantQueryBuilder } from "@/lib/brain/tenant-isolation";
 import type { Conversation, ConversationMessage, AgentSlug, AgentMode, MessageStatus, MessageSource } from "./types";
 
 interface DbConversation {
@@ -748,7 +749,7 @@ export async function updateConversationFields(
   const viaRpc = await legacyUpdateConversation(client, ownerId, conversationId, patch, opts);
   if (viaRpc.handled) return !viaRpc.error;
   if (!client || typeof (client as { from?: unknown }).from !== "function") return false;
-  let query = (client as { from: (table: string) => any })
+  let query = (client as { from: (table: string) => TenantQueryBuilder })
     .from("studio_conversations")
     .update(patch)
     .eq("id", conversationId)

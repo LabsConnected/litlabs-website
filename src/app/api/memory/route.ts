@@ -13,6 +13,18 @@ import {
   legacyListMemories,
 } from "@/lib/brain/legacy-tenant-store";
 
+/** A memories table row as returned by the actor RPC or direct select. */
+type MemoryRow = {
+  id: string;
+  owner_id: string;
+  project_id?: string | null;
+  scope?: string | null;
+  content: string;
+  supermemory_id?: string | null;
+  [key: string]: unknown;
+};
+
+
 function getSupermemory() {
   const key = process.env.SUPERMEMORY_API_KEY;
   if (!key) {
@@ -306,10 +318,10 @@ async function getHandler(req: NextRequest) {
         limit,
         includeSuperseded: true,
       });
-      let textMatches: any[] | null = null;
+      let textMatches: MemoryRow[] | null = null;
       let textError: { message?: string } | null = null;
       if (textViaRpc.handled) {
-        textMatches = textViaRpc.error ? null : textViaRpc.data;
+        textMatches = textViaRpc.error ? null : (textViaRpc.data as MemoryRow[] | null);
         textError = textViaRpc.error;
       } else {
         const direct = await supabaseAdmin
@@ -319,7 +331,7 @@ async function getHandler(req: NextRequest) {
           .ilike("content", `%${query}%`)
           .order("created_at", { ascending: false })
           .limit(limit);
-        textMatches = direct.data;
+        textMatches = direct.data as MemoryRow[] | null;
         textError = direct.error;
       }
       const textResults = textError
@@ -334,10 +346,10 @@ async function getHandler(req: NextRequest) {
           limit,
           includeSuperseded: true,
         });
-        let recent: any[] | null = null;
+        let recent: MemoryRow[] | null = null;
         let recentError: { message?: string } | null = null;
         if (recentViaRpc.handled) {
-          recent = recentViaRpc.error ? null : recentViaRpc.data;
+          recent = recentViaRpc.error ? null : (recentViaRpc.data as MemoryRow[] | null);
           recentError = recentViaRpc.error;
         } else {
           const direct = await supabaseAdmin
@@ -346,7 +358,7 @@ async function getHandler(req: NextRequest) {
             .eq("owner_id", userId)
             .order("created_at", { ascending: false })
             .limit(limit);
-          recent = direct.data;
+          recent = direct.data as MemoryRow[] | null;
           recentError = direct.error;
         }
         memories = recentError
@@ -384,12 +396,12 @@ async function deleteHandler(req: NextRequest) {
 
     // Resolve the Supabase memory first.
     const rpcRecord = await legacyGetMemory(supabaseAdmin, userId, id);
-    let record: any = null;
+    let record: MemoryRow;
     if (rpcRecord.handled) {
       if (rpcRecord.error || !rpcRecord.data) {
         return NextResponse.json({ error: "Memory not found" }, { status: 404 });
       }
-      record = rpcRecord.data;
+      record = rpcRecord.data as unknown as MemoryRow;
     } else {
       const { data, error: fetchError } = await supabaseAdmin
         .from("memories")
@@ -400,7 +412,7 @@ async function deleteHandler(req: NextRequest) {
       if (fetchError || !data) {
         return NextResponse.json({ error: "Memory not found" }, { status: 404 });
       }
-      record = data;
+      record = data as MemoryRow;
     }
 
     // Derive the tag this row was actually indexed under — not from the
@@ -481,12 +493,12 @@ async function patchHandler(req: NextRequest) {
     }
 
     const rpcRecord = await legacyGetMemory(supabaseAdmin, userId, id);
-    let record: any = null;
+    let record: MemoryRow;
     if (rpcRecord.handled) {
       if (rpcRecord.error || !rpcRecord.data) {
         return NextResponse.json({ error: "Memory not found" }, { status: 404 });
       }
-      record = rpcRecord.data;
+      record = rpcRecord.data as unknown as MemoryRow;
     } else {
       const { data, error: fetchError } = await supabaseAdmin
         .from("memories")
@@ -497,7 +509,7 @@ async function patchHandler(req: NextRequest) {
       if (fetchError || !data) {
         return NextResponse.json({ error: "Memory not found" }, { status: 404 });
       }
-      record = data;
+      record = data as MemoryRow;
     }
 
     const containerTag = resolveSupermemoryContainerTag(record);

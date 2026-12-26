@@ -31,7 +31,19 @@ export interface AutoIndexEvent {
   facts: RepositoryFacts;
 }
 
-type WebhookPayload = Record<string, any>;
+export interface WebhookPayload {
+  repository?: { full_name?: unknown } | null;
+  ref?: unknown;
+  deleted?: unknown;
+  head_commit?: { id?: unknown } | null;
+  action?: unknown;
+  pull_request?: {
+    merged?: unknown;
+    merge_commit_sha?: unknown;
+    base?: { ref?: unknown } | null;
+    number?: unknown;
+  } | null;
+}
 
 /**
  * Extract indexable facts from a GitHub webhook payload, or null when the
