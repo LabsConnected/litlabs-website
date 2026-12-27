@@ -63,7 +63,13 @@ export function DocumentPreviewDrawer({
         <img src={downloadUrl} alt={document.title} className="max-w-full rounded-xl" />
       )}
       {!error && document.fileType === "pdf" && downloadUrl && (
-        <embed src={downloadUrl} type="application/pdf" className="h-[70vh] w-full rounded-xl" />
+        // The site-wide CSP sets object-src 'none', which blocks <embed>/<object>
+        // PDF rendering. Open the signed URL in a new tab instead, where the
+        // browser's own PDF viewer (not subject to this page's CSP) renders it.
+        <a href={downloadUrl} target="_blank" rel="noopener noreferrer" className="mt-4 inline-block rounded-lg px-3 py-1.5 text-sm font-bold"
+          style={{ backgroundColor: "var(--dash-accent)", color: "var(--dash-text-on-accent)" }}>
+          Open PDF in new tab
+        </a>
       )}
       {!error && ["markdown", "json", "html"].includes(document.fileType) && (
         <pre className="max-h-[70vh] overflow-auto whitespace-pre-wrap rounded-xl p-3 text-xs"
