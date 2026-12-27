@@ -941,7 +941,16 @@ function extractStoreBusiness(message: string, place: string | null): string {
 export function isStoreHoursFollowUpCandidate(message: string): boolean {
   const trimmed=message.trim();
   if(!extractStoreHoursPlace(trimmed)) return false;
-  return /^(?:i mean|the one|that one|in|at|near)\b/i.test(trimmed) || /^[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,2}\s*,\s*(?:[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2})[.?!]?$/.test(trimmed);
+  // A finite verb makes it a sentence about the store, not a fragment
+  // answering the clarification ("Best Buy in Muskegon is hiring").
+  if(/\b(?:is|are|was|were|has|have|hiring)\b/i.test(trimmed)) return false;
+  return /^(?:i mean|the one|that one|in|at|near)\b/i.test(trimmed)
+    || /^[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,2}\s*,\s*(?:[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2})[.?!]?$/.test(trimmed)
+    // Whole-message fragment answering a branch clarification:
+    // "Best Buy in Muskegon" / "the Target in Muskegon, Michigan."
+    // Extra words ("...is hiring") make it a sentence, not an answer;
+    // resolveStoreHoursTurn still requires a pending clarification.
+    || /^(?:the\s+)?[A-Za-z][A-Za-z.'&-]*(?:\s+[A-Za-z][A-Za-z.'&-]*){0,3}\s+(?:in|at|near)\s+[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,2}(?:\s*,\s*(?:[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?[.?!]?$/.test(trimmed);
 }
 
 export function resolveStoreHoursTurn(message: string, history: ConversationTurn[] = [], now: Date = new Date(), timeZone = "America/New_York"): StoreHoursTurn | null {

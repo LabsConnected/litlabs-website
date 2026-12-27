@@ -790,6 +790,30 @@ describe("live-proof convergence Dec 26", () => {
     expect(nearMe?.kind).toBe("clarify");
   });
 
+  it("live fragment: business-in-city reply inherits pending clarification", async () => {
+    const { resolveStoreHoursTurn, detectToolIntent, isStoreHoursFollowUpCandidate } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-27T08:35:00-05:00");
+    const history = [
+      { role: "user" as const, content: "when does Best Buy open tomorrow" },
+      { role: "assistant" as const, content: "Which city or branch of Best Buy should I check for Monday, December 28, 2026? Hours vary by location, so I won't guess from another store." },
+    ];
+    expect(isStoreHoursFollowUpCandidate("Best Buy in Muskegon")).toBe(true);
+    const turn = resolveStoreHoursTurn("Best Buy in Muskegon", history, now);
+    expect(detectToolIntent("Best Buy in Muskegon", history)?.tool).toBe("web_search");
+    expect(turn?.kind).toBe("search");
+    if (turn?.kind === "search") {
+      expect(turn.business).toBe("Best Buy");
+      expect(turn.place).toBe("Muskegon");
+      expect(turn.dateLabel).toContain("Monday, December 28, 2026");
+      expect(turn.query).toContain("Best Buy Muskegon");
+      expect(turn.query).toContain("Monday December 28 2026");
+    }
+    // Same fragment with no pending clarification must not hijack the turn.
+    expect(resolveStoreHoursTurn("Best Buy in Muskegon", [], now)).toBeNull();
+    // A full sentence about the store is not a clarification answer.
+    expect(isStoreHoursFollowUpCandidate("Best Buy in Muskegon is hiring")).toBe(false);
+  });
+
   it("review round 5: parenthesized closed day", async () => {
     const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
     const now = new Date("2026-12-26T21:15:00-05:00");
