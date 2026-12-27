@@ -675,8 +675,12 @@ export function isNonSearchHoursQuestion(message: string): boolean {
   // hours located on the own artifact first, then the place as
   // subject, then generic own-artifact state, then any remaining
   // physical phrase.
+  // Bare "site" is digital only when it is not the noun of a
+  // physical compound: "hours on our site" stays in Studio, but
+  // "hours on our construction site" and "registration on our
+  // vaccination site" name places and search (round 11).
   const OWN_ARTIFACT =
-    "(?:app|website|web\\s?site|homepage|page|site|project)";
+    "(?:app|website|web\\s?site|homepage|page|project|(?:(?<!vaccination\\s)(?<!testing\\s)(?<!construction\\s)(?<!job\\s)(?<!work\\s)(?<!building\\s)site(?!\\s+office\\b)))";
   const FEATURE =
     "(?:signup|sign-up|registration|enrollment|appointment|booking|application|form)";
   // Feature located on the own artifact, either order: "signup form
@@ -713,7 +717,7 @@ export function isNonSearchHoursQuestion(message: string): boolean {
   // still searches.
   if (
     new RegExp(
-      `${PHYSICAL_SITE_PHRASE.source}\\s+(?:(?:still|now|will|is|are)\\s+)?(?:open|opens|opening|close|closes|closing|hours)\\b`,
+      `${PHYSICAL_SITE_PHRASE.source}\\s+(?:(?:still|now|will|is|are|actually|really|going\\s+to)\\s+){0,3}(?:open|opens|opening|close|closes|closing|hours)\\b`,
     ).test(lower) ||
     new RegExp(
       `\\bhours\\b[^?]*\\bfor\\s+(?:(?:my|our|the|this)\\s+)?(?:[a-z'-]+\\s+){0,2}?${PHYSICAL_SITE_PHRASE.source}`,

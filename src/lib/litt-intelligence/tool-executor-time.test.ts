@@ -511,6 +511,35 @@ describe("round 4 page-vs-place matrix", () => {
       expect(detectToolIntent(q)?.tool, q).toBe("web_search");
     }
   });
+  it("physical site as location/subject searches despite own-artifact words (round 11)", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    for (const q of [
+      "What are the working hours on our construction site tomorrow?",
+      "What are the hours on our job site tomorrow?",
+      "Is registration on the vaccination site still open today?",
+      "Is in-person registration at our vaccination site open today?",
+      "Is registration on our vaccination site still open today?",
+      "What time does our website say the construction site will actually open tomorrow?",
+      "What time does our website say our construction site will open tomorrow?",
+      "What time does our homepage say the job site actually closes today?",
+      "On our website, what time will the construction site actually open tomorrow?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(false);
+      expect(detectStoreHoursIntent(q), q).toBe(true);
+      expect(detectToolIntent(q)?.tool, q).toBe("web_search");
+    }
+    for (const q of [
+      "Is the job site signup form on our website still open today?",
+      "What hours are listed for the job site signup on our website?",
+      "On our homepage, what hours are shown for our construction site?",
+      "Is registration on our site still open today?",
+      "What are the hours on our site tomorrow?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(true);
+      expect(detectStoreHoursIntent(q), q).toBe(false);
+      expect(detectToolIntent(q)?.tool, q).not.toBe("web_search");
+    }
+  });
   it("bare facility still searches", async () => {
     const { detectStoreHoursIntent, detectToolIntent } = await import("@/lib/litt-intelligence/tool-executor");
     for (const q of [
