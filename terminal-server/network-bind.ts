@@ -3,12 +3,20 @@
  * health endpoint, and preview child processes (preview/PreviewManager.ts).
  *
  * Precedence (first match wins) — see LiTT network-exposure audit:
- *   1. Railway runtime   → "0.0.0.0". Detected via RAILWAY_ENVIRONMENT_ID /
+ *   1. Railway runtime   → "::". Detected via RAILWAY_ENVIRONMENT_ID /
  *      RAILWAY_SERVICE_ID / RAILWAY_PROJECT_ID — deliberately NOT
  *      RAILWAY_ENVIRONMENT_NAME, so preview/staging Railway environments
  *      get correct container networking too, not just "production".
  *      process.env.PORT is honored by the caller's existing PORT constant;
- *      this module only resolves the host.
+ *      this module only resolves the host. "::" (IPv6 any, dual-stack on
+ *      Railway's Linux containers) rather than "0.0.0.0": Railway's private
+ *      network (`<service>.railway.internal`) delivers over IPv6, and a
+ *      socket bound only to the IPv4 wildcard never sees that traffic —
+ *      confirmed 2026-12-27 via Railway's own flow telemetry, which showed
+ *      every private-network packet reaching this service's host and being
+ *      dropped with cause NO_SOCKET. Binding "::" keeps accepting the IPv4
+ *      public-ingress traffic that already works (dual-stack default on
+ *      Linux) while also accepting the private IPv6 path.
  *   2. --tailscale flag  → the detected Tailscale interface IP. If none is
  *      found, throws rather than silently falling back to 0.0.0.0 or
  *      127.0.0.1 — callers must fail startup, not guess.
@@ -89,7 +97,7 @@ export function resolveBindHost(options: ResolveBindHostOptions = {}): BindResol
   const { lan, tailscale } = parseNetworkFlags(argv);
 
   if (isRailwayRuntime(env)) {
-    return { host: "0.0.0.0", reason: "railway", isRailway: true };
+    return { host: "::", reason: "railway", isRailway: true };
   }
 
   if (tailscale) {
