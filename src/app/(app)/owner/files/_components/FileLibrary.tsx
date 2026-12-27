@@ -13,7 +13,8 @@ export function FileLibrary() {
   const [q, setQ] = useState("");
   const [favoriteOnly, setFavoriteOnly] = useState(false);
   const [selected, setSelected] = useState<OwnerDocument | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     const params = new URLSearchParams();
@@ -28,11 +29,12 @@ export function FileLibrary() {
         return r.json();
       })
       .then((body) => {
-        setError(null);
+        setLoadError(null);
+        setActionError(null);
         setDocuments(body.documents ?? []);
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : "Failed to load documents");
+        setLoadError(err instanceof Error ? err.message : "Failed to load documents");
       });
   }, [q, favoriteOnly]);
 
@@ -43,7 +45,7 @@ export function FileLibrary() {
     const res = await fetch(`/api/owner/documents/${id}`, { method: "DELETE" });
     if (!res.ok) {
       const body = await res.json().catch(() => null);
-      setError(body?.error ?? `Failed to delete document (${res.status})`);
+      setActionError(body?.error ?? `Failed to delete document (${res.status})`);
       return;
     }
     load();
@@ -57,7 +59,7 @@ export function FileLibrary() {
     });
     if (!res.ok) {
       const body = await res.json().catch(() => null);
-      setError(body?.error ?? `Failed to update favorite (${res.status})`);
+      setActionError(body?.error ?? `Failed to update favorite (${res.status})`);
       return;
     }
     load();
@@ -80,14 +82,19 @@ export function FileLibrary() {
         <UploadDialog onUploaded={load} />
       </div>
 
-      {error && (
+      {loadError && (
         <div className="mb-4 rounded-xl border p-3 text-sm" style={{ borderColor: "var(--dash-accent-red)", color: "var(--dash-accent-red)" }}>
-          {error}
+          {loadError}
+        </div>
+      )}
+      {actionError && (
+        <div className="mb-4 rounded-xl border p-3 text-sm" style={{ borderColor: "var(--dash-accent-red)", color: "var(--dash-accent-red)" }}>
+          {actionError}
         </div>
       )}
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {!error && documents.map((doc) => (
+        {!loadError && documents.map((doc) => (
           <div key={doc.id} className="rounded-2xl border p-4" style={{ borderColor: "var(--dash-border)", backgroundColor: "var(--dash-surface)" }}>
             <button type="button" className="block w-full text-left" onClick={() => setSelected(doc)}>
               <div className="font-bold" style={{ color: "var(--dash-text-primary)" }}>{doc.title}</div>
@@ -112,7 +119,7 @@ export function FileLibrary() {
             </div>
           </div>
         ))}
-        {!error && documents.length === 0 && (
+        {!loadError && documents.length === 0 && (
           <p className="text-sm" style={{ color: "var(--dash-text-muted)" }}>No documents yet.</p>
         )}
       </div>
