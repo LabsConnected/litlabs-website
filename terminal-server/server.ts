@@ -119,6 +119,7 @@ import { respondIfHostExecBlocked, respondWithDispatch } from "./host-exec-http"
 import { fileErrorResponse } from "./file-errors";
 import { verifyClerkToken } from "./clerk-verify";
 import { resolveBindHost, resolveTerminalPorts } from "./network-bind";
+import { attachSocketIoToServers } from "./socket-io-servers";
 import type { RemoteCommandRequest } from "@litt/agent-core";
 
 const TERMINAL_PORTS = resolveTerminalPorts();
@@ -325,7 +326,7 @@ const publicServer = TERMINAL_PORTS.publicPort === null
   ? null
   : http.createServer(app);
 
-const io = new Server(server, {
+const io = new Server({
   cors: {
     origin: [...ALLOWED_ORIGINS, /^https:\/\/[a-z0-9-]+\.tail[a-z0-9]+\.ts\.net$/],
     credentials: true,
@@ -333,12 +334,17 @@ const io = new Server(server, {
   pingTimeout: 60000,
   pingInterval: 25000,
 });
+// Socket.IO remembers only its last attachment, so retain every Engine.IO
+// transport created for the private/public listeners for clean shutdown.
+const socketIoServers = attachSocketIoToServers(
+  io,
+  publicServer ? [server, publicServer] : [server],
+);
 
 // ─── Canonical runtime authority ──────────────────────────────────
 // One RuntimeStore owns the truth. Socket.IO clients receive a full
 // snapshot on connect and incremental updates on every mutation.
 // server.ts does NOT create another parallel state object.
-if (publicServer) io.attach(publicServer);
 initRuntime(io);
 
 // ─── PTY session manager ───────────────────────────────────────────
@@ -2509,24 +2515,24 @@ server.listen(PORT, BIND.host, () => {
 });
 
 // Graceful shutdown
+let shuttingDown = false;
 function shutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(`[terminal-server] Received ${signal}, shutting down...`);
   sandboxStack.verification.stopPeriodicRefresh();
   ptyManager.shutdown();
   sandboxTerminalManager.shutdown();
-  io.close(() => {
-    server.close(() => {
-      if (!publicServer) {
-        console.log("[terminal-server] All connections closed.");
-        process.exit(0);
-        return;
-      }
-      publicServer.close(() => {
-        console.log("[terminal-server] All connections closed.");
-        process.exit(0);
-      });
-    });
-  });
+  void socketIoServers.close().then(
+    () => {
+      console.log("[terminal-server] All connections closed.");
+      process.exit(0);
+    },
+    (err) => {
+      console.error("[terminal-server] Shutdown failed:", err);
+      process.exit(1);
+    },
+  );
   // Force exit after 10s if connections don't close
   setTimeout(() => {
     console.error("[terminal-server] Forcing exit after timeout.");
