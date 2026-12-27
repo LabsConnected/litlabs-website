@@ -107,6 +107,29 @@ describe("POST /api/owner/documents", () => {
     expect(res.status).toBe(403);
   });
 
+  it("rejects a file over the 9MB self-imposed limit with a 413", async () => {
+    const oversized = new File([new Uint8Array(9 * 1024 * 1024 + 1)], "big.md", { type: "text/markdown" });
+    const form = new FormData();
+    form.append("title", "Too big");
+    form.append("file", oversized);
+    const res = await postReq(form);
+    expect(res.status).toBe(413);
+    const body = await res.json();
+    expect(body.error).toMatch(/9MB/);
+  });
+
+  it("returns a 413 instead of a 500 when the body is truncated and formData() throws", async () => {
+    const req = {
+      formData: vi.fn(async () => {
+        throw new Error("Could not parse content as FormData.");
+      }),
+    } as unknown as import("next/server").NextRequest;
+    const res = await POST(req);
+    expect(res.status).toBe(413);
+    const body = await res.json();
+    expect(body.error).toMatch(/too large or malformed/i);
+  });
+
   it("flags but does not block a duplicate upload", async () => {
     fromMock.mockImplementation((table: string) => {
       if (table !== "owner_documents") throw new Error(`unexpected table ${table}`);
