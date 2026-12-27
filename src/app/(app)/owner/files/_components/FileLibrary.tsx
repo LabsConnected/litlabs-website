@@ -13,29 +13,53 @@ export function FileLibrary() {
   const [q, setQ] = useState("");
   const [favoriteOnly, setFavoriteOnly] = useState(false);
   const [selected, setSelected] = useState<OwnerDocument | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     const params = new URLSearchParams();
     if (q) params.set("q", q);
     if (favoriteOnly) params.set("favorite", "true");
     fetch(`/api/owner/documents?${params.toString()}`, { cache: "no-store" })
-      .then((r) => r.json())
-      .then((body) => setDocuments(body.documents ?? []));
+      .then(async (r) => {
+        if (!r.ok) {
+          const body = await r.json().catch(() => null);
+          throw new Error(body?.error ?? `Failed to load documents (${r.status})`);
+        }
+        return r.json();
+      })
+      .then((body) => {
+        setError(null);
+        setDocuments(body.documents ?? []);
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : "Failed to load documents");
+      });
   }, [q, favoriteOnly]);
 
   useEffect(() => { load(); }, [load]);
 
   async function remove(id: string) {
-    await fetch(`/api/owner/documents/${id}`, { method: "DELETE" });
+    if (!window.confirm("Delete this document? This cannot be undone.")) return;
+    const res = await fetch(`/api/owner/documents/${id}`, { method: "DELETE" });
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      setError(body?.error ?? `Failed to delete document (${res.status})`);
+      return;
+    }
     load();
   }
 
   async function toggleFavorite(doc: OwnerDocument) {
-    await fetch(`/api/owner/documents/${doc.id}`, {
+    const res = await fetch(`/api/owner/documents/${doc.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ isFavorite: !doc.isFavorite }),
     });
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      setError(body?.error ?? `Failed to update favorite (${res.status})`);
+      return;
+    }
     load();
   }
 
@@ -56,8 +80,14 @@ export function FileLibrary() {
         <UploadDialog onUploaded={load} />
       </div>
 
+      {error && (
+        <div className="mb-4 rounded-xl border p-3 text-sm" style={{ borderColor: "var(--dash-accent-red)", color: "var(--dash-accent-red)" }}>
+          {error}
+        </div>
+      )}
+
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {documents.map((doc) => (
+        {!error && documents.map((doc) => (
           <div key={doc.id} className="rounded-2xl border p-4" style={{ borderColor: "var(--dash-border)", backgroundColor: "var(--dash-surface)" }}>
             <button type="button" className="block w-full text-left" onClick={() => setSelected(doc)}>
               <div className="font-bold" style={{ color: "var(--dash-text-primary)" }}>{doc.title}</div>
@@ -82,7 +112,7 @@ export function FileLibrary() {
             </div>
           </div>
         ))}
-        {documents.length === 0 && (
+        {!error && documents.length === 0 && (
           <p className="text-sm" style={{ color: "var(--dash-text-muted)" }}>No documents yet.</p>
         )}
       </div>
