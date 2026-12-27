@@ -624,6 +624,18 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(region.className).toContain("hidden");
   });
 
+  it("staging fail #1 (2026-12-27): sidebar Preview/Images/Files/Code opens the Board, not just studioMode", async () => {
+    await renderStudioShell();
+    const region = screen.getByTestId("studio-hybrid-board-region");
+    expect(region.className).toContain("hidden");
+    // The sidebar's Workspace-section stage buttons (CommandStudioNav)
+    // previously only called setStudioMode — a no-op in the live
+    // hybrid shell, which renders from the Board summon store instead.
+    fireEvent.click(screen.getByTestId("studio-nav-workspace"));
+    fireEvent.click(screen.getByTestId("studio-nav-stage-preview"));
+    expect(region.className).not.toContain("hidden");
+  });
+
   it("returning ?tool=preview lands chat-only; explicit checks reveals", async () => {
     for (const tool of ["preview"]) {
       stableSearchParams.set("tool", tool);

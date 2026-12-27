@@ -5177,7 +5177,18 @@ function CommandStudioContent() {
           active={destination}
           onSelect={setDestination}
           onSelectMoreMode={setMoreMode}
-          onSelectStage={(stage) => { setDestination("studio"); setStudioMode(stage); }}
+          onSelectStage={(stage) => {
+            setDestination("studio");
+            setStudioMode(stage);
+            // Staging fail #1 (2026-12-27): the sidebar is a manual
+            // summon like any other (rail, LiTT panel control, deep
+            // link) — it must bring the Board in focused, the same
+            // as Browser/Terminal/Deploy already do via
+            // onSummonBoardPanel. Setting studioMode alone only
+            // drives the retired classic layout; the live hybrid
+            // shell renders nothing without this.
+            summonBoardPanel(stage);
+          }}
           projectId={boardProjectId}
           projectName={displayProjectName}
           onSelectProject={handleSelectProject}

@@ -582,17 +582,24 @@ function TopBar() {
         )}
 
         {/* Desktop nav — canonical main items, all visible (the More
-            overflow menu was emptied and removed, Larry 2026-11-16) */}
-        <nav className="ml-2 hidden min-w-0 items-center gap-0.5 overflow-hidden md:flex" aria-label="Primary">
-          {mainItems.map((item) => (
-            <TopNavItem
-              key={item.label}
-              item={item}
-              active={checkActive(item.href)}
-              T={T}
-            />
-          ))}
-        </nav>
+            overflow menu was emptied and removed, Larry 2026-11-16).
+            Studio fail #3 (2026-12-27): on Studio routes this whole
+            row visually competed with CommandStudioNav's sidebar,
+            which is now the real nav there — every item here is also
+            reachable from the sidebar's own Site section. Hidden only
+            on Studio; every other route is unchanged. */}
+        {!isStudio && (
+          <nav className="ml-2 hidden min-w-0 items-center gap-0.5 overflow-hidden md:flex" aria-label="Primary">
+            {mainItems.map((item) => (
+              <TopNavItem
+                key={item.label}
+                item={item}
+                active={checkActive(item.href)}
+                T={T}
+              />
+            ))}
+          </nav>
+        )}
 
         <div className="min-w-0 flex-1" />
 

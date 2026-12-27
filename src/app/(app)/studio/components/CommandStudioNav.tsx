@@ -50,6 +50,11 @@ import {
   Loader2,
   Inbox,
   Puzzle,
+  Compass,
+  ShoppingBag,
+  Gamepad2,
+  BarChart3,
+  FileText,
 } from "lucide-react";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { useWallet } from "@/context/WalletContext";
@@ -412,6 +417,35 @@ export default function CommandStudioNav({
                 ))}
               </>
             )}
+
+            {/* Studio fail #3 (2026-12-27): the top bar's site-wide
+                destination row (Discover/Projects/Marketplace/Games/
+                CLI/Deployments/Docs) was hidden on Studio routes
+                because it visually competed with this sidebar, which
+                is now the real nav there. These real links keep every
+                one of them reachable, per "existing destinations must
+                still work" — nothing was dropped, only moved. */}
+            <div className="mt-3 px-1 pb-1 text-[10px] font-black uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Site</div>
+            {([
+              ["/discover", Compass, "Discover"],
+              ["/projects", FolderKanban, "Projects"],
+              ["/marketplace", ShoppingBag, "Marketplace"],
+              ["/games", Gamepad2, "Games"],
+              ["/cli", Terminal, "CLI"],
+              ["/deployments", BarChart3, "Deployments"],
+              ["/docs", FileText, "Docs"],
+            ] as const).map(([href, Icon, label]) => (
+              <Link
+                key={href}
+                href={href}
+                data-testid={`studio-nav-site-${href.slice(1)}`}
+                className="flex h-9 w-full items-center gap-2.5 rounded-lg px-1.5 text-left text-[12px] font-bold hover:bg-black/5"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                <Icon size={15} className="shrink-0" />
+                {label}
+              </Link>
+            ))}
           </div>
 
           <div className="mt-2 flex shrink-0 items-center gap-2 border-t pt-2" style={{ borderColor: "var(--studio-border)" }}>

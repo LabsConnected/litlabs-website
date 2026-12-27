@@ -105,4 +105,33 @@ describe("resolveInitialTheme", () => {
     };
     expect(resolveInitialTheme(JSON.stringify(customized))).toEqual(customized);
   });
+
+  // Staging fail #2/#10 (2026-12-27): Signature/signature-green/minimal/
+  // classic is also the combination most accounts are already on, so a
+  // Signature-skin account that deliberately picks Light mode produces
+  // a theme object identical to the legacy-default trigger above — it
+  // was being silently flipped back to dark on every reload, with no
+  // way out. `modeExplicitlyChosen` opts a session out of the migration
+  // once the user has ever touched the mode toggle (see setMode).
+  it("without an explicit mode choice, picking Light on Signature still migrates to dark (unchanged)", () => {
+    const pickedLight: Theme = {
+      mode: "light",
+      skin: "signature",
+      accent: "signature-green",
+      backgroundMode: "minimal",
+      layoutStyle: "classic",
+    };
+    expect(resolveInitialTheme(JSON.stringify(pickedLight))).toEqual(defaultTheme);
+  });
+
+  it("once the user has explicitly touched mode, the same stored theme wins unchanged", () => {
+    const pickedLight: Theme = {
+      mode: "light",
+      skin: "signature",
+      accent: "signature-green",
+      backgroundMode: "minimal",
+      layoutStyle: "classic",
+    };
+    expect(resolveInitialTheme(JSON.stringify(pickedLight), true)).toEqual(pickedLight);
+  });
 });

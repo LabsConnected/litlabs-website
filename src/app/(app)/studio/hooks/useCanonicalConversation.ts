@@ -275,6 +275,19 @@ export function useCanonicalConversation({
   capabilities?: ConnectionCapabilities;
 } = {}) {
   const [busy, setBusy] = useState(false);
+  // Staging fail #6 (2026-12-27): `busy` is React state — two rapid
+  // submit triggers in the same tick (e.g. a double Enter, or a stuck
+  // click handler re-firing before the re-render that would flip
+  // `busy` to true) can both pass the `|| busy` guard in send() below
+  // and both POST, producing a real duplicate user turn server-side.
+  // busyRef is synchronous and updated alongside every setBusy call
+  // (see setBusyState), so the guard closes that window regardless of
+  // render timing.
+  const busyRef = useRef(false);
+  const setBusyState = useCallback((value: boolean) => {
+    busyRef.current = value;
+    setBusy(value);
+  }, []);
   const [sendError, setSendErrorState] = useState<string | null>(null);
   // The server refusal CODE that produced the current sendError, when
   // it came from a coded refusal (walk2 D2, 2026-12-19). The banner
@@ -679,7 +692,7 @@ export function useCanonicalConversation({
       // finally does this idempotently; the recover/repoll paths (no send in
       // flight) would otherwise leave busy/streaming stuck true forever.
       getStore().setStreaming(false);
-      setBusy(false);
+      setBusyState(false);
       // ACC-05 item 5b: a terminal canonical state must also END the
       // execution-store run. This reconcile path is the only finisher
       // for runs whose send already returned still-active
@@ -882,7 +895,7 @@ export function useCanonicalConversation({
       optimisticUserId: userTurn?.id ?? "",
       optimisticAssistantId: streamingAssistant.id,
     };
-    setBusy(true);
+    setBusyState(true);
     store.setStreaming(true);
     await reconcileAndApply(activeRunRef.current, {});
   }, [getStore, reconcileAndApply, setBusy]);
@@ -915,7 +928,7 @@ export function useCanonicalConversation({
       projectGenerationRef.current += 1;
       activeRunRef.current = null;
       clearRunRepoll();
-      setBusy(false);
+      setBusyState(false);
     }
     if (!projectId) {
       conversationsHydratedRef.current = true;
@@ -1364,7 +1377,11 @@ export function useCanonicalConversation({
       sendOpts?: { retryOfMessageId?: string },
     ): Promise<SendResult> => {
       const text = value.trim();
-      if ((!text && !attachments?.length) || busy) return { accepted: false, persisted: false };
+      // busyRef (not `busy` state) closes the double-submit race: two
+      // triggers in the same tick both read stale state before either
+      // re-render lands, but the ref flips synchronously the instant
+      // the first one proceeds (see setBusyState).
+      if ((!text && !attachments?.length) || busyRef.current) return { accepted: false, persisted: false };
 
       // Do not send until Clerk has loaded the session, and block sends
       // while reauthentication is required (expired session banner shown).
@@ -1724,7 +1741,7 @@ export function useCanonicalConversation({
         }
       };
 
-      setBusy(true);
+      setBusyState(true);
       useExecutionStore.getState().startRun();
 
       if (!conversationId) {
@@ -1737,7 +1754,7 @@ export function useCanonicalConversation({
           // optimistic state and require reauthentication if it was a 401.
           rollbackOptimistic(optimisticConversationId);
           useExecutionStore.getState().endRun("failed");
-          setBusy(false);
+          setBusyState(false);
           if (sendErrorRef.current?.includes("session expired")) {
             setRequiresReauth(true);
             mobileDiag("auth", "conversation_create_reauth_required");
@@ -1898,7 +1915,7 @@ export function useCanonicalConversation({
         if (projectGenerationRef.current !== sendGeneration) {
           rollbackOptimistic(activeConversationId);
           useExecutionStore.getState().endRun("cancelled");
-          setBusy(false);
+          setBusyState(false);
           setSendError("Project switched before your message was sent — it wasn't sent. Send it again if you still want to.");
           return { accepted: false, persisted: false, errorKind: "cancelled" };
         }
@@ -2519,7 +2536,7 @@ export function useCanonicalConversation({
             activeRunRef.current = null;
           }
           getStore().setStreaming(false);
-          setBusy(false);
+          setBusyState(false);
           useExecutionStore.getState().endRun(endRunReason, activeConversationId);
         }
         // runStillActive: canonical state confirmed the server is still
@@ -2633,7 +2650,7 @@ export function useCanonicalConversation({
       }
     }
 
-    setBusy(true);
+    setBusyState(true);
     getStore().setStreaming(true);
     // Bounded and cancellable: the 120s timeout matches the send() stall
     // watchdog, and Stop aborts the request via the shared requestAbortRef.
@@ -2693,7 +2710,7 @@ export function useCanonicalConversation({
         if (isCurrentProject()) {
           getStore().setStreaming(false);
           useExecutionStore.getState().endRun(undefined, conversationId);
-          setBusy(false);
+          setBusyState(false);
         }
       }
     }
