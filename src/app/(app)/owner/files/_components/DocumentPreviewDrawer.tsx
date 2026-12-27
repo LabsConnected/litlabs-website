@@ -44,6 +44,29 @@ export function DocumentPreviewDrawer({
     return () => { cancelled = true; };
   }, [document.id, document.fileType]);
 
+  // The signed URL fetched above is only valid for 60s (see [id]/route.ts's
+  // createSignedUrl TTL) — if the drawer has been open longer than that, the
+  // stale `downloadUrl` in state would 400 on click. Always fetch a fresh one
+  // at click time instead of reusing whatever was loaded on mount.
+  async function openFreshDownload() {
+    try {
+      const res = await fetch(`/api/owner/documents/${document.id}`, { cache: "no-store" });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error ?? `Failed to refresh download link (${res.status})`);
+      }
+      const body = await res.json();
+      const a = window.document.createElement("a");
+      a.href = body.downloadUrl;
+      a.download = document.title;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.click();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to refresh download link");
+    }
+  }
+
   return (
     <div className="fixed inset-y-0 right-0 z-50 w-full max-w-lg overflow-y-auto border-l p-5"
       style={{ backgroundColor: "var(--dash-surface-solid)", borderColor: "var(--dash-border)" }}>
@@ -66,10 +89,12 @@ export function DocumentPreviewDrawer({
         // The site-wide CSP sets object-src 'none', which blocks <embed>/<object>
         // PDF rendering. Open the signed URL in a new tab instead, where the
         // browser's own PDF viewer (not subject to this page's CSP) renders it.
-        <a href={downloadUrl} target="_blank" rel="noopener noreferrer" className="mt-4 inline-block rounded-lg px-3 py-1.5 text-sm font-bold"
+        // A button (not a static <a href>) so a click always fetches a fresh
+        // signed URL rather than reusing one that may have expired.
+        <button type="button" onClick={openFreshDownload} className="mt-4 inline-block rounded-lg px-3 py-1.5 text-sm font-bold"
           style={{ backgroundColor: "var(--dash-accent)", color: "var(--dash-text-on-accent)" }}>
           Open PDF in new tab
-        </a>
+        </button>
       )}
       {!error && ["markdown", "json", "html"].includes(document.fileType) && (
         <pre className="max-h-[70vh] overflow-auto whitespace-pre-wrap rounded-xl p-3 text-xs"
@@ -87,10 +112,10 @@ export function DocumentPreviewDrawer({
       )}
 
       {!error && downloadUrl && (
-        <a href={downloadUrl} download={document.title} className="mt-4 inline-block rounded-lg px-3 py-1.5 text-sm font-bold"
+        <button type="button" onClick={openFreshDownload} className="mt-4 inline-block rounded-lg px-3 py-1.5 text-sm font-bold"
           style={{ backgroundColor: "var(--dash-accent)", color: "var(--dash-text-on-accent)" }}>
           Download
-        </a>
+        </button>
       )}
     </div>
   );
