@@ -612,8 +612,15 @@ export function isNonSearchHoursQuestion(message: string): boolean {
     // Modal edit intent with hours named first (round 6): "What
     // hours should I set for my store on my website?" is a Studio
     // edit, not a lookup. Non-modal "hours are set for the library"
-    // still searches below.
-    /\bhours\b[^?]*\b(?:should|do|can|could|would)\s+(?:i|we|you)\s+(?:set|put|list|show|display|change|update|edit|add|use)\b/.test(lower) ||
+    // still searches below. Presentation verbs (show/list/display)
+    // are edits only with publishing intent (round 7): first-person
+    // should ("What hours should we list for our store?") or an
+    // explicit digital target ("show on my store page"). Reporting
+    // an external place's hours ("What hours do you show for Best
+    // Buy tomorrow?") is a lookup.
+    /\bhours\b[^?]*\b(?:should|do|can|could|would)\s+(?:i|we|you)\s+(?:set|put|change|update|edit|add|use)\b/.test(lower) ||
+    /\bhours\b[^?]*\bshould\s+(?:i|we)\s+(?:show|list|display)\b/.test(lower) ||
+    /\bhours\b[^?]*\b(?:should|do|can|could|would)\s+(?:i|we|you)\s+(?:show|list|display)\b[^?]*\b(?:on|in)\b[^?]*\b(?:website|web\s?site|page|app|site|project)\b/.test(lower) ||
     /\bhours\b[^?]*\bshould\s+be\s+(?:on|in|for)\b[^?]*\b(?:website|web\s?site|page|app|site)\b/.test(lower) ||
     /\bwhen\s+(?:you|i|we)\s+(?:open|close)\b/.test(lower) ||
     /\b(?:i|we)\s+worked\b[^?]*\bhours\b/.test(lower) ||
@@ -635,7 +642,12 @@ export function isNonSearchHoursQuestion(message: string): boolean {
   // ("according to its website"), so real lookups still search.
   if (
     /\b(?:page|website|web\s?site|app|feature|project)\s+(?:go\s+)?(?:open|opens|close|closes|launch|launches|live)\b/.test(lower) ||
-    /\bhours\b[^?]*\bfor\b[^?]*\b(?:page|app|feature|project)\b/.test(lower)
+    // Hours FOR the artifact: the artifact noun is the object of
+    // "for" ("hours for my shop page"). A longer for-phrase ending
+    // in a source clause ("hours for the library on its contact
+    // page", round 7) names the place first and the page only as
+    // where its hours are reported — attribution below searches.
+    /\bhours\b[^?]*\bfor\s+(?:(?:my|our|the|this)\s+)?(?:[a-z'-]+\s+){0,2}?(?:page|app|feature|project)\b/.test(lower)
   ) {
     return true;
   }
@@ -647,7 +659,7 @@ export function isNonSearchHoursQuestion(message: string): boolean {
   // live-fact lookup, not a Studio question. Hard classes above
   // (edits, planning, preview) still win.
   const attribution = lower.match(
-    /\b(?:according to|per|on|from)\b[^?]*\b(?:website|web\s?site|page|app)\b/,
+    /\b(?:according to|per|on|from|in)\b[^?]*\b(?:website|web\s?site|page|app)\b/,
   );
   if (
     attribution?.index !== undefined &&

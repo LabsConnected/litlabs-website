@@ -333,6 +333,46 @@ describe("round 4 page-vs-place matrix", () => {
       expect(detectToolIntent(q)?.tool, q).toBe("web_search");
     }
   });
+  it("reported hours and page-as-source still search (round 7)", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    // Presentation verbs reporting an external place's hours are
+    // lookups, not edits, when no publishing target is named.
+    for (const q of [
+      "What hours do you show for Best Buy tomorrow?",
+      "What hours do you list for the library on Sunday?",
+      "Which opening hours can you show for the clinic today?",
+      "What hours would you display for Best Buy tomorrow?",
+      // A page named as the source of a place's hours is attribution,
+      // not the artifact whose hours are being asked about.
+      "What are the hours for the library on its contact page?",
+      "What are the hours for Best Buy on its contact page tomorrow?",
+      "What hours are listed for the clinic on its contact page?",
+      "What are the hours for the library from its contact page?",
+      "What are the hours for the museum per its contact page?",
+      "What are the hours for the library in its app?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(false);
+      expect(detectStoreHoursIntent(q), q).toBe(true);
+      expect(detectToolIntent(q)?.tool, q).toBe("web_search");
+    }
+    // Publishing/edit intent still stays in Studio: first-person or
+    // should-modal presentation, an explicit digital target, and
+    // hours FOR the artifact itself.
+    for (const q of [
+      "What hours should I show on my website?",
+      "What hours should we list for our store?",
+      "What hours do you show on my store page?",
+      "Which hours should you display on our site?",
+      "What hours do you show in my app?",
+      "What are the hours for my shop page?",
+      "What are the hours on Sunday for my store page?",
+      "What hours should I set for my store on my website?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(true);
+      expect(detectStoreHoursIntent(q), q).toBe(false);
+      expect(detectToolIntent(q)?.tool, q).not.toBe("web_search");
+    }
+  });
   it("bare facility still searches", async () => {
     const { detectStoreHoursIntent, detectToolIntent } = await import("@/lib/litt-intelligence/tool-executor");
     for (const q of [
