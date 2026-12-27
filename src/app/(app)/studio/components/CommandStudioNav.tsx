@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   LayoutGrid,
@@ -49,10 +49,10 @@ const MORE_MODES: { id: MoreMode; label: string; icon: typeof Puzzle; group: str
 ];
 
 /**
- * CommandStudioNav — premium icon rail (56px wide).
+ * CommandStudioNav — clean icon rail (56px wide), labels only when expanded.
  *
- * Compact vertical icon rail with LiTT green active coloring (no
- * indicator bar), soft green hover treatment, and a plan/usage footer
+ * Compact vertical icon rail with calm purple active coloring (no
+ * indicator bar), soft purple hover treatment, and a plan/usage footer
  * pill. The "More" destination opens a drawer of secondary tools.
  */
 export default function CommandStudioNav({
@@ -66,6 +66,15 @@ export default function CommandStudioNav({
 }) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  // Rail state persists after reload (prototype port slice 1).
+  // Desktop only: this nav is hidden on phone, where the drawer
+  // closes/reopens instead of collapsing to a rail.
+  useEffect(() => {
+    try { setExpanded(window.localStorage.getItem("litt-studio-nav-expanded") === "1"); } catch {}
+  }, []);
+  useEffect(() => {
+    try { window.localStorage.setItem("litt-studio-nav-expanded", expanded ? "1" : "0"); } catch {}
+  }, [expanded]);
   // FR-054: render through the one shared wallet formatter — the raw
   // numeric balance alone flashed "0" before /api/wallet resolved and
   // never showed the billing-exempt "DEV ∞" the other surfaces show.
@@ -113,7 +122,7 @@ export default function CommandStudioNav({
               style={{
                 color: isActive ? "var(--litt-primary)" : "var(--text-muted)",
                 backgroundColor: isActive ? "color-mix(in srgb, var(--color-accent) 10%, transparent)" : "transparent",
-                boxShadow: isActive ? "var(--studio-glow-green)" : "none",
+                boxShadow: isActive ? "var(--studio-glow-purple)" : "none",
               }}
               title={item.label}
               aria-label={item.label}

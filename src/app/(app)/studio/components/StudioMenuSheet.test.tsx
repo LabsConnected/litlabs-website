@@ -63,7 +63,7 @@ describe("StudioMenuSheet — Bottom Sheet B, pro finish (Larry, 2026-12-18/19)"
     );
   });
 
-  it("nine uniform tiles with a muted Go to label; lime only on the current Chat tile and Open Board", () => {
+  it("nine uniform tiles with a muted Go to label; purple primary only on the current Chat tile and Open Board", () => {
     render(
       <StudioMenuSheet open onClose={vi.fn()} navItems={NAV_ITEMS} onOpenBoard={vi.fn()} />,
     );
@@ -82,7 +82,7 @@ describe("StudioMenuSheet — Bottom Sheet B, pro finish (Larry, 2026-12-18/19)"
     expect(chatTile.style.backgroundColor).toContain("var(--litt-accent");
     const boardButton = within(sheet).getByTestId("studio-menu-open-board");
     expect(boardButton.style.backgroundColor).toContain("var(--litt-accent");
-    // A non-current tile is NOT lime.
+    // A non-current tile is NOT primary.
     const projects = within(sheet).getByTestId("studio-menu-tile-projects");
     expect(projects.style.backgroundColor).not.toContain("var(--litt-accent");
   });
