@@ -508,10 +508,12 @@ describe("Hybrid shell — chat column left, board right", () => {
     window.localStorage.removeItem("litt-studio-board-layout-v1");
   });
 
-  it("opens on the hybrid — no stage rail, no second nav rail, no Developer bar, no board toggle; chat column left of the board", async () => {
+  it("opens on the hybrid — no stage rail, no Developer bar, no board toggle; chat column left of the board; the Studio nav rail is present", async () => {
     await renderStudioShell();
     expect(screen.getByTestId("studio-board-shell")).toBeTruthy();
     expect(screen.getByTestId("studio-board")).toBeTruthy();
+    // Slice-1 wiring: the collapsible destination rail is back.
+    expect(screen.getByRole("navigation", { name: "Studio navigation" })).toBeTruthy();
     // The retired shell chrome is gone from the Studio view.
     expect(screen.queryByTestId("studio-shell")).toBeNull();
     expect(screen.queryByTestId("studio-workspace-rail")).toBeNull();

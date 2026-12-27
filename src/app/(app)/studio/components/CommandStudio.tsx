@@ -60,6 +60,7 @@ import {
 import { conversationBuildProjectId } from "../lib/conversation-project-attach";
 
 import CommandStudioHeader from "./CommandStudioHeader";
+import CommandStudioNav from "./CommandStudioNav";
 import StudioDock, { type StudioDockTab } from "./StudioDock";
 import StudioHealthPanel from "./StudioHealthPanel";
 import StudioBrowserSideDock, {
@@ -269,6 +270,12 @@ function AgentVoiceSync() {
  * (useStudioConversation) is the single source of truth — no invisible
  * ChatTool, no duplicate composer, no custom-event bridge.
  */
+// CommandStudioNav's collapsed rail width (slice-1 wiring, 2026-12-27).
+// Kept in sync with --studio-nav-w in globals.css; used only to keep
+// the window.innerWidth-based chat/board width caps correct against
+// the rail's now-permanent footprint.
+const RAIL_W = 56;
+
 export default function CommandStudio() {
   return (
     <LiTTRuntimeProvider>
@@ -692,10 +699,15 @@ function CommandStudioContent() {
   // default 420 so the Board keeps the larger share at 1366px too.
   // Default leaves the Board >=640px to tile Preview/Files at any
   // desktop width (PR #1374: flat 640 starved a 1100px viewport).
+  // RAIL_W: the CommandStudioNav rail's collapsed width (slice-1
+  // wiring, 2026-12-27) — subtracted from every window.innerWidth-based
+  // cap below so the chat/board split stays correct-by-construction
+  // against the rail's now-permanent footprint, not by incidental
+  // headroom. Kept in sync with --studio-nav-w in globals.css.
   const [chatColumnWidth, setChatColumnWidth] = useState(() =>
     typeof window === "undefined"
       ? 640
-      : Math.max(420, Math.min(640, window.innerWidth - 680)),
+      : Math.max(420, Math.min(640, window.innerWidth - 680 - RAIL_W)),
   );
   const preExpandChatWidthRef = useRef<number | null>(null);
   // Advanced workspace touches (Larry, 2026-12-25): the Board must
@@ -5122,6 +5134,19 @@ function CommandStudioContent() {
             Mobile behavior is unchanged: ContextDrawer is a right-side fixed
             overlay, LiTTPanel is a mobile sheet, Preview is a workspace tab. */}
         <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden" data-studio-body>
+        {/* Persistent destination rail (slice-1 wiring, 2026-12-27):
+            a sibling of the skeleton/hybrid-shell/classic-body
+            branches below, not nested inside any one of them, so it
+            stays mounted across a destination switch — switching
+            away from "studio" flips `studioShellActive` off and
+            swaps the branch beneath, but the rail itself never
+            unmounts. Desktop only (hidden below 1024px); mobile
+            keeps its own top bar + menu sheet for the same switch. */}
+        <CommandStudioNav
+          active={destination}
+          onSelect={setDestination}
+          onSelectMoreMode={setMoreMode}
+        />
         {viewportTier === null && destination === "studio" ? (
           // First paint before the viewport tier resolves (Studio
           // entry fix, Larry 2026-11-18): render the CHOSEN layout's
@@ -5137,8 +5162,10 @@ function CommandStudioContent() {
           )
         ) : studioShellActive ? (
           // Hybrid shell (Larry, 2026-12-17): no stage rail, no
-          // second nav rail, no bottom Developer bar — and no third
-          // mode. The body is a plain flex row: the chat column is
+          // bottom Developer bar — and no third mode. (The
+          // destination nav rail returned 2026-12-27, slice-1 — it
+          // sits above this branch, a sibling, not inside it.) The
+          // body is a plain flex row: the chat column is
           // fixed on the left (the ONE chat surface — the same
           // transcript + composer the board chat panel carried),
           // and the Board canvas fills ALL the remaining space to
@@ -5272,7 +5299,7 @@ function CommandStudioContent() {
                       // effect and the divider feels dead (PR #1373).
                       const maxWidth = Math.max(
                         320,
-                        Math.min(900, Math.floor(window.innerWidth * 0.75)),
+                        Math.min(900, Math.floor((window.innerWidth - RAIL_W) * 0.75)),
                       );
                       const clampWidth = (w: number) =>
                         Math.min(maxWidth, Math.max(320, w));
@@ -5308,7 +5335,7 @@ function CommandStudioContent() {
                       if (boardCollapsed || previewFocus) return;
                       const maxWidth = Math.max(
                         320,
-                        Math.min(900, Math.floor(window.innerWidth * 0.75)),
+                        Math.min(900, Math.floor((window.innerWidth - RAIL_W) * 0.75)),
                       );
                       if (event.key === "ArrowLeft") {
                         event.preventDefault();

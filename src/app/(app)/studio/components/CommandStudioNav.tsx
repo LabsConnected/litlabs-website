@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { useWallet } from "@/context/WalletContext";
 import { getWalletDisplay } from "@/lib/wallet-display";
+import { BrandLogo } from "@/components/branding/BrandLogo";
 import type {
   StudioDestination,
   MoreMode,
@@ -67,8 +68,11 @@ export default function CommandStudioNav({
   const [moreOpen, setMoreOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   // Rail state persists after reload (prototype port slice 1).
-  // Desktop only: this nav is hidden on phone, where the drawer
-  // closes/reopens instead of collapsing to a rail.
+  // Desktop only: hidden below 1024px (Tailwind `lg`), where the
+  // mobile top bar's drawer closes/reopens instead of collapsing to
+  // a rail — matching the `boardNarrow`/`viewportTier` cutoff used
+  // throughout CommandStudio.tsx, so the rail and the mobile chrome
+  // never both show at the same width.
   useEffect(() => {
     try { setExpanded(window.localStorage.getItem("litt-studio-nav-expanded") === "1"); } catch {}
   }, []);
@@ -85,80 +89,87 @@ export default function CommandStudioNav({
       <nav
         aria-label="Studio navigation"
         data-expanded={expanded || undefined}
-        className={`hidden md:flex h-full shrink-0 flex-col gap-1 border-r py-2 transition-[width] duration-200 ${expanded ? "items-stretch px-2" : "items-center"}`}
+        className={`hidden lg:flex h-full min-h-0 shrink-0 flex-col gap-1 border-r py-2 transition-[width] duration-200 ${expanded ? "items-stretch px-2" : "items-center"}`}
         style={{
-          width: expanded ? 232 : "var(--studio-nav-w)",
+          width: expanded ? "var(--studio-nav-w-expanded)" : "var(--studio-nav-w)",
           backgroundColor: "var(--studio-surface)",
           borderRight: "1px solid var(--studio-border)",
         }}
       >
-        {/* Clerk UserButton removed — account access is now in the unified
-            AppShell sidebar (Wallet, Settings, Profile). */}
+        {/* Brand mark — once, top-left, above the divider. Clerk's
+            UserButton was removed from here; account access lives in
+            the unified AppShell sidebar (Wallet, Settings, Profile). */}
+        <BrandLogo href="/studio" size={28} showText={false} className="mb-1 shrink-0" />
 
         {/* Divider between logo and nav items */}
         <div
-          className="mb-1 h-px w-7"
+          className="mb-1 h-px w-7 shrink-0"
           style={{ backgroundColor: "var(--studio-border-strong)" }}
           aria-hidden
         />
 
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const isMore = item.id === "more";
-          const isActive = isMore ? (active === "more" || moreOpen) : active === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                if (isMore) {
-                  setMoreOpen((v) => !v);
-                  // Don't change destination until a sub-mode is picked
-                  return;
-                }
-                onSelect(item.id);
-              }}
-              className={`group relative flex h-10 items-center rounded-xl text-[14px] font-bold transition-all hover:bg-black/5 ${expanded ? "w-full justify-start gap-3 px-3" : "w-10 justify-center"}`}
-              style={{
-                color: isActive ? "var(--litt-primary)" : "var(--text-muted)",
-                backgroundColor: isActive ? "color-mix(in srgb, var(--color-accent) 10%, transparent)" : "transparent",
-                boxShadow: isActive ? "var(--studio-glow-purple)" : "none",
-              }}
-              title={item.label}
-              aria-label={item.label}
-              aria-current={isActive ? "page" : undefined}
-            >
-              {/* No left-edge active indicator bar (Larry, 2026-11-13:
-                  no highlighted bar over anything — the page opens
-                  clean). Active state is carried by the accent color,
-                  background tint, and aria-current, same as the mobile
-                  bottom nav. */}
-              <Icon
-                size={17}
-                strokeWidth={isActive ? 2.2 : 1.7}
-                className="pointer-events-none transition-all duration-200 group-hover:scale-110"
-              />
-              {expanded && <span className="pointer-events-none">{item.label}</span>}
-              {!expanded && (<span
-                className="pointer-events-none absolute left-full ml-2 whitespace-nowrap rounded-lg border px-2 py-1 text-[12px] font-bold opacity-0 transition-opacity duration-200 group-hover:opacity-100 z-50"
-                style={{
-                  backgroundColor: "var(--studio-elevated)",
-                  borderColor: "var(--studio-border-strong)",
-                  color: "var(--text-primary)",
+        {/* Scroll region: on a short viewport the fixed-height items
+            below can exceed the rail's box height. Everything stays
+            reachable by scrolling this region alone — the collapse
+            button and wallet footer stay pinned outside it — with the
+            scrollbar itself hidden cross-browser. */}
+        <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isMore = item.id === "more";
+            const isActive = isMore ? (active === "more" || moreOpen) : active === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  if (isMore) {
+                    setMoreOpen((v) => !v);
+                    // Don't change destination until a sub-mode is picked
+                    return;
+                  }
+                  onSelect(item.id);
                 }}
+                className={`group relative flex h-10 shrink-0 items-center rounded-xl text-[14px] font-bold transition-all hover:bg-black/5 ${expanded ? "w-full justify-start gap-3 px-3" : "w-10 justify-center"}`}
+                style={{
+                  color: isActive ? "var(--litt-primary)" : "var(--text-muted)",
+                  backgroundColor: isActive ? "color-mix(in srgb, var(--color-accent) 10%, transparent)" : "transparent",
+                  boxShadow: isActive ? "var(--studio-glow-purple)" : "none",
+                }}
+                title={item.label}
+                aria-label={item.label}
+                aria-current={isActive ? "page" : undefined}
               >
-                {item.label}
-              </span>)}
-            </button>
-          );
-        })}
+                {/* No left-edge active indicator bar (Larry, 2026-11-13:
+                    no highlighted bar over anything — the page opens
+                    clean). Active state is carried by the accent color,
+                    background tint, and aria-current, same as the mobile
+                    bottom nav. */}
+                <Icon
+                  size={17}
+                  strokeWidth={isActive ? 2.2 : 1.7}
+                  className="pointer-events-none transition-all duration-200 group-hover:scale-110"
+                />
+                {expanded && <span className="pointer-events-none">{item.label}</span>}
+                {!expanded && (<span
+                  className="pointer-events-none absolute left-full ml-2 whitespace-nowrap rounded-lg border px-2 py-1 text-[12px] font-bold opacity-0 transition-opacity duration-200 group-hover:opacity-100 z-50"
+                  style={{
+                    backgroundColor: "var(--studio-elevated)",
+                    borderColor: "var(--studio-border-strong)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  {item.label}
+                </span>)}
+              </button>
+            );
+          })}
+        </div>
 
-        <button type="button" data-testid="studio-nav-collapse" aria-label={expanded ? "Collapse navigation" : "Expand navigation"} aria-expanded={expanded} onClick={() => setExpanded((v) => !v)} className={`flex h-10 items-center rounded-xl text-[14px] font-bold transition-all hover:bg-black/5 ${expanded ? "w-full justify-start gap-3 px-3" : "w-10 justify-center"}`} style={{ color: "var(--text-muted)" }}>
+        <button type="button" data-testid="studio-nav-collapse" aria-label={expanded ? "Collapse navigation" : "Expand navigation"} aria-expanded={expanded} onClick={() => setExpanded((v) => !v)} className={`flex h-10 shrink-0 items-center rounded-xl text-[14px] font-bold transition-all hover:bg-black/5 ${expanded ? "w-full justify-start gap-3 px-3" : "w-10 justify-center"}`} style={{ color: "var(--text-muted)" }}>
           {expanded ? <PanelLeftClose size={17} aria-hidden /> : <PanelLeftOpen size={17} aria-hidden />}
           {expanded && <span>Collapse</span>}
         </button>
-        {/* Spacer pushes footer to bottom */}
-        <div className="flex-1" />
 
         {/* LiTTBits balance footer — shows AI credits count */}
         <Link
@@ -214,7 +225,7 @@ export default function CommandStudioNav({
         <div
           className="fixed z-50 hidden h-full w-56 flex-col border-r md:flex"
           style={{
-            left: "var(--studio-nav-w)",
+            left: expanded ? "var(--studio-nav-w-expanded)" : "var(--studio-nav-w)",
             top: "var(--studio-header-h)",
             height: "calc(100dvh - var(--studio-header-h))",
             backgroundColor: "var(--studio-elevated)",
