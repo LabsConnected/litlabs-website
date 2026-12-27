@@ -718,12 +718,12 @@ function AppearanceSection({ T }: { T: ReturnType<typeof useTheme>["resolvedColo
         </SettingsCard>
 
         {/* 6. Wallpaper */}
-        <SettingsCard title="Wallpaper" description="Background artwork used across supported pages" icon={<LayoutGrid size={16} />}>
+        <SettingsCard title="Wallpaper" description="Background artwork used across supported pages — Studio always shows a clean background regardless of this choice (approved-redesign piece 8, 2026-12-27)" icon={<LayoutGrid size={16} />}>
           <WallpaperSection />
         </SettingsCard>
 
         {/* 7. Background effects */}
-        <SettingsCard title="Background effects" description="Animated backgrounds and canvas effects">
+        <SettingsCard title="Background effects" description="Animated backgrounds and canvas effects — Studio is excluded on purpose, see Wallpaper above">
           <div className="flex flex-wrap gap-2">
             {bgOptions.map((opt) => (
               <button
