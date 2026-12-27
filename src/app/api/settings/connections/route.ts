@@ -7,6 +7,7 @@ import {
   revokeUserConnection,
   upsertCapability,
 } from "@/lib/connectors/connector-repository";
+import { findActiveUserConnection } from "@/lib/connectors/connection-status";
 import {
   USER_CONNECTION_PROVIDERS,
   CAPABILITY_DEFINITIONS,
@@ -48,9 +49,7 @@ async function getHandler(req: NextRequest) {
     }> = [];
 
     for (const [providerId, def] of Object.entries(USER_CONNECTION_PROVIDERS)) {
-      const connection = connections.find(
-        (c) => c.provider === providerId && c.status !== "disconnected",
-      );
+      const connection = findActiveUserConnection(connections, providerId);
       const providerCaps = def.capabilities;
 
       const capsWithStatus = providerCaps.map((capId) => {
@@ -100,9 +99,7 @@ async function deleteHandler(req: NextRequest) {
     }
 
     const connections = await getUserConnections(clerkId);
-    const connection = connections.find(
-      (c) => c.provider === provider && c.status !== "disconnected",
-    );
+    const connection = findActiveUserConnection(connections, provider);
     if (!connection) {
       return NextResponse.json({ error: "No active connection for this provider" }, { status: 404 });
     }

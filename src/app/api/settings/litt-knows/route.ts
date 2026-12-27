@@ -4,6 +4,7 @@ import { withRateLimit } from "@/lib/rate-limiter";
 import { getUserPreferences } from "@/lib/connectors/connector-repository";
 import { getUserFacts } from "@/lib/connectors/user-facts";
 import { getUserConnections, getUserCapabilities } from "@/lib/connectors/connector-repository";
+import { findActiveUserConnection } from "@/lib/connectors/connection-status";
 import {
   USER_CONNECTION_PROVIDERS,
   type UserConnectionProvider,
@@ -68,9 +69,7 @@ async function getHandler(req: NextRequest) {
     }> = [];
 
     for (const [providerId, def] of Object.entries(USER_CONNECTION_PROVIDERS)) {
-      const connection = connections.find(
-        (c) => c.provider === providerId && c.status !== "disconnected",
-      );
+      const connection = findActiveUserConnection(connections, providerId);
       const grantedCaps = def.capabilities.filter((capId) => {
         const capRow = capabilities.find((c) => c.capability_id === capId);
         return capRow?.status === "ready";
