@@ -9,7 +9,13 @@ import { computeContentHash } from "@/lib/owner/document-hash";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const OWNER_DOCUMENT_MAX_BYTES = 50 * 1024 * 1024; // 50 MB
+// Next's request proxy (src/proxy.ts) truncates request bodies at 10MB by
+// default (experimental.proxyClientMaxBodySize isn't set project-wide, and
+// raising it there would affect the whole app). A truncated multipart body
+// makes req.formData() throw rather than yield an oversized file, so this
+// route must self-limit comfortably below that 10MB ceiling instead of
+// trusting its own stated limit.
+const OWNER_DOCUMENT_MAX_BYTES = 9 * 1024 * 1024; // 9 MB
 
 const MIME_TO_FILE_TYPE: Record<string, string> = {
   "application/pdf": "pdf",
@@ -101,7 +107,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Database not configured" }, { status: 503 });
   }
 
-  const form = await req.formData();
+  let form: FormData;
+  try {
+    form = await req.formData();
+  } catch {
+    // A body truncated upstream (e.g. by the proxy's default 10MB cap) makes
+    // formData() throw while parsing the malformed multipart payload rather
+    // than surfacing a clean oversized-file error — report it as such instead
+    // of letting it fall through to an unhandled 500.
+    return NextResponse.json({ error: "Upload too large or malformed (max 9MB)" }, { status: 413 });
+  }
   const file = form.get("file");
   const title = String(form.get("title") ?? "");
   if (!(file instanceof File) || !title) {
@@ -113,7 +128,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `Unsupported file type: ${file.type}` }, { status: 400 });
   }
   if (file.size > OWNER_DOCUMENT_MAX_BYTES) {
-    return NextResponse.json({ error: "File exceeds 50MB limit" }, { status: 413 });
+    return NextResponse.json({ error: "Upload too large or malformed (max 9MB)" }, { status: 413 });
   }
 
   const category = (form.get("category") as string | null) ?? null;

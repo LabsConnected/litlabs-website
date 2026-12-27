@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS public.owner_documents (
   agent_id       UUID,
   source         TEXT        NOT NULL DEFAULT 'upload' CHECK (source IN ('upload','generated','local-bridge')),
   content_hash   TEXT        NOT NULL,
-  version_of     UUID        REFERENCES public.owner_documents(id),
+  -- Version history is schema-only / not yet implemented (no POST field, no UI reads it).
+  version_of     UUID        REFERENCES public.owner_documents(id) ON DELETE SET NULL,
   created_by     TEXT        NOT NULL,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
