@@ -812,6 +812,18 @@ describe("live-proof convergence Dec 26", () => {
     expect(resolveStoreHoursTurn("Best Buy in Muskegon", [], now)).toBeNull();
     // A full sentence about the store is not a clarification answer.
     expect(isStoreHoursFollowUpCandidate("Best Buy in Muskegon is hiring")).toBe(false);
+    // PR #1382 review: action requests and sentences must not hijack the
+    // pending clarification or the workspace-inspection lane.
+    expect.soft(isStoreHoursFollowUpCandidate("Google thrift stores in Muskegon")).toBe(false);
+    expect.soft(resolveStoreHoursTurn("Google thrift stores in Muskegon", history, now)).toBeNull();
+    expect.soft(isStoreHoursFollowUpCandidate("Best Buy in Muskegon sells TVs")).toBe(false);
+    expect.soft(resolveStoreHoursTurn("Best Buy in Muskegon sells TVs", history, now)).toBeNull();
+    expect.soft(isStoreHoursFollowUpCandidate("List files in src")).toBe(false);
+    expect.soft(resolveStoreHoursTurn("List files in src", [], now)).toBeNull();
+    // A bare fragment naming a different business does not answer the
+    // pending Best Buy clarification; explicit correction still can.
+    expect(resolveStoreHoursTurn("Target in Muskegon", history, now)).toBeNull();
+    expect(resolveStoreHoursTurn("I mean the Target in Muskegon", history, now)?.business).toBe("Target");
   });
 
   it("review round 5: parenthesized closed day", async () => {

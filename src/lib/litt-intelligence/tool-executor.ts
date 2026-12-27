@@ -938,19 +938,55 @@ function extractStoreBusiness(message: string, place: string | null): string {
   return stripped && !/^(?:it|that|this)$/i.test(stripped) ? stripped : "that store";
 }
 
+const STORE_FRAGMENT_ACTION_WORDS = new Set([
+  "google","search","find","list","show","check","look","browse","tell","give","get","fetch","pull","open",
+]);
+const STORE_FRAGMENT_PREDICATE_WORDS = new Set([
+  "is","are","was","were","has","have","had","hiring","hires","hire","sells","sell","sold",
+  "offers","offer","carries","carry","stocks","stock","provides","provide","makes","make",
+  "does","do","did","can","could","will","would","should","opens","closes",
+]);
+const STORE_FRAGMENT_NON_PLACES = new Set([
+  "src","app","apps","component","components","file","files","project","projects","workspace",
+  "code","repo","repository","directory","folder","index","main","public","lib","library",
+]);
+
+function parseStoreHoursFragment(message: string): { business: string; place: string } | null {
+  const match=message.trim().match(/^(?:the\s+)?([A-Za-z][A-Za-z.'&-]*(?:\s+[A-Za-z][A-Za-z.'&-]*){0,3})\s+(?:in|at|near)\s+([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,2})(?:\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?[.?!]?$/);
+  if(!match) return null;
+  const business=match[1].trim();
+  const city=match[2].trim();
+  const businessWords=business.toLowerCase().split(/\s+/);
+  const cityWords=city.split(/\s+/);
+  const cityLower=cityWords.map(w=>w.toLowerCase());
+  // Imperative action phrases are new requests, not branch answers:
+  // "Google thrift stores in Muskegon", "List files in src". A one-word
+  // business that happens to share the verb ("Google in Mountain View")
+  // still parses; resolveStoreHoursTurn checks it against the pending ask.
+  if(businessWords.length>1 && STORE_FRAGMENT_ACTION_WORDS.has(businessWords[0])) return null;
+  if(businessWords.some(w=>STORE_FRAGMENT_PREDICATE_WORDS.has(w))) return null;
+  // Plausible-city cap: at most three words, no predicate verbs or code /
+  // workspace tokens swallowed as a place ("Muskegon sells TVs", "src").
+  if(cityWords.length>3 || city.length>32) return null;
+  if(cityLower.some(w=>STORE_FRAGMENT_PREDICATE_WORDS.has(w) || STORE_FRAGMENT_NON_PLACES.has(w))) return null;
+  if(cityWords.length===3 && !cityWords.every(w=>/^[A-Z]/.test(w)) &&
+    !/^(?:city|town|village|beach|hills|rapids|falls|springs)$/i.test(cityWords[2])) return null;
+  return { business, place: match[3] ? `${city}, ${match[3].trim()}` : city };
+}
+
 export function isStoreHoursFollowUpCandidate(message: string): boolean {
   const trimmed=message.trim();
   if(!extractStoreHoursPlace(trimmed)) return false;
-  // A finite verb makes it a sentence about the store, not a fragment
-  // answering the clarification ("Best Buy in Muskegon is hiring").
-  if(/\b(?:is|are|was|were|has|have|hiring)\b/i.test(trimmed)) return false;
+  // A finite/action verb makes it a sentence or a new request, not a
+  // fragment answering the clarification ("...is hiring", "...sells TVs").
+  if(/\b(?:is|are|was|were|has|have|hiring|sells|offers|carries|stocks|provides)\b/i.test(trimmed)) return false;
   return /^(?:i mean|the one|that one|in|at|near)\b/i.test(trimmed)
     || /^[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,2}\s*,\s*(?:[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2})[.?!]?$/.test(trimmed)
     // Whole-message fragment answering a branch clarification:
     // "Best Buy in Muskegon" / "the Target in Muskegon, Michigan."
-    // Extra words ("...is hiring") make it a sentence, not an answer;
-    // resolveStoreHoursTurn still requires a pending clarification.
-    || /^(?:the\s+)?[A-Za-z][A-Za-z.'&-]*(?:\s+[A-Za-z][A-Za-z.'&-]*){0,3}\s+(?:in|at|near)\s+[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,2}(?:\s*,\s*(?:[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?[.?!]?$/.test(trimmed);
+    // resolveStoreHoursTurn still requires a pending clarification and,
+    // for this bare fragment form, the same business that was asked about.
+    || parseStoreHoursFragment(trimmed) !== null;
 }
 
 export function resolveStoreHoursTurn(message: string, history: ConversationTurn[] = [], now: Date = new Date(), timeZone = "America/New_York"): StoreHoursTurn | null {
@@ -958,7 +994,18 @@ export function resolveStoreHoursTurn(message: string, history: ConversationTurn
   const priorUser=lastUserIdx>=0 ? history[lastUserIdx] : undefined;
   const pendingClarify=priorUser && detectStoreHoursIntent(priorUser.content) &&
     history.slice(lastUserIdx+1).some(t=>t.role==="assistant" && /which city or branch/i.test(t.content));
-  const isFollowUp=Boolean(priorUser && detectStoreHoursIntent(priorUser.content) && isStoreHoursFollowUpCandidate(message) && (pendingClarify || /^(?:i mean|the one|that one)\b/i.test(message.trim())));
+  const explicitCorrection=/^(?:i mean|the one|that one)\b/i.test(message.trim());
+  const fragment=parseStoreHoursFragment(message);
+  const pendingBusiness=history.slice(lastUserIdx+1)
+    .map(t=>t.role==="assistant" ? t.content.match(/which city or branch of (.+?) should/i)?.[1]?.trim() : undefined)
+    .find(Boolean) ?? (priorUser ? extractStoreBusiness(priorUser.content, extractStoreHoursPlace(priorUser.content)) : undefined);
+  const normBusiness=(s:string)=>s.toLowerCase().replace(/^the\s+/,"").replace(/['’]s$/,"").replace(/[^a-z0-9]+/g," ").trim();
+  // A bare business-in-city fragment only answers the pending clarification
+  // when it names that same business. A different business is a new topic
+  // unless the user explicitly corrects ("I mean the Target in ...").
+  const fragmentMatchesPending=!fragment || explicitCorrection || !pendingClarify || !pendingBusiness ||
+    pendingBusiness==="that store" || normBusiness(fragment.business)===normBusiness(pendingBusiness);
+  const isFollowUp=Boolean(priorUser && detectStoreHoursIntent(priorUser.content) && isStoreHoursFollowUpCandidate(message) && fragmentMatchesPending && (pendingClarify || explicitCorrection));
   const direct=detectStoreHoursIntent(message);
   if(!direct && !isFollowUp) return null;
   const source=isFollowUp && priorUser ? priorUser.content : message;
