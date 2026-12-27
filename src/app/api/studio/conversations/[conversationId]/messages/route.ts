@@ -73,7 +73,7 @@ import {
 import { classifyIntent } from "@/lib/litt-kernel";
 import { classifyStudioNewProjectRequest } from "@/lib/studio/new-project-guard";
 import { provisionWorkspaceForProject } from "@/lib/studio/workspace-recovery";
-import { detectAndExecuteTool, detectExplicitWebSearchIntent, detectWebFetchIntent, detectWebSearchIntent, executeAnnouncedWebSearch } from "@/lib/litt-intelligence/tool-executor";
+import { detectAndExecuteTool, detectExplicitWebSearchIntent, detectWebFetchIntent, detectWebSearchIntent, executeAnnouncedWebSearch, isStoreHoursFollowUpCandidate, planningEstimateAnswer } from "@/lib/litt-intelligence/tool-executor";
 import { detectIncompleteSearchAsk, incompleteSearchClarification } from "@/lib/litt-intelligence/search-intent";
 import {
   appendMediaShowToFinalText,
@@ -588,7 +588,8 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     const isProjectQuestion = Boolean(conversation.projectId) &&
       /\b(what|which|where|how many|list|show me)\b/i.test(message) &&
       /\b(project|site|page|file|files|title|hero|section|price|prices|service|services)\b/i.test(message) &&
-      !/\b(change|edit|fix|make|build|add|remove|update|tweak)\b/i.test(message);
+      !/\b(change|edit|fix|make|build|add|remove|update|tweak)\b/i.test(message) &&
+      !planningEstimateAnswer(message);
     const incompleteGeneral = /\b(change|make|turn|set|update|edit)\b[^.?!]*\b(to|into|for|with)\s*$/i.test(message.trim()) ||
       /^can you (change|make|update|edit)( the| my)? (homepage|site|page)?\s*$/i.test(message.trim());
     const editMatch = message.match(/(?:change|replace|rename|swap)\s+(?:both\s+)?['"]([^'"]{2,80})['"](?:\s+buttons?|\s+links?|\s+text)?\s+(?:to|with)\s+['"]([^'"]{2,80})['"]/i);
@@ -692,7 +693,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     // OWNER. An explicit local/BYOK/provider/model pin is the user's
     // choice and keeps the normal path.
     const simpleChatEligible = isSimpleChatEligible(message, body);
-    if (isCapabilityQuestion(message)) {
+    const planningAnswer = planningEstimateAnswer(message);
+    if (planningAnswer) {
+      fastText = planningAnswer;
+    } else if (isCapabilityQuestion(message)) {
       // Identity answer (Larry, 2026-12-18): deterministic and LiTT-
       // specific — Studio, Board, Brain, AI building. The model's own
       // attempt at this read like a generic chatbot's capability list.
@@ -860,7 +864,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           fastText = null;
         }
       }
-    } else if (webBrowsingEnabled && (detectExplicitWebSearchIntent(message) || detectWebSearchIntent(message))) {
+    } else if (webBrowsingEnabled && (detectExplicitWebSearchIntent(message) || detectWebSearchIntent(message) || isStoreHoursFollowUpCandidate(message))) {
       // Same cancellation wiring as the greeting lane. The tool layer
       // accepts no signal, so Stop discards the in-flight search at
       // this race — the discard the 25s timeout already performs.
@@ -884,7 +888,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           .slice(-12)
           .map((m) => ({ role: m.role as "user" | "assistant", content: m.content }));
         const searched = await raceFastAbort(Promise.race([
-          detectAndExecuteTool(userId, message, { headers: req.headers, history: fastHistory, webBrowsingEnabled }),
+          detectAndExecuteTool(userId, message, { headers: req.headers, history: fastHistory, webBrowsingEnabled, clientTimeZone }),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 25000)),
         ]));
         throwIfFastAborted();

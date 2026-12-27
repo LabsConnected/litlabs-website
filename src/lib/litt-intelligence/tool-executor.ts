@@ -822,6 +822,95 @@ export function detectStoreHoursIntent(message: string): boolean {
   );
 }
 
+
+export type StoreHoursTurn =
+  | { kind: "clarify"; business: string; dateLabel: string; text: string }
+  | { kind: "search"; business: string; place: string; dateLabel: string; query: string };
+
+const STORE_DAY_WORDS = ["sunday","monday","tuesday","wednesday","thursday","friday","saturday"];
+
+function storeHoursDate(message: string, now: Date, timeZone: string): { label: string; queryDate: string; weekday: string } {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric", weekday: "long" }).formatToParts(now);
+  const get=(t:string)=>parts.find(x=>x.type===t)?.value ?? "";
+  const base = new Date(Date.UTC(Number(get("year")), Number(get("month"))-1, Number(get("day"))));
+  const lower=message.toLowerCase(); let offset=0;
+  if (/\bday after tomorrow\b/.test(lower)) offset=2;
+  else if (/\btomorrow\b/.test(lower)) offset=1;
+  else {
+    const named=STORE_DAY_WORDS.findIndex(d=>new RegExp(`\\b${d}\\b`).test(lower));
+    if (named>=0) offset=(named-base.getUTCDay()+7)%7;
+  }
+  const target=new Date(base.getTime()+offset*86400000);
+  const weekday=target.toLocaleDateString("en-US",{weekday:"long",timeZone:"UTC"});
+  const label=target.toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric",year:"numeric",timeZone:"UTC"});
+  const queryDate=target.toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric",year:"numeric",timeZone:"UTC"}).replace(",","");
+  return {label,queryDate,weekday};
+}
+
+export function extractStoreHoursPlace(message: string): string | null {
+  const zip=message.match(/\b\d{5}(?:-\d{4})?\b/); if(zip) return zip[0];
+  const m=message.match(/\b(?:in|at|near)\s+([A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*){0,2})(?:\s*,\s*([A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*)?|[A-Z]{2}))?/);
+  if(!m) return null;
+  const city=m[1].replace(/\s+(?:Tomorrow|Today|Tonight)$/i,"").trim();
+  if(/^(?:the|a|an)$/i.test(city)) return null;
+  return m[2] ? `${city}, ${m[2].trim().replace(/[.?!]+$/,"")}` : city;
+}
+
+function extractStoreBusiness(message: string, place: string | null): string {
+  let text=message.replace(/\?+$/,"").trim();
+  if(place) text=text.replace(new RegExp(`\\b(?:in|at|near)\\s+${place.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")}`,"i"),"");
+  const phrases=text.match(/[A-Z][A-Za-z'.]*(?:\s+(?:[A-Z][A-Za-z'.]*|&))+/g) ?? [];
+  const cleaned=phrases.map(x=>x.replace(/^(?:What|When|How|I Mean|The)\s+/i,"").trim()).filter(x=>x.length>2 && !STORE_DAY_WORDS.includes(x.toLowerCase()));
+  if(cleaned.length) return cleaned.sort((a,b)=>b.length-a.length)[0];
+  const stripped=text.replace(/^(?:what time does|when does|what are|what is|i mean the|the)\s+/i,"").replace(/\b(?:open|opens|opening|close|closes|closing|hours|today|tomorrow|tonight|now)\b.*$/i,"").replace(/['’]s$/,"").trim();
+  return stripped || "that store";
+}
+
+export function isStoreHoursFollowUpCandidate(message: string): boolean {
+  return /^(?:i mean|the one|that one|in|at|near)\b/i.test(message.trim()) && Boolean(extractStoreHoursPlace(message));
+}
+
+export function resolveStoreHoursTurn(message: string, history: ConversationTurn[] = [], now: Date = new Date(), timeZone = "America/New_York"): StoreHoursTurn | null {
+  const priorUser=[...history].reverse().find(t=>t.role==="user" && detectStoreHoursIntent(t.content));
+  const priorClarify=history.some(t=>t.role==="assistant" && /which city or branch/i.test(t.content));
+  const isFollowUp=Boolean(priorUser && (priorClarify || isStoreHoursFollowUpCandidate(message)));
+  if(!detectStoreHoursIntent(message) && !isFollowUp) return null;
+  const source=isFollowUp && priorUser ? priorUser.content : message;
+  const place=extractStoreHoursPlace(message) ?? extractStoreHoursPlace(source) ?? extractPlaceFromHistory(history)?.city ?? null;
+  const business=extractStoreBusiness(isFollowUp ? `${source} ${message}` : message, place);
+  const date=storeHoursDate(source, now, isValidTimeZone(timeZone) ? timeZone : "America/New_York");
+  if(!place) return {kind:"clarify",business,dateLabel:date.label,text:`Which city or branch of ${business} should I check for ${date.label}? Hours vary by location, so I won't guess from another store.`};
+  return {kind:"search",business,place,dateLabel:date.label,query:`${business} ${place.replace(/,/g,"")} store hours ${date.queryDate.replace(/,/g,"")} opening closing time`};
+}
+
+export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:"search"}>, results: Array<{title:string;url:string;description:string}>): string {
+  const city=turn.place.split(",")[0].trim().toLowerCase();
+  const weekday=turn.dateLabel.split(",")[0];
+  const matching=results.filter(r=>`${r.title} ${r.description} ${r.url}`.toLowerCase().includes(city));
+  const timePattern=/(?:opens?\s+(?:at\s+)?|opening\s+(?:time\s+)?(?:is\s+)?)(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?))/i;
+  const rangePattern=new RegExp(`${weekday}[^0-9]{0,24}(\\d{1,2}(?::\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?))\\s*(?:-|–|to)\\s*(\\d{1,2}(?::\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?))`,"i");
+  const genericRange=/(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?))\s*(?:-|–|to)\s*(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?))/i;
+  for(const r of matching){
+    const text=`${r.title} ${r.description}`;
+    const range=text.match(rangePattern) ?? text.match(genericRange);
+    const open=text.match(timePattern);
+    if(range) return `${turn.business} in ${turn.place} is open ${range[1]} - ${range[2]} on ${turn.dateLabel}. Source: ${r.title}${r.url ? ` (${r.url})` : ""}.`;
+    if(open) return `${turn.business} in ${turn.place} opens at ${open[1]} on ${turn.dateLabel}. Source: ${r.title}${r.url ? ` (${r.url})` : ""}.`;
+  }
+  return `I searched for ${turn.business} in ${turn.place} for ${turn.dateLabel}, but I couldn't verify that branch's exact hours from the results, so I won't guess. Try the branch ZIP or street name and I will check again.`;
+}
+
+export function planningEstimateAnswer(message: string): string | null {
+  const lower=message.toLowerCase();
+  if(!/\b(?:how many hours|how long)\b/.test(lower)) return null;
+  if(/\b(?:open|opens|close|closes|store|shop|library|restaurant)\b/.test(lower) && !/\b(?:build|make|create|develop|design|website|web site|page|app|project|feature)\b/.test(lower)) return null;
+  if(!/\b(?:build|make|create|develop|design|website|web site|one-page|page|app|project|feature)\b/.test(lower)) return null;
+  if(/\bone[-\s]?page\b/.test(lower)) return "About 2-6 hours for a simple one-page website, assuming the words and photos are ready, it uses a clean layout, and there is no online store, login, or custom booking system. Add time for revisions, domain setup, and testing on phones.";
+  if(/\bapp\b/.test(lower)) return "About 20-60 hours for a simple app, assuming one main workflow, basic screens, no payments, and no complex accounts or integrations. A polished store-ready version usually takes longer.";
+  if(/\b(?:website|web site)\b/.test(lower)) return "About 4-10 hours for a simple website, assuming a few pages, ready words and photos, a contact form, and no online store or custom booking. Extra pages, copywriting, and revisions add time.";
+  return "About 2-8 hours for a simple build, assuming the scope stays small, content is ready, and there are no payments, logins, or complex integrations. The biggest swing is revisions and how finished it needs to look.";
+}
+
 export function detectWebSearchIntent(message: string): boolean {
   const lower = message.toLowerCase();
   // Don't fire for weather queries (those are handled by weather tool)
@@ -1112,6 +1201,8 @@ export function detectToolIntent(
         };
   }
 
+  if (resolveStoreHoursTurn(message, history)) return { tool: "web_search" };
+
   // Check for web search intent
   if (detectWebSearchIntent(message)) {
     return { tool: "web_search" };
@@ -1316,7 +1407,7 @@ export async function detectAndExecuteTool(
   }
 
   if (intent.tool === "web_search") {
-    const result = await executeWebSearchTool(userId, message, options?.headers, options?.history);
+    const result = await executeWebSearchTool(userId, message, options?.headers, options?.history, options?.now, options?.clientTimeZone);
     await recordLiveCheckBestEffort(userId, "web.search", result);
     return result;
   }
@@ -1590,13 +1681,18 @@ async function executeWebSearchTool(
   message: string,
   headers?: Headers,
   history?: ConversationTurn[],
+  now?: Date,
+  clientTimeZone?: string,
 ): Promise<ToolExecutionResult> {
-  const query = buildSearchQuery(message, history);
-
   const ctx = await getUserContext(userId, {
     capabilities: ["web.search"],
     headers,
   });
+  const storeTurn = resolveStoreHoursTurn(message, history ?? [], now ?? new Date(), clientTimeZone && isValidTimeZone(clientTimeZone) ? clientTimeZone : (ctx.timezone && isValidTimeZone(ctx.timezone) ? ctx.timezone : "America/New_York"));
+  if (storeTurn?.kind === "clarify") {
+    return { executed: true, toolId: "clarify", text: storeTurn.text, metadata: { tool: "clarify", provider: "", realtime: false, location: null } };
+  }
+  const query = storeTurn?.query ?? buildSearchQuery(message, history);
 
   const result: WebSearchToolResponse = await executeWebSearch(ctx, query);
 
@@ -1612,7 +1708,7 @@ async function executeWebSearchTool(
     return {
       executed: true,
       toolId: "web_search",
-      text: result.formatted,
+      text: storeTurn?.kind === "search" ? formatStoreHoursSearchResult(storeTurn, result.data.results) : result.formatted,
       metadata,
       raw: result,
     };
