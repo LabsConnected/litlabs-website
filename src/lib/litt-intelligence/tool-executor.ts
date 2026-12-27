@@ -890,14 +890,14 @@ export function extractStoreHoursPlace(message: string): string | null {
   const address=message.match(/\b\d{1,6}\s+[A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*){0,3}\s+(?:Ave|Avenue|St|Street|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Ct|Court|Pkwy|Parkway)\b/);
   if(address) return address[0];
   const zip=message.match(/\b\d{5}(?:-\\d{4})?\b/); if(zip) return zip[0];
-  const trimmedPlace=message.trim().replace(/[.?!]+$/,"");
-  const bare=/^(?:in|at|near)\b/i.test(trimmedPlace) ? null : trimmedPlace.match(/^([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,2})\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2})$/);
-  if(bare && !STORE_DAY_WORDS.includes(bare[2].toLowerCase()) && !(bare[2].toLowerCase() in STORE_MONTHS)) {
-    const region=bare[2].toLowerCase();
-    const capitalized=/^[A-Z]/.test(bare[1]) && /^[A-Z]/.test(bare[2]);
-    if(capitalized || region in US_STATES || region in CA_PROVINCES || Object.values(US_STATES).includes(bare[2].toUpperCase()) || Object.values(CA_PROVINCES).includes(bare[2].toUpperCase())) return `${bare[1]}, ${bare[2]}`;
-  }
-  const placeRe=/\b(in|at|near)\s+([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,2})(?:\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?/gi;
+  // An explicit preposition is the strongest place boundary in the
+  // message, so it outranks the bare "city, region" guess below. The
+  // bare pattern alone reads "Best Buy in Muskegon, Michigan" as city
+  // "Best Buy in Muskegon" + region Michigan, which then makes the
+  // formatter reject a genuine "Best Buy Muskegon, MI" result. Bare
+  // answers with no preposition ("Muskegon, Michigan") still fall
+  // through to the comma pattern.
+  const placeRe=/\b(in|at|near)\s+([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,3})(?:\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?/gi;
   const matches: RegExpMatchArray[]=[];
   for(let mm=placeRe.exec(message); mm; mm=placeRe.exec(message)){ matches.push([mm[0],mm[2],mm[3]] as unknown as RegExpMatchArray); placeRe.lastIndex=mm.index+mm[1].length; }
   let m: RegExpMatchArray | undefined; let city="";
@@ -908,16 +908,25 @@ export function extractStoreHoursPlace(message: string): string | null {
     if(!c || /^(?:the|a|an|my|this|that|me|us|here|there|home)$/i.test(c.split(/\s+/)[0])) continue;
     m=cand; city=c; break;
   }
-  if(!m) return null;
-  let state: string | undefined=m[2]?.trim().replace(/[.?!]+$/,"");
-  if(state) {
-    // "in Muskegon, Michigan, on Friday": state capture stops at Michigan.
-    state=state.replace(/\s+(?:on|tomorrow|today|open|opens|close|closes|hours).*$/i,"").trim();
-    // Keep non-US regions (Toronto, Ontario / Paris, France) so the search
-    // and formatter stay pinned to the right place; drop only date words.
-    if(STORE_DAY_WORDS.includes(state.toLowerCase()) || state.toLowerCase() in STORE_MONTHS) state=undefined;
+  if(m) {
+    let state: string | undefined=m[2]?.trim().replace(/[.?!]+$/,"");
+    if(state) {
+      // "in Muskegon, Michigan, on Friday": state capture stops at Michigan.
+      state=state.replace(/\s+(?:on|tomorrow|today|open|opens|close|closes|hours).*$/i,"").trim();
+      // Keep non-US regions (Toronto, Ontario / Paris, France) so the search
+      // and formatter stay pinned to the right place; drop only date words.
+      if(STORE_DAY_WORDS.includes(state.toLowerCase()) || state.toLowerCase() in STORE_MONTHS) state=undefined;
+    }
+    return state ? `${city}, ${state}` : city;
   }
-  return state ? `${city}, ${state}` : city;
+  const trimmedPlace=message.trim().replace(/[.?!]+$/,"");
+  const bare=/^(?:in|at|near)\b/i.test(trimmedPlace) ? null : trimmedPlace.match(/^([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,3})\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2})$/);
+  if(bare && !STORE_DAY_WORDS.includes(bare[2].toLowerCase()) && !(bare[2].toLowerCase() in STORE_MONTHS)) {
+    const region=bare[2].toLowerCase();
+    const capitalized=/^[A-Z]/.test(bare[1]) && /^[A-Z]/.test(bare[2]);
+    if(capitalized || region in US_STATES || region in CA_PROVINCES || Object.values(US_STATES).includes(bare[2].toUpperCase()) || Object.values(CA_PROVINCES).includes(bare[2].toUpperCase())) return `${bare[1]}, ${bare[2]}`;
+  }
+  return null;
 }
 
 function extractStoreBusiness(message: string, place: string | null): string {
@@ -938,10 +947,57 @@ function extractStoreBusiness(message: string, place: string | null): string {
   return stripped && !/^(?:it|that|this)$/i.test(stripped) ? stripped : "that store";
 }
 
+const STORE_FRAGMENT_ACTION_WORDS = new Set([
+  "google","search","find","list","show","check","look","browse","tell","give","get","fetch","pull","open",
+]);
+const STORE_FRAGMENT_PREDICATE_WORDS = new Set([
+  "is","are","was","were","has","have","had","hiring","hires","hire","sells","sell","sold",
+  "offers","offer","carries","carry","stocks","stock","provides","provide","makes","make",
+  "does","do","did","can","could","will","would","should","opens","closes",
+]);
+const STORE_FRAGMENT_NON_PLACES = new Set([
+  "src","app","apps","component","components","file","files","project","projects","workspace",
+  "code","repo","repository","directory","folder","index","main","public","lib","library",
+]);
+
+function parseStoreHoursFragment(message: string): { business: string; place: string } | null {
+  const match=message.trim().match(/^(?:the\s+)?([A-Za-z][A-Za-z.'&-]*(?:\s+[A-Za-z][A-Za-z.'&-]*){0,3})\s+(?:in|at|near)\s+([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,3})(?:\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?[.?!]?$/);
+  if(!match) return null;
+  const business=match[1].trim();
+  const city=match[2].trim();
+  const businessWords=business.toLowerCase().split(/\s+/);
+  const cityWords=city.split(/\s+/);
+  const cityLower=cityWords.map(w=>w.toLowerCase());
+  // Imperative action phrases are new requests, not branch answers:
+  // "Google thrift stores in Muskegon", "List files in src". A one-word
+  // business that happens to share the verb ("Google in Mountain View")
+  // still parses; resolveStoreHoursTurn checks it against the pending ask.
+  if(businessWords.length>1 && STORE_FRAGMENT_ACTION_WORDS.has(businessWords[0])) return null;
+  if(businessWords.some(w=>STORE_FRAGMENT_PREDICATE_WORDS.has(w))) return null;
+  // Plausible-city grammar: 1-4 words, any casing, connectors allowed
+  // ("City of Industry", "san luis obispo", "Truth or Consequences").
+  // What rejects a place is meaning, not capitalization: predicate verbs,
+  // code/workspace tokens, or deictic/date words swallowed as a city
+  // ("Muskegon sells TVs", "src", "Muskegon near me").
+  if(cityWords.length>4 || city.length>40) return null;
+  if(cityLower.some(w=>STORE_FRAGMENT_PREDICATE_WORDS.has(w) || STORE_FRAGMENT_NON_PLACES.has(w) ||
+    /^(?:me|us|here|there|near|today|tomorrow|tonight|open|opens|close|closes|hours)$/.test(w))) return null;
+  return { business, place: match[3] ? `${city}, ${match[3].trim()}` : city };
+}
+
 export function isStoreHoursFollowUpCandidate(message: string): boolean {
   const trimmed=message.trim();
   if(!extractStoreHoursPlace(trimmed)) return false;
-  return /^(?:i mean|the one|that one|in|at|near)\b/i.test(trimmed) || /^[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,2}\s*,\s*(?:[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2})[.?!]?$/.test(trimmed);
+  // A finite/action verb makes it a sentence or a new request, not a
+  // fragment answering the clarification ("...is hiring", "...sells TVs").
+  if(/\b(?:is|are|was|were|has|have|hiring|sells|offers|carries|stocks|provides)\b/i.test(trimmed)) return false;
+  return /^(?:i mean|the one|that one|in|at|near)\b/i.test(trimmed)
+    || /^[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,2}\s*,\s*(?:[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2})[.?!]?$/.test(trimmed)
+    // Whole-message fragment answering a branch clarification:
+    // "Best Buy in Muskegon" / "the Target in Muskegon, Michigan."
+    // resolveStoreHoursTurn still requires a pending clarification and,
+    // for this bare fragment form, the same business that was asked about.
+    || parseStoreHoursFragment(trimmed) !== null;
 }
 
 export function resolveStoreHoursTurn(message: string, history: ConversationTurn[] = [], now: Date = new Date(), timeZone = "America/New_York"): StoreHoursTurn | null {
@@ -949,7 +1005,25 @@ export function resolveStoreHoursTurn(message: string, history: ConversationTurn
   const priorUser=lastUserIdx>=0 ? history[lastUserIdx] : undefined;
   const pendingClarify=priorUser && detectStoreHoursIntent(priorUser.content) &&
     history.slice(lastUserIdx+1).some(t=>t.role==="assistant" && /which city or branch/i.test(t.content));
-  const isFollowUp=Boolean(priorUser && detectStoreHoursIntent(priorUser.content) && isStoreHoursFollowUpCandidate(message) && (pendingClarify || /^(?:i mean|the one|that one)\b/i.test(message.trim())));
+  const explicitCorrection=/^(?:i mean|the one|that one)\b/i.test(message.trim());
+  const fragment=parseStoreHoursFragment(message);
+  const pendingBusiness=history.slice(lastUserIdx+1)
+    .map(t=>t.role==="assistant" ? t.content.match(/which city or branch of (.+?) should/i)?.[1]?.trim() : undefined)
+    .find(Boolean) ?? (priorUser ? extractStoreBusiness(priorUser.content, extractStoreHoursPlace(priorUser.content)) : undefined);
+  const BRANCH_SUFFIXES=new Set(["supercenter","marketplace","market","store","stores","outlet","location","branch","express","center","centre"]);
+  const normBusiness=(s:string)=>{
+    const words=s.toLowerCase().replace(/^the\s+/,"").replace(/['’]s$/,"").replace(/[^a-z0-9]+/g," ").trim().split(" ").filter(Boolean);
+    // Branch-format suffixes name the same business: "Walmart Supercenter"
+    // answers a pending "Walmart" clarification and vice versa.
+    while(words.length>1 && BRANCH_SUFFIXES.has(words[words.length-1])) words.pop();
+    return words.join(" ");
+  };
+  // A bare business-in-city fragment only answers the pending clarification
+  // when it names that same business. A different business is a new topic
+  // unless the user explicitly corrects ("I mean the Target in ...").
+  const fragmentMatchesPending=!fragment || explicitCorrection || !pendingClarify || !pendingBusiness ||
+    pendingBusiness==="that store" || normBusiness(fragment.business)===normBusiness(pendingBusiness);
+  const isFollowUp=Boolean(priorUser && detectStoreHoursIntent(priorUser.content) && isStoreHoursFollowUpCandidate(message) && fragmentMatchesPending && (pendingClarify || explicitCorrection));
   const direct=detectStoreHoursIntent(message);
   if(!direct && !isFollowUp) return null;
   const source=isFollowUp && priorUser ? priorUser.content : message;

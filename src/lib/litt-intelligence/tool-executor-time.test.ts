@@ -790,6 +790,157 @@ describe("live-proof convergence Dec 26", () => {
     expect(nearMe?.kind).toBe("clarify");
   });
 
+  it("live fragment: business-in-city reply inherits pending clarification", async () => {
+    const { resolveStoreHoursTurn, detectToolIntent, isStoreHoursFollowUpCandidate } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-27T08:35:00-05:00");
+    const history = [
+      { role: "user" as const, content: "when does Best Buy open tomorrow" },
+      { role: "assistant" as const, content: "Which city or branch of Best Buy should I check for Monday, December 28, 2026? Hours vary by location, so I won't guess from another store." },
+    ];
+    expect(isStoreHoursFollowUpCandidate("Best Buy in Muskegon")).toBe(true);
+    const turn = resolveStoreHoursTurn("Best Buy in Muskegon", history, now);
+    expect(detectToolIntent("Best Buy in Muskegon", history)?.tool).toBe("web_search");
+    expect(turn?.kind).toBe("search");
+    if (turn?.kind === "search") {
+      expect(turn.business).toBe("Best Buy");
+      expect(turn.place).toBe("Muskegon");
+      expect(turn.dateLabel).toContain("Monday, December 28, 2026");
+      expect(turn.query).toContain("Best Buy Muskegon");
+      expect(turn.query).toContain("Monday December 28 2026");
+    }
+    // Same fragment with no pending clarification must not hijack the turn.
+    expect(resolveStoreHoursTurn("Best Buy in Muskegon", [], now)).toBeNull();
+    // A full sentence about the store is not a clarification answer.
+    expect(isStoreHoursFollowUpCandidate("Best Buy in Muskegon is hiring")).toBe(false);
+    // PR #1382 review: action requests and sentences must not hijack the
+    // pending clarification or the workspace-inspection lane.
+    expect.soft(isStoreHoursFollowUpCandidate("Google thrift stores in Muskegon")).toBe(false);
+    expect.soft(resolveStoreHoursTurn("Google thrift stores in Muskegon", history, now)).toBeNull();
+    expect.soft(isStoreHoursFollowUpCandidate("Best Buy in Muskegon sells TVs")).toBe(false);
+    expect.soft(resolveStoreHoursTurn("Best Buy in Muskegon sells TVs", history, now)).toBeNull();
+    expect.soft(isStoreHoursFollowUpCandidate("List files in src")).toBe(false);
+    expect.soft(resolveStoreHoursTurn("List files in src", [], now)).toBeNull();
+    // A bare fragment naming a different business does not answer the
+    // pending Best Buy clarification; explicit correction still can.
+    expect(resolveStoreHoursTurn("Target in Muskegon", history, now)).toBeNull();
+    expect(resolveStoreHoursTurn("I mean the Target in Muskegon", history, now)?.business).toBe("Target");
+  });
+
+  it("fragment parser matrix: cities, branch suffixes, hijacks", async () => {
+    const { resolveStoreHoursTurn, isStoreHoursFollowUpCandidate, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-27T08:35:00-05:00");
+    const pending = (business: string) => [
+      { role: "user" as const, content: `when does ${business} open tomorrow` },
+      { role: "assistant" as const, content: `Which city or branch of ${business} should I check for Monday, December 28, 2026? Hours vary by location, so I won't guess from another store.` },
+    ];
+    const intended: Array<[string, string, string]> = [
+      ["Best Buy in Muskegon", "Best Buy", "Muskegon"],
+      ["best buy in muskegon", "best buy", "muskegon"],
+      ["the Best Buy in Muskegon, Michigan.", "Best Buy", "Muskegon, Michigan"],
+      ["Best Buy in Grand Rapids", "Best Buy", "Grand Rapids"],
+      ["Best Buy in City of Industry", "Best Buy", "City of Industry"],
+      ["best buy in san luis obispo", "best buy", "san luis obispo"],
+      ["Best Buy in Truth or Consequences", "Best Buy", "Truth or Consequences"],
+      ["Best Buy in Isle of Palms", "Best Buy", "Isle of Palms"],
+      ["Best Buy in West Palm Beach", "Best Buy", "West Palm Beach"],
+      ["Best Buy in East Grand Rapids", "Best Buy", "East Grand Rapids"],
+      ["Best Buy in Rancho Santa Margarita", "Best Buy", "Rancho Santa Margarita"],
+      ["Best Buy in Village of Lakewood", "Best Buy", "Village of Lakewood"],
+      ["Best Buy in San Juan Capistrano, California", "Best Buy", "San Juan Capistrano, California"],
+      ["Best Buy at Muskegon", "Best Buy", "Muskegon"],
+      ["Best Buy near Muskegon", "Best Buy", "Muskegon"],
+      // State variants: the explicit preposition pins the city. A bare
+      // "city, region" reading must not swallow business + preposition
+      // into the city ("Best Buy in Muskegon" as city, Michigan region).
+      ["Best Buy in Muskegon, Michigan", "Best Buy", "Muskegon, Michigan"],
+      ["Best Buy in Muskegon, MI", "Best Buy", "Muskegon, MI"],
+      ["best buy in muskegon, michigan", "best buy", "muskegon, michigan"],
+      ["Best Buy in Muskegon, Michigan.", "Best Buy", "Muskegon, Michigan"],
+      ["the Best Buy in Muskegon, MI", "Best Buy", "Muskegon, MI"],
+      ["Best Buy at Muskegon, Michigan", "Best Buy", "Muskegon, Michigan"],
+      ["Best Buy near Muskegon, MI", "Best Buy", "Muskegon, MI"],
+      ["Best Buy in Grand Rapids, Michigan", "Best Buy", "Grand Rapids, Michigan"],
+      ["Best Buy in City of Industry, California", "Best Buy", "City of Industry, California"],
+      ["Best Buy in San Luis Obispo, CA", "Best Buy", "San Luis Obispo, CA"],
+      ["Best Buy in Truth or Consequences, New Mexico", "Best Buy", "Truth or Consequences, New Mexico"],
+      ["Best Buy in Toronto, Ontario", "Best Buy", "Toronto, Ontario"],
+    ];
+    for (const [msg, business, place] of intended) {
+      expect.soft(isStoreHoursFollowUpCandidate(msg), msg).toBe(true);
+      const turn = resolveStoreHoursTurn(msg, pending("Best Buy"), now);
+      expect.soft(turn?.kind, msg).toBe("search");
+      expect.soft(turn?.business, msg).toBe(business);
+      if (turn?.kind === "search") expect.soft(turn.place, msg).toBe(place);
+    }
+    // Branch-suffix variants of the pending business still answer it.
+    for (const [msg, ask] of [
+      ["Walmart Supercenter in Muskegon", "Walmart"],
+      ["Walmart in Muskegon", "Walmart Supercenter"],
+      ["Target Store in Muskegon", "Target"],
+      ["Best Buy Outlet in Muskegon", "Best Buy"],
+      ["Kroger Marketplace in Muskegon", "Kroger"],
+    ] as Array<[string, string]>) {
+      expect.soft(resolveStoreHoursTurn(msg, pending(ask), now)?.kind, msg).toBe("search");
+    }
+    // Hijacks and sentences never resolve, pending or not.
+    for (const msg of [
+      "Google thrift stores in Muskegon",
+      "List files in src",
+      "Search jobs in Muskegon",
+      "Find parking in Muskegon",
+      "Best Buy in Muskegon sells TVs",
+      "Best Buy in Muskegon is hiring",
+      "Best Buy in Muskegon has TVs",
+      "Best Buy in Muskegon near me",
+      "Best Buy in the project",
+      "Target in Muskegon",
+    ]) {
+      expect.soft(resolveStoreHoursTurn(msg, pending("Best Buy"), now), msg).toBeNull();
+    }
+    expect.soft(isStoreHoursFollowUpCandidate("Google thrift stores in Muskegon")).toBe(false);
+    expect.soft(isStoreHoursFollowUpCandidate("List files in src")).toBe(false);
+    // Bare city,state answers (no business, no preposition) still pin
+    // the same place after the ordering change.
+    for (const [msg, place] of [
+      ["Muskegon, Michigan", "Muskegon, Michigan"],
+      ["Muskegon, MI", "Muskegon, MI"],
+      ["Grand Rapids, Michigan", "Grand Rapids, Michigan"],
+      ["City of Industry, California", "City of Industry, California"],
+      ["Truth or Consequences, New Mexico", "Truth or Consequences, New Mexico"],
+      ["in Muskegon, Michigan", "Muskegon, Michigan"],
+    ] as Array<[string, string]>) {
+      const turn = resolveStoreHoursTurn(msg, pending("Best Buy"), now);
+      expect.soft(turn?.kind, msg).toBe("search");
+      if (turn?.kind === "search") expect.soft(turn.place, msg).toBe(place);
+    }
+    // Branch suffix + state: place is the city, not business-in-city.
+    const supercenter = resolveStoreHoursTurn("Walmart Supercenter in Muskegon, Michigan", pending("Walmart"), now);
+    expect.soft(supercenter?.kind).toBe("search");
+    if (supercenter?.kind === "search") expect.soft(supercenter.place).toBe("Muskegon, Michigan");
+    // Formatter acceptance: a result naming the branch "Best Buy
+    // Muskegon, MI" verifies Monday hours for the state-variant reply;
+    // a different Michigan city does not.
+    const stateTurn = resolveStoreHoursTurn("Best Buy in Muskegon, Michigan", pending("Best Buy"), now);
+    if (!stateTurn || stateTurn.kind !== "search") throw new Error("expected search");
+    expect.soft(stateTurn.place).toBe("Muskegon, Michigan");
+    const accepted = formatStoreHoursSearchResult(stateTurn, [
+      { title: "Best Buy Muskegon, MI", url: "https://example.com/muskegon", description: "Best Buy Muskegon, MI Monday: 11 a.m. - 7 p.m." },
+    ]);
+    expect.soft(accepted).toContain("11 a.m. - 7 p.m.");
+    expect.soft(accepted).toContain("Monday, December 28, 2026");
+    const wrongCity = formatStoreHoursSearchResult(stateTurn, [
+      { title: "Best Buy Grand Rapids, MI", url: "https://example.com/gr", description: "Best Buy Grand Rapids, MI Monday: 9 a.m. - 9 p.m." },
+    ]);
+    expect.soft(wrongCity).toContain("couldn't verify");
+    // Explicit correction can change business; no pending cannot hijack.
+    expect(resolveStoreHoursTurn("I mean the Target in City of Industry", pending("Best Buy"), now)?.business).toBe("Target");
+    const correction = resolveStoreHoursTurn("I mean the Target in Muskegon, Michigan", pending("Best Buy"), now);
+    expect.soft(correction?.business).toBe("Target");
+    if (correction?.kind === "search") expect.soft(correction.place).toBe("Muskegon, Michigan");
+    expect(resolveStoreHoursTurn("Best Buy in City of Industry", [], now)).toBeNull();
+    expect(resolveStoreHoursTurn("Walmart Supercenter in Muskegon", [], now)).toBeNull();
+  });
+
   it("review round 5: parenthesized closed day", async () => {
     const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
     const now = new Date("2026-12-26T21:15:00-05:00");
