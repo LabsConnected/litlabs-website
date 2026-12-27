@@ -45,10 +45,10 @@ describe("topBarColorsFor", () => {
   it("carries the Studio palette on Studio routes", () => {
     const T = topBarColorsFor(DARK_THEME, true);
     expect(T.bgColor).toBe("#ffffff");
-    expect(T.textColor).toBe("#0e1510");
-    expect(T.textMuted).toBe("#52684f");
-    expect(T.accentColor).toBe("#177a36");
-    expect(T.borderColor).toBe("#86ac72");
+    expect(T.textColor).toBe("#1e1433");
+    expect(T.textMuted).toBe("#6b5f7d");
+    expect(T.accentColor).toBe("#7c3aed");
+    expect(T.borderColor).toBe("#c4b5fd");
     expect(T.boxBg).toBe("#ffffff");
   });
 

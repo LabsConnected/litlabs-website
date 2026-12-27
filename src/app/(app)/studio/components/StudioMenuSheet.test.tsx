@@ -79,12 +79,12 @@ describe("StudioMenuSheet — Bottom Sheet B, pro finish (Larry, 2026-12-18/19)"
       expect(tile.className).toContain("rounded-2xl");
     }
     const chatTile = within(sheet).getByTestId("studio-menu-tile-chat");
-    expect(chatTile.style.backgroundColor).toContain("var(--litt-accent");
+    expect(chatTile.style.backgroundColor).toContain("var(--litt-primary");
     const boardButton = within(sheet).getByTestId("studio-menu-open-board");
-    expect(boardButton.style.backgroundColor).toContain("var(--litt-accent");
+    expect(boardButton.style.backgroundColor).toContain("var(--litt-primary");
     // A non-current tile is NOT primary.
     const projects = within(sheet).getByTestId("studio-menu-tile-projects");
-    expect(projects.style.backgroundColor).not.toContain("var(--litt-accent");
+    expect(projects.style.backgroundColor).not.toContain("var(--litt-primary");
   });
 
   it("Jobs is never a tile; the running badge appears on Open Board only while a run is live", () => {
