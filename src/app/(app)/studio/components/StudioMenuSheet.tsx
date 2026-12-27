@@ -13,7 +13,7 @@
  *   OWNER badge (owners only — resolved from /api/owner/test-mode,
  *   the same source OwnerTestModeIndicator uses), settings gear.
  * - Muted "Go to" label, then nine uniform tiles (16px radius):
- *   Chat + the eight main-nav destinations. Lime appears ONLY on
+ *   Chat + the eight main-nav destinations. Purple primary appears ONLY on
  *   the current-place tile (Chat — this sheet opens over chat) and
  *   on the wide solid Open Board button.
  * - Jobs is NOT a tile (Larry, 2026-12-18: Jobs is its own Board
@@ -37,7 +37,7 @@ import {
 import { useExecutionStore } from "../stores/useExecutionStore";
 import type { MobileNavItem } from "./MobileStudioTopBar";
 
-const LIME = "var(--litt-accent, #B6FF00)";
+const PRIMARY = "var(--litt-primary, #7c3aed)";
 
 export interface StudioMenuSheetProps {
   open: boolean;
@@ -251,7 +251,7 @@ export default function StudioMenuSheet({
                 const Icon = tile.icon;
                 const current = tile.key === "chat" && chatCurrent;
                 const tileStyle = current
-                  ? { backgroundColor: LIME, color: "#0B0F06", borderColor: "transparent" }
+                  ? { backgroundColor: PRIMARY, color: "#ffffff", borderColor: "transparent" }
                   : {
                       backgroundColor: "var(--bg-main)",
                       color: "var(--text-primary)",
@@ -294,13 +294,13 @@ export default function StudioMenuSheet({
               })}
             </div>
 
-            {/* Open Board — the second and only other lime surface. */}
+            {/* Open Board — solid purple primary, white text for light-mode contrast. */}
             {onOpenBoard && (
               <button
                 type="button"
                 data-testid="studio-menu-open-board"
                 className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-[14px] font-bold transition active:scale-[0.99]"
-                style={{ backgroundColor: LIME, color: "#0B0F06" }}
+                style={{ backgroundColor: PRIMARY, color: "#ffffff" }}
                 onClick={() => {
                   onOpenBoard();
                   onClose();
