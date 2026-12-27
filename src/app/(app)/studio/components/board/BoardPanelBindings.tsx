@@ -437,7 +437,24 @@ export default function BoardPanelBindings(props: BoardPanelBindingsProps) {
     case "deploy":
       return (
         <div className="flex h-full min-h-0 flex-col overflow-hidden" data-testid="board-binding-deploy">
-          <StudioDeploySurface projectId={projectId} onDeployRequest={props.onDeployRequest} />
+          {/* Checks inside Deploy (approved-redesign piece 6,
+              2026-12-27): the Board's 7-tool strip has no separate
+              Checks tab — its own "health" panel id stays reachable
+              for existing callers (onOpenChecks etc.), but the Deploy
+              tab now also surfaces the same checks summary above the
+              deploy controls, since checking health before deploying
+              is the real reason anyone looks at both together. */}
+          <div className="shrink-0 border-b" style={{ borderColor: "var(--studio-border)", maxHeight: "40%" }}>
+            <StudioHealthPanel
+              mode="checks"
+              projectId={projectId}
+              refreshKey={props.workspaceRevision}
+              runTrigger={props.healthRunTrigger}
+            />
+          </div>
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <StudioDeploySurface projectId={projectId} onDeployRequest={props.onDeployRequest} />
+          </div>
         </div>
       );
     case "world":

@@ -324,6 +324,19 @@ describe("BoardPanelBindings (B3)", () => {
     expect(onDeployRequest).toHaveBeenCalledWith("netlify");
   });
 
+  it("Checks inside Deploy (approved-redesign piece 6): the deploy binding also renders the checks summary, with the shared revision/trigger", () => {
+    renderBinding("deploy", { onDeployRequest: vi.fn() });
+    const panel = screen.getByTestId("studio-health-panel");
+    expect(panel).toHaveAttribute("data-mode", "checks");
+    expect(panel).toHaveAttribute("data-project-id", "project-1");
+    expect(panel).toHaveAttribute("data-refresh-key", "3");
+    expect(panel).toHaveAttribute("data-run-trigger", "2");
+    // Health keeps its own standalone board binding too — this is an
+    // addition, not a replacement; existing callers of summon("health")
+    // still work.
+    expect(screen.getByTestId("deploy-surface")).toBeInTheDocument();
+  });
+
   it("world stays an honest slot — no fake system is rendered", () => {
     renderBinding("world");
     const slot = screen.getByTestId("board-panel-slot-world");

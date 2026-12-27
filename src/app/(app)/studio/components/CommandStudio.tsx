@@ -277,6 +277,20 @@ function AgentVoiceSync() {
 // the rail's now-permanent footprint.
 const RAIL_W = 56;
 
+// The Board's 7 real tools (approved-redesign piece 6, 2026-12-27) —
+// exactly Preview, Images, Files, Code, Browser, Terminal, Deploy.
+// Checks has no 8th slot here; it rides inside the Deploy tab's own
+// panel content instead (BoardPanelBindings.tsx).
+const BOARD_TOOLS = [
+  ["preview", Eye, "Preview"],
+  ["media", ImageIcon, "Images"],
+  ["files", FolderOpen, "Files"],
+  ["code", Code2, "Code"],
+  ["browser", Globe, "Browser"],
+  ["terminal", Terminal, "Terminal"],
+  ["deploy", Rocket, "Deploy"],
+] as const;
+
 export default function CommandStudio() {
   return (
     <LiTTRuntimeProvider>
@@ -5381,27 +5395,6 @@ function CommandStudioContent() {
                   />
                   </div>
                 )}
-                {!boardNarrow && (
-                  <div data-testid="studio-board-rail" aria-label="Board tools" className="relative z-40 flex shrink-0 flex-col items-stretch justify-center gap-1.5 px-1.5">
-                    {([
-                      ["preview", Eye, "Open Preview"],
-                      ["files", FolderOpen, "Open Files"],
-                      ["code", Code2, "Open Code"],
-                      ["media", ImageIcon, "Open Media"],
-                      ["browser", Globe, "Open Browser"],
-                      ["terminal", Terminal, "Open Terminal"],
-                      ["deploy", Rocket, "Open Deploy"],
-                    ] as const).map(([id, Icon, label]) => (
-                      <button key={id} type="button" data-testid={`studio-summon-${id}`} aria-label={label} title={label} className="flex h-9 w-full items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 text-[12px] font-bold text-white/85 shadow-lg backdrop-blur hover:bg-black/75 hover:text-white" onClick={() => summonBoardPanel(id)}>
-                        <Icon size={15} aria-hidden />
-                        <span>{label.replace("Open ","")}</span>
-                      </button>
-                    ))}
-                    <button type="button" data-testid="studio-preview-focus-toggle" aria-label={previewFocus ? "Exit Preview focus" : "Focus Preview"} aria-pressed={previewFocus} title={previewFocus ? "Exit Preview focus" : "Focus Preview"} className="flex h-9 w-full items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 text-[12px] font-bold text-white/85 shadow-lg backdrop-blur hover:bg-black/75 hover:text-white" onClick={() => { if (!previewFocus) { summonBoardPanel("preview"); dispatchWorkspace({ type: "FOCUS_TOOL" }); } else dispatchWorkspace({ type: "EXIT_FOCUS" }); }}>
-                      <Eye size={15} aria-hidden /><span>{previewFocus ? "Exit focus" : "Focus"}</span>
-                    </button>
-                  </div>
-                )}
                 <div
                   data-testid="studio-hybrid-board-region"
                   className={
@@ -5431,6 +5424,55 @@ function CommandStudioContent() {
                       <span className="text-[12px] font-bold uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>Board</span>
                       <button type="button" data-testid="studio-board-hide" aria-label="Hide Board" className="flex min-h-9 items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[13px] font-bold shadow-sm hover:opacity-80" style={{ borderColor: "var(--studio-border-strong)", backgroundColor: "var(--studio-elevated)", color: "var(--text-primary)" }} onClick={() => dispatchWorkspace({ type: "CLOSE_TOOL" })}>
                         <PanelRightClose size={14} aria-hidden /> Hide Board
+                      </button>
+                    </div>
+                  )}
+                  {!boardNarrow && (
+                    // Board tab strip (approved-redesign piece 6,
+                    // 2026-12-27): the 7 real tools, horizontal, theme-
+                    // aware — replaces the old floating vertical pill
+                    // column, which hardcoded dark bg-black/55 colors
+                    // regardless of theme (a real "light toggle
+                    // doesn't behave" bug, not just a style choice).
+                    // Checks has no tab of its own here — it now rides
+                    // inside the Deploy tab's own panel content
+                    // (BoardPanelBindings.tsx) instead of competing for
+                    // an 8th slot. Focus stays a small separate toggle,
+                    // not counted among the 7.
+                    <div
+                      data-testid="studio-board-rail"
+                      aria-label="Board tools"
+                      className="flex shrink-0 items-center gap-1 overflow-x-auto border-b px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                      style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-surface)" }}
+                    >
+                      {BOARD_TOOLS.map(([id, Icon, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          data-testid={`studio-summon-${id}`}
+                          aria-label={`Open ${label}`}
+                          title={label}
+                          className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-bold transition-colors hover:bg-black/5"
+                          style={{ color: "var(--text-secondary)" }}
+                          onClick={() => summonBoardPanel(id)}
+                        >
+                          <Icon size={14} aria-hidden />
+                          {label}
+                        </button>
+                      ))}
+                      <div className="min-w-0 flex-1" />
+                      <button
+                        type="button"
+                        data-testid="studio-preview-focus-toggle"
+                        aria-label={previewFocus ? "Exit Preview focus" : "Focus Preview"}
+                        aria-pressed={previewFocus}
+                        title={previewFocus ? "Exit Preview focus" : "Focus Preview"}
+                        className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-bold transition-colors hover:bg-black/5"
+                        style={{ color: previewFocus ? "var(--litt-primary)" : "var(--text-muted)" }}
+                        onClick={() => { if (!previewFocus) { summonBoardPanel("preview"); dispatchWorkspace({ type: "FOCUS_TOOL" }); } else dispatchWorkspace({ type: "EXIT_FOCUS" }); }}
+                      >
+                        <Eye size={14} aria-hidden />
+                        {previewFocus ? "Exit focus" : "Focus"}
                       </button>
                     </div>
                   )}
@@ -5518,6 +5560,33 @@ function CommandStudioContent() {
                         aria-hidden
                         className="h-1 w-10 shrink-0 rounded-full bg-black/20"
                       />
+                    </div>
+                  )}
+                  {boardNarrow && boardNarrowOpen && (
+                    // Phone sheet tab strip (piece 6): same 7 tools,
+                    // compact, horizontally scrollable so it fits the
+                    // sheet at any phone width without wrapping.
+                    <div
+                      data-testid="studio-board-rail"
+                      aria-label="Board tools"
+                      className="flex shrink-0 items-center gap-1 overflow-x-auto border-b px-2 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                      style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-surface)" }}
+                    >
+                      {BOARD_TOOLS.map(([id, Icon, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          data-testid={`studio-summon-${id}`}
+                          aria-label={`Open ${label}`}
+                          title={label}
+                          className="flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-bold"
+                          style={{ color: "var(--text-secondary)" }}
+                          onClick={() => summonBoardPanel(id)}
+                        >
+                          <Icon size={13} aria-hidden />
+                          {label}
+                        </button>
+                      ))}
                     </div>
                   )}
                   <StudioBoard

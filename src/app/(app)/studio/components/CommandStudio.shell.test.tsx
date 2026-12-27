@@ -540,15 +540,19 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(column.className).toContain("flex-1");
   });
 
-  it("redesign: labeled Board rail, every tool visible with text", async () => {
+  it("approved-redesign piece 6: horizontal tab strip, every tool visible with text, Images not Media", async () => {
     await renderStudioShell();
     const rail = screen.getByTestId("studio-board-rail");
-    for (const label of ["Preview","Files","Code","Media","Browser","Terminal","Deploy","Focus"]) {
+    // Larry's exact 7, in order — "Images" (not "Media", though the
+    // underlying panel is still MediaUtilityDock's broader hub) and
+    // no separate "Checks" tab (it rides inside Deploy instead).
+    for (const label of ["Preview","Images","Files","Code","Browser","Terminal","Deploy","Focus"]) {
       expect(rail.textContent).toContain(label);
     }
-    // Rail is an in-flow strip: reserves its own width, never overlays
-    // the divider drag surface or blocks the Preview beneath it.
-    expect(rail.className).toContain("relative");
+    expect(rail.textContent).not.toContain("Media");
+    expect(rail.textContent).not.toContain("Checks");
+    // In-flow horizontal strip, never overlays the divider drag
+    // surface or blocks the Preview beneath it.
     expect(rail.className).toContain("shrink-0");
     expect(rail.className).not.toContain("absolute");
   });
