@@ -10,26 +10,16 @@
   "scope": "/",
   "icons": [
     {
-      "src": "/brand/litt-robot-192.png?v=litt2",
-      "sizes": "192x192",
-      "type": "image/png"
-    },
-    {
-      "src": "/brand/litt-robot-512.png?v=litt2",
-      "sizes": "512x512",
-      "type": "image/png"
-    },
-    {
-      "src": "/brand/litt-robot-maskable-192.png?v=litt2",
+      "src": "/icon-192.png?v=tree1",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "maskable"
+      "purpose": "any"
     },
     {
-      "src": "/brand/litt-robot-maskable-512.png?v=litt2",
+      "src": "/icon-512.png?v=tree1",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "maskable"
+      "purpose": "any"
     }
   ],
   "categories": [
@@ -46,8 +36,8 @@
       "url": "/studio",
       "icons": [
         {
-          "src": "/brand/litt-robot-96.png?v=litt2",
-          "sizes": "96x96"
+          "src": "/icon-192.png?v=tree1",
+          "sizes": "192x192"
         }
       ]
     },
@@ -58,8 +48,8 @@
       "url": "/marketplace",
       "icons": [
         {
-          "src": "/brand/litt-robot-96.png?v=litt2",
-          "sizes": "96x96"
+          "src": "/icon-192.png?v=tree1",
+          "sizes": "192x192"
         }
       ]
     },
@@ -70,8 +60,8 @@
       "url": "/settings",
       "icons": [
         {
-          "src": "/brand/litt-robot-96.png?v=litt2",
-          "sizes": "96x96"
+          "src": "/icon-192.png?v=tree1",
+          "sizes": "192x192"
         }
       ]
     }
