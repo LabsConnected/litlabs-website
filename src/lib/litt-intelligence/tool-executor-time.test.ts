@@ -729,4 +729,47 @@ describe("live-proof convergence Dec 26", () => {
     ]);
     expect(rightToronto).toContain("10 a.m.");
   });
+
+  it("review round 3: closed day, abbreviations, in-city, lowercase, past work", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult, planningEstimateAnswer } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-26T21:15:00-05:00");
+    const clarifyHistory = [
+      { role: "user" as const, content: "What time does Best Buy open tomorrow?" },
+      { role: "assistant" as const, content: "Which city or branch of Best Buy should I check for Sunday, December 27, 2026?" },
+    ];
+    const weekend = resolveStoreHoursTurn("Best Buy hours in Muskegon this weekend", [], now);
+    if (!weekend || weekend.kind !== "search") throw new Error("expected search");
+    const closedSun = formatStoreHoursSearchResult(weekend, [
+      { title: "Best Buy Muskegon MI", url: "https://example.com/m", description: "Best Buy Muskegon, Michigan Saturday: 9 a.m. - 9 p.m. · Sunday: Closed" },
+    ]);
+    expect(closedSun).toContain("Saturday");
+    expect(closedSun.toLowerCase()).toContain("closed");
+    expect(closedSun).not.toContain("9 a.m. - 9 p.m. on Sunday");
+    const avenue = resolveStoreHoursTurn("What time does Best Buy at 1515 Warren Avenue open tomorrow?", [], now);
+    if (!avenue || avenue.kind !== "search") throw new Error("expected search");
+    expect(formatStoreHoursSearchResult(avenue, [
+      { title: "Best Buy Muskegon MI", url: "https://example.com/m", description: "Best Buy 1515 Warren Ave, Muskegon, MI Sunday: 10 a.m. - 8 p.m." },
+    ])).toContain("10 a.m.");
+    const toronto = resolveStoreHoursTurn("What time does Best Buy in Toronto, Ontario open tomorrow?", [], now);
+    if (!toronto || toronto.kind !== "search") throw new Error("expected search");
+    expect(formatStoreHoursSearchResult(toronto, [
+      { title: "Best Buy Toronto ON", url: "https://example.com/on", description: "Best Buy Toronto, ON Sunday: 10 a.m. - 6 p.m." },
+    ])).toContain("10 a.m.");
+    const inToronto = resolveStoreHoursTurn("In Toronto, Ontario", clarifyHistory, now);
+    expect(inToronto?.kind).toBe("search");
+    if (inToronto?.kind === "search") {
+      expect(inToronto.place).toBe("Toronto, Ontario");
+      expect(inToronto.query).toContain("Best Buy Toronto Ontario");
+      expect(formatStoreHoursSearchResult(inToronto, [
+        { title: "Best Buy Toronto Ontario", url: "https://example.com/on", description: "Best Buy Toronto, Ontario Sunday: 10 a.m. - 6 p.m." },
+      ])).toContain("10 a.m.");
+    }
+    const lower = resolveStoreHoursTurn("what time does best buy in muskegon open tomorrow?", [], now);
+    expect(lower?.kind).toBe("search");
+    if (lower?.kind === "search") expect(lower.place.toLowerCase()).toContain("muskegon");
+    const lowerFollow = resolveStoreHoursTurn("muskegon, michigan", clarifyHistory, now);
+    expect(lowerFollow?.kind).toBe("search");
+    expect(planningEstimateAnswer("How long did it take to build this website?")).toBeNull();
+    expect(planningEstimateAnswer("How long will it take to build a website?")).toContain("hours");
+  });
 });
