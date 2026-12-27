@@ -64,12 +64,12 @@ type ResolvedColors = ReturnType<typeof useTheme>["resolvedColors"];
 export const STUDIO_TOP_BAR_COLORS: Partial<ResolvedColors> = {
   bgColor: "#ffffff", // --studio-surface
   boxBg: "#ffffff", // --studio-elevated
-  borderColor: "#86ac72", // --studio-border
-  textColor: "#0e1510", // --text-primary
-  textMuted: "#52684f", // --text-muted
-  linkColor: "#177a36", // --color-accent
-  headerColor: "#0e1510",
-  accentColor: "#177a36", // --color-accent
+  borderColor: "#c4b5fd", // --studio-border
+  textColor: "#1e1433", // --text-primary
+  textMuted: "#6b5f7d", // --text-muted
+  linkColor: "#7c3aed", // --color-accent
+  headerColor: "#1e1433",
+  accentColor: "#7c3aed", // --color-accent
 };
 
 export function topBarColorsFor(
