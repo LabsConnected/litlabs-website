@@ -889,7 +889,7 @@ export function extractStoreHoursPlace(message: string): string | null {
   if(address) return address[0];
   const zip=message.match(/\b\d{5}(?:-\\d{4})?\b/); if(zip) return zip[0];
   const bare=message.trim().replace(/[.?!]+$/,"").match(/^([A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*){0,2})\s*,\s*([A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*)?|[A-Z]{2})$/);
-  if(bare && (US_STATES[bare[2].toLowerCase()] || Object.values(US_STATES).includes(bare[2]))) return `${bare[1]}, ${bare[2]}`;
+  if(bare && !STORE_DAY_WORDS.includes(bare[2].toLowerCase()) && !(bare[2].toLowerCase() in STORE_MONTHS)) return `${bare[1]}, ${bare[2]}`;
   const m=message.match(/\b(?:in|at|near)\s+([A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*){0,2})(?:\s*,\s*([A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*)?|[A-Z]{2}))?/);
   if(!m) return null;
   const city=m[1].replace(/\s+(?:Tomorrow|Today|Tonight|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)$/i,"").trim();
@@ -898,13 +898,15 @@ export function extractStoreHoursPlace(message: string): string | null {
   if(state) {
     // "in Muskegon, Michigan, on Friday": state capture stops at Michigan.
     state=state.replace(/\s+(?:on|tomorrow|today)$/i,"").trim();
-    if(!US_STATES[state.toLowerCase()] && !Object.values(US_STATES).includes(state)) state=undefined;
+    // Keep non-US regions (Toronto, Ontario / Paris, France) so the search
+    // and formatter stay pinned to the right place; drop only date words.
+    if(STORE_DAY_WORDS.includes(state.toLowerCase()) || state.toLowerCase() in STORE_MONTHS) state=undefined;
   }
   return state ? `${city}, ${state}` : city;
 }
 
 function extractStoreBusiness(message: string, place: string | null): string {
-  let text=message.replace(/\?+$/,"").trim();
+  let text=message.replace(/[.?!]+$/,"").trim();
   if(place) {
     const esc=place.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
     text=text.replace(new RegExp(`\\b(?:in|at|near)\\s+${esc}`,"i")," ").replace(new RegExp(`^${esc}$`,"i")," ");
@@ -972,7 +974,13 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     const text=`${r.title} ${r.description} ${r.url}`;
     const n=` ${norm(text)} `;
     if(!businessTokens.every(t=>n.includes(` ${t} `) || n.includes(t))) return false;
-    if(isAddress) return norm(text).includes(norm(turn.place)) || businessTokens.every(t=>n.includes(t));
+    if(isAddress) {
+      // A street address or ZIP pins one branch: the result must carry that
+      // exact address/ZIP, not merely the business name. A named facility
+      // (place === business) is already pinned by the business tokens.
+      if(/^\d/.test(turn.place)) return norm(text).includes(norm(turn.place));
+      return true;
+    }
     if(!norm(text).includes(norm(city))) return false;
     if(stateRaw) {
       const hasState=norm(text).includes(norm(stateName)) || new RegExp(`\\b${stateAbbr}\\b`).test(text);
@@ -982,9 +990,11 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
   });
   const time="(\\d{1,2}(?::\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?))";
   const days=turn.weekday ? [turn.weekday] : ["Saturday","Sunday"];
+  const found=new Map<string,{sentence:string;source:string}>();
   for(const r of matching){
     const text=`${r.title} ${r.description}`;
     for(const day of days){
+      if(found.has(day)) continue;
       const range=text.match(new RegExp(`${day}[^0-9]{0,30}${time}\\s*(?:-|–|to)\\s*${time}`,"i"))
         ?? text.match(new RegExp(`${time}\\s*(?:-|–|to)\\s*${time}[^a-z]{0,12}${day}`,"i"));
       const opens=text.match(new RegExp(`${day}[^.]{0,40}opens?\\s+(?:at\\s+)?${time}`,"i"))
@@ -992,10 +1002,17 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
       const closes=text.match(new RegExp(`${day}[^.]{0,40}closes?\\s+(?:at\\s+)?${time}`,"i"))
         ?? text.match(new RegExp(`closes?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"));
       const dayLabel=turn.weekday ? turn.dateLabel : day;
-      if(range) return `${turn.business} in ${turn.place} is open ${range[1]} - ${range[2]} on ${dayLabel}. Source: ${r.title}${r.url ? ` (${r.url})` : ""}.`;
-      if(turn.ask==="close" && closes) return `${turn.business} in ${turn.place} closes at ${closes[1]} on ${dayLabel}. Source: ${r.title}${r.url ? ` (${r.url})` : ""}.`;
-      if(turn.ask!=="close" && opens) return `${turn.business} in ${turn.place} opens at ${opens[1]} on ${dayLabel}. Source: ${r.title}${r.url ? ` (${r.url})` : ""}.`;
+      const source=`${r.title}${r.url ? ` (${r.url})` : ""}`;
+      if(range) found.set(day,{sentence:`${turn.business} in ${turn.place} is open ${range[1]} - ${range[2]} on ${dayLabel}`,source});
+      else if(turn.ask==="close" && closes) found.set(day,{sentence:`${turn.business} in ${turn.place} closes at ${closes[1]} on ${dayLabel}`,source});
+      else if(turn.ask!=="close" && opens) found.set(day,{sentence:`${turn.business} in ${turn.place} opens at ${opens[1]} on ${dayLabel}`,source});
     }
+    if(found.size===days.length) break;
+  }
+  if(found.size){
+    const parts=days.filter(d=>found.has(d)).map(d=>found.get(d)!);
+    const sources=[...new Set(parts.map(p=>p.source))];
+    return `${parts.map(p=>p.sentence).join(". ")}. Source: ${sources.join("; ")}.`;
   }
   const wanted=turn.ask==="close" ? "closing time" : "exact hours";
   return `I searched for ${turn.business} in ${turn.place} for ${turn.dateLabel}, but I couldn't verify that branch's ${wanted} from the results, so I won't guess. Try the branch ZIP or street name and I will check again.`;
