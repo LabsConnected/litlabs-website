@@ -890,13 +890,13 @@ export function extractStoreHoursPlace(message: string): string | null {
   const address=message.match(/\b\d{1,6}\s+[A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*){0,3}\s+(?:Ave|Avenue|St|Street|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Ct|Court|Pkwy|Parkway)\b/);
   if(address) return address[0];
   const zip=message.match(/\b\d{5}(?:-\\d{4})?\b/); if(zip) return zip[0];
-  const trimmedPlace=message.trim().replace(/[.?!]+$/,"");
-  const bare=/^(?:in|at|near)\b/i.test(trimmedPlace) ? null : trimmedPlace.match(/^([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,3})\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2})$/);
-  if(bare && !STORE_DAY_WORDS.includes(bare[2].toLowerCase()) && !(bare[2].toLowerCase() in STORE_MONTHS)) {
-    const region=bare[2].toLowerCase();
-    const capitalized=/^[A-Z]/.test(bare[1]) && /^[A-Z]/.test(bare[2]);
-    if(capitalized || region in US_STATES || region in CA_PROVINCES || Object.values(US_STATES).includes(bare[2].toUpperCase()) || Object.values(CA_PROVINCES).includes(bare[2].toUpperCase())) return `${bare[1]}, ${bare[2]}`;
-  }
+  // An explicit preposition is the strongest place boundary in the
+  // message, so it outranks the bare "city, region" guess below. The
+  // bare pattern alone reads "Best Buy in Muskegon, Michigan" as city
+  // "Best Buy in Muskegon" + region Michigan, which then makes the
+  // formatter reject a genuine "Best Buy Muskegon, MI" result. Bare
+  // answers with no preposition ("Muskegon, Michigan") still fall
+  // through to the comma pattern.
   const placeRe=/\b(in|at|near)\s+([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,3})(?:\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?/gi;
   const matches: RegExpMatchArray[]=[];
   for(let mm=placeRe.exec(message); mm; mm=placeRe.exec(message)){ matches.push([mm[0],mm[2],mm[3]] as unknown as RegExpMatchArray); placeRe.lastIndex=mm.index+mm[1].length; }
@@ -908,16 +908,25 @@ export function extractStoreHoursPlace(message: string): string | null {
     if(!c || /^(?:the|a|an|my|this|that|me|us|here|there|home)$/i.test(c.split(/\s+/)[0])) continue;
     m=cand; city=c; break;
   }
-  if(!m) return null;
-  let state: string | undefined=m[2]?.trim().replace(/[.?!]+$/,"");
-  if(state) {
-    // "in Muskegon, Michigan, on Friday": state capture stops at Michigan.
-    state=state.replace(/\s+(?:on|tomorrow|today|open|opens|close|closes|hours).*$/i,"").trim();
-    // Keep non-US regions (Toronto, Ontario / Paris, France) so the search
-    // and formatter stay pinned to the right place; drop only date words.
-    if(STORE_DAY_WORDS.includes(state.toLowerCase()) || state.toLowerCase() in STORE_MONTHS) state=undefined;
+  if(m) {
+    let state: string | undefined=m[2]?.trim().replace(/[.?!]+$/,"");
+    if(state) {
+      // "in Muskegon, Michigan, on Friday": state capture stops at Michigan.
+      state=state.replace(/\s+(?:on|tomorrow|today|open|opens|close|closes|hours).*$/i,"").trim();
+      // Keep non-US regions (Toronto, Ontario / Paris, France) so the search
+      // and formatter stay pinned to the right place; drop only date words.
+      if(STORE_DAY_WORDS.includes(state.toLowerCase()) || state.toLowerCase() in STORE_MONTHS) state=undefined;
+    }
+    return state ? `${city}, ${state}` : city;
   }
-  return state ? `${city}, ${state}` : city;
+  const trimmedPlace=message.trim().replace(/[.?!]+$/,"");
+  const bare=/^(?:in|at|near)\b/i.test(trimmedPlace) ? null : trimmedPlace.match(/^([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,3})\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2})$/);
+  if(bare && !STORE_DAY_WORDS.includes(bare[2].toLowerCase()) && !(bare[2].toLowerCase() in STORE_MONTHS)) {
+    const region=bare[2].toLowerCase();
+    const capitalized=/^[A-Z]/.test(bare[1]) && /^[A-Z]/.test(bare[2]);
+    if(capitalized || region in US_STATES || region in CA_PROVINCES || Object.values(US_STATES).includes(bare[2].toUpperCase()) || Object.values(CA_PROVINCES).includes(bare[2].toUpperCase())) return `${bare[1]}, ${bare[2]}`;
+  }
+  return null;
 }
 
 function extractStoreBusiness(message: string, place: string | null): string {

@@ -827,7 +827,7 @@ describe("live-proof convergence Dec 26", () => {
   });
 
   it("fragment parser matrix: cities, branch suffixes, hijacks", async () => {
-    const { resolveStoreHoursTurn, isStoreHoursFollowUpCandidate } = await import("@/lib/litt-intelligence/tool-executor");
+    const { resolveStoreHoursTurn, isStoreHoursFollowUpCandidate, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
     const now = new Date("2026-12-27T08:35:00-05:00");
     const pending = (business: string) => [
       { role: "user" as const, content: `when does ${business} open tomorrow` },
@@ -849,6 +849,21 @@ describe("live-proof convergence Dec 26", () => {
       ["Best Buy in San Juan Capistrano, California", "Best Buy", "San Juan Capistrano, California"],
       ["Best Buy at Muskegon", "Best Buy", "Muskegon"],
       ["Best Buy near Muskegon", "Best Buy", "Muskegon"],
+      // State variants: the explicit preposition pins the city. A bare
+      // "city, region" reading must not swallow business + preposition
+      // into the city ("Best Buy in Muskegon" as city, Michigan region).
+      ["Best Buy in Muskegon, Michigan", "Best Buy", "Muskegon, Michigan"],
+      ["Best Buy in Muskegon, MI", "Best Buy", "Muskegon, MI"],
+      ["best buy in muskegon, michigan", "best buy", "muskegon, michigan"],
+      ["Best Buy in Muskegon, Michigan.", "Best Buy", "Muskegon, Michigan"],
+      ["the Best Buy in Muskegon, MI", "Best Buy", "Muskegon, MI"],
+      ["Best Buy at Muskegon, Michigan", "Best Buy", "Muskegon, Michigan"],
+      ["Best Buy near Muskegon, MI", "Best Buy", "Muskegon, MI"],
+      ["Best Buy in Grand Rapids, Michigan", "Best Buy", "Grand Rapids, Michigan"],
+      ["Best Buy in City of Industry, California", "Best Buy", "City of Industry, California"],
+      ["Best Buy in San Luis Obispo, CA", "Best Buy", "San Luis Obispo, CA"],
+      ["Best Buy in Truth or Consequences, New Mexico", "Best Buy", "Truth or Consequences, New Mexico"],
+      ["Best Buy in Toronto, Ontario", "Best Buy", "Toronto, Ontario"],
     ];
     for (const [msg, business, place] of intended) {
       expect.soft(isStoreHoursFollowUpCandidate(msg), msg).toBe(true);
@@ -884,8 +899,44 @@ describe("live-proof convergence Dec 26", () => {
     }
     expect.soft(isStoreHoursFollowUpCandidate("Google thrift stores in Muskegon")).toBe(false);
     expect.soft(isStoreHoursFollowUpCandidate("List files in src")).toBe(false);
+    // Bare city,state answers (no business, no preposition) still pin
+    // the same place after the ordering change.
+    for (const [msg, place] of [
+      ["Muskegon, Michigan", "Muskegon, Michigan"],
+      ["Muskegon, MI", "Muskegon, MI"],
+      ["Grand Rapids, Michigan", "Grand Rapids, Michigan"],
+      ["City of Industry, California", "City of Industry, California"],
+      ["Truth or Consequences, New Mexico", "Truth or Consequences, New Mexico"],
+      ["in Muskegon, Michigan", "Muskegon, Michigan"],
+    ] as Array<[string, string]>) {
+      const turn = resolveStoreHoursTurn(msg, pending("Best Buy"), now);
+      expect.soft(turn?.kind, msg).toBe("search");
+      if (turn?.kind === "search") expect.soft(turn.place, msg).toBe(place);
+    }
+    // Branch suffix + state: place is the city, not business-in-city.
+    const supercenter = resolveStoreHoursTurn("Walmart Supercenter in Muskegon, Michigan", pending("Walmart"), now);
+    expect.soft(supercenter?.kind).toBe("search");
+    if (supercenter?.kind === "search") expect.soft(supercenter.place).toBe("Muskegon, Michigan");
+    // Formatter acceptance: a result naming the branch "Best Buy
+    // Muskegon, MI" verifies Monday hours for the state-variant reply;
+    // a different Michigan city does not.
+    const stateTurn = resolveStoreHoursTurn("Best Buy in Muskegon, Michigan", pending("Best Buy"), now);
+    if (!stateTurn || stateTurn.kind !== "search") throw new Error("expected search");
+    expect.soft(stateTurn.place).toBe("Muskegon, Michigan");
+    const accepted = formatStoreHoursSearchResult(stateTurn, [
+      { title: "Best Buy Muskegon, MI", url: "https://example.com/muskegon", description: "Best Buy Muskegon, MI Monday: 11 a.m. - 7 p.m." },
+    ]);
+    expect.soft(accepted).toContain("11 a.m. - 7 p.m.");
+    expect.soft(accepted).toContain("Monday, December 28, 2026");
+    const wrongCity = formatStoreHoursSearchResult(stateTurn, [
+      { title: "Best Buy Grand Rapids, MI", url: "https://example.com/gr", description: "Best Buy Grand Rapids, MI Monday: 9 a.m. - 9 p.m." },
+    ]);
+    expect.soft(wrongCity).toContain("couldn't verify");
     // Explicit correction can change business; no pending cannot hijack.
     expect(resolveStoreHoursTurn("I mean the Target in City of Industry", pending("Best Buy"), now)?.business).toBe("Target");
+    const correction = resolveStoreHoursTurn("I mean the Target in Muskegon, Michigan", pending("Best Buy"), now);
+    expect.soft(correction?.business).toBe("Target");
+    if (correction?.kind === "search") expect.soft(correction.place).toBe("Muskegon, Michigan");
     expect(resolveStoreHoursTurn("Best Buy in City of Industry", [], now)).toBeNull();
     expect(resolveStoreHoursTurn("Walmart Supercenter in Muskegon", [], now)).toBeNull();
   });
