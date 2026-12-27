@@ -34,7 +34,15 @@ export type FirstMissionActionId =
   | "retry_workspace"
   | "configure_provider"
   | "connect_terminal"
-  | "prepare_inspection";
+  | "prepare_inspection"
+  // New-project hero (approved-redesign piece 5, 2026-12-27): these
+  // three open the REAL, already-wired Create-destination tools (the
+  // same ones the mobile tools sheet and chat-intent handoffs already
+  // use) rather than the generic project-name dialog start_website/
+  // start_app open.
+  | "start_video"
+  | "start_audio"
+  | "start_image";
 
 export interface FirstMissionPrimaryAction {
   id: FirstMissionActionId;

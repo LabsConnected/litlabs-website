@@ -10,8 +10,10 @@
  * off (§2). Centered animated honeycomb orb, a greeting by the
  * user's preferred name, "What are we working on today?", Continue
  * Last Project when a last project exists, and compact quick
- * actions (Website / App / Just Chat) that ride the existing
- * first-mission paths — nothing here invents a new flow.
+ * actions (Website / App / Video / Audio / Image / Just Chat — the
+ * approved-redesign hero, piece 5, 2026-12-27) that ride the existing
+ * first-mission paths and Create-destination tools — nothing here
+ * invents a new flow.
  *
  * One-orb rule: while the welcome is mounted it claims the page's
  * single <litt-voice-orb> element (orb-element-claim), so the
@@ -21,7 +23,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useUser } from "@clerk/nextjs";
-import { ArrowRight, Globe, LayoutGrid, MessagesSquare } from "lucide-react";
+import { ArrowRight, Globe, LayoutGrid, MessagesSquare, Video, AudioLines, ImageIcon } from "lucide-react";
 import { LittVoiceOrb } from "@/features/voice/components/LittVoiceOrb";
 import { setWelcomeOrbMounted } from "@/features/voice/lib/orb-element-claim";
 import type { FirstMissionActionId } from "../lib/first-mission-launchpad";
@@ -135,6 +137,33 @@ export default function StudioWelcome({ onQuickAction, onJustChat }: StudioWelco
           onClick={() => onQuickAction("start_app")}
         >
           <LayoutGrid size={15} aria-hidden /> App
+        </button>
+        <button
+          type="button"
+          data-testid="studio-welcome-action-video"
+          className={quickActionClass}
+          style={quickActionStyle}
+          onClick={() => onQuickAction("start_video")}
+        >
+          <Video size={15} aria-hidden /> Video
+        </button>
+        <button
+          type="button"
+          data-testid="studio-welcome-action-audio"
+          className={quickActionClass}
+          style={quickActionStyle}
+          onClick={() => onQuickAction("start_audio")}
+        >
+          <AudioLines size={15} aria-hidden /> Audio
+        </button>
+        <button
+          type="button"
+          data-testid="studio-welcome-action-image"
+          className={quickActionClass}
+          style={quickActionStyle}
+          onClick={() => onQuickAction("start_image")}
+        >
+          <ImageIcon size={15} aria-hidden /> Image
         </button>
         <button
           type="button"

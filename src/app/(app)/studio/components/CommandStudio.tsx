@@ -3155,8 +3155,18 @@ function CommandStudioContent() {
         setExecutionMode("plan");
         setComposerValue(FIRST_INSPECTION_PROMPT);
         break;
+      case "start_video":
+        handleOpenVideoStudio("");
+        break;
+      case "start_audio":
+        setCreateMode("audio");
+        setDestination("create");
+        break;
+      case "start_image":
+        handleOpenImageStudio("");
+        break;
     }
-  }, [handleOpenTerminal, handlePrepareWorkspace, openProjectNameDialog, router, setExecutionMode]);
+  }, [handleOpenTerminal, handleOpenImageStudio, handleOpenVideoStudio, handlePrepareWorkspace, openProjectNameDialog, router, setExecutionMode]);
 
   // Real rollback: call restore_checkpoint via the Studio API (git reset --hard <sha>).
   // Falls back to opening Terminal if no checkpoint or API call fails.
