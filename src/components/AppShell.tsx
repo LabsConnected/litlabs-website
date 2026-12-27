@@ -548,8 +548,15 @@ function TopBar() {
             wide brand mark does not render below md on Studio
             routes — it showed as a clipped sliver stacked over the
             Studio's own slim top row. The mark stays on desktop
-            Studio and on every other route at every width. */}
-        <div className={isStudio ? "hidden md:block" : undefined}>
+            Studio and on every other route at every width.
+            lg:hidden added 2026-12-27 (piece 1 of the approved
+            redesign — "logo once top-left, no old top bar competing
+            with it"): CommandStudioNav's own rail (hidden below
+            1024px, same as `lg:`) now carries the brand mark at
+            that width, so this one steps aside there instead of
+            showing a second logo. Still the only logo in the
+            768-1023px gap, where the rail doesn't render yet. */}
+        <div className={isStudio ? "hidden md:block lg:hidden" : undefined}>
           <BrandLogo
             href="/studio"
             size={28}
