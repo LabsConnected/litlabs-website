@@ -170,6 +170,13 @@ export async function POST(req: NextRequest) {
     .select("*")
     .single();
   if (insertError) {
+    // The upload above already succeeded and left a real object at
+    // storagePath in this same bucket, under our own service-role client —
+    // there's no distributed-transaction ambiguity here, so clean it up
+    // rather than leaving an orphan. Best-effort: if this second call also
+    // fails (rare double-failure), still return the original insert error
+    // rather than masking it with a cleanup error.
+    await sb.storage.from(OWNER_DOCUMENTS_BUCKET).remove([storagePath]).catch(() => {});
     return NextResponse.json({ error: insertError.message }, { status: 500 });
   }
 

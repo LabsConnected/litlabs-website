@@ -174,4 +174,36 @@ describe("POST /api/owner/documents", () => {
     expect(body.duplicateOf).toBe("existing-doc");
     expect(storageUpload).toHaveBeenCalled();
   });
+
+  it("removes the just-uploaded storage object when the DB insert fails", async () => {
+    fromMock.mockImplementation((table: string) => {
+      if (table !== "owner_documents") throw new Error(`unexpected table ${table}`);
+      return {
+        select: () => ({
+          eq: () => ({ limit: () => Promise.resolve({ data: [] }) }),
+        }),
+        insert: () => ({
+          select: () => ({
+            single: () => Promise.resolve({ data: null, error: { message: "insert failed" } }),
+          }),
+        }),
+      };
+    });
+    const storageUpload = vi.fn(async () => ({ error: null }));
+    const storageRemove = vi.fn(async (_paths: string[]) => ({ error: null }));
+    vi.mocked(await import("@/lib/supabase-admin")).getAdminSupabase = (() => ({
+      from: fromMock,
+      storage: {
+        getBucket: vi.fn(async () => ({ error: null })),
+        from: () => ({ upload: storageUpload, remove: storageRemove }),
+      },
+    })) as never;
+
+    const res = await postReq();
+    expect(res.status).toBe(500);
+    const body = await res.json();
+    expect(body.error).toBe("insert failed");
+    expect(storageRemove).toHaveBeenCalledTimes(1);
+    expect(storageRemove.mock.calls[0][0]).toEqual([expect.stringMatching(/^owner\/.+\/copy\.md$/)]);
+  });
 });
