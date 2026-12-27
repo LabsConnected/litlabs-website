@@ -667,36 +667,92 @@ export function isNonSearchHoursQuestion(message: string): boolean {
   ) {
     return true;
   }
-  // Physical site phrase (round 9): "What time does our construction
-  // site open tomorrow?" — the possessive own-artifact pattern below
-  // read "our ... site ... open" as the user's website and suppressed
-  // live search before the physical-facility override could run. A
-  // physical site compound is a place that opens, so it searches.
-  // Hard edit/planning classes and digital-artifact adjacency above
-  // still win ("list hours for our construction site on our
-  // homepage", "our construction site page open" stay in Studio), and
-  // a bare own site ("is our site open/live", "hours on our site",
-  // "registration on our website") has no physical compound, so it
-  // still falls through to own-artifact state below.
-  if (PHYSICAL_SITE_PHRASE.test(lower)) return false;
-  // Own-artifact state (round 8): a feature inside the user's own
-  // app/site being open or closed ("Is registration in my app still
-  // open today?"), or hours shown in it, is Studio state. This must
-  // run BEFORE source attribution, which otherwise reads "in my app"
-  // as a reporting source and searches. An explicit source clause
-  // ("according to my app, when does Best Buy open?") is excluded
-  // and still searches via attribution below; their/its artifacts
-  // are external and never match the my/our possessive.
-  const ownArtifact = lower.match(
-    /\b(?:my|our)\s+(?:[a-z'-]+\s+){0,2}?(?:app|website|web\s?site|homepage|page|site|project|feature)\b[^?]*\b(?:open|opens|close|closes|live|hours)\b/,
-  );
+  // Physical-site phrase vs own artifact (rounds 9-10): the phrase
+  // alone does not decide — the SUBJECT does. "Our construction site
+  // open" is a place that opens and searches, but "the job site
+  // signup form on our website still open" asks about a feature on
+  // the user's own artifact and stays in Studio. Order: feature /
+  // hours located on the own artifact first, then the place as
+  // subject, then generic own-artifact state, then any remaining
+  // physical phrase.
+  const OWN_ARTIFACT =
+    "(?:app|website|web\\s?site|homepage|page|site|project)";
+  const FEATURE =
+    "(?:signup|sign-up|registration|enrollment|appointment|booking|application|form)";
+  // Feature located on the own artifact, either order: "signup form
+  // on our website", "registration for our construction site close
+  // on our website", "on our website, is the registration form
+  // open". Their/its artifacts never match the my/our possessive.
   if (
-    (ownArtifact?.index !== undefined &&
-      !/\b(?:according to|per)\s*$/.test(lower.slice(0, ownArtifact.index))) ||
-    /\bhours\b[^?]*\b(?:in|on)\s+(?:my|our)\b[^?]*\b(?:app|website|web\s?site|homepage|page|site|project)\b/.test(lower)
+    new RegExp(
+      `\\b${FEATURE}\\b[^?]*\\b(?:in|on)\\s+(?:my|our)\\s+(?:[a-z'-]+\\s+){0,2}?${OWN_ARTIFACT}\\b`,
+    ).test(lower) ||
+    new RegExp(
+      `\\b(?:in|on)\\s+(?:my|our)\\s+(?:[a-z'-]+\\s+){0,2}?${OWN_ARTIFACT}\\b[^?]*\\b${FEATURE}\\b[^?]*\\b(?:open|opens|close|closes|live|hours)\\b`,
+    ).test(lower) ||
+    // Hours shown on the own artifact, either order: "hours listed
+    // for the job site signup on our website", "on our homepage,
+    // what hours are shown for our construction site". An explicit
+    // source clause ("hours for our construction site according to
+    // our website") has no in/on location and still searches below.
+    new RegExp(
+      `\\bhours\\b[^?]*\\b(?:in|on)\\s+(?:my|our)\\b[^?]*${OWN_ARTIFACT}\\b`,
+    ).test(lower) ||
+    new RegExp(
+      `\\b(?:in|on)\\s+(?:my|our)\\s+(?:[a-z'-]+\\s+){0,2}?${OWN_ARTIFACT}\\b[^?]*\\bhours\\b`,
+    ).test(lower)
   ) {
     return true;
   }
+  // Place as subject: the physical phrase itself carries the
+  // open/close verb (allowing still/now/will/is between), or the
+  // hours are FOR the place with no own-artifact location above.
+  // This beats generic own-artifact state so a reporting source
+  // ("what time does our website say our construction site opens",
+  // "on our website, what time does our construction site open")
+  // still searches.
+  if (
+    new RegExp(
+      `${PHYSICAL_SITE_PHRASE.source}\\s+(?:(?:still|now|will|is|are)\\s+)?(?:open|opens|opening|close|closes|closing|hours)\\b`,
+    ).test(lower) ||
+    new RegExp(
+      `\\bhours\\b[^?]*\\bfor\\s+(?:(?:my|our|the|this)\\s+)?(?:[a-z'-]+\\s+){0,2}?${PHYSICAL_SITE_PHRASE.source}`,
+    ).test(lower)
+  ) {
+    return false;
+  }
+  // Own-artifact state (round 8): a feature inside the user's own
+  // app/site being open or closed ("Is registration in my app still
+  // open today?") is Studio state. This must run BEFORE source
+  // attribution, which otherwise reads "in my app" as a reporting
+  // source and searches. An explicit source clause ("according to
+  // my app, when does Best Buy open?") is excluded and still
+  // searches via attribution below. A match whose artifact noun is
+  // the "site" of a physical compound ("our construction site
+  // open", "our site office open") names the place, not the
+  // website, so it never counts as own-artifact state.
+  const ownArtifactMatches = lower.matchAll(
+    /\b(?:my|our)\s+(?:([a-z'-]+)\s+)?(?:([a-z'-]+)\s+)?(app|website|web\s?site|homepage|page|site|project|feature)\b[^?]*\b(?:open|opens|close|closes|live|hours)\b/g,
+  );
+  for (const match of ownArtifactMatches) {
+    const [, firstWord, secondWord, artifact] = match;
+    const modifier = secondWord ?? firstWord;
+    const isPhysicalSiteArtifact =
+      artifact === "site" &&
+      (/\b(?:vaccination|testing|construction|job|work|building)$/.test(
+        modifier ?? "",
+      ) ||
+        /^\s+office\b/.test(lower.slice(match.index + match[0].indexOf("site") + 4)));
+    if (
+      !isPhysicalSiteArtifact &&
+      !/\b(?:according to|per)\s*$/.test(lower.slice(0, match.index))
+    ) {
+      return true;
+    }
+  }
+  // Any remaining physical phrase is a place until proven digital
+  // (round 9): "opening hours at our construction site" searches.
+  if (PHYSICAL_SITE_PHRASE.test(lower)) return false;
   // Source attribution (round 5): "What time does the library open
   // according to its website?" — the website only REPORTS the hours;
   // the place opens. When the digital noun appears only inside an
