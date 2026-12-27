@@ -15,23 +15,32 @@ export function DocumentPreviewDrawer({
 }) {
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [textBody, setTextBody] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    fetch(`/api/owner/documents/${document.id}`, { cache: "no-store" })
-      .then((r) => r.json())
-      .then(async (body) => {
-        if (cancelled) return;
-        setDownloadUrl(body.downloadUrl);
-        // Safe-preview rule: render markdown/html/json as inert text, never
-        // as executable HTML/script. PDF/image go straight to the browser's
-        // own native viewer via the signed URL. ZIP is never extracted —
-        // only download is offered.
-        if (["markdown", "json", "html"].includes(document.fileType)) {
-          const res = await fetch(body.downloadUrl);
-          setTextBody(await res.text());
-        }
-      });
+    setError(null);
+    (async () => {
+      const res = await fetch(`/api/owner/documents/${document.id}`, { cache: "no-store" });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error ?? `Failed to load document (${res.status})`);
+      }
+      const body = await res.json();
+      if (cancelled) return;
+      setDownloadUrl(body.downloadUrl);
+      // Safe-preview rule: render markdown/html/json as inert text, never
+      // as executable HTML/script. PDF/image go straight to the browser's
+      // own native viewer via the signed URL. ZIP is never extracted —
+      // only download is offered.
+      if (["markdown", "json", "html"].includes(document.fileType)) {
+        const textRes = await fetch(body.downloadUrl);
+        if (!textRes.ok) throw new Error(`Failed to load preview content (${textRes.status})`);
+        if (!cancelled) setTextBody(await textRes.text());
+      }
+    })().catch((err) => {
+      if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load document");
+    });
     return () => { cancelled = true; };
   }, [document.id, document.fileType]);
 
@@ -43,14 +52,20 @@ export function DocumentPreviewDrawer({
         <button type="button" onClick={onClose} className="text-sm">Close</button>
       </div>
 
-      {document.fileType === "image" && downloadUrl && (
+      {error && (
+        <div className="rounded-xl border p-3 text-sm" style={{ borderColor: "var(--dash-accent-red)", color: "var(--dash-accent-red)" }}>
+          {error}
+        </div>
+      )}
+
+      {!error && document.fileType === "image" && downloadUrl && (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={downloadUrl} alt={document.title} className="max-w-full rounded-xl" />
       )}
-      {document.fileType === "pdf" && downloadUrl && (
+      {!error && document.fileType === "pdf" && downloadUrl && (
         <embed src={downloadUrl} type="application/pdf" className="h-[70vh] w-full rounded-xl" />
       )}
-      {["markdown", "json", "html"].includes(document.fileType) && (
+      {!error && ["markdown", "json", "html"].includes(document.fileType) && (
         <pre className="max-h-[70vh] overflow-auto whitespace-pre-wrap rounded-xl p-3 text-xs"
           style={{ backgroundColor: "var(--dash-bg)", color: "var(--dash-text-muted)" }}>
           {/* Rendered as plain text, never injected as HTML — this is the
@@ -58,14 +73,14 @@ export function DocumentPreviewDrawer({
           {textBody ?? "Loading…"}
         </pre>
       )}
-      {document.fileType === "zip" && (
+      {!error && document.fileType === "zip" && (
         <p className="text-sm" style={{ color: "var(--dash-text-muted)" }}>
           ZIP contents are not extracted or previewed for safety. Use
           Download to inspect the archive locally.
         </p>
       )}
 
-      {downloadUrl && (
+      {!error && downloadUrl && (
         <a href={downloadUrl} download={document.title} className="mt-4 inline-block rounded-lg px-3 py-1.5 text-sm font-bold"
           style={{ backgroundColor: "var(--dash-accent)", color: "var(--dash-text-on-accent)" }}>
           Download
