@@ -73,7 +73,7 @@ import {
 import { classifyIntent } from "@/lib/litt-kernel";
 import { classifyStudioNewProjectRequest } from "@/lib/studio/new-project-guard";
 import { provisionWorkspaceForProject } from "@/lib/studio/workspace-recovery";
-import { detectAndExecuteTool, detectExplicitWebSearchIntent, detectWebFetchIntent, detectWebSearchIntent, executeAnnouncedWebSearch, isStoreHoursFollowUpCandidate, planningEstimateAnswer } from "@/lib/litt-intelligence/tool-executor";
+import { detectAndExecuteTool, detectExplicitWebSearchIntent, detectWebFetchIntent, detectWebSearchIntent, executeAnnouncedWebSearch, isStoreHoursFollowUpCandidate, planningEstimateAnswer, resolveStoreHoursTurn } from "@/lib/litt-intelligence/tool-executor";
 import { detectIncompleteSearchAsk, incompleteSearchClarification } from "@/lib/litt-intelligence/search-intent";
 import {
   appendMediaShowToFinalText,
@@ -887,6 +887,13 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           .filter((m) => m.id !== userMessage.id && m.status === "completed" && (m.role === "user" || m.role === "assistant"))
           .slice(-12)
           .map((m) => ({ role: m.role as "user" | "assistant", content: m.content }));
+        // Bare place / correction candidates only belong to store
+        // hours when a clarification is actually pending; otherwise
+        // they may answer a weather/time ask and must fall through.
+        const candidateOnly = isStoreHoursFollowUpCandidate(message) && !detectExplicitWebSearchIntent(message) && !detectWebSearchIntent(message);
+        if (candidateOnly && !resolveStoreHoursTurn(message, fastHistory)) {
+          fastText = null;
+        } else {
         const searched = await raceFastAbort(Promise.race([
           detectAndExecuteTool(userId, message, { headers: req.headers, history: fastHistory, webBrowsingEnabled, clientTimeZone }),
           new Promise<null>((resolve) => setTimeout(() => resolve(null), 25000)),
@@ -894,6 +901,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
         throwIfFastAborted();
         fastText = searched?.executed ? searched.text : "I searched but it timed out. Try again with the town or ZIP and I will pull real sources.";
         if (searched) fastSources = sourcesFromToolResult(searched);
+        }
       } catch (err) {
         if (searchAbort.signal.aborted) {
           fastCancelled = true;

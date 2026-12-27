@@ -605,5 +605,79 @@ describe("live-proof convergence Dec 26", () => {
     expect(answer?.toLowerCase()).toContain("assuming");
     expect(answer).not.toContain("project files");
     expect(planningEstimateAnswer("How many hours is Best Buy open tomorrow?")).toBeNull();
+    expect(planningEstimateAnswer("How long has this website been live?")).toBeNull();
+    expect(planningEstimateAnswer("How long will it take to build a website?")).toContain("hours");
+  });
+
+  it("review matrix: stale clarification, weather city, bare city, referent, corrections", async () => {
+    const { resolveStoreHoursTurn } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-26T21:15:00-05:00");
+    const clarifyHistory = [
+      { role: "user" as const, content: "What time does Best Buy open tomorrow?" },
+      { role: "assistant" as const, content: "Which city or branch of Best Buy should I check for Sunday, December 27, 2026?" },
+    ];
+    expect(resolveStoreHoursTurn("Search the web for electric bikes", clarifyHistory, now)).toBeNull();
+    expect(resolveStoreHoursTurn("What time does Best Buy open tomorrow?", [
+      { role: "user" as const, content: "What's the weather in Boston?" },
+      { role: "assistant" as const, content: "Boston weather..." },
+    ], now)?.kind).toBe("clarify");
+    const bare = resolveStoreHoursTurn("Muskegon, Michigan", clarifyHistory, now);
+    expect(bare?.kind).toBe("search");
+    if (bare?.kind === "search") expect(bare.query).toContain("Best Buy Muskegon Michigan");
+    const library = resolveStoreHoursTurn("Is it open tomorrow?", [
+      { role: "user" as const, content: "Tell me about Grand Haven Library" },
+      { role: "assistant" as const, content: "It is a public library." },
+    ], now);
+    expect(library?.business).toContain("Grand Haven Library");
+    expect(library?.kind).toBe("search");
+    const friday = resolveStoreHoursTurn("I mean the Best Buy in Muskegon, Michigan, on Friday", clarifyHistory, now);
+    expect(friday?.dateLabel).toContain("Friday, January 1, 2027");
+    const target = resolveStoreHoursTurn("I mean the Target in Muskegon, Michigan.", clarifyHistory, now);
+    expect(target?.business).toBe("Target");
+    const address = resolveStoreHoursTurn("What time does Best Buy at 1515 Warren Ave open tomorrow?", [], now);
+    expect(address?.business).toBe("Best Buy");
+    expect(address?.kind).toBe("search");
+    if (address?.kind === "search") expect(address.place).toContain("1515 Warren Ave");
+  });
+
+  it("review matrix: weekend/holiday/explicit dates are not replaced with today", async () => {
+    const { resolveStoreHoursTurn } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-26T21:15:00-05:00");
+    const weekend = resolveStoreHoursTurn("Best Buy hours in Muskegon this weekend", [], now);
+    expect(weekend?.kind).toBe("search");
+    if (weekend?.kind === "search") {
+      expect(weekend.query.toLowerCase()).toContain("weekend");
+      expect(weekend.dateLabel.toLowerCase()).toContain("weekend");
+    }
+    const christmas = resolveStoreHoursTurn("What time does Best Buy in Muskegon open on Christmas Day?", [], now);
+    expect(christmas?.dateLabel).toContain("December 25");
+    const explicit = resolveStoreHoursTurn("What time does Best Buy in Muskegon open on January 3, 2027?", [], now);
+    expect(explicit?.dateLabel).toContain("January 3, 2027");
+  });
+
+  it("review matrix: formatter requires right business/state/day and closing evidence", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-26T21:15:00-05:00");
+    const springfield = resolveStoreHoursTurn("What time does Best Buy in Springfield, Missouri open tomorrow?", [], now);
+    if (!springfield || springfield.kind !== "search") throw new Error("expected search");
+    for (const result of [
+      { title: "Best Buy Springfield IL", url: "https://example.com/il", description: "Springfield, Illinois Sunday: 10 a.m. - 8 p.m." },
+      { title: "Target Springfield MO", url: "https://example.com/target", description: "Target Springfield, Missouri Sunday: 8 a.m. - 10 p.m." },
+      { title: "Best Buy Springfield MO", url: "https://example.com/mo", description: "Best Buy Springfield, Missouri Saturday: 9 a.m. - 9 p.m." },
+      { title: "Best Buy Springfield MO", url: "https://example.com/bare", description: "Best Buy Springfield, Missouri Opens at 9 a.m." },
+    ]) {
+      expect(formatStoreHoursSearchResult(springfield, [result])).toContain("couldn't verify");
+    }
+    const closing = resolveStoreHoursTurn("When does Best Buy in Muskegon close tomorrow?", [], now);
+    if (!closing || closing.kind !== "search") throw new Error("expected search");
+    const openingOnly = formatStoreHoursSearchResult(closing, [
+      { title: "Best Buy Muskegon MI", url: "https://example.com/m", description: "Best Buy Muskegon, Michigan Sunday opens at 10 a.m." },
+    ]);
+    expect(openingOnly).toContain("couldn't verify");
+    expect(openingOnly.toLowerCase()).toContain("closing");
+    const closed = formatStoreHoursSearchResult(closing, [
+      { title: "Best Buy Muskegon MI", url: "https://example.com/m", description: "Best Buy Muskegon, Michigan Sunday: 10 a.m. - 8 p.m." },
+    ]);
+    expect(closed).toContain("8 p.m.");
   });
 });

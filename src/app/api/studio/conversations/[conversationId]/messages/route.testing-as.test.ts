@@ -188,6 +188,7 @@ vi.mock("@/lib/litt-intelligence/tool-executor", () => ({
   detectWebSearchIntent: vi.fn(() => false),
   detectWebFetchIntent: vi.fn(() => null),
   isStoreHoursFollowUpCandidate: vi.fn(() => false),
+  resolveStoreHoursTurn: vi.fn(() => null),
   planningEstimateAnswer: vi.fn(() => null),
 }));
 
