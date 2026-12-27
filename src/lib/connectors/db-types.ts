@@ -25,7 +25,7 @@ export interface UserConnectionRow {
   provider_account_email: string | null;
   scopes: string[];
   requested_scopes: string[];
-  status: "connected" | "degraded" | "expired" | "missing_permission" | "disconnected";
+  status: "connected" | "degraded" | "expired" | "missing_permission" | "disconnected" | "revoked";
   connection_reference: string | null;
   last_connected_at: string | null;
   last_verified_at: string | null;
