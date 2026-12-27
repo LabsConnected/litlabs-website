@@ -772,4 +772,21 @@ describe("live-proof convergence Dec 26", () => {
     expect(planningEstimateAnswer("How long did it take to build this website?")).toBeNull();
     expect(planningEstimateAnswer("How long will it take to build a website?")).toContain("hours");
   });
+
+  it("review round 4: store-in city, closed neighbor, near me", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-26T21:15:00-05:00");
+    const storeIn = resolveStoreHoursTurn("What time does Best Buy open tomorrow at the store in Muskegon, Michigan?", [], now);
+    expect(storeIn?.kind).toBe("search");
+    if (storeIn?.kind === "search") expect(storeIn.place).toBe("Muskegon, Michigan");
+    const weekend = resolveStoreHoursTurn("Best Buy hours in Muskegon this weekend", [], now);
+    if (!weekend || weekend.kind !== "search") throw new Error("expected search");
+    const out = formatStoreHoursSearchResult(weekend, [
+      { title: "Best Buy Muskegon MI", url: "https://example.com/m", description: "Best Buy Muskegon, Michigan Saturday: Closed \u00b7 Sunday: 10 a.m. - 8 p.m." },
+    ]);
+    expect(out).toContain("10 a.m. - 8 p.m. on Sunday");
+    expect(out.toLowerCase()).toContain("closed on saturday");
+    const nearMe = resolveStoreHoursTurn("What time does Best Buy near me open tomorrow?", [], now);
+    expect(nearMe?.kind).toBe("clarify");
+  });
 });

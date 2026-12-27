@@ -897,12 +897,18 @@ export function extractStoreHoursPlace(message: string): string | null {
     const capitalized=/^[A-Z]/.test(bare[1]) && /^[A-Z]/.test(bare[2]);
     if(capitalized || region in US_STATES || region in CA_PROVINCES || Object.values(US_STATES).includes(bare[2].toUpperCase()) || Object.values(CA_PROVINCES).includes(bare[2].toUpperCase())) return `${bare[1]}, ${bare[2]}`;
   }
-  const m=message.match(/\b(?:in|at|near)\s+([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,2})(?:\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?/i);
+  const placeRe=/\b(in|at|near)\s+([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,2})(?:\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?/gi;
+  const matches: RegExpMatchArray[]=[];
+  for(let mm=placeRe.exec(message); mm; mm=placeRe.exec(message)){ matches.push([mm[0],mm[2],mm[3]] as unknown as RegExpMatchArray); placeRe.lastIndex=mm.index+mm[1].length; }
+  let m: RegExpMatchArray | undefined; let city="";
+  for(const cand of matches){
+    const words=cand[1].split(/\s+/);
+    const stopAt=words.findIndex(w=>/^(?:open|opens|opening|close|closes|closing|hours|tomorrow|today|tonight|on|this|weekend|sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i.test(w));
+    const c=(stopAt>=0 ? words.slice(0,stopAt) : words).join(" ").trim();
+    if(!c || /^(?:the|a|an|my|this|that|me|us|here|there|home)$/i.test(c.split(/\s+/)[0])) continue;
+    m=cand; city=c; break;
+  }
   if(!m) return null;
-  const cityWords=m[1].split(/\s+/);
-  const stopAt=cityWords.findIndex(w=>/^(?:open|opens|opening|close|closes|closing|hours|tomorrow|today|tonight|on|this|weekend|sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i.test(w));
-  const city=(stopAt>=0 ? cityWords.slice(0,stopAt) : cityWords).join(" ").trim();
-  if(!city || /^(?:the|a|an|my|this|that)$/i.test(city.split(/\s+/)[0])) return null;
   let state: string | undefined=m[2]?.trim().replace(/[.?!]+$/,"");
   if(state) {
     // "in Muskegon, Michigan, on Friday": state capture stops at Michigan.
@@ -1007,7 +1013,7 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     for(const day of days){
       if(found.has(day)) continue;
       const closedDay=new RegExp(`${day}[^a-z0-9]{0,20}closed\\b`,"i").test(text)
-        || new RegExp(`\\bclosed\\b[^a-z0-9]{0,20}${day}`,"i").test(text);
+        || new RegExp(`\\bclosed\\s+(?:on\\s+)?${day}\\b`,"i").test(text);
       const range=closedDay ? null : text.match(new RegExp(`${day}[^0-9]{0,30}${time}\\s*(?:-|–|to)\\s*${time}`,"i"))
         ?? text.match(new RegExp(`${time}\\s*(?:-|–|to)\\s*${time}[^a-z]{0,12}${day}`,"i"));
       const opens=closedDay ? null : text.match(new RegExp(`${day}[^.]{0,40}opens?\\s+(?:at\\s+)?${time}`,"i"))
