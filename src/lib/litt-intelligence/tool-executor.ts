@@ -602,7 +602,7 @@ const PHYSICAL_FACILITY =
   /\b(?:vaccination|testing|construction|job|work)\s+site\b|\b(?:clinic|library|store|shop|restaurant|cafe|museum|park|office|pharmacy|school|church|gym|pool|cent(?:er|re)|station|airport|hospital|market|branch|location|facility|building|salon|bakery|diner|bar|hotel|motel|theat(?:er|re)|cinema|bank|post\s+office|fire\s+station|police\s+station)\b/;
 
 export function isNonSearchHoursQuestion(message: string): boolean {
-  const lower = message.toLowerCase();
+  const lower = message.toLowerCase().replace(/\bhome\s?page\b/g, "homepage");
   // Hard non-search classes first: planning estimates, timesheets,
   // content edits, and unambiguous Studio-UI artifacts.
   if (
@@ -613,15 +613,15 @@ export function isNonSearchHoursQuestion(message: string): boolean {
     // hours should I set for my store on my website?" is a Studio
     // edit, not a lookup. Non-modal "hours are set for the library"
     // still searches below. Presentation verbs (show/list/display)
-    // are edits only with publishing intent (round 7): first-person
-    // should ("What hours should we list for our store?") or an
+    // are edits only with publishing intent (round 7): first-person under any modal
+    // ("What hours can we list for our store on the homepage?") or an
     // explicit digital target ("show on my store page"). Reporting
     // an external place's hours ("What hours do you show for Best
     // Buy tomorrow?") is a lookup.
     /\bhours\b[^?]*\b(?:should|do|can|could|would)\s+(?:i|we|you)\s+(?:set|put|change|update|edit|add|use)\b/.test(lower) ||
-    /\bhours\b[^?]*\bshould\s+(?:i|we)\s+(?:show|list|display)\b/.test(lower) ||
-    /\bhours\b[^?]*\b(?:should|do|can|could|would)\s+(?:i|we|you)\s+(?:show|list|display)\b[^?]*\b(?:on|in)\b[^?]*\b(?:website|web\s?site|page|app|site|project)\b/.test(lower) ||
-    /\bhours\b[^?]*\bshould\s+be\s+(?:on|in|for)\b[^?]*\b(?:website|web\s?site|page|app|site)\b/.test(lower) ||
+    /\bhours\b[^?]*\b(?:should|do|can|could|would)\s+(?:i|we)\s+(?:show|list|display)\b/.test(lower) ||
+    /\bhours\b[^?]*\b(?:should|do|can|could|would)\s+(?:i|we|you)\s+(?:show|list|display)\b[^?]*\b(?:on|in)\s+(?:my|our|the|this)\s+(?:[a-z'-]+\s+){0,2}?(?:website|web\s?site|homepage|page|app|site|project)\b/.test(lower) ||
+    /\bhours\b[^?]*\bshould\s+be\s+(?:on|in|for)\b[^?]*\b(?:website|web\s?site|homepage|page|app|site)\b/.test(lower) ||
     /\bwhen\s+(?:you|i|we)\s+(?:open|close)\b/.test(lower) ||
     /\b(?:i|we)\s+worked\b[^?]*\bhours\b/.test(lower) ||
     /\bhours\b[^?]*\b(?:timesheet|worked)\b/.test(lower) ||
@@ -640,14 +640,39 @@ export function isNonSearchHoursQuestion(message: string): boolean {
   // attribution pattern consume "on Sunday ... page" and hide the
   // artifact subject. Attribution digital nouns carry no such verb
   // ("according to its website"), so real lookups still search.
+  const adjacency = lower.match(
+    /\b(?:homepage|page|website|web\s?site|app|feature|project)\s+(?:go\s+)?(?:open|opens|close|closes|launch|launches|live)\b/,
+  );
   if (
-    /\b(?:page|website|web\s?site|app|feature|project)\s+(?:go\s+)?(?:open|opens|close|closes|launch|launches|live)\b/.test(lower) ||
+    // "registration in its app open" — the app is a location for an
+    // external feature, not the subject; attribution below searches.
+    // Own-app state is handled by the my/our block after this.
+    (adjacency?.index !== undefined &&
+      !/\b(?:in|on)\s+(?:its|their)\s*$/.test(lower.slice(0, adjacency.index))) ||
     // Hours FOR the artifact: the artifact noun is the object of
     // "for" ("hours for my shop page"). A longer for-phrase ending
     // in a source clause ("hours for the library on its contact
     // page", round 7) names the place first and the page only as
     // where its hours are reported — attribution below searches.
-    /\bhours\b[^?]*\bfor\s+(?:(?:my|our|the|this)\s+)?(?:[a-z'-]+\s+){0,2}?(?:page|app|feature|project)\b/.test(lower)
+    /\bhours\b[^?]*\bfor\s+(?:(?:my|our|the|this)\s+)?(?:[a-z'-]+\s+){0,2}?(?:homepage|page|app|feature|project)\b/.test(lower)
+  ) {
+    return true;
+  }
+  // Own-artifact state (round 8): a feature inside the user's own
+  // app/site being open or closed ("Is registration in my app still
+  // open today?"), or hours shown in it, is Studio state. This must
+  // run BEFORE source attribution, which otherwise reads "in my app"
+  // as a reporting source and searches. An explicit source clause
+  // ("according to my app, when does Best Buy open?") is excluded
+  // and still searches via attribution below; their/its artifacts
+  // are external and never match the my/our possessive.
+  const ownArtifact = lower.match(
+    /\b(?:my|our)\s+(?:[a-z'-]+\s+){0,2}?(?:app|website|web\s?site|homepage|page|site|project|feature)\b[^?]*\b(?:open|opens|close|closes|live|hours)\b/,
+  );
+  if (
+    (ownArtifact?.index !== undefined &&
+      !/\b(?:according to|per)\s*$/.test(lower.slice(0, ownArtifact.index))) ||
+    /\bhours\b[^?]*\b(?:in|on)\s+(?:my|our)\b[^?]*\b(?:app|website|web\s?site|homepage|page|site|project)\b/.test(lower)
   ) {
     return true;
   }
@@ -659,11 +684,11 @@ export function isNonSearchHoursQuestion(message: string): boolean {
   // live-fact lookup, not a Studio question. Hard classes above
   // (edits, planning, preview) still win.
   const attribution = lower.match(
-    /\b(?:according to|per|on|from|in)\b[^?]*\b(?:website|web\s?site|page|app)\b/,
+    /\b(?:according to|per|on|from|in)\b[^?]*\b(?:website|web\s?site|homepage|page|app)\b/,
   );
   if (
     attribution?.index !== undefined &&
-    !/\b(?:page|website|web\s?site|app|feature|project)\b/.test(
+    !/\b(?:homepage|page|website|web\s?site|app|feature|project)\b/.test(
       lower.slice(0, attribution.index),
     )
   ) {
@@ -677,9 +702,9 @@ export function isNonSearchHoursQuestion(message: string): boolean {
   // web search. A bare facility ("when does the store open") has no
   // digital noun and still searches below.
   if (
-    /\b(?:page|website|app|feature|project)\b[^?]*\b(open|opens|close|closes|launch|live|hours)\b/.test(lower) ||
-    /\bhours\b[^?]*\b(?:page|website|app|feature|project)\b/.test(lower) ||
-    /\b(?:open|close|launch)\b[^?]*\b(?:page|website|app|feature|project)\b/.test(lower)
+    /\b(?:homepage|page|website|app|feature|project)\b[^?]*\b(open|opens|close|closes|launch|live|hours)\b/.test(lower) ||
+    /\bhours\b[^?]*\b(?:homepage|page|website|app|feature|project)\b/.test(lower) ||
+    /\b(?:open|close|launch)\b[^?]*\b(?:homepage|page|website|app|feature|project)\b/.test(lower)
   ) {
     return true;
   }
@@ -688,14 +713,14 @@ export function isNonSearchHoursQuestion(message: string): boolean {
   // never Studio artifacts — even though "site" also names a website.
   if (PHYSICAL_FACILITY.test(lower)) return false;
   return (
-    /\bhours\b[^?]*\b(my|the|this)\s+(website|page|project|app)\b/.test(lower) ||
+    /\bhours\b[^?]*\b(my|the|this)\s+(website|homepage|page|project|app)\b/.test(lower) ||
     // "site" is digital only with digital context: possessive, launch
     // verbs, or web vocabulary. Bare "the site open tomorrow" is a
     // place until proven digital.
     /\bhours\b[^?]*\bmy\s+(?:web)?site\b/.test(lower) ||
     /\b(my|our)\s+(?:web)?site\b[^?]*\b(open|opens|close|closes|launch|live)\b/.test(lower) ||
     /\b(?:web)?site\b[^?]*\b(?:go(?:es)?\s+live|launch(?:es)?|deploy(?:s|ed)?|publish(?:es|ed)?)\b/.test(lower) ||
-    /\b(page|website|app|feature|project)\b[^?]*\b(open|opens|close|closes)\b/.test(lower)
+    /\b(homepage|page|website|app|feature|project)\b[^?]*\b(open|opens|close|closes)\b/.test(lower)
   );
 }
 

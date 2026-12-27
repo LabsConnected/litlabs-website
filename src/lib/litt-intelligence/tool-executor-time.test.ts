@@ -373,6 +373,53 @@ describe("round 4 page-vs-place matrix", () => {
       expect(detectToolIntent(q)?.tool, q).not.toBe("web_search");
     }
   });
+  it("homepage publishing and in-app registration stay in Studio (round 8)", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    // First-person presentation is publishing intent under any modal,
+    // and homepage / home page / landing page are digital targets.
+    for (const q of [
+      "What hours can we list for our store on the homepage?",
+      "What hours could I show for our shop on the home page?",
+      "Which hours would we display on our landing page?",
+      "What hours do we list for our store?",
+      "What hours can I put on our homepage?",
+      "What are the hours for my homepage?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(true);
+      expect(detectStoreHoursIntent(q), q).toBe(false);
+      expect(detectToolIntent(q)?.tool, q).not.toBe("web_search");
+    }
+  });
+  it("in-app registration state stays in Studio (round 8)", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    // A feature inside the user's own app/site being open or closed
+    // is Studio state, not a live-fact lookup.
+    for (const q of [
+      "Is registration in my app still open today?",
+      "Is signup in my app open tomorrow?",
+      "Is registration on our website still open today?",
+      "When does enrollment in our app close?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(true);
+      expect(detectStoreHoursIntent(q), q).toBe(false);
+      expect(detectToolIntent(q)?.tool, q).not.toBe("web_search");
+    }
+    // External places reported on their homepage / in their app, and
+    // an external subject merely sourced from the user's app, search.
+    for (const q of [
+      "What hours can you list for Best Buy on their homepage tomorrow?",
+      "What hours are listed for the library on its homepage?",
+      "What hours do you show for Best Buy on its homepage tomorrow?",
+      "What hours do you show for Best Buy on its contact page tomorrow?",
+      "Is registration in their app still open today?",
+      "Is the library registration in its app open today?",
+      "What time does Best Buy open according to my app?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(false);
+      expect(detectStoreHoursIntent(q), q).toBe(true);
+      expect(detectToolIntent(q)?.tool, q).toBe("web_search");
+    }
+  });
   it("bare facility still searches", async () => {
     const { detectStoreHoursIntent, detectToolIntent } = await import("@/lib/litt-intelligence/tool-executor");
     for (const q of [
