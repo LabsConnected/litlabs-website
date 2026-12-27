@@ -3,12 +3,16 @@
  * health endpoint, and preview child processes (preview/PreviewManager.ts).
  *
  * Precedence (first match wins) — see LiTT network-exposure audit:
- *   1. Railway runtime   → "0.0.0.0". Detected via RAILWAY_ENVIRONMENT_ID /
+ *   1. Railway runtime   → "::" (dual-stack). Railway private networking is
+ *      IPv6, while its public edge/health traffic can still arrive over
+ *      IPv4; Node's unspecified IPv6 bind accepts both on Linux.
+ *      Detected via RAILWAY_ENVIRONMENT_ID /
  *      RAILWAY_SERVICE_ID / RAILWAY_PROJECT_ID — deliberately NOT
  *      RAILWAY_ENVIRONMENT_NAME, so preview/staging Railway environments
  *      get correct container networking too, not just "production".
- *      process.env.PORT is honored by the caller's existing PORT constant;
- *      this module only resolves the host.
+ *      resolveTerminalPorts below gives TERMINAL_SERVER_PORT primary
+ *      precedence for the private/internal listener and retains a distinct
+ *      Railway PORT as the public-health listener.
  *   2. --tailscale flag  → the detected Tailscale interface IP. If none is
  *      found, throws rather than silently falling back to 0.0.0.0 or
  *      127.0.0.1 — callers must fail startup, not guess.
@@ -89,7 +93,7 @@ export function resolveBindHost(options: ResolveBindHostOptions = {}): BindResol
   const { lan, tailscale } = parseNetworkFlags(argv);
 
   if (isRailwayRuntime(env)) {
-    return { host: "0.0.0.0", reason: "railway", isRailway: true };
+    return { host: "::", reason: "railway", isRailway: true };
   }
 
   if (tailscale) {
@@ -115,4 +119,44 @@ export function resolveBindHost(options: ResolveBindHostOptions = {}): BindResol
   }
 
   return { host: "127.0.0.1", reason: "default-local", isRailway: false };
+}
+
+export interface TerminalPortResolution {
+  /** Internal/private listener: TERMINAL_SERVER_PORT, then PORT, then 4001. */
+  primaryPort: number;
+  /**
+   * Distinct Railway-injected PORT retained for the public domain and
+   * platform healthcheck when TERMINAL_SERVER_PORT selects another port.
+   * Null when one listener already covers both roles (or outside Railway).
+   */
+  publicPort: number | null;
+}
+
+function parsePort(value: string | undefined): number | null {
+  if (!value?.trim()) return null;
+  const port = Number(value);
+  return Number.isInteger(port) && port > 0 && port <= 65_535 ? port : null;
+}
+
+/**
+ * Port precedence for terminal-server.
+ *
+ * TERMINAL_SERVER_PORT is the explicit internal contract (for example
+ * http://terminal-server.railway.internal:4001), so it wins over Railway's
+ * injected PORT. On Railway, a distinct valid PORT is not discarded: the
+ * server opens it as a second listener for the same app so the public
+ * domain and Railway healthcheck keep working. Outside Railway, PORT never
+ * creates a surprise second listener.
+ */
+export function resolveTerminalPorts(
+  env: NodeJS.ProcessEnv = process.env,
+): TerminalPortResolution {
+  const terminalPort = parsePort(env.TERMINAL_SERVER_PORT);
+  const platformPort = parsePort(env.PORT);
+  const primaryPort = terminalPort ?? platformPort ?? 4001;
+  const publicPort =
+    isRailwayRuntime(env) && platformPort !== null && platformPort !== primaryPort
+      ? platformPort
+      : null;
+  return { primaryPort, publicPort };
 }
