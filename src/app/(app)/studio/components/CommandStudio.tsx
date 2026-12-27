@@ -58,6 +58,7 @@ import {
   takeFirstRunPrompt,
 } from "../lib/first-run-handoff";
 import { conversationBuildProjectId } from "../lib/conversation-project-attach";
+import { recordLastOpenedProject } from "@/lib/projects/project-state";
 
 import CommandStudioHeader from "./CommandStudioHeader";
 import CommandStudioNav from "./CommandStudioNav";
@@ -2980,6 +2981,7 @@ function CommandStudioContent() {
           // ignore
         }
       }
+      recordLastOpenedProject(project.id);
       // Rebind the chat to the NEW project synchronously, before the router
       // settles: the old conversation stays selected otherwise and the first
       // message goes to a conversation that belongs to the previous project
@@ -3070,6 +3072,11 @@ function CommandStudioContent() {
     // before router state settles.
     pendingProjectNavigationRef.current = projectId;
     window.dispatchEvent(new CustomEvent("studio:project-switching"));
+    // Returning-owner landing (piece 4): the same key the /projects
+    // page's Resume affordance already reads/writes, so a bare
+    // /studio visit next time restores this project instead of
+    // showing the Select-project gate.
+    recordLastOpenedProject(projectId);
     const params = new URLSearchParams(searchParams.toString());
     params.set("project", projectId);
     params.delete("conversation");

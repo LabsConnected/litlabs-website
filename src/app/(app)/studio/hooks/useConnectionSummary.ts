@@ -9,6 +9,7 @@ import { useProjectRuntime } from "./useProjectRuntime";
 import type { TerminalStatus } from "@/lib/capabilities/types";
 import { deriveTerminalHealth, type TerminalHealth } from "@/lib/studio/terminal-health";
 import { resolveStudioProjectId } from "../lib/first-run-handoff";
+import { readLastOpenedProject } from "@/lib/projects/project-state";
 
 export interface VoiceHealthState {
   /** Server-side voice check passed (/api/voice/health). Studio chat
@@ -112,6 +113,23 @@ const DEFAULT_CAPABILITIES: ConnectionCapabilities = {
 };
 
 /**
+ * Which project id to request capabilities for: the URL's explicit
+ * ?project= first (resolveStudioProjectId also covers the first-run
+ * handoff), then the last-opened project a returning owner had open
+ * (src/lib/projects/project-state.ts's litt:last-opened-project — the
+ * same key the /projects page's Resume affordance uses), else none.
+ * A stale/deleted last-opened id is not validated here: the caller's
+ * /api/capabilities fetch responding not-ok already resolves to the
+ * existing no-project state, never a crash.
+ */
+export function resolveExplicitProjectId(
+  urlProjectId: string | null | undefined,
+  lastOpenedId: string | null,
+): string | null {
+  return resolveStudioProjectId(urlProjectId) ?? lastOpenedId;
+}
+
+/**
  * Parse a /api/llm/health payload into per-provider availability.
  *
  * Returns null when the payload carries no provider fields — e.g. the
@@ -170,7 +188,19 @@ export function useConnectionSummary(options?: { disabled?: boolean }) {
   const { voiceTransportConnected, voiceInputState } = useVoiceSession();
   const { getToken } = useClerkAuth();
   const searchParams = useSearchParams();
-  const explicitProjectId = resolveStudioProjectId(searchParams.get("project"));
+  // Returning-owner landing (approved-redesign piece 4, 2026-12-27):
+  // a bare /studio with no ?project= param used to request capabilities
+  // with no project at all, landing every returning user on the
+  // "Select project" gate even when they had one open last session.
+  // Falls back to the same litt:last-opened-project key the /projects
+  // page already reads/writes (src/lib/projects/project-state.ts) — a
+  // stale or deleted id here just makes /api/capabilities respond
+  // not-ok below, which already resolves to no project (the existing
+  // "Pick a project / Start a project" empty state), never a crash.
+  const explicitProjectId = resolveExplicitProjectId(
+    searchParams.get("project"),
+    readLastOpenedProject(),
+  );
 
   const refresh = useCallback(async () => {
     try {
