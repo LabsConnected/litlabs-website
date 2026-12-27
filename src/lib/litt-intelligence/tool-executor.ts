@@ -598,8 +598,17 @@ export function extractWeatherDayOffset(message: string): number {
  * website-content edits ("Change the business hours for my website"),
  * and Studio UI ("When does the preview open?").
  */
-const PHYSICAL_FACILITY =
-  /\b(?:vaccination|testing|construction|job|work)\s+site\b|\b(?:clinic|library|store|shop|restaurant|cafe|museum|park|office|pharmacy|school|church|gym|pool|cent(?:er|re)|station|airport|hospital|market|branch|location|facility|building|salon|bakery|diner|bar|hotel|motel|theat(?:er|re)|cinema|bank|post\s+office|fire\s+station|police\s+station)\b/;
+// Physical "site" compounds (round 9): a construction/job/work/
+// building/vaccination/testing site is a place, and a site office is
+// the physical office at one — never the user's website, even with a
+// possessive ("our construction site"). A digital noun right after
+// the phrase ("our construction site page") names an artifact about
+// the place instead, so it is excluded here and handled below.
+const PHYSICAL_SITE_PHRASE =
+  /\b(?:(?:vaccination|testing|construction|job|work|building)\s+site|site\s+office)\b(?!\s+(?:page|website|web\s?site|homepage|app)\b)/;
+const PHYSICAL_FACILITY = new RegExp(
+  `${PHYSICAL_SITE_PHRASE.source}|\\b(?:clinic|library|store|shop|restaurant|cafe|museum|park|office|pharmacy|school|church|gym|pool|cent(?:er|re)|station|airport|hospital|market|branch|location|facility|building|salon|bakery|diner|bar|hotel|motel|theat(?:er|re)|cinema|bank|post\\s+office|fire\\s+station|police\\s+station)\\b`,
+);
 
 export function isNonSearchHoursQuestion(message: string): boolean {
   const lower = message.toLowerCase().replace(/\bhome\s?page\b/g, "homepage");
@@ -658,6 +667,18 @@ export function isNonSearchHoursQuestion(message: string): boolean {
   ) {
     return true;
   }
+  // Physical site phrase (round 9): "What time does our construction
+  // site open tomorrow?" — the possessive own-artifact pattern below
+  // read "our ... site ... open" as the user's website and suppressed
+  // live search before the physical-facility override could run. A
+  // physical site compound is a place that opens, so it searches.
+  // Hard edit/planning classes and digital-artifact adjacency above
+  // still win ("list hours for our construction site on our
+  // homepage", "our construction site page open" stay in Studio), and
+  // a bare own site ("is our site open/live", "hours on our site",
+  // "registration on our website") has no physical compound, so it
+  // still falls through to own-artifact state below.
+  if (PHYSICAL_SITE_PHRASE.test(lower)) return false;
   // Own-artifact state (round 8): a feature inside the user's own
   // app/site being open or closed ("Is registration in my app still
   // open today?"), or hours shown in it, is Studio state. This must

@@ -420,6 +420,50 @@ describe("round 4 page-vs-place matrix", () => {
       expect(detectToolIntent(q)?.tool, q).toBe("web_search");
     }
   });
+  it("possessive physical site phrases search; own digital site stays (round 9)", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    // A possessive must not turn a physical place into the user's
+    // website: "our construction site" is a place that opens, and a
+    // site office is the physical office at such a place.
+    for (const q of [
+      "What time does our construction site open tomorrow?",
+      "When does my job site close today?",
+      "What time does our work site open tomorrow?",
+      "What time does my building site open tomorrow?",
+      "What time does our vaccination site open tomorrow?",
+      "When does our testing site close today?",
+      "What time does our site office open tomorrow?",
+      "Is our construction site open tomorrow?",
+      "What are the hours for our construction site tomorrow?",
+      "What time does our new construction site open tomorrow?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(false);
+      expect(detectStoreHoursIntent(q), q).toBe(true);
+      expect(detectToolIntent(q)?.tool, q).toBe("web_search");
+    }
+    // The user's own digital site state, hours shown on it, and
+    // registration on it stay in Studio; a page ABOUT a physical
+    // site and publishing its hours are Studio work too.
+    for (const q of [
+      "Is our site live tomorrow?",
+      "Is our site open tomorrow?",
+      "What time does our site open tomorrow?",
+      "What are the hours on our site tomorrow?",
+      "Is registration on our website still open today?",
+      "Is registration on our site still open today?",
+      "When does our site go live?",
+      "What hours should we list on our site?",
+      "When does our construction site page open?",
+      "When does our site office page open?",
+      "What time does our construction website open tomorrow?",
+      "What hours should we list for our construction site on our homepage?",
+      "Change the hours for our construction site on my website",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(true);
+      expect(detectStoreHoursIntent(q), q).toBe(false);
+      expect(detectToolIntent(q)?.tool, q).not.toBe("web_search");
+    }
+  });
   it("bare facility still searches", async () => {
     const { detectStoreHoursIntent, detectToolIntent } = await import("@/lib/litt-intelligence/tool-executor");
     for (const q of [
