@@ -19,6 +19,7 @@ type HealthState =
   | { status: "idle" }
   | { status: "loading" }
   | { status: "ok"; data: N8nHealth; checkedAt: Date }
+  | { status: "unauthorized"; httpStatus: number; checkedAt: Date }
   | { status: "error"; message: string; checkedAt: Date };
 
 // ── n8n Status Card ──
@@ -32,6 +33,16 @@ function N8nStatusCard() {
     try {
       const res = await fetch("/api/n8n/health", { cache: "no-store" });
       if (!res.ok) {
+        // This endpoint requires a separate Clerk "admin" session-claim
+        // check (src/lib/roles.ts), independent of owner access. A 401/403
+        // here means THIS session lacks that claim — it says nothing about
+        // whether n8n is actually configured, and nothing about any other
+        // account's claims. Keep that distinct from "not configured" rather
+        // than collapsing both into one generic error.
+        if (res.status === 401 || res.status === 403) {
+          setHealth({ status: "unauthorized", httpStatus: res.status, checkedAt: new Date() });
+          return;
+        }
         setHealth({
           status: "error",
           message: `Health check failed (${res.status})`,
@@ -56,28 +67,33 @@ function N8nStatusCard() {
 
   const isLoading = health.status === "loading";
   const isOk = health.status === "ok";
+  const isUnauthorized = health.status === "unauthorized";
   const isError = health.status === "error";
 
   const configured = isOk ? health.data.configured : false;
   const reachable = isOk ? health.data.reachable : false;
   const responseTime = isOk ? health.data.responseTime : undefined;
-  const lastCheck = isOk || isError ? health.checkedAt : null;
+  const lastCheck = isOk || isUnauthorized || isError ? health.checkedAt : null;
 
   // Status dot color
-  const dotColor = reachable
-    ? "#22c55e"
-    : configured
-      ? T.warning
-      : "#ef4444";
+  const dotColor = isUnauthorized
+    ? T.warning
+    : reachable
+      ? "#22c55e"
+      : configured
+        ? T.warning
+        : "#ef4444";
   const dotGlow = reachable ? `0 0 8px #22c55e` : "none";
 
   const statusLabel = isLoading
     ? "Checking..."
-    : reachable
-      ? "Connected"
-      : configured
-        ? "Configured — unreachable"
-        : "Not configured";
+    : isUnauthorized
+      ? "Unauthorized"
+      : reachable
+        ? "Connected"
+        : configured
+          ? "Configured — unreachable"
+          : "Not configured";
 
   return (
     <div
@@ -124,11 +140,16 @@ function N8nStatusCard() {
 
       {/* Detail rows */}
       <div className="mt-4 space-y-2">
-        <StatusRow label="Configured" value={isLoading ? "—" : configured ? "Yes" : "No"} color={configured ? "#22c55e" : "#ef4444"} muted={T.textMuted} />
+        <StatusRow
+          label="Configured"
+          value={isLoading ? "—" : isUnauthorized ? "Unknown" : configured ? "Yes" : "No"}
+          color={isUnauthorized ? T.warning : configured ? "#22c55e" : "#ef4444"}
+          muted={T.textMuted}
+        />
         <StatusRow
           label="Reachable"
-          value={isLoading ? "—" : reachable ? "Yes" : configured ? "No" : "—"}
-          color={reachable ? "#22c55e" : configured ? T.warning : T.textMuted}
+          value={isLoading ? "—" : isUnauthorized ? "Unknown" : reachable ? "Yes" : configured ? "No" : "—"}
+          color={isUnauthorized ? T.warning : reachable ? "#22c55e" : configured ? T.warning : T.textMuted}
           muted={T.textMuted}
         />
         <StatusRow
@@ -144,6 +165,27 @@ function N8nStatusCard() {
           muted={T.textMuted}
         />
       </div>
+
+      {/* Unauthorized explanation — distinct from "not configured" */}
+      {isUnauthorized && (
+        <div
+          className="mt-4 rounded-2xl border p-3 text-xs"
+          style={{
+            borderColor: T.warning + "55",
+            backgroundColor: T.warning + "14",
+            color: T.textColor,
+          }}
+        >
+          Unauthorized ({(health as Extract<HealthState, { status: "unauthorized" }>).httpStatus}) — this
+          check requires a separate Clerk session claim (<code>role: &quot;admin&quot;</code>),
+          independent of owner access. This signed-in session doesn&apos;t carry
+          that claim, so n8n&apos;s real configured/reachable status is unknown
+          from here — not necessarily &quot;not configured.&quot; Whether any other
+          account (including a production one) has this claim isn&apos;t something
+          this page can determine; check the Clerk Dashboard directly if you
+          need to confirm it.
+        </div>
+      )}
 
       {/* Error message */}
       {isError && (
