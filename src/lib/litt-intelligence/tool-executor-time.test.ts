@@ -826,6 +826,70 @@ describe("live-proof convergence Dec 26", () => {
     expect(resolveStoreHoursTurn("I mean the Target in Muskegon", history, now)?.business).toBe("Target");
   });
 
+  it("fragment parser matrix: cities, branch suffixes, hijacks", async () => {
+    const { resolveStoreHoursTurn, isStoreHoursFollowUpCandidate } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-27T08:35:00-05:00");
+    const pending = (business: string) => [
+      { role: "user" as const, content: `when does ${business} open tomorrow` },
+      { role: "assistant" as const, content: `Which city or branch of ${business} should I check for Monday, December 28, 2026? Hours vary by location, so I won't guess from another store.` },
+    ];
+    const intended: Array<[string, string, string]> = [
+      ["Best Buy in Muskegon", "Best Buy", "Muskegon"],
+      ["best buy in muskegon", "best buy", "muskegon"],
+      ["the Best Buy in Muskegon, Michigan.", "Best Buy", "Muskegon, Michigan"],
+      ["Best Buy in Grand Rapids", "Best Buy", "Grand Rapids"],
+      ["Best Buy in City of Industry", "Best Buy", "City of Industry"],
+      ["best buy in san luis obispo", "best buy", "san luis obispo"],
+      ["Best Buy in Truth or Consequences", "Best Buy", "Truth or Consequences"],
+      ["Best Buy in Isle of Palms", "Best Buy", "Isle of Palms"],
+      ["Best Buy in West Palm Beach", "Best Buy", "West Palm Beach"],
+      ["Best Buy in East Grand Rapids", "Best Buy", "East Grand Rapids"],
+      ["Best Buy in Rancho Santa Margarita", "Best Buy", "Rancho Santa Margarita"],
+      ["Best Buy in Village of Lakewood", "Best Buy", "Village of Lakewood"],
+      ["Best Buy in San Juan Capistrano, California", "Best Buy", "San Juan Capistrano, California"],
+      ["Best Buy at Muskegon", "Best Buy", "Muskegon"],
+      ["Best Buy near Muskegon", "Best Buy", "Muskegon"],
+    ];
+    for (const [msg, business, place] of intended) {
+      expect.soft(isStoreHoursFollowUpCandidate(msg), msg).toBe(true);
+      const turn = resolveStoreHoursTurn(msg, pending("Best Buy"), now);
+      expect.soft(turn?.kind, msg).toBe("search");
+      expect.soft(turn?.business, msg).toBe(business);
+      if (turn?.kind === "search") expect.soft(turn.place, msg).toBe(place);
+    }
+    // Branch-suffix variants of the pending business still answer it.
+    for (const [msg, ask] of [
+      ["Walmart Supercenter in Muskegon", "Walmart"],
+      ["Walmart in Muskegon", "Walmart Supercenter"],
+      ["Target Store in Muskegon", "Target"],
+      ["Best Buy Outlet in Muskegon", "Best Buy"],
+      ["Kroger Marketplace in Muskegon", "Kroger"],
+    ] as Array<[string, string]>) {
+      expect.soft(resolveStoreHoursTurn(msg, pending(ask), now)?.kind, msg).toBe("search");
+    }
+    // Hijacks and sentences never resolve, pending or not.
+    for (const msg of [
+      "Google thrift stores in Muskegon",
+      "List files in src",
+      "Search jobs in Muskegon",
+      "Find parking in Muskegon",
+      "Best Buy in Muskegon sells TVs",
+      "Best Buy in Muskegon is hiring",
+      "Best Buy in Muskegon has TVs",
+      "Best Buy in Muskegon near me",
+      "Best Buy in the project",
+      "Target in Muskegon",
+    ]) {
+      expect.soft(resolveStoreHoursTurn(msg, pending("Best Buy"), now), msg).toBeNull();
+    }
+    expect.soft(isStoreHoursFollowUpCandidate("Google thrift stores in Muskegon")).toBe(false);
+    expect.soft(isStoreHoursFollowUpCandidate("List files in src")).toBe(false);
+    // Explicit correction can change business; no pending cannot hijack.
+    expect(resolveStoreHoursTurn("I mean the Target in City of Industry", pending("Best Buy"), now)?.business).toBe("Target");
+    expect(resolveStoreHoursTurn("Best Buy in City of Industry", [], now)).toBeNull();
+    expect(resolveStoreHoursTurn("Walmart Supercenter in Muskegon", [], now)).toBeNull();
+  });
+
   it("review round 5: parenthesized closed day", async () => {
     const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
     const now = new Date("2026-12-26T21:15:00-05:00");
