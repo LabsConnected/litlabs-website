@@ -822,6 +822,237 @@ export function detectStoreHoursIntent(message: string): boolean {
   );
 }
 
+
+export type StoreHoursTurn =
+  | { kind: "clarify"; business: string; dateLabel: string; text: string }
+  | { kind: "search"; business: string; place: string; dateLabel: string; query: string; ask: "open" | "close" | "hours"; weekday: string | null };
+
+const STORE_DAY_WORDS = ["sunday","monday","tuesday","wednesday","thursday","friday","saturday"];
+const STORE_MONTHS: Record<string, number> = { january:0,jan:0,february:1,feb:1,march:2,mar:2,april:3,apr:3,may:4,june:5,jun:5,july:6,jul:6,august:7,aug:7,september:8,sep:8,sept:8,october:9,oct:9,november:10,nov:10,december:11,dec:11 };
+const US_STATES: Record<string,string> = { alabama:"AL",alaska:"AK",arizona:"AZ",arkansas:"AR",california:"CA",colorado:"CO",connecticut:"CT",delaware:"DE","district of columbia":"DC",florida:"FL",georgia:"GA",hawaii:"HI",idaho:"ID",illinois:"IL",indiana:"IN",iowa:"IA",kansas:"KS",kentucky:"KY",louisiana:"LA",maine:"ME",maryland:"MD",massachusetts:"MA",michigan:"MI",minnesota:"MN",mississippi:"MS",missouri:"MO",montana:"MT",nebraska:"NE",nevada:"NV","new hampshire":"NH","new jersey":"NJ","new mexico":"NM","new york":"NY","north carolina":"NC","north dakota":"ND",ohio:"OH",oklahoma:"OK",oregon:"OR",pennsylvania:"PA","rhode island":"RI","south carolina":"SC","south dakota":"SD",tennessee:"TN",texas:"TX",utah:"UT",vermont:"VT",virginia:"VA",washington:"WA","west virginia":"WV",wisconsin:"WI",wyoming:"WY" };
+
+const CA_PROVINCES: Record<string,string> = { alberta:"AB","british columbia":"BC",manitoba:"MB","new brunswick":"NB","newfoundland and labrador":"NL","nova scotia":"NS","northwest territories":"NT",nunavut:"NU",ontario:"ON","prince edward island":"PE",quebec:"QC",saskatchewan:"SK",yukon:"YT" };
+
+function hasStoreDateWord(message: string): boolean {
+  return /\b(today|tomorrow|tonight|day after tomorrow|this weekend|christmas|new year|thanksgiving|halloween|independence day|fourth of july|sunday|monday|tuesday|wednesday|thursday|friday|saturday|january|february|march|april|may|june|july|august|september|october|november|december)\b/i.test(message);
+}
+
+function storeHoursDate(message: string, now: Date, timeZone: string): { label: string; queryDate: string; weekday: string | null } {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric", weekday: "long" }).formatToParts(now);
+  const get=(t:string)=>parts.find(x=>x.type===t)?.value ?? "";
+  const base = new Date(Date.UTC(Number(get("year")), Number(get("month"))-1, Number(get("day"))));
+  const lower=message.toLowerCase();
+  const fmt=(target:Date)=>({
+    label:target.toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric",year:"numeric",timeZone:"UTC"}),
+    queryDate:target.toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric",year:"numeric",timeZone:"UTC"}).replace(/,/g,""),
+    weekday:target.toLocaleDateString("en-US",{weekday:"long",timeZone:"UTC"}),
+  });
+  if (/\bthis weekend\b/.test(lower)) {
+    const sat=new Date(base.getTime()+((6-base.getUTCDay()+7)%7)*86400000);
+    const sun=new Date(sat.getTime()+86400000);
+    const s=fmt(sat), u=fmt(sun);
+    return { label:`this weekend (${s.label} - ${u.label})`, queryDate:`this weekend Saturday ${s.queryDate} Sunday ${u.queryDate}`, weekday:null };
+  }
+  const explicit=lower.match(/\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,\s*(\d{4}))?\b/);
+  if (explicit) {
+    let year=explicit[3]?Number(explicit[3]):base.getUTCFullYear();
+    let target=new Date(Date.UTC(year,STORE_MONTHS[explicit[1]],Number(explicit[2])));
+    if(!explicit[3] && target.getTime()<base.getTime()-86400000) target=new Date(Date.UTC(++year,STORE_MONTHS[explicit[1]],Number(explicit[2])));
+    return fmt(target);
+  }
+  const holiday=(month:number,day:number)=>{
+    let target=new Date(Date.UTC(base.getUTCFullYear(),month,day));
+    if(target.getTime()<base.getTime()-86400000) target=new Date(Date.UTC(base.getUTCFullYear()+1,month,day));
+    return fmt(target);
+  };
+  if(/\bchristmas eve\b/.test(lower)) return holiday(11,24);
+  if(/\bchristmas( day)?\b/.test(lower)) return holiday(11,25);
+  if(/\bnew year'?s eve\b/.test(lower)) return holiday(11,31);
+  if(/\bnew year'?s day\b/.test(lower)) return holiday(0,1);
+  if(/\b(independence day|fourth of july|july 4th)\b/.test(lower)) return holiday(6,4);
+  if(/\bhalloween\b/.test(lower)) return holiday(9,31);
+  if(/\bthanksgiving\b/.test(lower)) {
+    const first=new Date(Date.UTC(base.getUTCFullYear(),10,1));
+    const fourthThu=1+((4-first.getUTCDay()+7)%7)+21;
+    return holiday(10,fourthThu);
+  }
+  let offset=0;
+  if (/\bday after tomorrow\b/.test(lower)) offset=2;
+  else if (/\btomorrow\b/.test(lower)) offset=1;
+  else {
+    const named=STORE_DAY_WORDS.findIndex(d=>new RegExp(`\\b${d}\\b`).test(lower));
+    if (named>=0) offset=(named-base.getUTCDay()+7)%7;
+  }
+  return fmt(new Date(base.getTime()+offset*86400000));
+}
+
+export function extractStoreHoursPlace(message: string): string | null {
+  const address=message.match(/\b\d{1,6}\s+[A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*){0,3}\s+(?:Ave|Avenue|St|Street|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Ct|Court|Pkwy|Parkway)\b/);
+  if(address) return address[0];
+  const zip=message.match(/\b\d{5}(?:-\\d{4})?\b/); if(zip) return zip[0];
+  const trimmedPlace=message.trim().replace(/[.?!]+$/,"");
+  const bare=/^(?:in|at|near)\b/i.test(trimmedPlace) ? null : trimmedPlace.match(/^([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,2})\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2})$/);
+  if(bare && !STORE_DAY_WORDS.includes(bare[2].toLowerCase()) && !(bare[2].toLowerCase() in STORE_MONTHS)) {
+    const region=bare[2].toLowerCase();
+    const capitalized=/^[A-Z]/.test(bare[1]) && /^[A-Z]/.test(bare[2]);
+    if(capitalized || region in US_STATES || region in CA_PROVINCES || Object.values(US_STATES).includes(bare[2].toUpperCase()) || Object.values(CA_PROVINCES).includes(bare[2].toUpperCase())) return `${bare[1]}, ${bare[2]}`;
+  }
+  const placeRe=/\b(in|at|near)\s+([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,2})(?:\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?/gi;
+  const matches: RegExpMatchArray[]=[];
+  for(let mm=placeRe.exec(message); mm; mm=placeRe.exec(message)){ matches.push([mm[0],mm[2],mm[3]] as unknown as RegExpMatchArray); placeRe.lastIndex=mm.index+mm[1].length; }
+  let m: RegExpMatchArray | undefined; let city="";
+  for(const cand of matches){
+    const words=cand[1].split(/\s+/);
+    const stopAt=words.findIndex(w=>/^(?:open|opens|opening|close|closes|closing|hours|tomorrow|today|tonight|on|this|weekend|sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i.test(w));
+    const c=(stopAt>=0 ? words.slice(0,stopAt) : words).join(" ").trim();
+    if(!c || /^(?:the|a|an|my|this|that|me|us|here|there|home)$/i.test(c.split(/\s+/)[0])) continue;
+    m=cand; city=c; break;
+  }
+  if(!m) return null;
+  let state: string | undefined=m[2]?.trim().replace(/[.?!]+$/,"");
+  if(state) {
+    // "in Muskegon, Michigan, on Friday": state capture stops at Michigan.
+    state=state.replace(/\s+(?:on|tomorrow|today|open|opens|close|closes|hours).*$/i,"").trim();
+    // Keep non-US regions (Toronto, Ontario / Paris, France) so the search
+    // and formatter stay pinned to the right place; drop only date words.
+    if(STORE_DAY_WORDS.includes(state.toLowerCase()) || state.toLowerCase() in STORE_MONTHS) state=undefined;
+  }
+  return state ? `${city}, ${state}` : city;
+}
+
+function extractStoreBusiness(message: string, place: string | null): string {
+  let text=message.replace(/[.?!]+$/,"").trim();
+  if(place) {
+    const esc=place.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+    text=text.replace(new RegExp(`\\b(?:in|at|near)\\s+${esc}`,"i")," ").replace(new RegExp(`^${esc}$`,"i")," ");
+  }
+  text=text.replace(/\b\d{1,6}\s+[A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*){0,3}\s+(?:Ave|Avenue|St|Street|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Ct|Court|Pkwy|Parkway)\b/g," ");
+  const phrases=text.match(/[A-Z][A-Za-z'.]*(?:\s+(?:[A-Z][A-Za-z'.]*|&))+/g) ?? [];
+  const cleaned=phrases.map(x=>x.replace(/^(?:What Time Does|When Does|What Are|What|When|How|I Mean The|I Mean|The)\s+/i,"").trim())
+    .filter(x=>x.length>2 && !STORE_DAY_WORDS.includes(x.toLowerCase()) && !/^(?:Is It|What Time|When Does)$/i.test(x));
+  if(cleaned.length) return cleaned.sort((a,b)=>b.length-a.length)[0];
+  const stripped=text.replace(/^(?:what time does|when does|what are|what is|is|i mean the|i mean|the)\s+/i,"")
+    .replace(/\b(?:open|opens|opening|close|closes|closing|hours|today|tomorrow|tonight|now|this weekend)\b.*$/i,"")
+    .replace(/\s+(?:on\s+)?(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i,"")
+    .replace(/['’]s$/,"").replace(/[\s.?!]+$/,"").trim();
+  return stripped && !/^(?:it|that|this)$/i.test(stripped) ? stripped : "that store";
+}
+
+export function isStoreHoursFollowUpCandidate(message: string): boolean {
+  const trimmed=message.trim();
+  if(!extractStoreHoursPlace(trimmed)) return false;
+  return /^(?:i mean|the one|that one|in|at|near)\b/i.test(trimmed) || /^[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,2}\s*,\s*(?:[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2})[.?!]?$/.test(trimmed);
+}
+
+export function resolveStoreHoursTurn(message: string, history: ConversationTurn[] = [], now: Date = new Date(), timeZone = "America/New_York"): StoreHoursTurn | null {
+  const lastUserIdx=history.map((t,i)=>t.role==="user"?i:-1).filter(i=>i>=0).pop() ?? -1;
+  const priorUser=lastUserIdx>=0 ? history[lastUserIdx] : undefined;
+  const pendingClarify=priorUser && detectStoreHoursIntent(priorUser.content) &&
+    history.slice(lastUserIdx+1).some(t=>t.role==="assistant" && /which city or branch/i.test(t.content));
+  const isFollowUp=Boolean(priorUser && detectStoreHoursIntent(priorUser.content) && isStoreHoursFollowUpCandidate(message) && (pendingClarify || /^(?:i mean|the one|that one)\b/i.test(message.trim())));
+  const direct=detectStoreHoursIntent(message);
+  if(!direct && !isFollowUp) return null;
+  const source=isFollowUp && priorUser ? priorUser.content : message;
+  let place=extractStoreHoursPlace(message) ?? (isFollowUp ? extractStoreHoursPlace(source) : null);
+  // Pronoun follow-up ("Is it open tomorrow?"): business is the referent
+  // from history, never "Is it". A named local facility searches directly;
+  // a chain referent still clarifies branch.
+  let referent: string | null = null;
+  if(direct && !isFollowUp && /\b(it|that|this)\b/i.test(message) && hasDanglingReference(message)) {
+    referent=extractSearchReferent(history);
+    if(referent && !place && /\b(library|museum|clinic|hospital|school|park|zoo|aquarium|theater|theatre|church)\b/i.test(referent)) place=referent;
+  }
+  const currentBusiness=extractStoreBusiness(message, place);
+  const sourceBusiness=extractStoreBusiness(source, place);
+  const business = referent ?? (isFollowUp
+    ? (currentBusiness!=="that store" && !/^(?:the one|that one)$/i.test(currentBusiness) ? currentBusiness : sourceBusiness)
+    : currentBusiness);
+  const dateMessage=hasStoreDateWord(message) ? message : source;
+  const date=storeHoursDate(dateMessage, now, isValidTimeZone(timeZone) ? timeZone : "America/New_York");
+  const askText=`${source} ${message}`.toLowerCase();
+  const ask: "open"|"close"|"hours" = /\b(close|closes|closing)\b/.test(message.toLowerCase()) || (isFollowUp && /\b(close|closes|closing)\b/.test(source.toLowerCase()))
+    ? "close" : (/\bhours\b/.test(askText) && !/\b(open|opens|opening)\b/.test(askText) ? "hours" : "open");
+  if(!place) return {kind:"clarify",business,dateLabel:date.label,text:`Which city or branch of ${business} should I check for ${date.label}? Hours vary by location, so I won't guess from another store.`};
+  return {kind:"search",business,place,dateLabel:date.label,ask,weekday:date.weekday,query:`${business} ${place.replace(/,/g,"")} store hours ${date.queryDate.replace(/,/g,"")} opening closing time`};
+}
+
+export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:"search"}>, results: Array<{title:string;url:string;description:string}>): string {
+  const norm=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g," ").trim().split(" ").map(w=>({avenue:"ave",street:"st",road:"rd",boulevard:"blvd",drive:"dr",lane:"ln",court:"ct",parkway:"pkwy"} as Record<string,string>)[w] ?? w).join(" ");
+  const businessTokens=norm(turn.business).split(" ").filter(t=>t.length>2);
+  const placeParts=turn.place.split(",").map(x=>x.trim());
+  const city=placeParts[0].toLowerCase();
+  const stateRaw=placeParts[1] ?? "";
+  const stateName=Object.keys(US_STATES).find(k=>US_STATES[k]===stateRaw.toUpperCase())
+    ?? Object.keys(CA_PROVINCES).find(k=>CA_PROVINCES[k]===stateRaw.toUpperCase())
+    ?? stateRaw.toLowerCase();
+  const stateAbbr=US_STATES[stateRaw.toLowerCase()] ?? CA_PROVINCES[stateRaw.toLowerCase()] ?? stateRaw.toUpperCase();
+  const isAddress=/^\d/.test(turn.place) || turn.place===turn.business;
+  const matching=results.filter(r=>{
+    const text=`${r.title} ${r.description} ${r.url}`;
+    const n=` ${norm(text)} `;
+    if(!businessTokens.every(t=>n.includes(` ${t} `) || n.includes(t))) return false;
+    if(isAddress) {
+      // A street address or ZIP pins one branch: the result must carry that
+      // exact address/ZIP, not merely the business name. A named facility
+      // (place === business) is already pinned by the business tokens.
+      if(/^\d/.test(turn.place)) return norm(text).includes(norm(turn.place));
+      return true;
+    }
+    if(!norm(text).includes(norm(city))) return false;
+    if(stateRaw) {
+      const hasState=norm(text).includes(norm(stateName)) || new RegExp(`\\b${stateAbbr}\\b`).test(text);
+      if(!hasState) return false;
+    }
+    return true;
+  });
+  const time="(\\d{1,2}(?::\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?))";
+  const days=turn.weekday ? [turn.weekday] : ["Saturday","Sunday"];
+  const found=new Map<string,{sentence:string;source:string}>();
+  for(const r of matching){
+    const text=`${r.title} ${r.description}`;
+    for(const day of days){
+      if(found.has(day)) continue;
+      const closedDay=new RegExp(`${day}[^a-z0-9]{0,20}closed\\b`,"i").test(text)
+        || new RegExp(`\\bclosed\\s*(?:on\\s+)?\\(?${day}\\)?\\b`,"i").test(text);
+      const range=closedDay ? null : text.match(new RegExp(`${day}[^0-9]{0,30}${time}\\s*(?:-|–|to)\\s*${time}`,"i"))
+        ?? text.match(new RegExp(`${time}\\s*(?:-|–|to)\\s*${time}[^a-z]{0,12}${day}`,"i"));
+      const opens=closedDay ? null : text.match(new RegExp(`${day}[^.]{0,40}opens?\\s+(?:at\\s+)?${time}`,"i"))
+        ?? text.match(new RegExp(`opens?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"));
+      const closes=closedDay ? null : text.match(new RegExp(`${day}[^.]{0,40}closes?\\s+(?:at\\s+)?${time}`,"i"))
+        ?? text.match(new RegExp(`closes?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"));
+      const dayLabel=turn.weekday ? turn.dateLabel : day;
+      const source=`${r.title}${r.url ? ` (${r.url})` : ""}`;
+      if(closedDay) found.set(day,{sentence:`${turn.business} in ${turn.place} is closed on ${dayLabel}`,source});
+      else if(range) found.set(day,{sentence:`${turn.business} in ${turn.place} is open ${range[1]} - ${range[2]} on ${dayLabel}`,source});
+      else if(turn.ask==="close" && closes) found.set(day,{sentence:`${turn.business} in ${turn.place} closes at ${closes[1]} on ${dayLabel}`,source});
+      else if(turn.ask!=="close" && opens) found.set(day,{sentence:`${turn.business} in ${turn.place} opens at ${opens[1]} on ${dayLabel}`,source});
+    }
+    if(found.size===days.length) break;
+  }
+  if(found.size){
+    const parts=days.filter(d=>found.has(d)).map(d=>found.get(d)!);
+    const sources=[...new Set(parts.map(p=>p.source))];
+    return `${parts.map(p=>p.sentence).join(". ")}. Source: ${sources.join("; ")}.`;
+  }
+  const wanted=turn.ask==="close" ? "closing time" : "exact hours";
+  return `I searched for ${turn.business} in ${turn.place} for ${turn.dateLabel}, but I couldn't verify that branch's ${wanted} from the results, so I won't guess. Try the branch ZIP or street name and I will check again.`;
+}
+
+export function planningEstimateAnswer(message: string): string | null {
+  const lower=message.toLowerCase();
+  if(/\b(?:has|have|had)\b[^?]*\b(?:been|live|online|existed)\b/.test(lower)) return null;
+  if(/\b(?:been live|been online|how old|age of|since when|ago)\b/.test(lower)) return null;
+  if(/\bhow (?:long|many hours) did\b/.test(lower) || /\btook to (?:build|make|create|develop|design)\b/.test(lower)) return null;
+  const estimate=/\bhow many hours\b[^?]*\b(?:to|for|will|would|does it take|take)\b/.test(lower)
+    || /\bhow long\b[^?]*\b(?:to|will|would|does it take|take|for)\b/.test(lower);
+  if(!estimate) return null;
+  if(!/\b(?:build|make|create|develop|design|website|web site|one-page|page|app|project|feature)\b/.test(lower)) return null;
+  if(/\bone[-\s]?page\b/.test(lower)) return "About 2-6 hours for a simple one-page website, assuming the words and photos are ready, it uses a clean layout, and there is no online store, login, or custom booking system. Add time for revisions, domain setup, and testing on phones.";
+  if(/\bapp\b/.test(lower)) return "About 20-60 hours for a simple app, assuming one main workflow, basic screens, no payments, and no complex accounts or integrations. A polished store-ready version usually takes longer.";
+  if(/\b(?:website|web site)\b/.test(lower)) return "About 4-10 hours for a simple website, assuming a few pages, ready words and photos, a contact form, and no online store or custom booking. Extra pages, copywriting, and revisions add time.";
+  return "About 2-8 hours for a simple build, assuming the scope stays small, content is ready, and there are no payments, logins, or complex integrations. The biggest swing is revisions and how finished it needs to look.";
+}
+
 export function detectWebSearchIntent(message: string): boolean {
   const lower = message.toLowerCase();
   // Don't fire for weather queries (those are handled by weather tool)
@@ -1112,6 +1343,8 @@ export function detectToolIntent(
         };
   }
 
+  if (resolveStoreHoursTurn(message, history)) return { tool: "web_search" };
+
   // Check for web search intent
   if (detectWebSearchIntent(message)) {
     return { tool: "web_search" };
@@ -1316,7 +1549,7 @@ export async function detectAndExecuteTool(
   }
 
   if (intent.tool === "web_search") {
-    const result = await executeWebSearchTool(userId, message, options?.headers, options?.history);
+    const result = await executeWebSearchTool(userId, message, options?.headers, options?.history, options?.now, options?.clientTimeZone);
     await recordLiveCheckBestEffort(userId, "web.search", result);
     return result;
   }
@@ -1590,13 +1823,18 @@ async function executeWebSearchTool(
   message: string,
   headers?: Headers,
   history?: ConversationTurn[],
+  now?: Date,
+  clientTimeZone?: string,
 ): Promise<ToolExecutionResult> {
-  const query = buildSearchQuery(message, history);
-
   const ctx = await getUserContext(userId, {
     capabilities: ["web.search"],
     headers,
   });
+  const storeTurn = resolveStoreHoursTurn(message, history ?? [], now ?? new Date(), clientTimeZone && isValidTimeZone(clientTimeZone) ? clientTimeZone : (ctx.timezone && isValidTimeZone(ctx.timezone) ? ctx.timezone : "America/New_York"));
+  if (storeTurn?.kind === "clarify") {
+    return { executed: true, toolId: "clarify", text: storeTurn.text, metadata: { tool: "clarify", provider: "", realtime: false, location: null } };
+  }
+  const query = storeTurn?.query ?? buildSearchQuery(message, history);
 
   const result: WebSearchToolResponse = await executeWebSearch(ctx, query);
 
@@ -1612,7 +1850,7 @@ async function executeWebSearchTool(
     return {
       executed: true,
       toolId: "web_search",
-      text: result.formatted,
+      text: storeTurn?.kind === "search" ? formatStoreHoursSearchResult(storeTurn, result.data.results) : result.formatted,
       metadata,
       raw: result,
     };

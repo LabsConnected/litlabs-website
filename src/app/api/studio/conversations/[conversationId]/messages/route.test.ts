@@ -210,6 +210,13 @@ vi.mock("@/lib/litt-intelligence/tool-executor", () => ({
   detectExplicitWebSearchIntent: vi.fn(() => false),
   detectWebSearchIntent: vi.fn(() => false),
   detectWebFetchIntent: vi.fn(() => null),
+  isStoreHoursFollowUpCandidate: vi.fn(() => false),
+  resolveStoreHoursTurn: vi.fn(() => null),
+  planningEstimateAnswer: vi.fn((message: string) =>
+    /how many hours/i.test(message) && /one-page website/i.test(message)
+      ? "About 2-6 hours for a simple one-page website, assuming content is ready."
+      : null,
+  ),
 }));
 
 // Media-show: the resolver is the only DB-touching piece (Asset Lake);
@@ -6197,6 +6204,17 @@ describe("POST /api/studio/conversations/[conversationId]/messages — project-q
       'This project is "Sudsy Paws of Spring Lake". ' +
       'From your project files: 3 item(s) (.cache, .clerk, index.html). Page title: "/ — Studio".',
     );
+  });
+
+  it("planning estimate answers directly, never canned project files", async () => {
+    const res = await POST(makeRequest({ message: "How many hours for a simple one-page website?" }), routeParams);
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const done = events.filter((e) => e.type === "done");
+    expect(done).toHaveLength(1);
+    expect(done[0].assistantMessage.content).toContain("2-6 hours");
+    expect(done[0].assistantMessage.content).toContain("assuming");
+    expect(done[0].assistantMessage.content).not.toContain("project files");
   });
 
   it("no resolved project keeps the exact previous inventory-only wording", async () => {
