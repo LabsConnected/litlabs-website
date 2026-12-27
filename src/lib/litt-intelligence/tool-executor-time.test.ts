@@ -789,4 +789,16 @@ describe("live-proof convergence Dec 26", () => {
     const nearMe = resolveStoreHoursTurn("What time does Best Buy near me open tomorrow?", [], now);
     expect(nearMe?.kind).toBe("clarify");
   });
+
+  it("review round 5: parenthesized closed day", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-26T21:15:00-05:00");
+    const sun = resolveStoreHoursTurn("What time does Best Buy in Muskegon, Michigan open tomorrow?", [], now);
+    if (!sun || sun.kind !== "search") throw new Error("expected search");
+    const out = formatStoreHoursSearchResult(sun, [
+      { title: "Best Buy Muskegon MI", url: "https://example.com/m", description: "Best Buy Muskegon, Michigan Closed (Sunday) \u00b7 Monday: 9 a.m. - 7 p.m." },
+    ]);
+    expect(out.toLowerCase()).toContain("closed on sunday");
+    expect(out).not.toContain("9 a.m.");
+  });
 });

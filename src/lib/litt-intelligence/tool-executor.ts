@@ -1013,7 +1013,7 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     for(const day of days){
       if(found.has(day)) continue;
       const closedDay=new RegExp(`${day}[^a-z0-9]{0,20}closed\\b`,"i").test(text)
-        || new RegExp(`\\bclosed\\s+(?:on\\s+)?${day}\\b`,"i").test(text);
+        || new RegExp(`\\bclosed\\s*(?:on\\s+)?\\(?${day}\\)?\\b`,"i").test(text);
       const range=closedDay ? null : text.match(new RegExp(`${day}[^0-9]{0,30}${time}\\s*(?:-|–|to)\\s*${time}`,"i"))
         ?? text.match(new RegExp(`${time}\\s*(?:-|–|to)\\s*${time}[^a-z]{0,12}${day}`,"i"));
       const opens=closedDay ? null : text.match(new RegExp(`${day}[^.]{0,40}opens?\\s+(?:at\\s+)?${time}`,"i"))
