@@ -86,7 +86,7 @@ describe("detectToolIntent — time routing", () => {
     expect(
       detectToolIntent("Search the web for the current time in London")?.tool,
     ).toBe("web_search");
-    expect(detectToolIntent("What time does the store open?")).toBeNull();
+    expect(detectToolIntent("What time does the store open?")?.tool).toBe("web_search");
     expect(detectToolIntent("What is the capital of France?")).toBeNull();
   });
 });
@@ -136,5 +136,420 @@ describe("detectAndExecuteTool — time execution", () => {
     expect(result.toolId).toBe("time");
     expect(result.text).toContain("won't guess");
     expect(result.text).not.toMatch(/\d{1,2}:\d{2}\s?(AM|PM)/);
+  });
+});
+
+describe("store hours intent", () => {
+  it("routes Best Buy hours to web search", async () => {
+    const { detectStoreHoursIntent, detectToolIntent } = await import("@/lib/litt-intelligence/tool-executor");
+    expect(detectStoreHoursIntent("what time does Best Buy open tomorrow")).toBe(true);
+    expect(detectToolIntent("what time does Best Buy open tomorrow")?.tool).toBe("web_search");
+    expect(detectStoreHoursIntent("what time is it")).toBe(false);
+  });
+
+  it("routes possessive and fragment store-hours to web search", async () => {
+    const { detectStoreHoursIntent, detectToolIntent } = await import("@/lib/litt-intelligence/tool-executor");
+    expect(detectStoreHoursIntent("What are Best Buy's hours today?")).toBe(true);
+    expect(detectToolIntent("What are Best Buy's hours today?")?.tool).toBe("web_search");
+    expect(detectStoreHoursIntent("Best Buy hours tomorrow")).toBe(true);
+    expect(detectToolIntent("Best Buy hours tomorrow")?.tool).toBe("web_search");
+  });
+
+  it("keeps planning, preview, and website-edit hours out of search", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, detectExplicitWebSearchIntent } = await import("@/lib/litt-intelligence/tool-executor");
+    for (const msg of [
+      "How many hours for a simple one-page website?",
+      "How many hours for this project?",
+      "When does the preview open?",
+      "Change the business hours for my website",
+    ]) {
+      expect(detectStoreHoursIntent(msg)).toBe(false);
+      expect(detectExplicitWebSearchIntent(msg)).toBe(false);
+      expect(detectToolIntent(msg)?.tool).not.toBe("web_search");
+    }
+  });
+
+  it("planning, timesheet, explicit-search, unrelated-history cases", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, detectExplicitWebSearchIntent, buildSearchQuery } = await import("@/lib/litt-intelligence/tool-executor");
+    for (const msg of [
+      "how many hours of work for this feature",
+      "when does this page open",
+      "when you open the file",
+      "I worked eight hours today; summarize that for my timesheet",
+    ]) {
+      expect(detectStoreHoursIntent(msg)).toBe(false);
+      expect(detectToolIntent(msg)?.tool).not.toBe("web_search");
+    }
+    expect(detectExplicitWebSearchIntent("How many hours is the Louvre open on Sunday? Look it up online.")).toBe(true);
+    expect(detectToolIntent("How many hours is the Louvre open on Sunday? Look it up online.")?.tool).toBe("web_search");
+    const history = [{ role: "user" as const, content: "Tell me about Grand Haven Library" }];
+    expect(buildSearchQuery("will it rain in Rome tomorrow", history)).not.toContain("Grand Haven Library");
+    expect(buildSearchQuery("Is it open tomorrow?", history)).toContain("Grand Haven Library");
+  });
+
+  it("resolves follow-up referent from history", async () => {
+    const { detectToolIntent, buildSearchQuery } = await import("@/lib/litt-intelligence/tool-executor");
+    const history = [
+      { role: "user" as const, content: "Tell me about Grand Haven Library" },
+      { role: "assistant" as const, content: "It is a public library." },
+    ];
+    expect(detectToolIntent("Is it open tomorrow?", history)?.tool).toBe("web_search");
+    expect(buildSearchQuery("Is it open tomorrow?", history)).toContain("Grand Haven Library");
+    expect(buildSearchQuery("What time does it close that day?", history)).toContain("Grand Haven Library");
+  });
+});
+
+describe("round 3 routing matrix", () => {
+  it("calendar words do not steal the referent; named subjects do", async () => {
+    const { buildSearchQuery, hasDanglingReference } = await import("@/lib/litt-intelligence/tool-executor");
+    const history = [{ role: "user" as const, content: "Tell me about Grand Haven Library" }];
+    for (const q of [
+      "What time does it close on Sunday?",
+      "Is it open on Christmas Day?",
+      "What time does it close on Sunday in Michigan?",
+      "Is it open in January?",
+    ]) {
+      expect(hasDanglingReference(q)).toBe(true);
+      expect(buildSearchQuery(q, history)).toContain("Grand Haven Library");
+    }
+    // Named subject in-message: no history splice.
+    expect(hasDanglingReference("Best Buy, does it open early?")).toBe(false);
+    expect(buildSearchQuery("will it rain in Rome tomorrow", history)).not.toContain("Grand Haven Library");
+  });
+
+  it("local source scope beats generic look-up; web directive beats local", async () => {
+    const { detectToolIntent, detectExplicitWebSearchIntent, detectWebSearchIntent } = await import("@/lib/litt-intelligence/tool-executor");
+    for (const q of [
+      "Can you look this up in the project files: the default font size?",
+      "Search the codebase for the retry limit",
+      "Look it up in my docs",
+      "Can you search in the project for the logo color?",
+    ]) {
+      expect(detectExplicitWebSearchIntent(q)).toBe(false);
+      expect(detectWebSearchIntent(q)).toBe(false);
+      expect(detectToolIntent(q)?.tool).not.toBe("web_search");
+    }
+    expect(detectToolIntent("Look it up online: default font size")?.tool).toBe("web_search");
+    expect(detectToolIntent("Search the web for project files examples")?.tool).toBe("web_search");
+  });
+
+  it("physical site/facility hours search; digital site does not", async () => {
+    const { detectStoreHoursIntent, detectToolIntent } = await import("@/lib/litt-intelligence/tool-executor");
+    for (const q of [
+      "What time does the Northside vaccination site open tomorrow?",
+      "What time does the construction site open?",
+      "When does the library close today?",
+      "What time does the clinic open tomorrow?",
+    ]) {
+      expect(detectStoreHoursIntent(q)).toBe(true);
+      expect(detectToolIntent(q)?.tool).toBe("web_search");
+    }
+    for (const q of [
+      "When does my site go live?",
+      "When does the website launch?",
+      "Change the business hours for my website",
+      "How many hours for this project?",
+      "When does the preview open?",
+    ]) {
+      expect(detectStoreHoursIntent(q)).toBe(false);
+      expect(detectToolIntent(q)?.tool).not.toBe("web_search");
+    }
+  });
+});
+
+describe("round 4 page-vs-place matrix", () => {
+  it("facility word modifying a digital artifact does not search", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    for (const q of [
+      "When does my store page open?",
+      "What time does the library app open?",
+      "When does the clinic website launch?",
+      "What are the hours for my shop page?",
+      "When does the restaurant feature go live?",
+      "When does my store website close for maintenance?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q)).toBe(true);
+      expect(detectStoreHoursIntent(q)).toBe(false);
+      expect(detectToolIntent(q)?.tool).not.toBe("web_search");
+    }
+  });
+  it("source attribution to a website still searches (round 5)", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    for (const q of [
+      "What time does the library open according to its website?",
+      "What time does Best Buy open according to its website?",
+      "When does the clinic close per its website?",
+      "What are the store's hours on their website?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q)).toBe(false);
+      expect(detectStoreHoursIntent(q)).toBe(true);
+      expect(detectToolIntent(q)?.tool).toBe("web_search");
+    }
+    // Digital artifact as subject stays Studio even with attribution,
+    // and edits/planning still win over attribution.
+    for (const q of [
+      "When does my store page open according to the analytics page?",
+      "Change the business hours on my website",
+      "How many hours for a website according to your estimate?",
+      "When does the preview open on the website?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q)).toBe(true);
+      expect(detectStoreHoursIntent(q)).toBe(false);
+    }
+  });
+  it("day qualifiers and modal hours edits stay in Studio (round 6)", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    // A day/source preposition before a digital-artifact subject must
+    // not turn the artifact into a source attribution.
+    for (const q of [
+      "What time on Sunday does my store page open?",
+      "When on Monday does the library app close?",
+      "What time on Friday does my shop website launch?",
+      "On Sunday, what time does my store page open?",
+      "What time from Monday does my clinic page open?",
+      "What are the hours on Sunday for my store page?",
+      // Modal edit intent: hours named before the edit verb.
+      "What hours should I set for my store on my website?",
+      "What hours should I put on my website?",
+      "Which opening hours should we list on our site?",
+      "What hours do I set for my store page?",
+      "What hours should be on my website?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(true);
+      expect(detectStoreHoursIntent(q), q).toBe(false);
+      expect(detectToolIntent(q)?.tool, q).not.toBe("web_search");
+    }
+    // Real source attribution and posted-hours questions still search,
+    // including with day qualifiers and non-modal "set".
+    for (const q of [
+      "What time on Sunday does the library open according to its website?",
+      "According to its website, what time does the library open?",
+      "On their website, what time does the store open?",
+      "What hours are set for the library on Sunday?",
+      "What are Best Buy's hours today?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(false);
+      expect(detectStoreHoursIntent(q), q).toBe(true);
+      expect(detectToolIntent(q)?.tool, q).toBe("web_search");
+    }
+  });
+  it("reported hours and page-as-source still search (round 7)", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    // Presentation verbs reporting an external place's hours are
+    // lookups, not edits, when no publishing target is named.
+    for (const q of [
+      "What hours do you show for Best Buy tomorrow?",
+      "What hours do you list for the library on Sunday?",
+      "Which opening hours can you show for the clinic today?",
+      "What hours would you display for Best Buy tomorrow?",
+      // A page named as the source of a place's hours is attribution,
+      // not the artifact whose hours are being asked about.
+      "What are the hours for the library on its contact page?",
+      "What are the hours for Best Buy on its contact page tomorrow?",
+      "What hours are listed for the clinic on its contact page?",
+      "What are the hours for the library from its contact page?",
+      "What are the hours for the museum per its contact page?",
+      "What are the hours for the library in its app?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(false);
+      expect(detectStoreHoursIntent(q), q).toBe(true);
+      expect(detectToolIntent(q)?.tool, q).toBe("web_search");
+    }
+    // Publishing/edit intent still stays in Studio: first-person or
+    // should-modal presentation, an explicit digital target, and
+    // hours FOR the artifact itself.
+    for (const q of [
+      "What hours should I show on my website?",
+      "What hours should we list for our store?",
+      "What hours do you show on my store page?",
+      "Which hours should you display on our site?",
+      "What hours do you show in my app?",
+      "What are the hours for my shop page?",
+      "What are the hours on Sunday for my store page?",
+      "What hours should I set for my store on my website?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(true);
+      expect(detectStoreHoursIntent(q), q).toBe(false);
+      expect(detectToolIntent(q)?.tool, q).not.toBe("web_search");
+    }
+  });
+  it("homepage publishing and in-app registration stay in Studio (round 8)", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    // First-person presentation is publishing intent under any modal,
+    // and homepage / home page / landing page are digital targets.
+    for (const q of [
+      "What hours can we list for our store on the homepage?",
+      "What hours could I show for our shop on the home page?",
+      "Which hours would we display on our landing page?",
+      "What hours do we list for our store?",
+      "What hours can I put on our homepage?",
+      "What are the hours for my homepage?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(true);
+      expect(detectStoreHoursIntent(q), q).toBe(false);
+      expect(detectToolIntent(q)?.tool, q).not.toBe("web_search");
+    }
+  });
+  it("in-app registration state stays in Studio (round 8)", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    // A feature inside the user's own app/site being open or closed
+    // is Studio state, not a live-fact lookup.
+    for (const q of [
+      "Is registration in my app still open today?",
+      "Is signup in my app open tomorrow?",
+      "Is registration on our website still open today?",
+      "When does enrollment in our app close?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(true);
+      expect(detectStoreHoursIntent(q), q).toBe(false);
+      expect(detectToolIntent(q)?.tool, q).not.toBe("web_search");
+    }
+    // External places reported on their homepage / in their app, and
+    // an external subject merely sourced from the user's app, search.
+    for (const q of [
+      "What hours can you list for Best Buy on their homepage tomorrow?",
+      "What hours are listed for the library on its homepage?",
+      "What hours do you show for Best Buy on its homepage tomorrow?",
+      "What hours do you show for Best Buy on its contact page tomorrow?",
+      "Is registration in their app still open today?",
+      "Is the library registration in its app open today?",
+      "What time does Best Buy open according to my app?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(false);
+      expect(detectStoreHoursIntent(q), q).toBe(true);
+      expect(detectToolIntent(q)?.tool, q).toBe("web_search");
+    }
+  });
+  it("possessive physical site phrases search; own digital site stays (round 9)", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    // A possessive must not turn a physical place into the user's
+    // website: "our construction site" is a place that opens, and a
+    // site office is the physical office at such a place.
+    for (const q of [
+      "What time does our construction site open tomorrow?",
+      "When does my job site close today?",
+      "What time does our work site open tomorrow?",
+      "What time does my building site open tomorrow?",
+      "What time does our vaccination site open tomorrow?",
+      "When does our testing site close today?",
+      "What time does our site office open tomorrow?",
+      "Is our construction site open tomorrow?",
+      "What are the hours for our construction site tomorrow?",
+      "What time does our new construction site open tomorrow?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(false);
+      expect(detectStoreHoursIntent(q), q).toBe(true);
+      expect(detectToolIntent(q)?.tool, q).toBe("web_search");
+    }
+    // The user's own digital site state, hours shown on it, and
+    // registration on it stay in Studio; a page ABOUT a physical
+    // site and publishing its hours are Studio work too.
+    for (const q of [
+      "Is our site live tomorrow?",
+      "Is our site open tomorrow?",
+      "What time does our site open tomorrow?",
+      "What are the hours on our site tomorrow?",
+      "Is registration on our website still open today?",
+      "Is registration on our site still open today?",
+      "When does our site go live?",
+      "What hours should we list on our site?",
+      "When does our construction site page open?",
+      "When does our site office page open?",
+      "What time does our construction website open tomorrow?",
+      "What hours should we list for our construction site on our homepage?",
+      "Change the hours for our construction site on my website",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(true);
+      expect(detectStoreHoursIntent(q), q).toBe(false);
+      expect(detectToolIntent(q)?.tool, q).not.toBe("web_search");
+    }
+  });
+  it("physical-site feature on own artifact stays in Studio (round 10)", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    // A physical-site phrase modifying a signup/registration feature
+    // that lives on the user's own website/app is Studio state: the
+    // form is the subject, not the place. Word order varies (feature
+    // before/after the place phrase, location fronted or trailing).
+    for (const q of [
+      "Is the job site signup form on our website still open today?",
+      "Is the construction site registration form on our website open today?",
+      "Is the signup form for the job site on our website still open today?",
+      "When does registration for our construction site close on our website?",
+      "Is the job site signup form still open on our website today?",
+      "On our website, is the construction site registration form still open today?",
+      "When does the vaccination site appointment form on my app close?",
+      "Is the site office signup form on our website open today?",
+      "What hours are listed for the job site signup on our website?",
+      "On our homepage, what hours are shown for our construction site?",
+      "Is the testing site booking form in our app open today?",
+      "When does enrollment for the work site close in my app?",
+      "Is our building site application form on our homepage live today?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(true);
+      expect(detectStoreHoursIntent(q), q).toBe(false);
+      expect(detectToolIntent(q)?.tool, q).not.toBe("web_search");
+    }
+    // The place itself as subject still searches, even when the
+    // user's website is named as the reporting source, and a feature
+    // on someone else's artifact (or with no own artifact) searches.
+    for (const q of [
+      "What time does our construction site open tomorrow?",
+      "What time does our construction site open according to our website?",
+      "Is our construction site still open today according to our website?",
+      "On our website, what time does our construction site open tomorrow?",
+      "What time does our website say our construction site opens tomorrow?",
+      "What are the hours for our construction site according to our website?",
+      "Is the job site signup form on their website still open today?",
+      "Is registration for the construction site in their app open today?",
+      "Is the job site signup form still open today?",
+      "What are opening hours at our job site tomorrow?",
+      "Is the construction site signup on its website open today?",
+      "Is our work site open now?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(false);
+      expect(detectStoreHoursIntent(q), q).toBe(true);
+      expect(detectToolIntent(q)?.tool, q).toBe("web_search");
+    }
+  });
+  it("physical site as location/subject searches despite own-artifact words (round 11)", async () => {
+    const { detectStoreHoursIntent, detectToolIntent, isNonSearchHoursQuestion } = await import("@/lib/litt-intelligence/tool-executor");
+    for (const q of [
+      "What are the working hours on our construction site tomorrow?",
+      "What are the hours on our job site tomorrow?",
+      "Is registration on the vaccination site still open today?",
+      "Is in-person registration at our vaccination site open today?",
+      "Is registration on our vaccination site still open today?",
+      "What time does our website say the construction site will actually open tomorrow?",
+      "What time does our website say our construction site will open tomorrow?",
+      "What time does our homepage say the job site actually closes today?",
+      "On our website, what time will the construction site actually open tomorrow?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(false);
+      expect(detectStoreHoursIntent(q), q).toBe(true);
+      expect(detectToolIntent(q)?.tool, q).toBe("web_search");
+    }
+    for (const q of [
+      "Is the job site signup form on our website still open today?",
+      "What hours are listed for the job site signup on our website?",
+      "On our homepage, what hours are shown for our construction site?",
+      "Is registration on our site still open today?",
+      "What are the hours on our site tomorrow?",
+    ]) {
+      expect(isNonSearchHoursQuestion(q), q).toBe(true);
+      expect(detectStoreHoursIntent(q), q).toBe(false);
+      expect(detectToolIntent(q)?.tool, q).not.toBe("web_search");
+    }
+  });
+  it("bare facility still searches", async () => {
+    const { detectStoreHoursIntent, detectToolIntent } = await import("@/lib/litt-intelligence/tool-executor");
+    for (const q of [
+      "When does my store open tomorrow?",
+      "What time does the library close today?",
+      "When does the clinic open?",
+      "What time does the Northside vaccination site open tomorrow?",
+    ]) {
+      expect(detectStoreHoursIntent(q)).toBe(true);
+      expect(detectToolIntent(q)?.tool).toBe("web_search");
+    }
   });
 });

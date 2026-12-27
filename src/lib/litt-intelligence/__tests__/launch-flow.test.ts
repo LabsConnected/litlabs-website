@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { runLaunchFlow, type LaunchFlowOptions } from "@/lib/litt-intelligence/launch-flow";
 import { registerInternalTools, toolRegistry } from "@/lib/litt-intelligence/tool-registry";
 import type { WorkspaceTransport } from "@/lib/litt-intelligence/workspace-transport";
-import type { AgentLoopResult } from "@/lib/litt-intelligence/agent-loop-v2";
+import { fitBrainToOfferedTools, type AgentLoopResult } from "@/lib/litt-intelligence/agent-loop-v2";
 import type { BuildFixLoopResult } from "@/lib/litt-intelligence/build-fix-loop";
 import { recordActionEventActivity } from "@/lib/action-runtime";
 import { _resetProviderHealthForTests } from "@/lib/litt-intelligence/provider-registry";
@@ -38,6 +38,46 @@ describe("static approval preview", () => {
     expect(runAgentLoop.mock.calls[1][2].isStaticWorkspace).toBe(true);
     expect(transport.startPreview).not.toHaveBeenCalled();
     expect(transport.getPreviewStatus).not.toHaveBeenCalled();
+  });
+  it("forwards brainBlock to every agent-loop pass so Brain trimming can run (PR #1378 round 5)", async () => {
+    const transport = createMockTransport({
+      listFiles: vi.fn().mockResolvedValue({ entries: [{ name: "index.html", type: "file" }] }),
+      readFile: vi.fn().mockResolvedValueOnce({ content: "", size: 0 }).mockResolvedValueOnce({ content: "", size: 0 }).mockResolvedValue({ content: "<html>Repaired site</html>", size: 28 }),
+    });
+    const runAgentLoop = vi.fn().mockResolvedValue(successAgentResult());
+    const brainBlock = "BRAIN-CONTEXT\n\n";
+    const result = await runLaunchFlow(makeOptions({
+      transport, runAgentLoop, isStaticWorkspace: true,
+      systemPrompt: brainBlock + "base prompt", brainBlock,
+    }));
+    expect(result.success).toBe(true);
+    expect(runAgentLoop).toHaveBeenCalledTimes(2);
+    for (const call of runAgentLoop.mock.calls) {
+      expect(call[2].brainBlock).toBe(brainBlock);
+      expect(call[2].systemPrompt).toContain(brainBlock);
+    }
+  });
+  it("guarded build runs keep the full Brain block; unguarded runs trim to the free lane (round 6)", () => {
+    // Base + tools alone cross the 7,400-token target but stay under
+    // Groq hard admission, so the unguarded fit drops Brain entirely.
+    const brainBlock = "B".repeat(6000);
+    const messages = [{ role: "user" as const, content: "x".repeat(20000) }];
+    const tools = [{
+      id: "files.write", name: "files.write", description: "d".repeat(8000),
+      inputSchema: { type: "object", properties: {} },
+    }] as never[];
+    const unguarded = { systemPrompt: brainBlock + "base", brainBlock };
+    fitBrainToOfferedTools(unguarded, messages, tools);
+    expect(unguarded.systemPrompt).not.toContain(brainBlock);
+    // A guarded build run requires a proven file writer, which
+    // excludes both Groq models (the only per-request-ceiling lane),
+    // so trimming would only starve the eligible writer.
+    const guarded = {
+      systemPrompt: brainBlock + "base", brainBlock,
+      buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
+    };
+    fitBrainToOfferedTools(guarded, messages, tools);
+    expect(guarded.systemPrompt).toContain(brainBlock);
   });
   it("verifies index.html without starting or polling a dev server", async () => {
     const { ensureProjectPreviewReady } = await import("@/lib/litt-intelligence/launch-flow");

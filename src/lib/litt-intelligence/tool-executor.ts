@@ -523,7 +523,7 @@ const EXPLICIT_SEARCH_PATTERNS = [
   // Larry 2026-12-13: plain spoken search asks are explicit too.
   // "can you search up the nearest dog groomer" must run the search
   // tool, never reach a model that refuses live search.
-  /\b(?:can|could)\s+you\s+(?:search|google|look\s+up|find)\b/i,
+  /\b(?:can|could)\s+you\s+(?:search|google|look\s+(?:it\s+|this\s+|that\s+)?up|online|find)\b/i,
   /\bsearch\s+up\b/i,
   /\b(?:nearest|closest)\b/i,
   // Local places (Larry 2026-12-13: never invent locations): any
@@ -541,7 +541,37 @@ const EXPLICIT_SEARCH_PATTERNS = [
  * tool: if they said to search, we search — even when the question is
  * about the weather.
  */
+/**
+ * Explicit LOCAL source scope (PR #1378 round 3 audit): "look this up
+ * in the project files", "search the codebase", "check in my docs".
+ * The named source wins over generic look-up/search verbs — only an
+ * explicit WEB directive (web/internet/online/google) overrides it.
+ * Matrix: look up online = web; look up in project = local; search
+ * the web for X = web even if X mentions project files.
+ */
+export function hasLocalScopeLookup(message: string): boolean {
+  return (
+    /\b(?:in|from|inside|within|through)\s+(?:the\s+|my\s+|this\s+|our\s+)?(?:project(?:\s+files?)?|codebase|repo(?:sitory)?|workspace|files?|code|docs?|documentation|memory|brain|notes?)\b/i.test(message) ||
+    /\b(?:search|look(?:\s+\w+)?\s+up|check|find|grep)\b[^?]*\b(?:project\s+files?|codebase|repository)\b/i.test(message)
+  );
+}
+
+const EXPLICIT_WEB_DIRECTIVE =
+  /\b(?:search\s+(?:the\s+)?(?:web|internet|online)|web\s+search|google\b|online|on\s+the\s+(?:web|internet))\b/i;
+
 export function detectExplicitWebSearchIntent(message: string): boolean {
+  if (hasLocalScopeLookup(message) && !EXPLICIT_WEB_DIRECTIVE.test(message)) {
+    return false;
+  }
+  // "hours for" is an explicit-search pattern, but planning / website-edit /
+  // Studio-UI hours questions are not searches ("How many hours for this
+  // project?"). A real search directive still wins.
+  if (
+    isNonSearchHoursQuestion(message) &&
+    !/\b(search|google|look\s+(?:it\s+|this\s+|that\s+)?up|online)\b/i.test(message)
+  ) {
+    return false;
+  }
   return EXPLICIT_SEARCH_PATTERNS.some((re) => re.test(message));
 }
 
@@ -556,10 +586,248 @@ export function extractWeatherDayOffset(message: string): number {
   return 0;
 }
 
+/**
+ * Store/business hours are live facts (Larry, 2026-12-26: "what time
+ * does Best Buy open tomorrow" fell through to the free model lanes,
+ * which failed the whole turn instead of searching). Route them to
+ * web search deterministically, like weather/time.
+ */
+/**
+ * Hours questions that are NOT store-hours lookups (PR #1378 review):
+ * planning estimates ("How many hours for a simple one-page website?"),
+ * website-content edits ("Change the business hours for my website"),
+ * and Studio UI ("When does the preview open?").
+ */
+// Physical "site" compounds (round 9): a construction/job/work/
+// building/vaccination/testing site is a place, and a site office is
+// the physical office at one — never the user's website, even with a
+// possessive ("our construction site"). A digital noun right after
+// the phrase ("our construction site page") names an artifact about
+// the place instead, so it is excluded here and handled below.
+const PHYSICAL_SITE_PHRASE =
+  /\b(?:(?:vaccination|testing|construction|job|work|building)\s+site|site\s+office)\b(?!\s+(?:page|website|web\s?site|homepage|app)\b)/;
+const PHYSICAL_FACILITY = new RegExp(
+  `${PHYSICAL_SITE_PHRASE.source}|\\b(?:clinic|library|store|shop|restaurant|cafe|museum|park|office|pharmacy|school|church|gym|pool|cent(?:er|re)|station|airport|hospital|market|branch|location|facility|building|salon|bakery|diner|bar|hotel|motel|theat(?:er|re)|cinema|bank|post\\s+office|fire\\s+station|police\\s+station)\\b`,
+);
+
+export function isNonSearchHoursQuestion(message: string): boolean {
+  const lower = message.toLowerCase().replace(/\bhome\s?page\b/g, "homepage");
+  // Hard non-search classes first: planning estimates, timesheets,
+  // content edits, and unambiguous Studio-UI artifacts.
+  if (
+    /\bhow many hours\b/.test(lower) ||
+    /\bhow long\b[^?]*\b(take|build|make|create|develop|design)\b/.test(lower) ||
+    /\b(change|update|edit|set|add|remove|fix)\b[^?]*\bhours\b/.test(lower) ||
+    // Modal edit intent with hours named first (round 6): "What
+    // hours should I set for my store on my website?" is a Studio
+    // edit, not a lookup. Non-modal "hours are set for the library"
+    // still searches below. Presentation verbs (show/list/display)
+    // are edits only with publishing intent (round 7): first-person under any modal
+    // ("What hours can we list for our store on the homepage?") or an
+    // explicit digital target ("show on my store page"). Reporting
+    // an external place's hours ("What hours do you show for Best
+    // Buy tomorrow?") is a lookup.
+    /\bhours\b[^?]*\b(?:should|do|can|could|would)\s+(?:i|we|you)\s+(?:set|put|change|update|edit|add|use)\b/.test(lower) ||
+    /\bhours\b[^?]*\b(?:should|do|can|could|would)\s+(?:i|we)\s+(?:show|list|display)\b/.test(lower) ||
+    /\bhours\b[^?]*\b(?:should|do|can|could|would)\s+(?:i|we|you)\s+(?:show|list|display)\b[^?]*\b(?:on|in)\s+(?:my|our|the|this)\s+(?:[a-z'-]+\s+){0,2}?(?:website|web\s?site|homepage|page|app|site|project)\b/.test(lower) ||
+    /\bhours\b[^?]*\bshould\s+be\s+(?:on|in|for)\b[^?]*\b(?:website|web\s?site|homepage|page|app|site)\b/.test(lower) ||
+    /\bwhen\s+(?:you|i|we)\s+(?:open|close)\b/.test(lower) ||
+    /\b(?:i|we)\s+worked\b[^?]*\bhours\b/.test(lower) ||
+    /\bhours\b[^?]*\b(?:timesheet|worked)\b/.test(lower) ||
+    /\btimesheet\b/.test(lower) ||
+    /\b(preview|board|chat|panel|window|button|deploy|terminal|files?|code)\b[^?]*\b(open|opens|close|closes)\b/.test(lower) ||
+    /\b(open|close)\b[^?]*\b(preview|board|panel|window|terminal)\b/.test(lower)
+  ) {
+    return true;
+  }
+  // Digital-artifact subject adjacency (round 6): the artifact noun
+  // directly carries the open/close/launch verb — "my store page
+  // open", "the library app close", "feature go live" — or the hours
+  // are FOR the artifact ("hours on Sunday for my store page"). This
+  // must run BEFORE source attribution: a day qualifier ("What time
+  // on Sunday does my store page open?") otherwise lets the
+  // attribution pattern consume "on Sunday ... page" and hide the
+  // artifact subject. Attribution digital nouns carry no such verb
+  // ("according to its website"), so real lookups still search.
+  const adjacency = lower.match(
+    /\b(?:homepage|page|website|web\s?site|app|feature|project)\s+(?:go\s+)?(?:open|opens|close|closes|launch|launches|live)\b/,
+  );
+  if (
+    // "registration in its app open" — the app is a location for an
+    // external feature, not the subject; attribution below searches.
+    // Own-app state is handled by the my/our block after this.
+    (adjacency?.index !== undefined &&
+      !/\b(?:in|on)\s+(?:its|their)\s*$/.test(lower.slice(0, adjacency.index))) ||
+    // Hours FOR the artifact: the artifact noun is the object of
+    // "for" ("hours for my shop page"). A longer for-phrase ending
+    // in a source clause ("hours for the library on its contact
+    // page", round 7) names the place first and the page only as
+    // where its hours are reported — attribution below searches.
+    /\bhours\b[^?]*\bfor\s+(?:(?:my|our|the|this)\s+)?(?:[a-z'-]+\s+){0,2}?(?:homepage|page|app|feature|project)\b/.test(lower)
+  ) {
+    return true;
+  }
+  // Physical-site phrase vs own artifact (rounds 9-10): the phrase
+  // alone does not decide — the SUBJECT does. "Our construction site
+  // open" is a place that opens and searches, but "the job site
+  // signup form on our website still open" asks about a feature on
+  // the user's own artifact and stays in Studio. Order: feature /
+  // hours located on the own artifact first, then the place as
+  // subject, then generic own-artifact state, then any remaining
+  // physical phrase.
+  // Bare "site" is digital only when it is not the noun of a
+  // physical compound: "hours on our site" stays in Studio, but
+  // "hours on our construction site" and "registration on our
+  // vaccination site" name places and search (round 11).
+  const OWN_ARTIFACT =
+    "(?:app|website|web\\s?site|homepage|page|project|(?:(?<!vaccination\\s)(?<!testing\\s)(?<!construction\\s)(?<!job\\s)(?<!work\\s)(?<!building\\s)site(?!\\s+office\\b)))";
+  const FEATURE =
+    "(?:signup|sign-up|registration|enrollment|appointment|booking|application|form)";
+  // Feature located on the own artifact, either order: "signup form
+  // on our website", "registration for our construction site close
+  // on our website", "on our website, is the registration form
+  // open". Their/its artifacts never match the my/our possessive.
+  if (
+    new RegExp(
+      `\\b${FEATURE}\\b[^?]*\\b(?:in|on)\\s+(?:my|our)\\s+(?:[a-z'-]+\\s+){0,2}?${OWN_ARTIFACT}\\b`,
+    ).test(lower) ||
+    new RegExp(
+      `\\b(?:in|on)\\s+(?:my|our)\\s+(?:[a-z'-]+\\s+){0,2}?${OWN_ARTIFACT}\\b[^?]*\\b${FEATURE}\\b[^?]*\\b(?:open|opens|close|closes|live|hours)\\b`,
+    ).test(lower) ||
+    // Hours shown on the own artifact, either order: "hours listed
+    // for the job site signup on our website", "on our homepage,
+    // what hours are shown for our construction site". An explicit
+    // source clause ("hours for our construction site according to
+    // our website") has no in/on location and still searches below.
+    new RegExp(
+      `\\bhours\\b[^?]*\\b(?:in|on)\\s+(?:my|our)\\b[^?]*${OWN_ARTIFACT}\\b`,
+    ).test(lower) ||
+    new RegExp(
+      `\\b(?:in|on)\\s+(?:my|our)\\s+(?:[a-z'-]+\\s+){0,2}?${OWN_ARTIFACT}\\b[^?]*\\bhours\\b`,
+    ).test(lower)
+  ) {
+    return true;
+  }
+  // Place as subject: the physical phrase itself carries the
+  // open/close verb (allowing still/now/will/is between), or the
+  // hours are FOR the place with no own-artifact location above.
+  // This beats generic own-artifact state so a reporting source
+  // ("what time does our website say our construction site opens",
+  // "on our website, what time does our construction site open")
+  // still searches.
+  if (
+    new RegExp(
+      `${PHYSICAL_SITE_PHRASE.source}\\s+(?:(?:still|now|will|is|are|actually|really|going\\s+to)\\s+){0,3}(?:open|opens|opening|close|closes|closing|hours)\\b`,
+    ).test(lower) ||
+    new RegExp(
+      `\\bhours\\b[^?]*\\bfor\\s+(?:(?:my|our|the|this)\\s+)?(?:[a-z'-]+\\s+){0,2}?${PHYSICAL_SITE_PHRASE.source}`,
+    ).test(lower)
+  ) {
+    return false;
+  }
+  // Own-artifact state (round 8): a feature inside the user's own
+  // app/site being open or closed ("Is registration in my app still
+  // open today?") is Studio state. This must run BEFORE source
+  // attribution, which otherwise reads "in my app" as a reporting
+  // source and searches. An explicit source clause ("according to
+  // my app, when does Best Buy open?") is excluded and still
+  // searches via attribution below. A match whose artifact noun is
+  // the "site" of a physical compound ("our construction site
+  // open", "our site office open") names the place, not the
+  // website, so it never counts as own-artifact state.
+  const ownArtifactMatches = lower.matchAll(
+    /\b(?:my|our)\s+(?:([a-z'-]+)\s+)?(?:([a-z'-]+)\s+)?(app|website|web\s?site|homepage|page|site|project|feature)\b[^?]*\b(?:open|opens|close|closes|live|hours)\b/g,
+  );
+  for (const match of ownArtifactMatches) {
+    const [, firstWord, secondWord, artifact] = match;
+    const modifier = secondWord ?? firstWord;
+    const isPhysicalSiteArtifact =
+      artifact === "site" &&
+      (/\b(?:vaccination|testing|construction|job|work|building)$/.test(
+        modifier ?? "",
+      ) ||
+        /^\s+office\b/.test(lower.slice(match.index + match[0].indexOf("site") + 4)));
+    if (
+      !isPhysicalSiteArtifact &&
+      !/\b(?:according to|per)\s*$/.test(lower.slice(0, match.index))
+    ) {
+      return true;
+    }
+  }
+  // Any remaining physical phrase is a place until proven digital
+  // (round 9): "opening hours at our construction site" searches.
+  if (PHYSICAL_SITE_PHRASE.test(lower)) return false;
+  // Source attribution (round 5): "What time does the library open
+  // according to its website?" — the website only REPORTS the hours;
+  // the place opens. When the digital noun appears only inside an
+  // attribution clause (according to / on / from ... website/page/app)
+  // and the subject before it names no digital artifact, this is a
+  // live-fact lookup, not a Studio question. Hard classes above
+  // (edits, planning, preview) still win.
+  const attribution = lower.match(
+    /\b(?:according to|per|on|from|in)\b[^?]*\b(?:website|web\s?site|homepage|page|app)\b/,
+  );
+  if (
+    attribution?.index !== undefined &&
+    !/\b(?:homepage|page|website|web\s?site|app|feature|project)\b/.test(
+      lower.slice(0, attribution.index),
+    )
+  ) {
+    return false;
+  }
+  // Digital-artifact subject (round 4): a facility word MODIFYING a
+  // page/website/app/feature/project names the artifact, not the
+  // place — "When does my store page open?", "library app hours",
+  // "clinic website launch" are Studio questions. This must run
+  // BEFORE the physical override, or "store" steals the turn into
+  // web search. A bare facility ("when does the store open") has no
+  // digital noun and still searches below.
+  if (
+    /\b(?:homepage|page|website|app|feature|project)\b[^?]*\b(open|opens|close|closes|launch|live|hours)\b/.test(lower) ||
+    /\bhours\b[^?]*\b(?:homepage|page|website|app|feature|project)\b/.test(lower) ||
+    /\b(?:open|close|launch)\b[^?]*\b(?:homepage|page|website|app|feature|project)\b/.test(lower)
+  ) {
+    return true;
+  }
+  // Physical place override (round 3): "the Northside vaccination
+  // site", "the library", "construction site" are live-fact lookups,
+  // never Studio artifacts — even though "site" also names a website.
+  if (PHYSICAL_FACILITY.test(lower)) return false;
+  return (
+    /\bhours\b[^?]*\b(my|the|this)\s+(website|homepage|page|project|app)\b/.test(lower) ||
+    // "site" is digital only with digital context: possessive, launch
+    // verbs, or web vocabulary. Bare "the site open tomorrow" is a
+    // place until proven digital.
+    /\bhours\b[^?]*\bmy\s+(?:web)?site\b/.test(lower) ||
+    /\b(my|our)\s+(?:web)?site\b[^?]*\b(open|opens|close|closes|launch|live)\b/.test(lower) ||
+    /\b(?:web)?site\b[^?]*\b(?:go(?:es)?\s+live|launch(?:es)?|deploy(?:s|ed)?|publish(?:es|ed)?)\b/.test(lower) ||
+    /\b(homepage|page|website|app|feature|project)\b[^?]*\b(open|opens|close|closes)\b/.test(lower)
+  );
+}
+
+export function detectStoreHoursIntent(message: string): boolean {
+  const lower = message.toLowerCase();
+  if (isNonSearchHoursQuestion(message)) return false;
+  if (/\b(code|function|bug|error|build|deploy|component|typescript|python|node)\b/.test(lower)) return false;
+  return (
+    /\b(what time|when)\b[^?]*\b(open|opens|opening|close|closes|closing)\b/.test(lower) ||
+    /\b(hours|opening hours|business hours)\b[^?]*\b(for|at|of)\b/.test(lower) ||
+    // Possessive: "What are Best Buy's hours today?"
+    /['’]s\s+(?:opening\s+|business\s+)?hours\b/.test(lower) ||
+    // Fragment: "Best Buy hours tomorrow" / "library hours today"
+    /\bhours\b[^?]*\b(today|tomorrow|tonight|now|this weekend)\b/.test(lower) ||
+    /\bis\b[^?]*\bopen\b[^?]*\b(now|today|tomorrow|tonight)\b/.test(lower) ||
+    // Follow-up: "What time does it close that day?"
+    /\bwhat time does it\b[^?]*\b(open|close)\b/.test(lower)
+  );
+}
+
 export function detectWebSearchIntent(message: string): boolean {
   const lower = message.toLowerCase();
   // Don't fire for weather queries (those are handled by weather tool)
   if (WEATHER_KEYWORDS.some((kw) => lower.includes(kw))) return false;
+  if (hasLocalScopeLookup(message) && !EXPLICIT_WEB_DIRECTIVE.test(message)) return false;
+  if (detectStoreHoursIntent(message)) return true;
   // Don't fire for coding/project queries
   if (/\b(code|function|bug|error|build|deploy|component|typescript|python|node)\b/i.test(lower)) return false;
   return WEB_SEARCH_KEYWORDS.some((kw) => lower.includes(kw));
@@ -602,12 +870,35 @@ const REFERENCE_PRONOUN = /\b(it|its|that|this)\b/i;
  * pronoun ("…for Grand Haven State Park…and where you found it") — its
  * query must be built from its own words alone.
  */
+const CALENDAR_WORDS =
+  /\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December|Christmas|Thanksgiving|Easter|Halloween|Day|Eve|Year)\b/g;
+
 export function hasDanglingReference(message: string): boolean {
   const trimmed = message.trim();
   if (trimmed.length >= 80) return false;
   if (!REFERENCE_PRONOUN.test(trimmed)) return false;
-  const withoutFirstWord = trimmed.replace(/^\S+\s+/, "");
-  if (/[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+/.test(withoutFirstWord)) return false;
+  if (/\b(rain|raining|snow|snowing|weather|forecast|temperature|sunny|cloudy)\b/i.test(trimmed)) return false;
+  // Calendar words are capitalized but name WHEN, not WHAT (round 3:
+  // "What time does it close on Sunday?" dropped Grand Haven Library
+  // because Sunday read as a proper-noun subject). Strip them before
+  // the proper-noun check; same for the pronoun "I".
+  const withoutCalendar = trimmed.replace(CALENDAR_WORDS, " ").replace(/\bI\b/g, " ");
+  const pronounIdx = withoutCalendar.search(REFERENCE_PRONOUN);
+  const beforePronoun = withoutCalendar.slice(0, pronounIdx).replace(/^\S+\s+/, "");
+  // A proper noun BEFORE the pronoun names the subject in-message
+  // ("Best Buy — does it open early?"); one after it is a modifier
+  // (place/day) and the pronoun still leans on history.
+  if (/[A-Z][a-z]+/.test(beforePronoun)) return false;
+  const afterPronoun = withoutCalendar.slice(pronounIdx).replace(/^\S+\s+/, "");
+  // Pronoun-subject live-fact questions dangle even with a trailing
+  // place modifier ("does it close on Sunday in Michigan?").
+  if (/\b(?:it|that|this)\b[^?]*\b(?:open|opens|close|closes|hours|phone|address|located|costs?|price)\b/i.test(trimmed)) {
+    return true;
+  }
+  // Any other proper noun names its own subject — including
+  // single-word places ("will it rain in Rome tomorrow" is already
+  // weather-guarded; "is that near Rome?" names Rome).
+  if (/[A-Z][a-z]+/.test(afterPronoun)) return false;
   return true;
 }
 
