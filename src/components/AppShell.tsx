@@ -549,14 +549,13 @@ function TopBar() {
             routes — it showed as a clipped sliver stacked over the
             Studio's own slim top row. The mark stays on desktop
             Studio and on every other route at every width.
-            lg:hidden added 2026-12-27 (piece 1 of the approved
-            redesign — "logo once top-left, no old top bar competing
-            with it"): CommandStudioNav's own rail (hidden below
-            1024px, same as `lg:`) now carries the brand mark at
-            that width, so this one steps aside there instead of
-            showing a second logo. Still the only logo in the
-            768-1023px gap, where the rail doesn't render yet. */}
-        <div className={isStudio ? "hidden md:block lg:hidden" : undefined}>
+            2026-12-27 (approved-redesign port): CommandStudioNav's
+            sidebar (the real visual reference, not the old icon-rail)
+            carries NO logo at all — the prototype's logo lives only
+            in the top bar, once, top-left. This is that one logo;
+            the earlier same-day `lg:hidden` experiment assumed the
+            rail would carry its own and has been reverted. */}
+        <div className={isStudio ? "hidden md:block" : undefined}>
           <BrandLogo
             href="/studio"
             size={28}

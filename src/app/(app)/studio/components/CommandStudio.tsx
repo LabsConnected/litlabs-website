@@ -5146,6 +5146,14 @@ function CommandStudioContent() {
           active={destination}
           onSelect={setDestination}
           onSelectMoreMode={setMoreMode}
+          onSelectStage={(stage) => { setDestination("studio"); setStudioMode(stage); }}
+          projectId={boardProjectId}
+          projectName={displayProjectName}
+          onSelectProject={handleSelectProject}
+          onCreateProject={openProjectNameDialog}
+          onDeleteProject={handleDeleteProject}
+          onNewChat={() => { void conversation.createConversation({ forceNew: true }); }}
+          onSummonBoardPanel={summonBoardPanel}
         />
         {viewportTier === null && destination === "studio" ? (
           // First paint before the viewport tier resolves (Studio

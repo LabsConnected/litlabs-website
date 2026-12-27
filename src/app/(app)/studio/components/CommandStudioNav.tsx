@@ -1,302 +1,446 @@
 "use client";
 
-import { useEffect, useState } from "react";
+/**
+ * CommandStudioNav — the Studio sidebar (approved-prototype port, piece 2).
+ *
+ * Ported from the approved visual reference (ChatGPT Sites prototype,
+ * build 33891adec — "LiTT Studio · Prototype"), structure and copy
+ * matched as closely as the real backend allows. This is NOT the old
+ * destination icon-rail restyled: it's a different information
+ * architecture — a workspace/project browser + quick launcher, not a
+ * Studio/Create/Assets/Agents/Missions/More icon switcher. The logo
+ * does NOT live here (the prototype's collapsed rail carries no logo
+ * at all) — it lives once in the unified top bar instead.
+ *
+ * Every entry here is wired to real, already-shipped functionality:
+ * - Projects: GET/DELETE /api/studio-projects (same endpoints
+ *   StudioProjectPicker already uses elsewhere in this app).
+ * - Workspace stages (Preview/Images/Files/Code): the existing Studio
+ *   stage surfaces (studioMode preview/media/files/code) — "Images"
+ *   is the real Media stage (MediaUtilityDock), labeled "Images" per
+ *   Larry's explicit naming even though the panel itself handles
+ *   broader media than images alone (flagged, not silently renamed
+ *   into a false claim).
+ * - More: Assets (real Asset Lake panel, GET /api/assets), Agents
+ *   (real crew-management page), Missions (real workflow builder),
+ *   Browser, Terminal, Deploy — all pre-existing, all real.
+ *
+ * Nothing here is a placeholder. If a future entry has no real
+ * backing, it must say so in its own label/description, not pretend.
+ */
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  Plus,
+  Search,
   LayoutGrid,
-  Shapes,
-  FolderOpen,
-  Bot,
-  MoreHorizontal,
-  MessageSquare,
-  Eye,
-  Puzzle,
-  Network,
-  Terminal,
-  X,
   Settings as SettingsIcon,
-  Plug,
-  Inbox,
   PanelLeftClose,
-  PanelLeftOpen,
+  Eye,
+  ImageIcon,
+  FolderOpen,
+  Code2,
+  Globe,
+  Terminal,
+  Rocket,
+  FolderKanban,
+  Bot,
+  Network,
+  Trash2,
+  Loader2,
+  Inbox,
+  Puzzle,
 } from "lucide-react";
+import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { useWallet } from "@/context/WalletContext";
 import { getWalletDisplay } from "@/lib/wallet-display";
-import { BrandLogo } from "@/components/branding/BrandLogo";
+import { isManagedSourceType } from "@/lib/projects/project-source";
 import type {
   StudioDestination,
   MoreMode,
 } from "../lib/studio-destinations";
 
-interface NavItem {
-  id: StudioDestination;
-  label: string;
-  icon: typeof LayoutGrid;
+export type StudioWorkspaceStage = "preview" | "media" | "files" | "code";
+
+interface SidebarProject {
+  id: string;
+  name: string;
+  sourceType?: string;
+  legacy?: boolean;
+  system?: boolean;
 }
 
-const NAV_ITEMS: NavItem[] = [
-  { id: "studio", label: "Studio", icon: LayoutGrid },
-  { id: "create", label: "Create", icon: Shapes },
-  { id: "assets", label: "Assets", icon: FolderOpen },
-  { id: "agents", label: "Agents", icon: Bot },
-  { id: "missions", label: "Missions", icon: Network },
-  { id: "more", label: "More", icon: MoreHorizontal },
-];
-
-const MORE_MODES: { id: MoreMode; label: string; icon: typeof Puzzle; group: string }[] = [
-  { id: "leads", label: "Leads", icon: Inbox, group: "Business" },
-  { id: "plugins", label: "Plugins", icon: Puzzle, group: "Extensions" },
-  { id: "clibridge", label: "CLI Bridge", icon: Terminal, group: "Developer" },
-];
-
-/**
- * CommandStudioNav — clean icon rail (56px wide), labels only when expanded.
- *
- * Compact vertical icon rail with calm purple active coloring (no
- * indicator bar), soft purple hover treatment, and a plan/usage footer
- * pill. The "More" destination opens a drawer of secondary tools.
- */
 export default function CommandStudioNav({
   active,
   onSelect,
   onSelectMoreMode,
+  onSelectStage,
+  projectId,
+  projectName,
+  onSelectProject,
+  onCreateProject,
+  onDeleteProject,
+  onNewChat,
+  onSummonBoardPanel,
 }: {
   active: StudioDestination;
   onSelect: (dest: StudioDestination) => void;
+  /** The "more" destination's business sub-modes (Leads/Plugins/CLI
+      Bridge) — a different concept than the Board tools below, kept
+      reachable even though the prototype doesn't show them. */
   onSelectMoreMode?: (mode: MoreMode) => void;
+  /** Switches the current Studio stage surface (Preview/Images/Files/Code). */
+  onSelectStage: (stage: StudioWorkspaceStage) => void;
+  projectId: string | null;
+  projectName: string | null;
+  onSelectProject: (projectId: string) => void;
+  onCreateProject?: () => void;
+  onDeleteProject?: (projectId: string) => void;
+  onNewChat?: () => void;
+  /** Opens a Board panel (Browser/Terminal/Deploy) — the same
+      summonBoardPanel the Board's own 7-tool strip calls. */
+  onSummonBoardPanel?: (id: "browser" | "terminal" | "deploy") => void;
 }) {
-  const [moreOpen, setMoreOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  // Rail state persists after reload (prototype port slice 1).
-  // Desktop only: hidden below 1024px (Tailwind `lg`), where the
-  // mobile top bar's drawer closes/reopens instead of collapsing to
-  // a rail — matching the `boardNarrow`/`viewportTier` cutoff used
-  // throughout CommandStudio.tsx, so the rail and the mobile chrome
-  // never both show at the same width.
+  const [query, setQuery] = useState("");
+  const { getToken } = useClerkAuth();
+  // getToken isn't guaranteed to be a stable reference across renders
+  // (the auth context may hand back a fresh closure each time) — a ref
+  // lets the project-list effect read the latest one without
+  // depending on it, so it doesn't refetch on every unrelated render.
+  const getTokenRef = useRef(getToken);
+  useEffect(() => { getTokenRef.current = getToken; }, [getToken]);
+
+  // Desktop rail state persists after reload; phone navigation starts
+  // closed — matches the approved prototype's own Settings copy
+  // verbatim ("Desktop rail state is saved after reload. Phone
+  // navigation starts closed"). Phone never mounts this component at
+  // all (hidden below lg — see the nav's className), so there is
+  // nothing further to do for the phone half of that rule here.
   useEffect(() => {
     try { setExpanded(window.localStorage.getItem("litt-studio-nav-expanded") === "1"); } catch {}
   }, []);
   useEffect(() => {
     try { window.localStorage.setItem("litt-studio-nav-expanded", expanded ? "1" : "0"); } catch {}
   }, [expanded]);
-  // FR-054: render through the one shared wallet formatter — the raw
-  // numeric balance alone flashed "0" before /api/wallet resolved and
-  // never showed the billing-exempt "DEV ∞" the other surfaces show.
+
+  // Real project list — same GET /api/studio-projects endpoint
+  // StudioProjectPicker already uses. Loaded once on mount and
+  // refetched when a project is created/deleted/renamed elsewhere,
+  // via the same `studio:project-renamed`-style pattern is overkill
+  // here; a manual refresh tick covers it instead.
+  const [projects, setProjects] = useState<SidebarProject[]>([]);
+  const [loadingProjects, setLoadingProjects] = useState(true);
+  const [projectsError, setProjectsError] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingProjects(true);
+    void (async () => {
+      try {
+        const token = await getTokenRef.current?.();
+        const response = await fetch("/api/studio-projects", {
+          cache: "no-store",
+          credentials: "include",
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          signal: AbortSignal.timeout(15000),
+        });
+        const payload = (await response.json().catch(() => null)) as
+          | { projects?: SidebarProject[]; legacyOnly?: SidebarProject[] }
+          | null;
+        if (!response.ok) throw new Error("Failed to load projects");
+        if (!cancelled) {
+          setProjects([
+            ...(payload?.projects ?? []).map((p) => ({ ...p, legacy: false })),
+            ...(payload?.legacyOnly ?? []).map((p) => ({ ...p, legacy: true })),
+          ]);
+          setProjectsError(null);
+        }
+      } catch {
+        if (!cancelled) setProjectsError("Couldn't load projects.");
+      } finally {
+        if (!cancelled) setLoadingProjects(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [projectId]);
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const visibleProjects = normalizedQuery
+    ? projects.filter((p) => p.name.toLowerCase().includes(normalizedQuery))
+    : projects;
+
+  const handleDelete = async (project: SidebarProject) => {
+    setDeletingId(project.id);
+    try {
+      const token = await getTokenRef.current?.();
+      const response = await fetch(
+        `/api/studio-projects/${encodeURIComponent(project.id)}`,
+        {
+          method: "DELETE",
+          credentials: "include",
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          signal: AbortSignal.timeout(15000),
+        },
+      );
+      if (!response.ok) throw new Error("Delete failed");
+      setProjects((prev) => prev.filter((p) => p.id !== project.id));
+      setConfirmDeleteId(null);
+      onDeleteProject?.(project.id);
+    } catch {
+      // Surfaced inline below via the row's own error state would add
+      // another prop round; the row simply stays — the user can retry.
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   const walletDisplay = getWalletDisplay(useWallet());
+  const { userId } = useClerkAuth();
+
+  const collapsedButton = (
+    label: string,
+    Icon: typeof Plus,
+    onClick: () => void,
+    opts?: { active?: boolean; testId?: string },
+  ) => (
+    <button
+      key={label}
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      data-testid={opts?.testId}
+      className="group relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-all hover:bg-black/5"
+      style={{
+        color: opts?.active ? "var(--litt-primary)" : "var(--text-muted)",
+        backgroundColor: opts?.active ? "color-mix(in srgb, var(--color-accent) 10%, transparent)" : "transparent",
+      }}
+    >
+      <Icon size={17} className="pointer-events-none" />
+      <span
+        className="pointer-events-none absolute left-full ml-2 whitespace-nowrap rounded-lg border px-2 py-1 text-[12px] font-bold opacity-0 transition-opacity duration-200 group-hover:opacity-100 z-50"
+        style={{ backgroundColor: "var(--studio-elevated)", borderColor: "var(--studio-border-strong)", color: "var(--text-primary)" }}
+      >
+        {label}
+      </span>
+    </button>
+  );
 
   return (
-    <>
-      <nav
-        aria-label="Studio navigation"
-        data-expanded={expanded || undefined}
-        className={`hidden lg:flex h-full min-h-0 shrink-0 flex-col gap-1 border-r py-2 transition-[width] duration-200 ${expanded ? "items-stretch px-2" : "items-center"}`}
-        style={{
-          width: expanded ? "var(--studio-nav-w-expanded)" : "var(--studio-nav-w)",
-          backgroundColor: "var(--studio-surface)",
-          borderRight: "1px solid var(--studio-border)",
-        }}
-      >
-        {/* Brand mark — once, top-left, above the divider. Clerk's
-            UserButton was removed from here; account access lives in
-            the unified AppShell sidebar (Wallet, Settings, Profile). */}
-        <BrandLogo href="/studio" size={28} showText={false} className="mb-1 shrink-0" />
-
-        {/* Divider between logo and nav items */}
-        <div
-          className="mb-1 h-px w-7 shrink-0"
-          style={{ backgroundColor: "var(--studio-border-strong)" }}
-          aria-hidden
-        />
-
-        {/* Scroll region: on a short viewport the fixed-height items
-            below can exceed the rail's box height. Everything stays
-            reachable by scrolling this region alone — the collapse
-            button and wallet footer stay pinned outside it — with the
-            scrollbar itself hidden cross-browser.
-            overflow-x-visible is required, not cosmetic: per the CSS
-            overflow spec, setting only overflow-y to a non-visible
-            value makes the browser compute overflow-x as "auto" too
-            (confirmed live on a real deploy — jsdom doesn't model this
-            at all), which silently clips every item's hover tooltip
-            (position: absolute; left-full) the instant it's added. */}
-        <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto overflow-x-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isMore = item.id === "more";
-            const isActive = isMore ? (active === "more" || moreOpen) : active === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  if (isMore) {
-                    setMoreOpen((v) => !v);
-                    // Don't change destination until a sub-mode is picked
-                    return;
-                  }
-                  onSelect(item.id);
-                }}
-                className={`group relative flex h-10 shrink-0 items-center rounded-xl text-[14px] font-bold transition-all hover:bg-black/5 ${expanded ? "w-full justify-start gap-3 px-3" : "w-10 justify-center"}`}
-                style={{
-                  color: isActive ? "var(--litt-primary)" : "var(--text-muted)",
-                  backgroundColor: isActive ? "color-mix(in srgb, var(--color-accent) 10%, transparent)" : "transparent",
-                  boxShadow: isActive ? "var(--studio-glow-purple)" : "none",
-                }}
-                title={item.label}
-                aria-label={item.label}
-                aria-current={isActive ? "page" : undefined}
-              >
-                {/* No left-edge active indicator bar (Larry, 2026-11-13:
-                    no highlighted bar over anything — the page opens
-                    clean). Active state is carried by the accent color,
-                    background tint, and aria-current, same as the mobile
-                    bottom nav. */}
-                <Icon
-                  size={17}
-                  strokeWidth={isActive ? 2.2 : 1.7}
-                  className="pointer-events-none transition-all duration-200 group-hover:scale-110"
-                />
-                {expanded && <span className="pointer-events-none">{item.label}</span>}
-                {!expanded && (<span
-                  className="pointer-events-none absolute left-full ml-2 whitespace-nowrap rounded-lg border px-2 py-1 text-[12px] font-bold opacity-0 transition-opacity duration-200 group-hover:opacity-100 z-50"
-                  style={{
-                    backgroundColor: "var(--studio-elevated)",
-                    borderColor: "var(--studio-border-strong)",
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  {item.label}
-                </span>)}
-              </button>
-            );
-          })}
+    <nav
+      aria-label="Studio navigation"
+      data-expanded={expanded || undefined}
+      className="hidden lg:flex h-full min-h-0 shrink-0 flex-col border-r transition-[width] duration-200"
+      style={{
+        width: expanded ? "var(--studio-nav-w-expanded)" : "var(--studio-nav-w)",
+        backgroundColor: "var(--studio-surface)",
+        borderRight: "1px solid var(--studio-border)",
+      }}
+    >
+      {!expanded ? (
+        <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto overflow-x-visible py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {collapsedButton("New Chat", Plus, () => onNewChat?.(), { testId: "studio-nav-new-chat" })}
+          {collapsedButton("Search", Search, () => setExpanded(true), { testId: "studio-nav-search" })}
+          {collapsedButton("Workspace", LayoutGrid, () => setExpanded(true), { active: expanded, testId: "studio-nav-workspace" })}
+          <div className="min-h-0 flex-1" />
+          <Link href="/settings" aria-label="Settings" title="Settings" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-all hover:bg-black/5" style={{ color: "var(--text-muted)" }}>
+            <SettingsIcon size={17} />
+          </Link>
+          <Link href="/wallet" aria-label="View wallet" title={walletDisplay.kind === "value" ? `LiTTBits: ${walletDisplay.text}` : "LiTTBits"} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border text-[10px] font-black" style={{ borderColor: "var(--studio-border)", color: "var(--litt-primary)" }}>
+            {walletDisplay.kind === "value" ? walletDisplay.compact : walletDisplay.kind === "error" ? "--" : <Loader2 size={13} className="animate-spin" />}
+          </Link>
         </div>
-
-        <button type="button" data-testid="studio-nav-collapse" aria-label={expanded ? "Collapse navigation" : "Expand navigation"} aria-expanded={expanded} onClick={() => setExpanded((v) => !v)} className={`flex h-10 shrink-0 items-center rounded-xl text-[14px] font-bold transition-all hover:bg-black/5 ${expanded ? "w-full justify-start gap-3 px-3" : "w-10 justify-center"}`} style={{ color: "var(--text-muted)" }}>
-          {expanded ? <PanelLeftClose size={17} aria-hidden /> : <PanelLeftOpen size={17} aria-hidden />}
-          {expanded && <span>Collapse</span>}
-        </button>
-
-        {/* LiTTBits balance footer — shows AI credits count */}
-        <Link
-          href="/wallet"
-          className="group relative flex h-9 w-9 items-center justify-center rounded-xl transition-all hover:bg-black/5 lg:h-8 lg:w-8"
-          style={{ color: "var(--text-muted)" }}
-          title={
-            walletDisplay.kind === "value"
-              ? `LiTTBits: ${walletDisplay.text}`
-              : walletDisplay.kind === "error"
-                ? "LiTTBits: unavailable"
-                : "LiTTBits"
-          }
-          aria-label="View wallet"
-        >
-          <div className="flex flex-col items-center pointer-events-none">
-            <span
-              className="text-[11px] font-black leading-none"
-              style={{ color: "var(--litt-primary)" }}
-            >
-              {walletDisplay.kind === "value"
-                ? walletDisplay.compact
-                : walletDisplay.kind === "error"
-                  ? "--"
-                  : "…"}
-            </span>
-            <span
-              className="text-[7px] font-bold leading-none mt-0.5 uppercase tracking-wider"
-              style={{ color: "var(--text-muted)" }}
-            >
-              LiTTBits
-            </span>
-          </div>
-          <span
-            className="pointer-events-none absolute left-full ml-2 whitespace-nowrap rounded-lg border px-2 py-1 text-[12px] font-bold opacity-0 transition-opacity duration-200 group-hover:opacity-100 z-50"
-            style={{
-              backgroundColor: "var(--studio-elevated)",
-              borderColor: "var(--studio-border-strong)",
-              color: "var(--text-primary)",
-            }}
-          >
-            {walletDisplay.kind === "value"
-              ? `${walletDisplay.text} LiTTBits`
-              : walletDisplay.kind === "error"
-                ? "Credit balance unavailable"
-                : "Loading…"}
-          </span>
-        </Link>
-      </nav>
-
-      {/* More drawer — slides out from nav */}
-      {moreOpen && (
-        <div
-          className="fixed z-50 hidden h-full w-56 flex-col border-r md:flex"
-          style={{
-            left: expanded ? "var(--studio-nav-w-expanded)" : "var(--studio-nav-w)",
-            top: "var(--studio-header-h)",
-            height: "calc(100dvh - var(--studio-header-h))",
-            backgroundColor: "var(--studio-elevated)",
-            borderRight: "1px solid var(--studio-border-strong)",
-            boxShadow: "8px 0 32px rgba(14,60,26,0.18)",
-            backdropFilter: "blur(12px)",
-          }}
-        >
-          <div
-            className="flex h-10 items-center justify-between px-3"
-            style={{ borderBottom: "1px solid var(--studio-border)" }}
-          >
-            <span className="text-[11px] font-black tracking-[0.1em]" style={{ color: "var(--text-secondary)" }}>
-              More tools
-            </span>
-            <button
-              type="button"
-              onClick={() => setMoreOpen(false)}
-              className="grid h-7 w-7 place-items-center rounded-lg transition hover:bg-black/5"
-              style={{ color: "var(--text-muted)" }}
-              aria-label="Close more tools"
-            >
-              <X size={14} className="pointer-events-none" />
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col px-2 py-2">
+          <div className="flex items-center justify-between px-1 pb-2">
+            <div>
+              <div className="text-[13px] font-black" style={{ color: "var(--text-primary)" }}>Workspace</div>
+              <div className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+                {projectName?.trim() ? projectName : "Projects and tools"}
+              </div>
+            </div>
+            <button type="button" data-testid="studio-nav-collapse" aria-label="Collapse navigation" onClick={() => setExpanded(false)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5" style={{ color: "var(--text-muted)" }}>
+              <PanelLeftClose size={16} />
             </button>
           </div>
-          <div className="flex flex-col gap-0.5 p-2">
-            {MORE_MODES.map((m) => {
-              const Icon = m.icon;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectMoreMode?.(m.id);
-                    setMoreOpen(false);
-                  }}
-                  className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-all hover:bg-black/5"
-                  style={{ color: "var(--text-secondary)" }}
-                >
-                  <Icon size={16} strokeWidth={1.7} className="pointer-events-none shrink-0" />
-                  <span className="text-xs font-bold">{m.label}</span>
-                </button>
-              );
-            })}
 
-            {/* System links */}
-            <div className="my-1 h-px" style={{ backgroundColor: "var(--studio-border)" }} />
-            <a href="/settings" className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-all hover:bg-black/5" style={{ color: "var(--text-secondary)" }}>
-              <SettingsIcon size={16} strokeWidth={1.7} className="pointer-events-none shrink-0" />
-              <span className="text-xs font-bold">Settings</span>
-            </a>
-            <a href="/settings/connections" className="flex items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-all hover:bg-black/5" style={{ color: "var(--text-secondary)" }}>
-              <Plug size={16} strokeWidth={1.7} className="pointer-events-none shrink-0" />
-              <span className="text-xs font-bold">Connections</span>
-            </a>
+          <button
+            type="button"
+            onClick={() => onNewChat?.()}
+            data-testid="studio-nav-new-chat-expanded"
+            className="mb-2 flex h-10 w-full shrink-0 items-center justify-center gap-2 rounded-xl text-[13px] font-bold text-white"
+            style={{ background: "linear-gradient(135deg, var(--color-accent), #7c3aed)" }}
+          >
+            <Plus size={16} /> New Chat
+          </button>
+
+          <div className="relative mb-2 shrink-0">
+            <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" style={{ color: "var(--text-muted)" }} />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search projects…"
+              aria-label="Search projects"
+              data-testid="studio-nav-search-input"
+              className="h-8 w-full rounded-lg border pl-7 pr-2 text-[12px] outline-none"
+              style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-elevated)", color: "var(--text-primary)" }}
+            />
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div className="px-1 pb-1 text-[10px] font-black uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
+              Projects{projects.length > 0 && ` · ${projects.length}`}
+            </div>
+            {loadingProjects ? (
+              <div className="px-2 py-2 text-[12px]" style={{ color: "var(--text-muted)" }}>Loading…</div>
+            ) : projectsError ? (
+              <div className="px-2 py-2 text-[12px]" style={{ color: "#b91c1c" }}>{projectsError}</div>
+            ) : visibleProjects.length === 0 ? (
+              <div className="px-2 py-2 text-[12px]" style={{ color: "var(--text-muted)" }}>
+                {normalizedQuery ? `No projects match "${query.trim()}".` : "No projects yet."}
+              </div>
+            ) : (
+              visibleProjects.map((project) => (
+                confirmDeleteId === project.id ? (
+                  <div key={project.id} className="m-1 rounded-lg border p-2" style={{ borderColor: "#ef444440", backgroundColor: "#ef444408" }}>
+                    <div className="text-[11px] font-black" style={{ color: "var(--text-primary)" }}>Delete “{project.name}”?</div>
+                    <div className="mt-1 flex gap-1.5">
+                      <button type="button" onClick={() => setConfirmDeleteId(null)} className="rounded-md border px-2 py-1 text-[11px] font-bold" style={{ borderColor: "var(--studio-border)", color: "var(--text-secondary)" }}>Cancel</button>
+                      <button type="button" onClick={() => void handleDelete(project)} disabled={deletingId === project.id} className="rounded-md px-2 py-1 text-[11px] font-black text-white" style={{ backgroundColor: "#dc2626" }}>
+                        {deletingId === project.id ? "Deleting…" : "Delete"}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div key={project.id} className="group flex items-center gap-1 rounded-lg px-1 hover:bg-black/5">
+                    <button
+                      type="button"
+                      onClick={() => onSelectProject(project.id)}
+                      data-testid={`studio-nav-project-${project.id}`}
+                      className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 text-left text-[12px] font-bold"
+                      style={{ color: project.id === projectId ? "var(--litt-primary)" : "var(--text-secondary)" }}
+                    >
+                      <FolderKanban size={14} className="shrink-0" />
+                      <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                      <span className="shrink-0 text-[10px] font-normal" style={{ color: "var(--text-muted)" }}>
+                        {isManagedSourceType(project.sourceType ?? null) ? "LiTT" : "GitHub"}
+                      </span>
+                    </button>
+                    {!project.legacy && (
+                      <button type="button" onClick={() => setConfirmDeleteId(project.id)} aria-label={`Delete project ${project.name}`} className="shrink-0 rounded-md p-1 opacity-0 transition hover:bg-black/10 group-hover:opacity-100" style={{ color: "#f87171" }}>
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </div>
+                )
+              ))
+            )}
+            {onCreateProject && (
+              <button type="button" onClick={onCreateProject} data-testid="studio-nav-create-project" className="flex min-h-9 w-full items-center gap-2 rounded-lg px-1.5 text-left text-[12px] font-bold" style={{ color: "var(--litt-primary)" }}>
+                <Plus size={13} /> New project
+              </button>
+            )}
+
+            <div className="mt-3 px-1 pb-1 text-[10px] font-black uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Workspace</div>
+            {([
+              ["preview", Eye, "Preview"],
+              ["media", ImageIcon, "Images"],
+              ["files", FolderOpen, "Files"],
+              ["code", Code2, "Code"],
+            ] as const).map(([stage, Icon, label]) => (
+              <button
+                key={stage}
+                type="button"
+                onClick={() => onSelectStage(stage)}
+                data-testid={`studio-nav-stage-${stage}`}
+                className="flex h-9 w-full items-center gap-2.5 rounded-lg px-1.5 text-left text-[12px] font-bold hover:bg-black/5"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                <Icon size={15} className="shrink-0" />
+                {label}
+              </button>
+            ))}
+
+            <div className="mt-3 px-1 pb-1 text-[10px] font-black uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>More</div>
+            {([
+              ["assets", FolderOpen, "Assets", () => onSelect("assets")],
+              ["agents", Bot, "Agents", () => onSelect("agents")],
+              ["missions", Network, "Missions", () => onSelect("missions")],
+              ["browser", Globe, "Browser", () => onSummonBoardPanel?.("browser")],
+              ["terminal", Terminal, "Terminal", () => onSummonBoardPanel?.("terminal")],
+              ["deploy", Rocket, "Deploy", () => onSummonBoardPanel?.("deploy")],
+            ] as const).map(([id, Icon, label, onClick]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={onClick}
+                data-testid={`studio-nav-more-${id}`}
+                className="flex h-9 w-full items-center gap-2.5 rounded-lg px-1.5 text-left text-[12px] font-bold hover:bg-black/5"
+                style={{ color: active === id ? "var(--litt-primary)" : "var(--text-secondary)" }}
+              >
+                <Icon size={15} className="shrink-0" />
+                {label}
+              </button>
+            ))}
+
+            {/* The "more" destination's business sub-modes — a
+                different concept than the Board tools above, not
+                shown in the prototype but kept reachable per
+                "existing destinations must still work". */}
+            {onSelectMoreMode && (
+              <>
+                <div className="mt-3 px-1 pb-1 text-[10px] font-black uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Business</div>
+                {([
+                  ["leads", Inbox, "Leads"],
+                  ["plugins", Puzzle, "Plugins"],
+                  ["clibridge", Terminal, "CLI Bridge"],
+                ] as const).map(([mode, Icon, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => onSelectMoreMode(mode)}
+                    data-testid={`studio-nav-moremode-${mode}`}
+                    className="flex h-9 w-full items-center gap-2.5 rounded-lg px-1.5 text-left text-[12px] font-bold hover:bg-black/5"
+                    style={{ color: active === "more" ? "var(--litt-primary)" : "var(--text-secondary)" }}
+                  >
+                    <Icon size={15} className="shrink-0" />
+                    {label}
+                  </button>
+                ))}
+              </>
+            )}
+          </div>
+
+          <div className="mt-2 flex shrink-0 items-center gap-2 border-t pt-2" style={{ borderColor: "var(--studio-border)" }}>
+            <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[11px] font-black text-white" style={{ background: "linear-gradient(135deg, var(--color-accent), #a855f7)" }}>
+              {(userId ?? "L").slice(0, 1).toUpperCase()}
+            </div>
+            <Link href="/wallet" className="min-w-0 flex-1 truncate text-[11px] font-bold" style={{ color: "var(--litt-primary)" }} title={walletDisplay.kind === "value" ? `${walletDisplay.text} LiTTBits` : "LiTTBits"}>
+              {walletDisplay.kind === "value" ? `${walletDisplay.text} LiTTBits` : walletDisplay.kind === "error" ? "LiTTBits unavailable" : "LiTTBits…"}
+            </Link>
+            <Link href="/settings" aria-label="Settings" className="grid h-8 w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5" style={{ color: "var(--text-muted)" }}>
+              <SettingsIcon size={15} />
+            </Link>
           </div>
         </div>
       )}
-    </>
+      {/* The collapsed-state "More" drawer from the pre-port rail is
+          intentionally dropped — More lives in the expanded sidebar's
+          own section now, matching the prototype (collapsed carries
+          no destination list at all, just the 3 icons + settings). */}
+    </nav>
   );
 }
 
 export type MobileStudioSurface = "chat" | "preview" | "files" | "activity" | "more";
 
-/* ── Mobile bottom tab bar — work surfaces, not app destinations ── */
+/* ── Mobile bottom tab bar — kept as-is (reference/tests only; not
+     mounted on the mobile tier per CommandStudio.tsx's own comment).
+     Phone navigation is MobileStudioTopBar + StudioMenuSheet, both
+     untouched by this port. */
 export function MobileCommandNav({
   active,
   onSelect,
@@ -305,23 +449,23 @@ export function MobileCommandNav({
 }: {
   active: StudioDestination;
   onSelect: (dest: StudioDestination) => void;
-  /** When provided, mobile is the shared work surface dock. */
   surface?: MobileStudioSurface | null;
   onSelectSurface?: (surface: MobileStudioSurface) => void;
 }) {
-  // Phone bottom navigation (Studio Finish Spec, Larry 2026-11-14 —
-  // supersedes the 2026-11-13 removal): exactly Chat · Static View ·
-  // Files · More. (The surface id stays "preview"; its name is
-  // "Static View" — Larry, 2026-11-18.) Activity lives inside More
-  // (the Tools sheet) and in its own board panel; Settings lives
-  // inside More too. Every target is at least 44×44 CSS px.
-  const surfaceItems: { id: MobileStudioSurface; label: string; icon: typeof MessageSquare }[] = [
-    { id: "chat", label: "Chat", icon: MessageSquare },
+  const surfaceItems: { id: MobileStudioSurface; label: string; icon: typeof Eye }[] = [
+    { id: "chat", label: "Chat", icon: Search },
     { id: "preview", label: "Static View", icon: Eye },
     { id: "files", label: "Files", icon: FolderOpen },
-    { id: "more", label: "More", icon: MoreHorizontal },
+    { id: "more", label: "More", icon: LayoutGrid },
   ];
-
+  const NAV_ITEMS: { id: StudioDestination; label: string; icon: typeof Eye }[] = [
+    { id: "studio", label: "Studio", icon: LayoutGrid },
+    { id: "create", label: "Create", icon: Plus },
+    { id: "assets", label: "Assets", icon: FolderOpen },
+    { id: "agents", label: "Agents", icon: Bot },
+    { id: "missions", label: "Missions", icon: Network },
+    { id: "more", label: "More", icon: LayoutGrid },
+  ];
   return (
     <nav
       aria-label="Studio navigation"
@@ -329,8 +473,6 @@ export function MobileCommandNav({
       style={{
         height: "calc(var(--studio-mobile-bottom-h) + env(safe-area-inset-bottom))",
         paddingBottom: "env(safe-area-inset-bottom)",
-        // Theme-bound surface (charcoal in dark, light in light) — a
-        // hard-coded white bar stayed white over the dark Studio.
         backgroundColor: "color-mix(in srgb, var(--studio-surface) 92%, transparent)",
         borderTop: "1px solid var(--studio-border)",
         backdropFilter: "blur(20px)",
@@ -341,34 +483,22 @@ export function MobileCommandNav({
         const Icon = item.icon;
         const isActive = surface === item.id;
         return (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => onSelectSurface(item.id)}
-            className="relative flex min-h-[44px] flex-1 flex-col items-center justify-center gap-1 transition-colors"
-            style={{ color: isActive ? "var(--color-accent)" : "var(--text-muted)" }}
-            aria-label={item.label}
-            aria-current={isActive ? "page" : undefined}
-          >
-            {/* No active-tab highlight bar (Larry, 2026-11-13: the page must open clean — no bar over any nav button). Active state is carried by the accent color + aria-current. */}
+          <button key={item.id} type="button" onClick={() => onSelectSurface(item.id)} className="relative flex min-h-[44px] flex-1 flex-col items-center justify-center gap-1 transition-colors" style={{ color: isActive ? "var(--color-accent)" : "var(--text-muted)" }} aria-label={item.label} aria-current={isActive ? "page" : undefined}>
             <Icon size={20} strokeWidth={isActive ? 2.3 : 1.8} className="pointer-events-none" />
             <span className="text-[11px] font-bold">{item.label}</span>
           </button>
         );
       }) : (
-        <>
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isActive = active === item.id;
-            return (
-              <button key={item.id} type="button" onClick={() => onSelect(item.id)} className="relative flex min-h-[44px] flex-1 flex-col items-center justify-center gap-1 transition-colors" style={{ color: isActive ? "var(--color-accent)" : "var(--text-muted)" }} aria-label={item.label} aria-current={isActive ? "page" : undefined}>
-                {/* No active-tab highlight bar (Larry, 2026-11-13: the page must open clean — no bar over any nav button). Active state is carried by the accent color + aria-current. */}
-                <Icon size={20} strokeWidth={isActive ? 2.3 : 1.8} className="pointer-events-none" />
-                <span className="text-[11px] font-bold">{item.label}</span>
-              </button>
-            );
-          })}
-        </>
+        NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const isActive = active === item.id;
+          return (
+            <button key={item.id} type="button" onClick={() => onSelect(item.id)} className="relative flex min-h-[44px] flex-1 flex-col items-center justify-center gap-1 transition-colors" style={{ color: isActive ? "var(--color-accent)" : "var(--text-muted)" }} aria-label={item.label} aria-current={isActive ? "page" : undefined}>
+              <Icon size={20} strokeWidth={isActive ? 2.3 : 1.8} className="pointer-events-none" />
+              <span className="text-[11px] font-bold">{item.label}</span>
+            </button>
+          );
+        })
       )}
     </nav>
   );

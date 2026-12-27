@@ -1130,7 +1130,14 @@ describe("Hybrid shell — phone width (390px)", () => {
     // own no-pill state by MobileStudioTopBar.test.tsx.
     expect(screen.getByTestId("mobile-studio-topbar")).toBeTruthy();
     expect(screen.queryByTestId("mobile-new-chat")).toBeNull();
-    expect(screen.queryAllByText("New Chat")).toHaveLength(0);
+    // The desktop sidebar (CommandStudioNav, slice-2 port) is a
+    // persistent sibling that stays in the DOM at every width — it's
+    // CSS-hidden below 1024px in a real browser (jsdom doesn't apply
+    // that), so its own "New Chat" entry is excluded here rather than
+    // asserting it out of the whole document.
+    expect(
+      screen.queryAllByText("New Chat").filter((el) => !el.closest('[aria-label="Studio navigation"]')),
+    ).toHaveLength(0);
     expect(screen.queryByTestId("mobile-panel-tab-chat")).toBeNull();
     expect(screen.queryByTestId("mobile-panel-tab-jobs")).toBeNull();
     expect(screen.queryByTestId("board-chat-new-chat")).toBeNull();
@@ -1186,7 +1193,11 @@ describe("Hybrid shell — phone width (390px)", () => {
     // shell at all) — and Clear is not in the menu.
     expect(within(sheet).queryByText("New Chat")).toBeNull();
     expect(within(sheet).queryByText("Clear Chat")).toBeNull();
-    expect(screen.queryAllByText("New Chat")).toHaveLength(0);
+    // See the note above on the desktop sidebar's persistent (but
+    // CSS-hidden below 1024px) "New Chat" entry.
+    expect(
+      screen.queryAllByText("New Chat").filter((el) => !el.closest('[aria-label="Studio navigation"]')),
+    ).toHaveLength(0);
     for (const label of ["Chat", "Studio", "Discover", "Projects", "Marketplace", "Games", "CLI", "Deployments", "Docs"]) {
       expect(within(sheet).getByText(label)).toBeTruthy();
     }
