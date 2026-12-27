@@ -15,7 +15,7 @@ const clerkConfigured = Boolean(process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY);
 import {
   LayoutGrid, User, Palette, Sparkles, Briefcase,
   Cpu, Mic, Plug, Coins, Shield, Gauge,
-  ChevronRight, Check, Loader2,
+  ChevronRight, ChevronDown, Check, Loader2,
   RotateCcw, Camera, Volume2,
   Monitor, Moon, Sun,
 } from "lucide-react";
@@ -54,6 +54,45 @@ import { useLocalSettings } from "@/hooks/useLocalSettings";
 import { WhatLiTTKnowsSection } from "./litt-knows/WhatLiTTKnowsSection";
 import LiTTAppShell from "@/components/app-shell/LiTTAppShell";
 import SettingsSidebar from "./_components/SettingsSidebar";
+
+/**
+ * Staging fail #7 (2026-12-27): nothing is removed here — every skin
+ * and accent stays selectable. A long preset grid is just visual
+ * clutter by default next to Clerk's plain Account page, so it
+ * collapses to a short list (always including whatever is currently
+ * active, so your own choice is never hidden) with a "Show all"
+ * disclosure for the rest.
+ */
+function ExpandableOptionGrid({
+  totalCount,
+  visibleCount,
+  children,
+}: {
+  totalCount: number;
+  visibleCount: number;
+  children: (shownCount: number) => React.ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const shownCount = expanded ? totalCount : Math.min(visibleCount, totalCount);
+  return (
+    <>
+      {children(shownCount)}
+      {totalCount > visibleCount && (
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          className="mt-2 flex items-center gap-1 text-[10px] font-bold text-zinc-500 hover:text-zinc-300"
+        >
+          <ChevronDown
+            size={12}
+            className={expanded ? "rotate-180 transition-transform" : "transition-transform"}
+          />
+          {expanded ? "Show fewer" : `Show all ${totalCount}`}
+        </button>
+      )}
+    </>
+  );
+}
 
 /* ── Main page ─────────────────────────────────────────────────────── */
 
@@ -599,6 +638,14 @@ function AppearanceSection({ T }: { T: ReturnType<typeof useTheme>["resolvedColo
     "synthwave", "volcanic", "gold", "arctic", "emerald", "midnight",
     "neon", "blood", "cosmic", "miami", "honeycomb", "signature",
   ];
+  // The active choice always sorts first, so collapsing the grid
+  // (ExpandableOptionGrid) never hides what you're actually using.
+  const skinOptionsOrdered = [...skinOptions].sort(
+    (a, b) => (a === theme.skin ? -1 : b === theme.skin ? 1 : 0),
+  );
+  const accentOptionsOrdered = [...accentOptions].sort(
+    (a, b) => (a.id === theme.accent ? -1 : b.id === theme.accent ? 1 : 0),
+  );
 
   const bgOptions: { id: string; label: string }[] = [
     { id: "constellation", label: "Constellation" },
@@ -675,46 +722,54 @@ function AppearanceSection({ T }: { T: ReturnType<typeof useTheme>["resolvedColo
 
         {/* 4. Skin */}
         <SettingsCard title="Skin" description="Full color palette preset">
-          <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-            {skinOptions.map((skin) => (
-              <button
-                key={skin}
-                type="button"
-                onClick={() => setSkin(skin as never)}
-                className="rounded-lg border px-2 py-2 text-[10px] font-bold capitalize transition-all"
-                style={{
-                  borderColor: theme.skin === skin ? T.accentColor : `${T.borderColor}66`,
-                  backgroundColor: theme.skin === skin ? `${T.accentColor}10` : "transparent",
-                  color: theme.skin === skin ? T.accentColor : T.textMuted,
-                }}
-                aria-pressed={theme.skin === skin}
-              >
-                {skin}
-              </button>
-            ))}
-          </div>
+          <ExpandableOptionGrid totalCount={skinOptionsOrdered.length} visibleCount={6}>
+            {(shownCount) => (
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                {skinOptionsOrdered.slice(0, shownCount).map((skin) => (
+                  <button
+                    key={skin}
+                    type="button"
+                    onClick={() => setSkin(skin as never)}
+                    className="rounded-lg border px-2 py-2 text-[10px] font-bold capitalize transition-all"
+                    style={{
+                      borderColor: theme.skin === skin ? T.accentColor : `${T.borderColor}66`,
+                      backgroundColor: theme.skin === skin ? `${T.accentColor}10` : "transparent",
+                      color: theme.skin === skin ? T.accentColor : T.textMuted,
+                    }}
+                    aria-pressed={theme.skin === skin}
+                  >
+                    {skin}
+                  </button>
+                ))}
+              </div>
+            )}
+          </ExpandableOptionGrid>
         </SettingsCard>
 
         {/* 5. Accent color */}
         <SettingsCard title="Accent color" description="Primary highlight color">
-          <div className="flex flex-wrap gap-2">
-            {accentOptions.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setAccent(opt.id as never)}
-                className="rounded-lg border px-3 py-1.5 text-[10px] font-bold transition-all"
-                style={{
-                  borderColor: theme.accent === opt.id ? T.accentColor : `${T.borderColor}66`,
-                  backgroundColor: theme.accent === opt.id ? `${T.accentColor}10` : "transparent",
-                  color: theme.accent === opt.id ? T.accentColor : T.textMuted,
-                }}
-                aria-pressed={theme.accent === opt.id}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          <ExpandableOptionGrid totalCount={accentOptionsOrdered.length} visibleCount={5}>
+            {(shownCount) => (
+              <div className="flex flex-wrap gap-2">
+                {accentOptionsOrdered.slice(0, shownCount).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setAccent(opt.id as never)}
+                    className="rounded-lg border px-3 py-1.5 text-[10px] font-bold transition-all"
+                    style={{
+                      borderColor: theme.accent === opt.id ? T.accentColor : `${T.borderColor}66`,
+                      backgroundColor: theme.accent === opt.id ? `${T.accentColor}10` : "transparent",
+                      color: theme.accent === opt.id ? T.accentColor : T.textMuted,
+                    }}
+                    aria-pressed={theme.accent === opt.id}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </ExpandableOptionGrid>
         </SettingsCard>
 
         {/* 6. Wallpaper */}
