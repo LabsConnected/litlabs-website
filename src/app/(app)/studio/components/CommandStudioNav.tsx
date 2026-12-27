@@ -112,8 +112,14 @@ export default function CommandStudioNav({
             below can exceed the rail's box height. Everything stays
             reachable by scrolling this region alone — the collapse
             button and wallet footer stay pinned outside it — with the
-            scrollbar itself hidden cross-browser. */}
-        <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            scrollbar itself hidden cross-browser.
+            overflow-x-visible is required, not cosmetic: per the CSS
+            overflow spec, setting only overflow-y to a non-visible
+            value makes the browser compute overflow-x as "auto" too
+            (confirmed live on a real deploy — jsdom doesn't model this
+            at all), which silently clips every item's hover tooltip
+            (position: absolute; left-full) the instant it's added. */}
+        <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto overflow-x-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isMore = item.id === "more";

@@ -47,6 +47,19 @@ describe("CommandStudioNav — rail visual cleanup", () => {
     expect(scrollRegion).toBeTruthy();
   });
 
+  it("scroll region stays overflow-x visible so hover tooltips aren't clipped (regression — caught live, not in jsdom)", () => {
+    // Per the CSS overflow spec, setting only overflow-y to a
+    // non-visible value makes the browser compute overflow-x as
+    // "auto" too, which clips every tooltip (position: absolute;
+    // left-full). jsdom doesn't model real clipping, so this only
+    // guards the className; the live staging screenshot is what
+    // actually caught the bug this guards against.
+    renderNav();
+    const studioButton = screen.getByRole("button", { name: "Studio" });
+    const scrollRegion = studioButton.closest('[class*="overflow-y-auto"]') as HTMLElement;
+    expect(scrollRegion.className).toMatch(/\boverflow-x-visible\b/);
+  });
+
   it("More drawer offsets by the collapsed width when collapsed", () => {
     renderNav();
     fireEvent.click(screen.getByLabelText("More"));
