@@ -1418,4 +1418,137 @@ describe("live-proof convergence Dec 26", () => {
     expect.soft(formatStoreHoursSearchResult(geekToronto, [geekAggToronto, geekCa])).toContain("10:00 AM - 9:00 PM");
     expect.soft(formatStoreHoursSearchResult(geekToronto, [geekUs, geekCa])).toContain("couldn't verify");
   });
+
+  it("review matrix: connector cities, host store, possessive brands, department services", async () => {
+    const { resolveStoreHoursTurn, isStoreHoursFollowUpCandidate, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const search = (q: string, history: Array<{ role: "user" | "assistant"; content: string }> = []) => {
+      const turn = resolveStoreHoursTurn(q, history, now, "America/Detroit");
+      if (!turn || turn.kind !== "search") throw new Error(`expected search for ${q}: ${JSON.stringify(turn)}`);
+      return turn;
+    };
+    const pending = (business: string) => [
+      { role: "user" as const, content: `when does ${business} open tomorrow` },
+      { role: "assistant" as const, content: `Which city or branch of ${business} should I check for Tuesday, December 29, 2026? Hours vary by location, so I won't guess from another store.` },
+    ];
+
+    // City names containing a preposition are one place, in direct
+    // asks, fragments, and bare-city replies. A different Illinois
+    // branch whose name merely contains "Lake" must not verify.
+    for (const [q, history] of [
+      ["When does Costco in Lake in the Hills, Illinois open tomorrow?", []],
+      ["when does costco in lake in the hills, illinois open tomorrow?", []],
+      ["When does Costco near Lake in the Hills open tomorrow?", []],
+      ["Costco in Lake in the Hills, Illinois", pending("Costco")],
+      ["Lake in the Hills", pending("Costco")],
+      ["Lake in the Hills, Illinois", pending("Costco")],
+      ["in Lake in the Hills, Illinois", pending("Costco")],
+    ] as Array<[string, Array<{ role: "user" | "assistant"; content: string }>]> ) {
+      const turn = search(q, history);
+      expect.soft(turn.business.toLowerCase(), q).toContain("costco");
+      expect.soft(turn.place.toLowerCase(), q).toContain("lake in the hills");
+    }
+    expect.soft(isStoreHoursFollowUpCandidate("Lake in the Hills")).toBe(true);
+    const lakeTurn = search("When does Costco in Lake in the Hills, Illinois open tomorrow?");
+    const lakeRight = { title: "Costco Lake in the Hills, IL", url: "https://www.costco.com/warehouse-locations/lake-in-the-hills-il.html", description: "Costco Lake in the Hills, Illinois Tuesday: 10:00 AM - 8:30 PM" };
+    const lakeWrong = { title: "Costco Lake Zurich, IL", url: "https://www.costco.com/warehouse-locations/lake-zurich-il.html", description: "Costco Lake Zurich, Illinois Tuesday: 9:00 AM - 8:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(lakeTurn, [lakeWrong])).toContain("couldn't verify");
+    const lakeOut = formatStoreHoursSearchResult(lakeTurn, [lakeWrong, lakeRight]);
+    expect.soft(lakeOut).toContain("10:00 AM - 8:30 PM");
+    expect.soft(lakeOut).toContain("costco.com");
+    // A temporal "in the ..." phrase is not swallowed into the city.
+    expect.soft(search("when does Best Buy in Muskegon open tomorrow in the morning?").place).toBe("Muskegon");
+
+    // "Geek Squad at Best Buy" with no city names a host store, not a
+    // place: clarify instead of searching a branch never named. With
+    // a city riding after the host (comma or not), that city is the
+    // place.
+    for (const q of [
+      "When does Geek Squad at Best Buy open tomorrow?",
+      "when does geek squad at best buy open tomorrow?",
+      "When does Geek Squad in Best Buy open tomorrow?",
+      "What are Geek Squad hours at Best Buy tomorrow?",
+    ]) {
+      const turn = resolveStoreHoursTurn(q, [], now, "America/Detroit");
+      expect.soft(turn?.kind, q).toBe("clarify");
+      expect.soft(turn?.business.toLowerCase(), q).toContain("geek squad");
+    }
+    expect.soft(resolveStoreHoursTurn("Geek Squad at Best Buy", pending("Geek Squad"), now, "America/Detroit")).toBeNull();
+    expect.soft(resolveStoreHoursTurn("When does Geek Squad at Best Buy Outlet open tomorrow?", [], now, "America/Detroit")?.kind).toBe("clarify");
+    const appleHost = resolveStoreHoursTurn("When does Apple at Best Buy open tomorrow?", [], now, "America/Detroit");
+    expect.soft(appleHost?.kind).toBe("clarify");
+    expect.soft(appleHost?.business).toBe("Apple");
+    for (const [q, place] of [
+      ["When does Geek Squad at Best Buy Muskegon, MI open tomorrow?", "Muskegon, MI"],
+      ["When does Geek Squad at Best Buy Muskegon open tomorrow?", "Muskegon"],
+      ["When does Geek Squad at Best Buy in Muskegon open tomorrow?", "Muskegon"],
+      ["When does Geek Squad at Best Buy Lake in the Hills, Illinois open tomorrow?", "Lake in the Hills, Illinois"],
+      ["Geek Squad at Best Buy Muskegon, MI", pending("Geek Squad")],
+    ] as Array<[string, string | Array<{ role: "user" | "assistant"; content: string }>]> ) {
+      const turn = search(q, Array.isArray(place) ? place : []);
+      expect.soft(turn.business.toLowerCase(), q).toContain("geek squad");
+      if (!Array.isArray(place)) expect.soft(turn.place, q).toBe(place);
+      else expect.soft(turn.place, q).toBe("Muskegon, MI");
+    }
+
+    // Possessive brand names keep their apostrophe-s: it is part of
+    // the name, and the official domain carries it (traderjoes.com).
+    // A conflicting unlisted directory must not tie with the official
+    // site. Plain possessives ("Best Buy's hours") still strip.
+    const traderTurn = search("When does Trader Joe's in Pasadena open tomorrow?");
+    expect.soft(traderTurn.business).toBe("Trader Joe's");
+    const traderOfficial = { title: "Trader Joe's Pasadena, CA", url: "https://locations.traderjoes.com/ca/pasadena/", description: "Trader Joe's Pasadena, California Tuesday: 8:00 AM - 9:00 PM" };
+    const traderDirectory = { title: "Trader Joe's Pasadena Hours", url: "https://example-directory.com/trader-joes-pasadena", description: "Trader Joe's Pasadena, California Tuesday: 9:00 AM - 8:00 PM" };
+    const traderOut = formatStoreHoursSearchResult(traderTurn, [traderDirectory, traderOfficial]);
+    expect.soft(traderOut).toContain("8:00 AM - 9:00 PM");
+    expect.soft(traderOut).toContain("traderjoes.com");
+    expect.soft(traderOut).not.toContain("example-directory");
+    for (const [q, business, url] of [
+      ["What are Trader Joe's hours in Pasadena tomorrow?", "Trader Joe's", "https://locations.traderjoes.com/ca/pasadena/"],
+      ["when does trader joe's in pasadena open tomorrow?", "trader joe's", "https://locations.traderjoes.com/ca/pasadena/"],
+      ["When does McDonald's in Muskegon open tomorrow?", "McDonald's", "https://www.mcdonalds.com/us/en-us/location/mi/muskegon.html"],
+      ["When does Lowe's in Muskegon open tomorrow?", "Lowe's", "https://www.lowes.com/store/mi-muskegon"],
+      ["When does Domino's in Muskegon open tomorrow?", "Domino's", "https://www.dominos.com/en/pages/order/"],
+      ["When does Wendy's in Muskegon open tomorrow?", "Wendy's", "https://www.wendys.com/restaurant"],
+    ] as Array<[string, string, string]>) {
+      const turn = search(q);
+      expect.soft(turn.business, q).toBe(business);
+      const place = turn.place;
+      const official = { title: `${business} ${place}`, url, description: `${business} ${place} Tuesday: 8:00 AM - 9:00 PM` };
+      const directory = { title: `${business} ${place} Hours`, url: "https://example-directory.com/store", description: `${business} ${place} Tuesday: 9:00 AM - 8:00 PM` };
+      const out = formatStoreHoursSearchResult(turn, [directory, official]);
+      expect.soft(out, q).toContain("8:00 AM - 9:00 PM");
+      expect.soft(out, q).not.toContain("example-directory");
+    }
+    // Typed without the apostrophe-s, the official domain still wins.
+    const traderNoS = search("When does Trader Joe in Pasadena open tomorrow?");
+    expect.soft(formatStoreHoursSearchResult(traderNoS, [traderDirectory, traderOfficial])).toContain("traderjoes.com");
+    expect.soft(search("What are Best Buy's hours in Muskegon tomorrow?").business).toBe("Best Buy");
+    expect.soft(search("What are Geek Squad's hours in Muskegon tomorrow?").business).toBe("Geek Squad");
+
+    // A store snippet mentioning Geek Squad services during store
+    // hours carries STORE hours: it verifies Best Buy and never
+    // Geek Squad. An explicit Geek Squad schedule in the same
+    // snippet is department evidence, and each ask reads its own.
+    const bestBuyTurn = search("when does Best Buy in Muskegon open tomorrow?");
+    const geekTurn = search("when does Geek Squad in Muskegon open tomorrow?");
+    const servicesPage = { title: "Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/store.html", description: "Best Buy Muskegon, Michigan. Geek Squad services available during store hours. Tuesday: 10:00 AM - 9:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(bestBuyTurn, [servicesPage])).toContain("10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekTurn, [servicesPage])).toContain("couldn't verify");
+    for (const description of [
+      "Best Buy Muskegon, Michigan. Geek Squad services available during store hours Tuesday: 10:00 AM - 9:00 PM",
+      "Best Buy Muskegon, Michigan. Visit Geek Squad for repairs during store hours. Tuesday: 10:00 AM - 9:00 PM",
+      "Best Buy Muskegon, Michigan. Geek Squad services available. Tuesday: 10:00 AM - 9:00 PM",
+    ]) {
+      const page = { ...servicesPage, description };
+      expect.soft(formatStoreHoursSearchResult(bestBuyTurn, [page]), description).toContain("10:00 AM - 9:00 PM");
+      expect.soft(formatStoreHoursSearchResult(geekTurn, [page]), description).toContain("couldn't verify");
+    }
+    const bothPage = { title: "Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/store.html", description: "Best Buy Muskegon, Michigan store hours Tuesday: 10:00 AM - 9:00 PM. Geek Squad hours Tuesday: 11:00 AM - 7:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(bestBuyTurn, [bothPage])).toContain("10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekTurn, [bothPage])).toContain("11:00 AM - 7:00 PM");
+    const geekSchedulePage = { title: "Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/store.html", description: "Best Buy Muskegon, Michigan. Geek Squad Tuesday: 11:00 AM - 7:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(geekTurn, [geekSchedulePage])).toContain("11:00 AM - 7:00 PM");
+    expect.soft(formatStoreHoursSearchResult(bestBuyTurn, [geekSchedulePage])).toContain("couldn't verify");
+  });
 });
