@@ -886,6 +886,106 @@ function storeHoursDate(message: string, now: Date, timeZone: string): { label: 
   return fmt(new Date(base.getTime()+offset*86400000));
 }
 
+// "Lake in the Hills" is one city; "Muskegon in the morning" is a
+// city plus a time phrase. The connector reading wins only when the
+// noun after "in the" is not a temporal or generic-facility word.
+const STORE_IN_THE_NON_CITY_NOUNS = new Set([
+  "morning","afternoon","evening","night","day","week","weekend","month","year","future","past",
+  "summer","winter","spring","fall","autumn","area","neighborhood","neighbourhood","mall","store",
+  "center","centre","building","parking","lot","meantime","end","beginning","middle","front","back",
+]);
+function isInTheCityConnector(words: string[], i: number): boolean {
+  return i>0 && /^in$/i.test(words[i]) && /^the$/i.test(words[i+1] ?? "")
+    && !!words[i+2] && !STORE_IN_THE_NON_CITY_NOUNS.has(words[i+2].toLowerCase())
+    && !/^(?:open|opens|opening|close|closes|closing|hours|tomorrow|today|tonight|on|this|weekend|sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i.test(words[i+2]);
+}
+// Geographic suffixes that complete a city name: "Apple Valley" is
+// one city, never host "Apple" + place "Valley" (and a bare-city
+// reply "Apple Valley" to an Apple clarification is the city, not
+// business + "Valley").
+const STORE_GEOGRAPHIC_SUFFIX_WORDS = new Set([
+  "valley","city","harbor","harbour","falls","springs","beach","park","heights",
+  "grove","ridge","point","island","lake","hills","mountain","mountains","river",
+  "creek","shore","shores","town","village","landing","crossing","junction","gap",
+  "bay","way",
+]);
+function isGeographicSuffixRemainder(words: string[]): boolean {
+  return words.length===1 && STORE_GEOGRAPHIC_SUFFIX_WORDS.has(words[0].toLowerCase());
+}
+// Schedule modifiers ride before "hours", never inside a city:
+// "Best Buy Holiday Hours" names no branch, "Best Buy Muskegon
+// Holiday Hours" places Muskegon. A region-pinned city keeps the
+// name ("Holiday, Florida").
+const STORE_SCHEDULE_MODIFIER_WORDS = new Set([
+  "holiday","christmas","thanksgiving","easter","halloween","store","opening","closing","business","regular","special","main","usual",
+]);
+// Temporal adverbs ride beside the verb, never inside a city or
+// business name: "in Muskegon usually open" places Muskegon.
+const STORE_TEMPORAL_ADVERB_WORDS = new Set([
+  "usually","typically","normally","generally","ordinarily","commonly",
+]);
+// Departments ride after a chain name in any casing and are part
+// of the asked business: "walmart pharmacy" is not the main store.
+const STORE_DEPARTMENT_PHRASES = [
+  "auto center","tire center","garden center","photo center","vision center","health clinic",
+  "pharmacy","optical","vision","clinic","bakery","deli","salon","bank","fuel","garden","photo","tire","auto",
+];
+function departmentSuffixAfter(text: string, place?: string | null): string {
+  const words=text.trim().split(/\s+/).filter(Boolean);
+  // The place riding after the chain is not a department:
+  // "Best Buy Garden City" places Garden City, it does not ask
+  // about a Best Buy Garden department.
+  const placeCity=(place ?? "").split(",")[0].trim().toLowerCase();
+  if(placeCity && words.slice(0,placeCity.split(" ").length).map(w=>w.toLowerCase()).join(" ")===placeCity) return "";
+  for(const phrase of STORE_DEPARTMENT_PHRASES){
+    const pw=phrase.split(" ");
+    if(words.slice(0,pw.length).map(w=>w.toLowerCase()).join(" ")!==phrase) continue;
+    // A department word completed by a geographic suffix is a
+    // city ("Garden Grove"), not a department. A real department
+    // phrase ("garden center") already consumed both words.
+    const next=words[pw.length]?.toLowerCase().replace(/[^a-z]/g,"");
+    if(pw.length===1 && next && STORE_GEOGRAPHIC_SUFFIX_WORDS.has(next)) return "";
+    return words.slice(0,pw.length).join(" ");
+  }
+  return "";
+}
+// A known chain riding at the head of a place phrase is the host
+// store, not part of the city: "at Best Buy Muskegon" -> Muskegon.
+// Multi-word hosts strip after any preposition (no city starts with
+// "Best Buy"); single-word hosts only after "at", so a real city
+// like "Target Lake" after "in" survives — and not even after "at"
+// when the remainder is a geographic suffix ("at Apple Valley").
+function stripKnownHostPrefix(city: string, prep: string): string | null {
+  const words=city.split(/\s+/);
+  const lower=words.map(w=>w.toLowerCase().replace(/’/g,"'"));
+  if(STORE_KNOWN_BUSINESS_NAMES.has(lower.join(" "))) return null;
+  const names=[...STORE_KNOWN_BUSINESS_NAMES].sort((a,b)=>b.split(" ").length-a.split(" ").length);
+  for(const name of names){
+    const nameWords=name.split(" ");
+    if(words.length<=nameWords.length) continue;
+    if(lower.slice(0,nameWords.length).join(" ")!==name) continue;
+    if(nameWords.length===1 && prep!=="at") continue;
+    if(nameWords.length===1 && isGeographicSuffixRemainder(words.slice(1))) continue;
+    let rest=words.slice(nameWords.length);
+    // A department or organization continuation is a longer
+    // business name, not a city: "at Apple Federal Credit Union
+    // in Fairfax" and "at Walmart Pharmacy in Muskegon" name no
+    // place in the at-phrase; the later in-phrase does. But
+    // "Federal Way" is a city: federal only continues an
+    // organization name before an organization noun.
+    if(departmentSuffixAfter(rest.join(" "))
+      || /^(?:credit|union)$/i.test(rest[0])
+      || (/^federal$/i.test(rest[0])
+        && /^(?:credit|union|bank|reserve|building|plaza|express)$/i.test(rest[1] ?? ""))) return null;
+    // "at Best Buy Outlet Muskegon": branch format is not the city.
+    // "at Best Buy Outlet" alone still names no place.
+    if(/^(?:supercenter|marketplace|market|store|stores|outlet|location|branch|express|center|centre)$/i.test(rest[0])) rest=rest.slice(1);
+    if(!rest.length || STORE_KNOWN_BUSINESS_NAMES.has(rest.join(" ").toLowerCase())) return null;
+    return rest.join(" ");
+  }
+  return city;
+}
+
 export function extractStoreHoursPlace(message: string): string | null {
   const address=message.match(/\b\d{1,6}\s+[A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*){0,3}\s+(?:Ave|Avenue|St|Street|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Ct|Court|Pkwy|Parkway)\b/);
   if(address) return address[0];
@@ -897,9 +997,9 @@ export function extractStoreHoursPlace(message: string): string | null {
   // formatter reject a genuine "Best Buy Muskegon, MI" result. Bare
   // answers with no preposition ("Muskegon, Michigan") still fall
   // through to the comma pattern.
-  const placeRe=/\b(in|at|near)\s+([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,3})(?:\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?/gi;
+  const placeRe=/\b(in|at|near)\s+([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,6})(?:\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?/gi;
   const matches: RegExpMatchArray[]=[];
-  for(let mm=placeRe.exec(message); mm; mm=placeRe.exec(message)){ matches.push([mm[0],mm[2],mm[3]] as unknown as RegExpMatchArray); placeRe.lastIndex=mm.index+mm[1].length; }
+  for(let mm=placeRe.exec(message); mm; mm=placeRe.exec(message)){ matches.push([mm[0],mm[2],mm[3],mm[1].toLowerCase()] as unknown as RegExpMatchArray); placeRe.lastIndex=mm.index+mm[1].length; }
   let m: RegExpMatchArray | undefined; let city="";
   for(const cand of matches){
     const words=cand[1].split(/\s+/);
@@ -907,21 +1007,46 @@ export function extractStoreHoursPlace(message: string): string | null {
     // city ("Friday Harbor"), not a date boundary. It only stops the
     // place when it stands alone or trails the city ("Muskegon Friday").
     const stopAt=words.findIndex((w,i)=>{
+      if(i>0 && /^(?:in|at|near)$/i.test(w)) return !isInTheCityConnector(words,i);
+      if(STORE_TEMPORAL_ADVERB_WORDS.has(w.toLowerCase())) return true;
+      if(STORE_SCHEDULE_MODIFIER_WORDS.has(w.toLowerCase())) {
+        if(i>0) return true;
+        // A place-capable modifier right after the preposition is
+        // the city when a verb or date follows ("in Holiday open
+        // tomorrow" is Holiday, Florida); only a following
+        // "hours"/"season" makes it a schedule phrase. A modifier
+        // completed by a geographic suffix is likewise a place
+        // ("in Business Bay open tomorrow"), never a schedule.
+        const placeCapable=/^(?:holiday|christmas|thanksgiving|easter|halloween)$/i.test(w)
+          || STORE_GEOGRAPHIC_SUFFIX_WORDS.has((words[i+1] ?? "").toLowerCase());
+        if(!placeCapable) return true;
+        if(/^(?:hours|season)$/i.test(words[i+1] ?? "")) return true;
+        return false;
+      }
       if(!/^(?:open|opens|opening|close|closes|closing|hours|tomorrow|today|tonight|on|this|weekend|sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i.test(w)) return false;
       const dateWord=STORE_DAY_WORDS.includes(w.toLowerCase()) || w.toLowerCase() in STORE_MONTHS;
       if(i===0 && dateWord && words.length>1 &&
         !/^(?:open|opens|opening|close|closes|closing|hours|tomorrow|today|tonight|on|this|weekend|sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i.test(words[1])) return false;
       return true;
     });
-    const c=(stopAt>=0 ? words.slice(0,stopAt) : words).join(" ").trim();
-    if(!c || /^(?:the|a|an|my|this|that|me|us|here|there|home)$/i.test(c.split(/\s+/)[0])) continue;
+    const rawCity=(stopAt>=0 ? words.slice(0,stopAt) : words).join(" ").trim();
+    if(!rawCity || /^(?:the|a|an|my|this|that|me|us|here|there|home)$/i.test(rawCity.split(/\s+/)[0])) continue;
+    // "Geek Squad at Best Buy in Muskegon": the at-phrase names the
+    // host store, the in-phrase names the place. A known business
+    // after a preposition is never the city itself: with no later
+    // place phrase ("Geek Squad at Best Buy") there is no place yet
+    // and the turn clarifies instead of searching an unnamed branch.
+    // A city riding after the host ("at Best Buy Muskegon, MI") is
+    // the place.
+    const c=stripKnownHostPrefix(rawCity,cand[3]);
+    if(!c) continue;
     m=cand; city=c; break;
   }
   if(m) {
     let state: string | undefined=m[2]?.trim().replace(/[.?!]+$/,"");
     if(state) {
       // "in Muskegon, Michigan, on Friday": state capture stops at Michigan.
-      state=state.replace(/\s+(?:on|tomorrow|today|open|opens|close|closes|hours).*$/i,"").trim();
+      state=state.replace(/\s+(?:on|tomorrow|today|tonight|open|opens|opening|close|closes|closing|hours|holiday|usually|typically|normally|generally|ordinarily|commonly|usual|main|sunday|monday|tuesday|wednesday|thursday|friday|saturday|this|weekend)\b.*$/i,"").trim();
       // Keep non-US regions (Toronto, Ontario / Paris, France) so the search
       // and formatter stay pinned to the right place; drop only date words.
       if(STORE_DAY_WORDS.includes(state.toLowerCase()) || state.toLowerCase() in STORE_MONTHS) state=undefined;
@@ -929,30 +1054,163 @@ export function extractStoreHoursPlace(message: string): string | null {
     return state ? `${city}, ${state}` : city;
   }
   const trimmedPlace=message.trim().replace(/[.?!]+$/,"");
-  const bare=/^(?:in|at|near)\b/i.test(trimmedPlace) ? null : trimmedPlace.match(/^([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,3})\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2})$/);
+  const bare=/^(?:in|at|near)\b/i.test(trimmedPlace) ? null : trimmedPlace.match(/^([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,5})\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2})$/);
   if(bare && !STORE_DAY_WORDS.includes(bare[2].toLowerCase()) && !(bare[2].toLowerCase() in STORE_MONTHS)) {
     const region=bare[2].toLowerCase();
     const capitalized=/^[A-Z]/.test(bare[1]) && /^[A-Z]/.test(bare[2]);
-    if(capitalized || region in US_STATES || region in CA_PROVINCES || Object.values(US_STATES).includes(bare[2].toUpperCase()) || Object.values(CA_PROVINCES).includes(bare[2].toUpperCase())) return `${bare[1]}, ${bare[2]}`;
+    const bareCity=stripKnownHostPrefix(bare[1],"in");
+    if(bareCity && (capitalized || region in US_STATES || region in CA_PROVINCES || Object.values(US_STATES).includes(bare[2].toUpperCase()) || Object.values(CA_PROVINCES).includes(bare[2].toUpperCase()))) return `${bareCity}, ${bare[2]}`;
+  }
+  // No-preposition business + city in a direct hours ask: "Jack in
+  // the Box Austin hours tomorrow", "Best Buy Muskegon hours". The
+  // known business name is the boundary; the capitalized words
+  // riding after it, before the hours/date words, are the place.
+  // Business names match any casing; the city must be genuinely
+  // capitalized, or "Geek Squad at Best Buy open tomorrow" reads
+  // "at Best Buy" as the place instead of clarifying.
+  if(/\b(?:hours|open|opens|opening|close|closes|closing)\b/i.test(message)) {
+    const names=[...STORE_KNOWN_BUSINESS_NAMES].filter(n=>n.includes(" ")).sort((a,b)=>b.length-a.length)
+      .map(n=>n.split("").map(c=>/[a-z]/.test(c) ? `[${c}${c.toUpperCase()}]` : c==="'" ? "['’]" : c.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join(""));
+    const m2=message.match(new RegExp(`\\b(?:${names.join("|")})\\s+([A-Z][A-Za-z.'-]*(?:\\s+[A-Z][A-Za-z.'-]*){0,2})(?:\\s*,\\s*([A-Za-z][A-Za-z.'-]*(?:\\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?(?:\\s+(?:[Uu]sually|[Tt]ypically|[Nn]ormally|[Gg]enerally|[Oo]rdinarily|[Cc]ommonly|[Uu]sual))?\\s+(?:[Hh]ours|[Oo]pen|[Oo]pens|[Oo]pening|[Cc]lose|[Cc]loses|[Cc]losing|[Tt]oday|[Tt]omorrow|[Tt]onight|[Oo]n\\s+(?:[Ss]unday|[Mm]onday|[Tt]uesday|[Ww]ednesday|[Tt]hursday|[Ff]riday|[Ss]aturday))\\b`));
+    if(m2 && !STORE_KNOWN_BUSINESS_NAMES.has(m2[1].toLowerCase())) {
+      const cityWords=m2[1].split(/\s+/).filter(w=>!/^(?:hours|open|opens|close|closes|today|tomorrow|tonight)$/i.test(w)
+        && !STORE_TEMPORAL_ADVERB_WORDS.has(w.toLowerCase()));
+      if(cityWords.length>1 && /^(?:supercenter|marketplace|market|store|stores|outlet|location|branch|express|center|centre)$/i.test(cityWords[0])) cityWords.shift();
+      // Trailing schedule/date words are not the city ("Muskegon
+      // Holiday Hours", "Muskegon Sunday open"); stripping them all
+      // ("Holiday Hours") names no place and clarifies.
+      while(cityWords.length && (STORE_SCHEDULE_MODIFIER_WORDS.has(cityWords[cityWords.length-1].toLowerCase())
+        || STORE_DAY_WORDS.includes(cityWords[cityWords.length-1].toLowerCase()))) cityWords.pop();
+      // Region capture can swallow the verb ("Muskegon, MI open",
+      // "Muskegon, Michigan hours"): keep only the region itself.
+      let region: string | undefined=m2[2]?.trim().replace(/[.?!]+$/,"")
+        .replace(/\s+(?:on|tomorrow|today|tonight|open|opens|opening|close|closes|closing|hours|holiday|usually|typically|normally|generally|ordinarily|commonly|usual|main|sunday|monday|tuesday|wednesday|thursday|friday|saturday|this|weekend)\b.*$/i,"").trim();
+      if(region && (STORE_DAY_WORDS.includes(region.toLowerCase()) || region.toLowerCase() in STORE_MONTHS)) region=undefined;
+      // City + region with no comma ("Muskegon Michigan hours",
+      // "Austin Texas hours"): a trailing state/province name is
+      // the region, not part of the city.
+      if(!region && cityWords.length>1){
+        for(const take of [2,1]){
+          if(cityWords.length<=take) continue;
+          // A state name completing the city is not a region:
+          // "Port Washington" and "West New York" stay whole
+          // instead of splitting to Port, Washington / West,
+          // New York and verifying the wrong branch.
+          if(cityWords.length-take===1
+            && /^(?:port|west|east|north|south|new|fort|lake|mount|mt|saint|st|san|santa|grand|little|big|upper|lower|central)$/i.test(cityWords[0])) continue;
+          const tail=cityWords.slice(-take).join(" ").toLowerCase();
+          if(tail in US_STATES || tail in CA_PROVINCES){
+            region=cityWords.splice(-take).join(" ");
+            break;
+          }
+        }
+      }
+      if(cityWords.length
+        && !/^(?:at|in|near|the)$/i.test(cityWords[0])
+        && !/^(?:supercenter|marketplace|market|store|stores|outlet|location|branch|express|center|centre)$/i.test(cityWords[0])) {
+        return region ? `${cityWords.join(" ")}, ${region}` : cityWords.join(" ");
+      }
+    }
   }
   return null;
 }
 
 function extractStoreBusiness(message: string, place: string | null): string {
   let text=message.replace(/[.?!]+$/,"").trim();
+  // "What are the hours at Best Buy Muskegon tomorrow?": the chain
+  // after "hours at" IS the asked business, not a host store to
+  // strip. Only when no known business rides before "hours" —
+  // "Geek Squad hours at Best Buy" asks about Geek Squad.
+  const knownNamePattern=[...STORE_KNOWN_BUSINESS_NAMES].sort((a,b)=>b.length-a.length)
+    .map(n=>n.replace(/[.*+?^${}()|[\]\\]/g,"\\$&").replace(/'/g,"['’]")).join("|");
+  // "Hours of/for Geek Squad at Best Buy" asks about Geek Squad;
+  // the host after "at" must not win. A department riding after
+  // the chain ("hours for walmart pharmacy") stays attached.
+  // A known chain can be only the head of a longer business name
+  // ("Apple Federal Credit Union", "Subway Sandwiches"): words
+  // riding after it, before a preposition/date/schedule word, are
+  // part of the name unless they are the place itself ("Best Buy
+  // Muskegon", "Best Buy Garden City") or a branch format.
+  const longerBusiness=(known: string, after: string): string => {
+    // A possessive riding after the chain is grammar, not part
+    // of a longer name ("Best Buy's hours").
+    let rest=after.trim().replace(/^['’]s\b/i,"").trim();
+    const dept=departmentSuffixAfter(rest, place);
+    if(dept) rest=rest.slice(dept.length).trim();
+    const placeCity=(place ?? "").split(",")[0].trim().toLowerCase();
+    const continuation: string[] = [];
+    for(const raw of rest.split(/\s+/).filter(Boolean)){
+      const w=raw.replace(/[^A-Za-z'.-]/g,"");
+      const lw=w.toLowerCase();
+      if(!w
+        || /^(?:in|at|near|on|this|weekend|today|tomorrow|tonight|now|open|opens|opening|close|closes|closing|hours|hour)$/i.test(lw)
+        || /^(?:supercenter|marketplace|market|store|stores|outlet|location|branch|express|center|centre)$/i.test(lw)
+        || STORE_SCHEDULE_MODIFIER_WORDS.has(lw)
+        || STORE_TEMPORAL_ADVERB_WORDS.has(lw)
+        || STORE_DAY_WORDS.includes(lw)
+        || lw in STORE_MONTHS) break;
+      continuation.push(w);
+    }
+    const base=dept ? `${known} ${dept}` : known;
+    if(!continuation.length) return base;
+    const contLower=continuation.join(" ").toLowerCase();
+    if(placeCity && (contLower===placeCity || contLower.startsWith(`${placeCity} `)
+      || `${known.toLowerCase()} ${contLower}`===placeCity)) return base;
+    return `${base} ${continuation.join(" ")}`;
+  };
+  const hoursOf=text.match(new RegExp(`\\bhours?\\s+(?:of|for)\\s+(?:the\\s+)?(${knownNamePattern})\\b`,"i"));
+  if(hoursOf?.index!==undefined) {
+    return longerBusiness(hoursOf[1], text.slice(hoursOf.index+hoursOf[0].length));
+  }
+  const hoursAt=text.match(new RegExp(`\\bhours?\\b[^?]*?\\bat\\s+(?:the\\s+)?(${knownNamePattern})\\b`,"i"));
+  if(hoursAt?.index!==undefined
+    && !new RegExp(`\\b(?:${knownNamePattern})\\b`,"i").test(text.slice(0,hoursAt.index))) {
+    return longerBusiness(hoursAt[1], text.slice(hoursAt.index+hoursAt[0].length));
+  }
   if(place) {
     const esc=place.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
     text=text.replace(new RegExp(`\\b(?:in|at|near)\\s+${esc}`,"i")," ").replace(new RegExp(`^${esc}$`,"i")," ");
   }
   text=text.replace(/\b\d{1,6}\s+[A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*){0,3}\s+(?:Ave|Avenue|St|Street|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Ct|Court|Pkwy|Parkway)\b/g," ");
+  // A host store after at/in is not the asked business: "Geek Squad
+  // at Best Buy Muskegon" asks about Geek Squad, "Apple at Best Buy"
+  // asks about Apple. The place phrase was already removed above, so
+  // a known chain still riding after at/in is the host.
+  const hostNames=[...STORE_KNOWN_BUSINESS_NAMES].sort((a,b)=>b.length-a.length)
+    .map(n=>n.replace(/[.*+?^${}()|[\]\\]/g,"\\$&").replace(/'/g,"['’]"));
+  text=text.replace(new RegExp(`\\b(?:at|in)\\s+(?:${hostNames.join("|")})(?=\\s|$)`,"gi")," ");
+  // Possessive-s is part of some brand names (Trader Joe's,
+  // McDonald's, Lowe's) and grammar in others (Best Buy's hours).
+  // Keep it only when the full name is a known brand.
+  const stripPossessive=(name:string)=>{
+    const trimmed=name.trim();
+    if(!/['’]s$/i.test(trimmed)) return trimmed;
+    return STORE_KNOWN_BUSINESS_NAMES.has(trimmed.toLowerCase().replace(/’/g,"'"))
+      ? trimmed : trimmed.replace(/['’]s$/i,"");
+  };
+  // A known chain name still in the text (host already stripped
+  // above) is the asked business: "Jack in the Box Austin hours"
+  // is Jack in the Box, not the capitalized phrase "Box Austin".
+  const knownInText=text.match(new RegExp(`\\b(?:${knownNamePattern})\\b`,"i"));
+  if(knownInText?.index!==undefined) {
+    return longerBusiness(stripPossessive(knownInText[0]), text.slice(knownInText.index+knownInText[0].length));
+  }
   const phrases=text.match(/[A-Z][A-Za-z'.]*(?:\s+(?:[A-Z][A-Za-z'.]*|&))+/g) ?? [];
-  const cleaned=phrases.map(x=>x.replace(/^(?:What Time Does|When Does|What Are|What|When|How|I Mean The|I Mean|The)\s+/i,"").trim())
+  const cleaned=phrases.map(x=>{
+      let phrase=stripPossessive(x.replace(/^(?:What Time Does|When Does|What Are|What|When|How|I Mean The|I Mean|The)\s+/i,"")).trim();
+      // A city riding after the business with no preposition is
+      // the place, not part of the name ("Joe's Pizza Muskegon").
+      if(place && phrase.toLowerCase().endsWith(` ${place.split(",")[0].toLowerCase()}`)) {
+        phrase=phrase.slice(0,-place.split(",")[0].length).trim();
+      }
+      return phrase;
+    })
     .filter(x=>x.length>2 && !STORE_DAY_WORDS.includes(x.toLowerCase()) && !/^(?:Is It|What Time|When Does)$/i.test(x));
   if(cleaned.length) return cleaned.sort((a,b)=>b.length-a.length)[0];
-  const stripped=text.replace(/^(?:what time does|when does|what are|what is|is|i mean the|i mean|the)\s+/i,"")
+  const stripped=stripPossessive(text.replace(/^(?:what time does|when does|what are|what is|is|i mean the|i mean|the)\s+/i,"")
     .replace(/\b(?:open|opens|opening|close|closes|closing|hours|today|tomorrow|tonight|now|this weekend)\b.*$/i,"")
     .replace(/\s+(?:on\s+)?(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i,"")
-    .replace(/['’]s$/,"").replace(/[\s.?!]+$/,"").trim();
+    .replace(/[\s.?!]+$/,"").trim());
   return stripped && !/^(?:it|that|this)$/i.test(stripped) ? stripped : "that store";
 }
 
@@ -970,28 +1228,51 @@ const STORE_FRAGMENT_NON_PLACES = new Set([
 ]);
 
 function parseStoreHoursFragment(message: string): { business: string; place: string } | null {
-  const match=message.trim().match(/^(?:the\s+)?([A-Za-z][A-Za-z.'&-]*(?:\s+[A-Za-z][A-Za-z.'&-]*){0,3})\s+(?:in|at|near)\s+([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,3})(?:\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?[.?!]?$/);
-  if(!match) return null;
-  const business=match[1].trim();
-  const city=match[2].trim();
-  const businessWords=business.toLowerCase().split(/\s+/);
-  const cityWords=city.split(/\s+/);
-  const cityLower=cityWords.map(w=>w.toLowerCase());
-  // Imperative action phrases are new requests, not branch answers:
-  // "Google thrift stores in Muskegon", "List files in src". A one-word
-  // business that happens to share the verb ("Google in Mountain View")
-  // still parses; resolveStoreHoursTurn checks it against the pending ask.
-  if(businessWords.length>1 && STORE_FRAGMENT_ACTION_WORDS.has(businessWords[0])) return null;
-  if(businessWords.some(w=>STORE_FRAGMENT_PREDICATE_WORDS.has(w))) return null;
-  // Plausible-city grammar: 1-4 words, any casing, connectors allowed
-  // ("City of Industry", "san luis obispo", "Truth or Consequences").
-  // What rejects a place is meaning, not capitalization: predicate verbs,
-  // code/workspace tokens, or deictic/date words swallowed as a city
-  // ("Muskegon sells TVs", "src", "Muskegon near me").
-  if(cityWords.length>4 || city.length>40) return null;
-  if(cityLower.some(w=>STORE_FRAGMENT_PREDICATE_WORDS.has(w) || STORE_FRAGMENT_NON_PLACES.has(w) ||
-    /^(?:me|us|here|there|near|today|tomorrow|tonight|open|opens|close|closes|hours)$/.test(w))) return null;
-  return { business, place: match[3] ? `${city}, ${match[3].trim()}` : city };
+  // Every preposition is a candidate boundary, because both sides
+  // can carry one: "Costco in Lake in the Hills" keeps the
+  // connector city whole (first boundary), while "Jack in the Box
+  // in Austin" keeps the connector business whole (second). A
+  // known business name wins; otherwise the first valid boundary.
+  const text=message.trim().replace(/[.?!]+$/,"").replace(/^the\s+/i,"");
+  const candidates: Array<{ business: string; place: string; known: boolean }> = [];
+  for(const prep of text.matchAll(/\s+(in|at|near)\s+/gi)) {
+    const business=text.slice(0,prep.index).trim();
+    const tail=text.slice(prep.index+prep[0].length).trim();
+    const tailMatch=tail.match(/^([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,5})(?:\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?$/);
+    if(!tailMatch || !/^[A-Za-z][A-Za-z.'&-]*(?:\s+[A-Za-z][A-Za-z.'&-]*){0,4}$/.test(business)) continue;
+    const rawCity=tailMatch[1].trim();
+    // Host store riding in the place phrase ("Geek Squad at Best Buy
+    // Muskegon, MI") strips to the city; a host alone names no place.
+    const city=stripKnownHostPrefix(rawCity,prep[1].toLowerCase());
+    if(!city) continue;
+    const businessWords=business.toLowerCase().split(/\s+/);
+    const cityWords=city.split(/\s+/);
+    const cityLower=cityWords.map(w=>w.toLowerCase());
+    // Imperative action phrases are new requests, not branch answers:
+    // "Google thrift stores in Muskegon", "List files in src". A one-word
+    // business that happens to share the verb ("Google in Mountain View")
+    // still parses; resolveStoreHoursTurn checks it against the pending ask.
+    if(businessWords.length>1 && STORE_FRAGMENT_ACTION_WORDS.has(businessWords[0])) continue;
+    if(businessWords.some(w=>STORE_FRAGMENT_PREDICATE_WORDS.has(w))) continue;
+    // Plausible-city grammar: 1-6 words, any casing, connectors allowed
+    // ("City of Industry", "san luis obispo", "Truth or Consequences",
+    // "Lake in the Hills"). What rejects a place is meaning, not
+    // capitalization: predicate verbs, code/workspace tokens, or
+    // deictic/date words swallowed as a city ("Muskegon sells TVs",
+    // "src", "Muskegon near me").
+    if(cityWords.length>6 || city.length>48) continue;
+    if(cityLower.some((w,i)=>STORE_FRAGMENT_PREDICATE_WORDS.has(w) || STORE_FRAGMENT_NON_PLACES.has(w) ||
+      STORE_TEMPORAL_ADVERB_WORDS.has(w) ||
+      (/^(?:me|us|here|there|near|today|tomorrow|tonight|open|opens|close|closes|hours)$/.test(w))
+      || ((w==="in" || w==="the") && !isInTheCityConnector(cityWords,w==="in"?i:i-1)))) continue;
+    candidates.push({
+      business,
+      place: tailMatch[2] ? `${city}, ${tailMatch[2].trim()}` : city,
+      known: STORE_KNOWN_BUSINESS_NAMES.has(business.toLowerCase().replace(/\u2019/g,"'")),
+    });
+  }
+  const chosen=candidates.find(c=>c.known) ?? candidates[0];
+  return chosen ? { business: chosen.business, place: chosen.place } : null;
 }
 
 // Conversational pivots and Studio nouns are never a city answer, even
@@ -1013,6 +1294,7 @@ const STORE_CITY_REPLY_NON_CITIES = new Set([
   // answer the clarification with no place at all, never a city.
   "dunno","idk","anywhere","whatever","whichever","unsure","know","matter",
   "don't","dont","doesn't","doesnt",
+  "usually","typically","normally","generally","ordinarily","commonly","usual","main",
 ]);
 const STORE_CITY_REPLY_NON_CITY_PHRASES = new Set([
   "good morning","good afternoon","good evening","good night",
@@ -1024,17 +1306,18 @@ const STORE_CITY_REPLY_NON_CITY_PHRASES = new Set([
 // A bare chain name answering "which city?" is a business correction
 // with no place yet, never a city ("Target", "Walmart").
 const STORE_KNOWN_BUSINESS_NAMES = new Set([
-  "best buy","target","walmart","costco","kroger","meijer","home depot","lowe's","lowes",
+  "best buy","geek squad","target","walmart","costco","kroger","meijer","home depot","lowe's","lowes",
   "amazon","google","apple","microsoft","walgreens","cvs","rite aid","dollar general",
   "family dollar","dollar tree","aldi","trader joe's","whole foods","safeway","publix",
   "mcdonald's","mcdonalds","starbucks","subway","domino's","pizza hut","taco bell","wendy's","burger king",
+  "jack in the box",
 ]);
 // Chain names that can ride along in a no-preposition fragment
 // ("Target Muskegon"). Common-word brands that also lead real city
 // names ("Apple Valley") are excluded so a city answer still parses.
 const STORE_KNOWN_BUSINESS_FRAGMENT_NAMES = [
-  "best buy","home depot","dollar general","family dollar","dollar tree",
-  "trader joe's","whole foods","rite aid","pizza hut","taco bell","burger king",
+  "best buy","geek squad","home depot","dollar general","family dollar","dollar tree",
+  "trader joe's","whole foods","rite aid","pizza hut","taco bell","burger king","jack in the box",
   "target","walmart","costco","kroger","meijer","lowe's","lowes","walgreens","cvs",
   "mcdonald's","mcdonalds","starbucks","domino's","wendy's",
 ];
@@ -1058,7 +1341,11 @@ function parseBareCityReply(message: string): string | null {
   if(STORE_CITY_REPLY_NON_CITY_PHRASES.has(text.toLowerCase().replace(/’/g,"'"))) return null;
   // Optional date suffix ("Muskegon tomorrow", "Muskegon on Friday"):
   // the date rides in the original message for storeHoursDate.
+  // A trailing temporal adverb is likewise not part of the city
+  // ("Muskegon usually").
+  text=text.replace(/\s+(?:usually|typically|normally|generally|ordinarily|commonly)$/i,"").trim();
   text=text.replace(/\s+(?:on\s+)?(?:today|tomorrow|tonight|sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i,"").trim();
+  text=text.replace(/\s+(?:usually|typically|normally|generally|ordinarily|commonly)$/i,"").trim();
   // Hedge phrase with a date riding along ("you pick tomorrow").
   if(STORE_CITY_REPLY_NON_CITY_PHRASES.has(text.toLowerCase().replace(/’/g,"'"))) return null;
   if(!text) return null;
@@ -1071,14 +1358,15 @@ function parseBareCityReply(message: string): string | null {
   const region=comma?.[2]?.trim();
   if(region && (STORE_DAY_WORDS.includes(region.toLowerCase()) || region.toLowerCase() in STORE_MONTHS)) return null;
   const words=city.split(/\s+/);
-  if(words.length>4 || city.length<2 || city.length>40) return null;
+  if(words.length>6 || city.length<2 || city.length>48) return null;
   if(!words.every(w=>/^[A-Za-z][A-Za-z.'-]*$/.test(w))) return null;
   const lower=words.map(w=>w.toLowerCase().replace(/’/g,"'"));
   if(/^(?:of|or|de|la|le)$/.test(lower[0])) return null;
-  if(lower.some(w=>STORE_FRAGMENT_PREDICATE_WORDS.has(w) || STORE_FRAGMENT_ACTION_WORDS.has(w) ||
+  if(lower.some((w,i)=>STORE_FRAGMENT_PREDICATE_WORDS.has(w) || STORE_FRAGMENT_ACTION_WORDS.has(w) ||
     STORE_FRAGMENT_NON_PLACES.has(w) || STORE_CITY_REPLY_NON_CITIES.has(w) ||
-    /^(?:me|us|here|there|near|in|at|on|for|to|from|with|and|the|a|an|my|our|it|that|this|today|tomorrow|tonight|open|opens|closed|close|closes|hours)$/.test(w))) return null;
-  if(!region && STORE_KNOWN_BUSINESS_NAMES.has(lower.join(" "))) return null;
+    (/^(?:me|us|here|there|near|at|on|for|to|from|with|and|a|an|my|our|it|that|this|today|tomorrow|tonight|open|opens|closed|close|closes|hours)$/.test(w))
+    || ((w==="in" || w==="the") && !isInTheCityConnector(words,w==="in"?i:i-1)))) return null;
+  if(STORE_KNOWN_BUSINESS_NAMES.has(lower.join(" "))) return null;
   return region ? `${city}, ${region}` : city;
 }
 
@@ -1154,6 +1442,9 @@ export function resolveStoreHoursTurn(message: string, history: ConversationTurn
       if(!prefix && !suffix) continue;
       const businessText=(prefix ? words.slice(0,nameWords.length) : words.slice(-nameWords.length)).join(" ");
       const remainder=(prefix ? words.slice(nameWords.length) : words.slice(0,-nameWords.length)).join(" ");
+      // "Apple Valley" / "Target Lake" is one city, not a chain
+      // riding along with a geographic suffix as the place.
+      if(prefix && nameWords.length===1 && isGeographicSuffixRemainder(words.slice(1))) continue;
       if(pendingBusiness && pendingBusiness!=="that store" && normBusiness(businessText)===normBusiness(pendingBusiness)) {
         bareCityPlace=regionPart ? `${remainder}, ${regionPart}` : remainder;
       } else if(explicitCorrection) {
@@ -1171,7 +1462,8 @@ export function resolveStoreHoursTurn(message: string, history: ConversationTurn
     const normWords=(ws:string[])=>normBusiness(ws.join(" "));
     if(normWords(cityWords)===pendingWords.join(" ")) {
       bareCityIsBusinessOnly=true;
-    } else if(cityWords.length>pendingWords.length && normWords(cityWords.slice(0,pendingWords.length))===pendingWords.join(" ")) {
+    } else if(cityWords.length>pendingWords.length && normWords(cityWords.slice(0,pendingWords.length))===pendingWords.join(" ")
+      && !(pendingWords.length===1 && isGeographicSuffixRemainder(cityWords.slice(1)))) {
       bareCityPlace=cityWords.slice(pendingWords.length).join(" ");
     } else if(cityWords.length>pendingWords.length && normWords(cityWords.slice(-pendingWords.length))===pendingWords.join(" ")) {
       bareCityPlace=cityWords.slice(0,-pendingWords.length).join(" ");
@@ -1230,10 +1522,135 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     ?? stateRaw.toLowerCase();
   const stateAbbr=US_STATES[stateRaw.toLowerCase()] ?? CA_PROVINCES[stateRaw.toLowerCase()] ?? stateRaw.toUpperCase();
   const isAddress=/^\d/.test(turn.place) || turn.place===turn.business;
+  // Geek Squad hours may vary from the host store's. Asked about
+  // Best Buy, Geek Squad evidence is excluded below; asked about
+  // Geek Squad directly, only Geek Squad evidence may verify — the
+  // parent store's page mentioning Geek Squad services is not it.
+  const askedGeekSquad=/\bgeek\s*squad\b/i.test(turn.business);
+  // Evidence is read per schedule segment, not per result. A store
+  // snippet mentioning "Geek Squad services available during store
+  // hours. Tuesday: 10:00 AM - 9:00 PM" carries STORE hours; only an
+  // explicit Geek Squad schedule ("Geek Squad hours Tuesday: ...",
+  // "Geek Squad Tuesday: ...") is department evidence. A snippet
+  // carrying both schedules answers each ask from its own segment.
+  const geekWeekday="monday|tuesday|wednesday|thursday|friday|saturday|sunday";
+  const isGeekScheduleSegment=(seg:string)=>{
+    if(!/\bgeek\s*squad\b/i.test(seg)) return false;
+    if(/\bgeek\s*squad\b[^.!?]*\b(?:services?|repairs?|support)\b[^.!?]*\bduring store hours\b/i.test(seg)) return false;
+    if(/\b(?:visit|see)\s+geek\s*squad\b[^.!?]*\bduring store hours\b/i.test(seg)) return false;
+    return new RegExp(`\\bgeek\\s*squad(?:['’]s)?\\s*(?:department\\s*)?(?:store\\s*)?hours?\\b`,"i").test(seg)
+      || new RegExp(`\\bgeek\\s*squad\\b[^.!?]{0,50}\\b(?:${geekWeekday})(?![a-z])`,"i").test(seg)
+      || /\bgeek\s*squad\b[^.!?]{0,30}\b(?:opens?|closes?|closed)\b/i.test(seg)
+      || /\bhours?\s+(?:for|of)\s+geek\s*squad\b/i.test(seg)
+      || /\bgeek\s*squad\b[^.!?]{0,50}\bhours?\s*:/i.test(seg);
+  };
+  const segmentHasSchedule=(seg:string)=>
+    new RegExp(`\\b(?:${geekWeekday})(?![a-z])|\\bhours?\\s*:|\\bclosed\\b|\\d{1,2}:\\d{2}\\s*(?:a\\.?m\\.?|p\\.?m\\.?)?\\s*[-–]`, "i").test(seg);
+  const isStoreScheduleSegment=(seg:string)=>
+    segmentHasSchedule(seg)
+    && !isGeekScheduleSegment(seg)
+    && ((/\bbest\s*buy\b/i.test(seg) && !/\bgeek\s*squad\b/i.test(seg))
+      || /\bduring store hours\b/i.test(seg)
+      // "Main Store Hours" explicitly heads the main store's
+      // schedule, unlike a bare "Store Hours" heading on the
+      // department page, which heads the department's own list.
+      // It never inherits a Geek Squad label.
+      || /\bmain\s+store\s+hours?\b/i.test(seg)
+      || /^\s*(?:the\s+)?main\s+store\b/i.test(seg)
+      // An explicit store subject is store evidence even after a
+      // Geek Squad schedule: "Geek Squad hours: Tuesday: 11-7.
+      // The store is closed on Wednesday." must not inherit the
+      // department label.
+      || /^\s*(?:the\s+)?store(?!\s+hours\b)\b/i.test(seg)
+      || /\bstore\s+(?:is|was|will|remains?|opens?|closes?|closed)\b/i.test(seg));
+  const evidenceText=(r:{title:string;url:string;description:string}):string|null=>{
+    const titleGeek=/\bgeek\s*squad\b/i.test(r.title);
+    const urlGeek=/geek-?squad/i.test(r.url);
+    // Sentence/clause segments; month abbreviations ("Dec. 29") do
+    // not split because the next word is not capitalized.
+    // Heading boundaries: a named heading ("Geek Squad Store
+    // Hours:", "Best Buy Store Hours:", "Main Store Hours:")
+    // starts its own segment whole — the splitter must not cut
+    // between the owner and "Store", orphaning the label and
+    // leaving a bare "Store Hours:" list to inherit or read as
+    // the store's. Bare "Store Hours:" still starts a segment.
+    const rawSegments=r.description.split(new RegExp(`(?<=[.!?])\\s+(?=[A-Z])|\\s*[;|]\\s*|,\\s+(?=(?:geek\\s*squad|best\\s*buy|main\\s+store\\s+hours|store hours)\\b)|(?<!\\bmain|\\bgeek\\s+squad(?:\\s+department)?(?:['’]s)?|\\bbest\\s*buy)\\s+(?=(?:main\\s+store|store)\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:geek\\s+squad(?:['’]s)?\\s+(?:department\\s+)?(?:store\\s+)?|best\\s*buy\\s+(?:store\\s+)?)hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:best\\s*buy|geek\\s*squad)(?:\\s+in)?(?:\\s+(?!services?\\b|repairs?\\b|support\\b|available\\b|during\\b)[A-Z][\\w.'-]*){1,4}(?:,\\s*[A-Z][\\w.'-]*)?\\s+store\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))`,"i")).filter(Boolean);
+    // An owner-and-city heading is one segment whole: "Best Buy
+    // Muskegon, Michigan Store Hours: Tuesday: ..." on the Geek
+    // Squad page heads the STORE's schedule. The splitter cuts
+    // before "Store Hours" because the city rides between owner
+    // and heading, orphaning the Best Buy label and leaving a
+    // bare list the department page would claim as its own.
+    // Rejoin a bare "Store Hours" segment to a preceding
+    // schedule-free owner-and-place segment ("Best Buy Muskegon",
+    // "Geek Squad Federal Way, Washington", lowercase forms).
+    const ownerPlaceTail=/(?:best\s*buy|geek\s*squad)(?:\s+in)?(?:\s+(?!services?\b|repairs?\b|support\b|available\b|during\b)(?:[A-Z][\w.'-]*|\d[\w.'-]*))+(?:,\s*(?:[A-Z][\w.'-]*|[A-Z]{2}))?\.?$/i;
+    const ownerPlaceTailLower=/(?:best\s*buy|geek\s*squad)(?:\s+in)?(?:\s+(?!services?\b|repairs?\b|support\b|available\b|during\b)[a-z][\w.'-]*){1,3}(?:,\s*[a-z][\w.'-]*)?\.?$/;
+    const segments: string[]=[];
+    for(const seg of rawSegments){
+      const prev=segments[segments.length-1];
+      if(prev
+        && new RegExp(`^\\s*store\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b)`,"i").test(seg)
+        && !segmentHasSchedule(prev)
+        && (ownerPlaceTail.test(prev.trim()) || ownerPlaceTailLower.test(prev.trim()))){
+        segments[segments.length-1]=`${prev.trim().replace(/\.$/,"")} ${seg.trim()}`;
+      } else segments.push(seg);
+    }
+    // Semicolon schedule lists inherit their opening label:
+    // "Geek Squad hours Tuesday: 11-7; Wednesday: 11-7" makes the
+    // Wednesday segment department evidence, and "store hours
+    // Tuesday: 10-9; Wednesday: 10-9" makes it store evidence. A
+    // services mention during store hours labels what follows as
+    // the store's. An explicit label always overrides inheritance;
+    // a non-schedule segment resets it.
+    const labeledSegments: Array<{ seg: string; label: "geek" | "store" | null }> = [];
+    let currentLabel: "geek" | "store" | null = null;
+    for(const seg of segments){
+      let label: "geek" | "store" | null;
+      if(isGeekScheduleSegment(seg)) label="geek";
+      // A bare "Store Hours" heading is not store evidence by
+      // itself: on the department page it heads the department's
+      // own dated list. Explicit store subjects and services
+      // during store hours label the segment as the store's.
+      else if(isStoreScheduleSegment(seg)
+        || /\bgeek\s*squad\b[^.!?]*\bduring store hours\b/i.test(seg)
+        // A "Store Hours:" heading after an explicit Geek Squad
+        // schedule switches back to the store's list; as the
+        // opening heading it stays unlabeled and the page title
+        // decides whose schedule it heads.
+        || (currentLabel==="geek" && new RegExp(`^\\s*store hours(?:\\s*:|\\s+(?:${geekWeekday})\\b)`,"i").test(seg))) label="store";
+      else if(segmentHasSchedule(seg)) label=currentLabel;
+      else label=null;
+      labeledSegments.push({ seg, label });
+      currentLabel=label;
+    }
+    const geekSegments=labeledSegments.filter(x=>x.label==="geek").map(x=>x.seg);
+    if(askedGeekSquad){
+      if(titleGeek || urlGeek){
+        // The department page's own schedule is Geek Squad evidence
+        // unless every schedule segment is explicitly the store's.
+        // Store-labeled segments riding on the page (a store
+        // closure sentence after the department schedule) are
+        // excluded, never relabeled as department hours.
+        const scheduleSegments=segments.filter(segmentHasSchedule);
+        if(scheduleSegments.length && scheduleSegments.every(isStoreScheduleSegment)) return null;
+        const ownSegments=labeledSegments.filter(x=>x.label!=="store").map(x=>x.seg);
+        return ownSegments.length ? `${r.title} ${ownSegments.join(". ")}` : null;
+      }
+      return geekSegments.length ? `${r.title} ${geekSegments.join(". ")}` : null;
+    }
+    // A department page (title or URL) never verifies store hours,
+    // even when its snippet carries a store-hours label: the dated
+    // list on that page is the department's schedule.
+    if(titleGeek || urlGeek) return null;
+    const storeSegments=labeledSegments.filter(x=>x.label!=="geek").map(x=>x.seg);
+    return storeSegments.length ? `${r.title} ${storeSegments.join(". ")}` : null;
+  };
   const matching=results.filter(r=>{
     const text=`${r.title} ${r.description} ${r.url}`;
     const n=` ${norm(text)} `;
     if(!businessTokens.every(t=>n.includes(` ${t} `) || n.includes(t))) return false;
+    if(!evidenceText(r)) return false;
     if(isAddress) {
       // A street address or ZIP pins one branch: the result must carry that
       // exact address/ZIP, not merely the business name. A named facility
@@ -1373,23 +1790,133 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     }
     return null;
   };
-  // Evidence strength order: exact dated entry, then compact schema,
-  // then the legacy weekday phrasings. A Geek Squad page's hours may
-  // vary from the store's, so its dated/compact shapes never verify
-  // store hours.
+  // Evidence ranking: the business's own domain outranks every
+  // third-party listing, whatever shape each emits and wherever
+  // search ranked them. A live retest cited storeopeninghours
+  // 11 AM-7 PM over the official Best Buy page's 10 AM-9 PM because
+  // the aggregator came first in generic results. Within a tier,
+  // exact dated beats compact schema beats generic weekday phrasing.
+  // Candidates at the winning tier+strength that disagree verify
+  // nothing: first-wins guessing is how wrong hours get cited.
+  const hostOf=(url:string)=>{
+    try{ return new URL(url).hostname.toLowerCase().replace(/^www\./,""); }
+    catch{ return (url.toLowerCase().match(/^(?:https?:\/\/)?(?:www\.)?([^\/:?#]+)/)?.[1] ?? ""); }
+  };
+  const businessSlug=turn.business.toLowerCase().replace(/[^a-z0-9]+/g,"");
+  const slugAliases:Record<string,string[]>={cvspharmacy:["cvs"],walmartsupercenter:["walmart"],wholefoods:["wholefoodsmarket"],wholefoodsmarket:["wholefoods"],napaautoparts:["napaonline"],oreillyautoparts:["oreillyauto"],dunkindonuts:["dunkin"],dunkin:["dunkindonuts"],geeksquad:["bestbuy"],geeksquadatbestbuy:["bestbuy","geeksquad"],targetcorporation:["target"],costcowholesale:["costco"],amazonfresh:["amazon"],
+    // Possessive brands: the official domain carries the s even when
+    // the ask drops it ("Trader Joe" -> traderjoes.com). Only known
+    // possessive brands alias; a blanket +s would mint lookalikes.
+    traderjoe:["traderjoes"],mcdonald:["mcdonalds"],lowe:["lowes"],domino:["dominos"],wendy:["wendys"]};
+  // The first token alone is an official slug only when the rest of
+  // the name is a generic descriptor ("CVS Pharmacy" -> cvs.com).
+  // Otherwise it mints lookalikes: "Best Buy" must not make best.com
+  // official, nor "Geek Squad" geek.com.
+  const genericDescriptors=new Set(["pharmacy","supercenter","corporation","inc","llc","company","store","stores","market","fresh","express","warehouse","wholesale","club","outlet","superstore","hypermarket"]);
+  const firstTokenSlug=businessTokens.length>1 && businessTokens.slice(1).every(t=>genericDescriptors.has(t))
+    ? businessTokens[0] : "";
+  const officialSlugs=new Set([businessSlug,businessTokens.join(""),firstTokenSlug,...(slugAliases[businessSlug] ?? [])].filter(x=>x.length>=3));
+  // Which country a result's branch sits in. An explicit province
+  // or state in the ask pins it. Province-less asks ("Toronto")
+  // take the country from the evidence itself: city+region
+  // adjacency first, then locale, postal/ZIP, and region names.
+  // Toronto, Ontario and Toronto, Ohio are different branches, and
+  // each country's official domain is official only for its own.
+  const explicitCountry: "CA"|"US"|null=
+    CA_PROVINCES[stateRaw.toLowerCase()] || Object.values(CA_PROVINCES).includes(stateRaw.toUpperCase()) ? "CA"
+    : US_STATES[stateRaw.toLowerCase()] || Object.values(US_STATES).includes(stateRaw.toUpperCase()) ? "US"
+    : null;
+  const resultCountry=(r:{title:string;url:string;description:string}): "CA"|"US"|null=>{
+    if(explicitCountry) return explicitCountry;
+    const text=`${r.title} ${r.description}`;
+    const n=` ${norm(text)} `;
+    const cityNorm=norm(city);
+    // City matches any casing; the region abbreviation must stay
+    // uppercase so "Toronto on Tuesday" is not Ontario evidence.
+    const cityPattern=city.split("").map(c=>/[a-z]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : c.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join("");
+    const adjacent=new Set<string>();
+    for(const [name,abbr] of Object.entries(CA_PROVINCES)){
+      if(n.includes(` ${cityNorm} ${name} `) || new RegExp(`${cityPattern},?\\s+${abbr}\\b`).test(text)) adjacent.add("CA");
+    }
+    for(const [name,abbr] of Object.entries(US_STATES)){
+      if(n.includes(` ${cityNorm} ${name} `) || new RegExp(`${cityPattern},?\\s+${abbr}\\b`).test(text)) adjacent.add("US");
+    }
+    if(adjacent.size===1) return [...adjacent][0] as "CA"|"US";
+    if(adjacent.size>1) return null;
+    const signals=new Set<string>();
+    if(/(?:^|[\/_-])(?:en|fr)-ca(?:[\/_-]|$)/i.test(r.url)) signals.add("CA");
+    if(/(?:^|[\/_-])en-us(?:[\/_-]|$)/i.test(r.url)) signals.add("US");
+    if(/\bcanada\b|\bcanadian\b/i.test(text)
+      || /\b[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z]\s?\d[ABCEGHJ-NPRSTV-Z]\d\b/.test(text)
+      || Object.keys(CA_PROVINCES).some(name=>n.includes(` ${name} `))
+      || /,\s*(?:AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\b/.test(text)) signals.add("CA");
+    if(/\bunited states\b|\busa\b/i.test(text)
+      || /\b\d{5}(?:-\d{4})?\b/.test(text)
+      || Object.keys(US_STATES).some(name=>name!=="georgia" && name!=="washington" && n.includes(` ${name} `))
+      || /,\s*(?:AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY)\b/.test(text)) signals.add("US");
+    return signals.size===1 ? [...signals][0] as "CA"|"US" : null;
+  };
+  const isOfficial=(r:{title:string;url:string;description:string})=>{
+    const host=hostOf(r.url);
+    if(!host) return false;
+    const labels=host.split(".");
+    // The business slug must be the registrable label: subdomains of
+    // it are official (stores.bestbuy.com); lookalikes are not
+    // (bestbuy.com.evil.example, evilbestbuy.com,
+    // bestbuy.storeopeninghours.com).
+    let suffix: string[] | null=null;
+    for(let i=0;i<labels.length;i++){
+      if(!officialSlugs.has(labels[i].replace(/-/g,""))) continue;
+      const rest=labels.slice(i+1);
+      if(rest.length===1 && /^[a-z]{2,}$/.test(rest[0])) suffix=rest;
+      else if(rest.length===2 && ["co","com","org","net","ac"].includes(rest[0]) && /^[a-z]{2}$/.test(rest[1])) suffix=rest;
+    }
+    if(!suffix) return false;
+    // A foreign operation's domain does not verify this branch:
+    // bestbuy.ca does not verify a Michigan store, bestbuy.com does
+    // not verify an Ontario one, and bestbuy.co.uk verifies neither.
+    // With no country evidence either way (province-less ask, bare
+    // snippet), each domain stays an official candidate and the
+    // conflict rule above decides instead of a default country.
+    const country=resultCountry(r);
+    const tld=suffix[suffix.length-1];
+    if(tld==="ca") return country!=="US";
+    if(tld==="us") return country!=="CA";
+    if(tld==="com" && suffix.length===1) return country!=="CA";
+    if(tld.length===2 && !["io","co","me","tv","ai"].includes(tld)) return country===null;
+    return true;
+  };
+  const aggregatorHosts=["storeopeninghours","hours-locations","openinghours","storehours","hoursguide","storeopeningtimes","openingtimes","findopen","yelp.","tripadvisor.","mapquest.","chamberofcommerce."];
+  const tierOf=(r:{title:string;url:string;description:string})=>isOfficial(r) ? 0 : aggregatorHosts.some(h=>hostOf(r.url).includes(h)) ? 2 : 1;
+  const toMinutes=(t:string)=>{
+    const m=t.toLowerCase().match(/(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?/);
+    if(!m) return null;
+    return (Number(m[1])%12+(m[3]==="p"?12:0))*60+Number(m[2] ?? 0);
+  };
+  type Candidate={sentence:string;source:string;tier:number;mode:number;index:number;closed:boolean;open:number|null;close:number|null;complete:number};
+  const candidates=new Map<string,Candidate[]>();
+  const addCandidate=(day:string,c:Candidate)=>{
+    const list=candidates.get(day) ?? [];
+    list.push(c);
+    candidates.set(day,list);
+  };
+  const modeRank={dated:0,compact:1,generic:2} as const;
   for(const mode of ["dated","compact","generic"] as const){
-    for(const r of matching){
-      const text=`${r.title} ${r.description}`;
+    matching.forEach((r,index)=>{
+      // Geek Squad hours may vary from the store's, in every shape:
+      // each ask reads only its own schedule segments.
+      const text=evidenceText(r);
+      if(!text) return;
+      const source=`${r.title}${r.url ? ` (${r.url})` : ""}`;
+      const tier=tierOf(r);
       for(const day of days){
-        if(found.has(day)) continue;
         const dayLabel=turn.weekday ? turn.dateLabel : day;
-        const source=`${r.title}${r.url ? ` (${r.url})` : ""}`;
+        const base={source,tier,mode:modeRank[mode],index};
         if(mode!=="generic"){
-          if(/geek squad/i.test(r.title)) continue;
           const evidence=mode==="dated" ? datedEvidence(text,day) : compactEvidence(text,day);
           if(!evidence) continue;
-          if(evidence.closed) found.set(day,{sentence:`${turn.business} in ${turn.place} is closed on ${dayLabel}`,source});
-          else if(evidence.range) found.set(day,{sentence:`${turn.business} in ${turn.place} is open ${evidence.range[0]} - ${evidence.range[1]} on ${dayLabel}`,source});
+          if(evidence.closed) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} is closed on ${dayLabel}`,closed:true,open:null,close:null,complete:2});
+          else if(evidence.range) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} is open ${evidence.range[0]} - ${evidence.range[1]} on ${dayLabel}`,closed:false,open:toMinutes(evidence.range[0]),close:toMinutes(evidence.range[1]),complete:2});
           continue;
         }
         const closedDay=new RegExp(`${day}[^a-z0-9]{0,20}closed\\b`,"i").test(text)
@@ -1403,14 +1930,27 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
           ?? text.match(new RegExp(`opens?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"));
         const closes=closedDay ? null : text.match(new RegExp(`${day}[^.]{0,40}closes?\\s+(?:at\\s+)?${time}`,"i"))
           ?? text.match(new RegExp(`closes?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"));
-        if(closedDay) found.set(day,{sentence:`${turn.business} in ${turn.place} is closed on ${dayLabel}`,source});
-        else if(range) found.set(day,{sentence:`${turn.business} in ${turn.place} is open ${range[1]} - ${range[2]} on ${dayLabel}`,source});
-        else if(turn.ask==="close" && closes) found.set(day,{sentence:`${turn.business} in ${turn.place} closes at ${closes[1]} on ${dayLabel}`,source});
-        else if(turn.ask!=="close" && opens) found.set(day,{sentence:`${turn.business} in ${turn.place} opens at ${opens[1]} on ${dayLabel}`,source});
+        if(closedDay) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} is closed on ${dayLabel}`,closed:true,open:null,close:null,complete:2});
+        else if(range) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} is open ${range[1]} - ${range[2]} on ${dayLabel}`,closed:false,open:toMinutes(range[1]),close:toMinutes(range[2]),complete:2});
+        else if(turn.ask==="close" && closes) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} closes at ${closes[1]} on ${dayLabel}`,closed:false,open:null,close:toMinutes(closes[1]),complete:1});
+        else if(turn.ask!=="close" && opens) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} opens at ${opens[1]} on ${dayLabel}`,closed:false,open:toMinutes(opens[1]),close:null,complete:1});
       }
-      if(found.size===days.length) break;
-    }
-    if(found.size===days.length) break;
+    });
+  }
+  for(const day of days){
+    const list=candidates.get(day);
+    if(!list?.length) continue;
+    const tier=Math.min(...list.map(c=>c.tier));
+    const inTier=list.filter(c=>c.tier===tier);
+    const mode=Math.min(...inTier.map(c=>c.mode));
+    const winners=inTier.filter(c=>c.mode===mode);
+    const conflict=winners.some((a,i)=>winners.slice(i+1).some(b=>
+      a.closed!==b.closed
+      || (a.open!==null && b.open!==null && a.open!==b.open)
+      || (a.close!==null && b.close!==null && a.close!==b.close)));
+    if(conflict) continue;
+    winners.sort((a,b)=>b.complete-a.complete || a.index-b.index);
+    found.set(day,{sentence:winners[0].sentence,source:winners[0].source});
   }
   if(found.size){
     const parts=days.filter(d=>found.has(d)).map(d=>found.get(d)!);
