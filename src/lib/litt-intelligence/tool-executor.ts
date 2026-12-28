@@ -1538,7 +1538,7 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     if(!/\bgeek\s*squad\b/i.test(seg)) return false;
     if(/\bgeek\s*squad\b[^.!?]*\b(?:services?|repairs?|support)\b[^.!?]*\bduring store hours\b/i.test(seg)) return false;
     if(/\b(?:visit|see)\s+geek\s*squad\b[^.!?]*\bduring store hours\b/i.test(seg)) return false;
-    return new RegExp(`\\bgeek\\s*squad\\b\\s*(?:department\\s*)?(?:store\\s*)?hours?\\b`,"i").test(seg)
+    return new RegExp(`\\bgeek\\s*squad(?:['’]s)?\\s*(?:department\\s*)?(?:store\\s*)?hours?\\b`,"i").test(seg)
       || new RegExp(`\\bgeek\\s*squad\\b[^.!?]{0,50}\\b(?:${geekWeekday})(?![a-z])`,"i").test(seg)
       || /\bgeek\s*squad\b[^.!?]{0,30}\b(?:opens?|closes?|closed)\b/i.test(seg)
       || /\bhours?\s+(?:for|of)\s+geek\s*squad\b/i.test(seg)
@@ -1568,7 +1568,13 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     const urlGeek=/geek-?squad/i.test(r.url);
     // Sentence/clause segments; month abbreviations ("Dec. 29") do
     // not split because the next word is not capitalized.
-    const segments=r.description.split(/(?<=[.!?])\s+(?=[A-Z])|\s*[;|]\s*|,\s+(?=(?:geek\s*squad|best\s*buy|main\s+store\s+hours|store hours)\b)|(?<!\bmain)\s+(?=(?:main\s+store|store)\s+hours?\s*:)|\s+(?=geek\s+squad\s+(?:department\s+)?hours?\s*:)/i).filter(Boolean);
+    // Heading boundaries: a named heading ("Geek Squad Store
+    // Hours:", "Best Buy Store Hours:", "Main Store Hours:")
+    // starts its own segment whole — the splitter must not cut
+    // between the owner and "Store", orphaning the label and
+    // leaving a bare "Store Hours:" list to inherit or read as
+    // the store's. Bare "Store Hours:" still starts a segment.
+    const segments=r.description.split(new RegExp(`(?<=[.!?])\\s+(?=[A-Z])|\\s*[;|]\\s*|,\\s+(?=(?:geek\\s*squad|best\\s*buy|main\\s+store\\s+hours|store hours)\\b)|(?<!\\bmain|\\bgeek\\s+squad(?:\\s+department)?(?:['’]s)?|\\bbest\\s*buy)\\s+(?=(?:main\\s+store|store)\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:geek\\s+squad(?:['’]s)?\\s+(?:department\\s+)?(?:store\\s+)?|best\\s*buy\\s+(?:store\\s+)?)hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))`,"i")).filter(Boolean);
     // Semicolon schedule lists inherit their opening label:
     // "Geek Squad hours Tuesday: 11-7; Wednesday: 11-7" makes the
     // Wednesday segment department evidence, and "store hours
@@ -1591,7 +1597,7 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
         // schedule switches back to the store's list; as the
         // opening heading it stays unlabeled and the page title
         // decides whose schedule it heads.
-        || (currentLabel==="geek" && /^\s*store hours\s*:/i.test(seg))) label="store";
+        || (currentLabel==="geek" && new RegExp(`^\\s*store hours(?:\\s*:|\\s+(?:${geekWeekday})\\b)`,"i").test(seg))) label="store";
       else if(segmentHasSchedule(seg)) label=currentLabel;
       else label=null;
       labeledSegments.push({ seg, label });
