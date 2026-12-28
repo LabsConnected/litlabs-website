@@ -826,6 +826,144 @@ describe("live-proof convergence Dec 26", () => {
     expect(resolveStoreHoursTurn("I mean the Target in Muskegon", history, now)?.business).toBe("Target");
   });
 
+  it("live fragment: city-only reply inherits pending business and date", async () => {
+    const { resolveStoreHoursTurn, detectToolIntent, isStoreHoursFollowUpCandidate } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    // Larry's exact Dec 28 live sequence: the clarification is the
+    // latest assistant turn, and the reply is the city alone.
+    const history = [
+      { role: "user" as const, content: "when does Best Buy open tomorrow" },
+      { role: "assistant" as const, content: "Which city or branch of Best Buy should I check for Monday, December 28, 2026? Hours vary by location, so I won't guess from another store." },
+      { role: "user" as const, content: "Best Buy in Muskegon" },
+      { role: "assistant" as const, content: "Best Buy in Muskegon is open 11:00 am - 7:00 pm on Monday, December 28, 2026." },
+      { role: "user" as const, content: "what day is it today" },
+      { role: "assistant" as const, content: "The current time in your timezone (America/Detroit) is 8:01 AM EST — Monday, December 28, 2026." },
+      { role: "user" as const, content: "when does Best Buy open tomorrow" },
+      { role: "assistant" as const, content: "Which city or branch of Best Buy should I check for Tuesday, December 29, 2026? Hours vary by location, so I won't guess from another store." },
+    ];
+    expect(isStoreHoursFollowUpCandidate("Muskegon")).toBe(true);
+    const turn = resolveStoreHoursTurn("Muskegon", history, now, "America/Detroit");
+    expect(detectToolIntent("Muskegon", history)?.tool).toBe("web_search");
+    expect(turn?.kind).toBe("search");
+    if (turn?.kind === "search") {
+      expect(turn.business).toBe("Best Buy");
+      expect(turn.place).toBe("Muskegon");
+      expect(turn.dateLabel).toContain("Tuesday, December 29, 2026");
+      expect(turn.query).toContain("Best Buy Muskegon");
+      expect(turn.query).toContain("Tuesday December 29 2026");
+    }
+    // City-only variants answering the same pending clarification.
+    for (const [msg, place] of [
+      ["muskegon", "muskegon"],
+      ["Muskegon.", "Muskegon"],
+      ["Grand Rapids", "Grand Rapids"],
+      ["City of Industry", "City of Industry"],
+      ["Truth or Consequences", "Truth or Consequences"],
+      ["I mean Muskegon", "Muskegon"],
+      ["in Muskegon", "Muskegon"],
+      ["Muskegon, Michigan", "Muskegon, Michigan"],
+      ["I mean Muskegon, Michigan", "Muskegon, Michigan"],
+      ["Muskegon tomorrow", "Muskegon"],
+      ["Muskegon please", "Muskegon"],
+      ["please Muskegon, thanks", "Muskegon"],
+      ["49444", "49444"],
+      ["Best Buy in Muskegon", "Muskegon"],
+      ["Best Buy Muskegon", "Muskegon"],
+    ] as Array<[string, string]>) {
+      const variant = resolveStoreHoursTurn(msg, history, now, "America/Detroit");
+      expect.soft(variant?.kind, msg).toBe("search");
+      expect.soft(variant?.business, msg).toBe("Best Buy");
+      if (variant?.kind === "search") expect.soft(variant.place, msg).toBe(place);
+    }
+    // Weekday-named city: "Friday" is part of the place, not the date.
+    // The pending tomorrow (Tuesday) date still inherits.
+    const fridayHarbor = resolveStoreHoursTurn("Friday Harbor", history, now, "America/Detroit");
+    expect(fridayHarbor?.kind).toBe("search");
+    if (fridayHarbor?.kind === "search") {
+      expect(fridayHarbor.business).toBe("Best Buy");
+      expect(fridayHarbor.place).toBe("Friday Harbor");
+      expect(fridayHarbor.dateLabel).toContain("Tuesday, December 29, 2026");
+    }
+    const fridayHarborDirect = resolveStoreHoursTurn("when does Best Buy in Friday Harbor open tomorrow", [], now, "America/Detroit");
+    expect(fridayHarborDirect?.kind).toBe("search");
+    if (fridayHarborDirect?.kind === "search") {
+      expect(fridayHarborDirect.place).toBe("Friday Harbor");
+      expect(fridayHarborDirect.dateLabel).toContain("Tuesday, December 29, 2026");
+    }
+    const fridayHarborToday = resolveStoreHoursTurn("when does Best Buy in Friday Harbor open", [], now, "America/Detroit");
+    expect(fridayHarborToday?.kind).toBe("search");
+    if (fridayHarborToday?.kind === "search") {
+      expect(fridayHarborToday.place).toBe("Friday Harbor");
+      expect(fridayHarborToday.dateLabel).toContain("Monday, December 28, 2026");
+    }
+    // Date-only reply names no city and never becomes a place search.
+    expect(isStoreHoursFollowUpCandidate("Friday")).toBe(false);
+    expect(resolveStoreHoursTurn("Friday", history, now, "America/Detroit")).toBeNull();
+    expect(resolveStoreHoursTurn("on Friday", history, now, "America/Detroit")).toBeNull();
+    // A different store riding along without a preposition is not a
+    // bogus place for the pending business; explicit correction wins.
+    expect(resolveStoreHoursTurn("Target Muskegon", history, now, "America/Detroit")).toBeNull();
+    expect(resolveStoreHoursTurn("Muskegon Target", history, now, "America/Detroit")).toBeNull();
+    const targetCorrection = resolveStoreHoursTurn("I mean Target Muskegon", history, now, "America/Detroit");
+    expect(targetCorrection?.kind).toBe("search");
+    if (targetCorrection?.kind === "search") {
+      expect(targetCorrection.business).toBe("Target");
+      expect(targetCorrection.place).toBe("Muskegon");
+    }
+    // Hedge replies name no city and never become a place search.
+    for (const msg of [
+      "I don't know",
+      "I don’t know",
+      "don't know",
+      "dunno",
+      "I dunno",
+      "idk",
+      "doesn't matter",
+      "doesnt matter",
+      "it doesn't matter",
+      "anywhere",
+      "anywhere is fine",
+      "whatever",
+      "not sure",
+      "no idea",
+      "you pick",
+      "up to you",
+    ]) {
+      expect.soft(isStoreHoursFollowUpCandidate(msg), msg).toBe(false);
+      expect.soft(resolveStoreHoursTurn(msg, history, now, "America/Detroit"), msg).toBeNull();
+    }
+    // No pending clarification: a bare city must not hijack the turn.
+    expect(resolveStoreHoursTurn("Muskegon", [], now)).toBeNull();
+    expect(detectToolIntent("Muskegon", [])?.tool).not.toBe("web_search");
+    // A stale clarification (user pivoted since) must not capture it.
+    expect(resolveStoreHoursTurn("Muskegon", [
+      ...history,
+      { role: "user" as const, content: "what is the weather today" },
+      { role: "assistant" as const, content: "Mostly sunny." },
+    ], now)).toBeNull();
+    // Non-city replies to the clarification never become a place search.
+    for (const msg of [
+      "tomorrow",
+      "yes",
+      "yes please",
+      "weather",
+      "thank you",
+      "good morning",
+      "never mind",
+      "hold on",
+      "new project",
+      "Best Buy",
+      "Target",
+      "Walmart",
+      "Muskegon is hiring",
+      "search Muskegon",
+      "Muskegon near me",
+      "the project",
+    ]) {
+      expect.soft(resolveStoreHoursTurn(msg, history, now), msg).toBeNull();
+    }
+  });
+
   it("fragment parser matrix: cities, branch suffixes, hijacks", async () => {
     const { resolveStoreHoursTurn, isStoreHoursFollowUpCandidate, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
     const now = new Date("2026-12-27T08:35:00-05:00");

@@ -903,7 +903,16 @@ export function extractStoreHoursPlace(message: string): string | null {
   let m: RegExpMatchArray | undefined; let city="";
   for(const cand of matches){
     const words=cand[1].split(/\s+/);
-    const stopAt=words.findIndex(w=>/^(?:open|opens|opening|close|closes|closing|hours|tomorrow|today|tonight|on|this|weekend|sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i.test(w));
+    // A weekday/month word leading a multi-word place is part of the
+    // city ("Friday Harbor"), not a date boundary. It only stops the
+    // place when it stands alone or trails the city ("Muskegon Friday").
+    const stopAt=words.findIndex((w,i)=>{
+      if(!/^(?:open|opens|opening|close|closes|closing|hours|tomorrow|today|tonight|on|this|weekend|sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i.test(w)) return false;
+      const dateWord=STORE_DAY_WORDS.includes(w.toLowerCase()) || w.toLowerCase() in STORE_MONTHS;
+      if(i===0 && dateWord && words.length>1 &&
+        !/^(?:open|opens|opening|close|closes|closing|hours|tomorrow|today|tonight|on|this|weekend|sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i.test(words[1])) return false;
+      return true;
+    });
     const c=(stopAt>=0 ? words.slice(0,stopAt) : words).join(" ").trim();
     if(!c || /^(?:the|a|an|my|this|that|me|us|here|there|home)$/i.test(c.split(/\s+/)[0])) continue;
     m=cand; city=c; break;
@@ -985,12 +994,106 @@ function parseStoreHoursFragment(message: string): { business: string; place: st
   return { business, place: match[3] ? `${city}, ${match[3].trim()}` : city };
 }
 
+// Conversational pivots and Studio nouns are never a city answer, even
+// though they share the bare noun-phrase shape ("weather", "thank you",
+// "new project"). City names that double as common words (Page, Mobile,
+// Hope, Price) are deliberately absent: in pending-clarification
+// context they read as the place the user was asked for.
+const STORE_CITY_REPLY_NON_CITIES = new Set([
+  "yes","no","ok","okay","sure","maybe","thanks","thank","please","hello","hi","hey","bye",
+  "weather","forecast","news","help","cancel","stop","retry","nevermind",
+  "settings","preview","terminal","browser","deploy","build","website","homepage","feature",
+  "account","login","password","phone","number","address","directions","map","nearby","closest","nearest",
+  "what","when","where","why","how","who","which",
+  "store","stores","shop","mall","branch","location","outlet","supercenter","marketplace",
+  "later","again","soon","already","still","just","only","also","too","very","really","actually",
+  "happy","birthday","merry","christmas","congratulations","congrats","sorry","excuse","pardon",
+  "moment","second","minute","never","mind","hold","hang",
+  // Hedge words: "I don't know", "dunno", "doesn't matter", "anywhere"
+  // answer the clarification with no place at all, never a city.
+  "dunno","idk","anywhere","whatever","whichever","unsure","know","matter",
+  "don't","dont","doesn't","doesnt",
+]);
+const STORE_CITY_REPLY_NON_CITY_PHRASES = new Set([
+  "good morning","good afternoon","good evening","good night",
+  "see you","see you later","never mind","one moment","hold on","hang on",
+  "i don't know","don't know","i dunno","doesn't matter","it doesn't matter",
+  "anywhere is fine","not sure","i'm not sure","no idea","i have no idea",
+  "you pick","you choose","up to you","either one","any one",
+]);
+// A bare chain name answering "which city?" is a business correction
+// with no place yet, never a city ("Target", "Walmart").
+const STORE_KNOWN_BUSINESS_NAMES = new Set([
+  "best buy","target","walmart","costco","kroger","meijer","home depot","lowe's","lowes",
+  "amazon","google","apple","microsoft","walgreens","cvs","rite aid","dollar general",
+  "family dollar","dollar tree","aldi","trader joe's","whole foods","safeway","publix",
+  "mcdonald's","mcdonalds","starbucks","subway","domino's","pizza hut","taco bell","wendy's","burger king",
+]);
+// Chain names that can ride along in a no-preposition fragment
+// ("Target Muskegon"). Common-word brands that also lead real city
+// names ("Apple Valley") are excluded so a city answer still parses.
+const STORE_KNOWN_BUSINESS_FRAGMENT_NAMES = [
+  "best buy","home depot","dollar general","family dollar","dollar tree",
+  "trader joe's","whole foods","rite aid","pizza hut","taco bell","burger king",
+  "target","walmart","costco","kroger","meijer","lowe's","lowes","walgreens","cvs",
+  "mcdonald's","mcdonalds","starbucks","domino's","wendy's",
+];
+
+/**
+ * Bare city reply to a pending branch clarification: "Muskegon",
+ * "Grand Rapids", "I mean Muskegon", "Muskegon, Michigan",
+ * "Muskegon tomorrow". Shape only — resolveStoreHoursTurn still
+ * requires the pending clarification, so a bare city with no pending
+ * ask never hijacks the turn. Returns the place text, or null when
+ * the message is a sentence, a pivot, or a business name.
+ */
+function parseBareCityReply(message: string): string | null {
+  let text=message.trim().replace(/[.?!]+$/,"").trim();
+  if(!text || text.length>60 || /\?/.test(message)) return null;
+  text=text.replace(/^(?:i mean|the one|that one)\b\s*/i,"").trim();
+  text=text.replace(/^(?:in|at|near)\s+/i,"").trim();
+  // Polite edges are not part of the place ("Muskegon please",
+  // "please Muskegon, thanks").
+  text=text.replace(/^please[,\s]+/i,"").replace(/[,\s]+(?:please|thanks|thank you)$/i,"").trim();
+  if(STORE_CITY_REPLY_NON_CITY_PHRASES.has(text.toLowerCase().replace(/’/g,"'"))) return null;
+  // Optional date suffix ("Muskegon tomorrow", "Muskegon on Friday"):
+  // the date rides in the original message for storeHoursDate.
+  text=text.replace(/\s+(?:on\s+)?(?:today|tomorrow|tonight|sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i,"").trim();
+  // Hedge phrase with a date riding along ("you pick tomorrow").
+  if(STORE_CITY_REPLY_NON_CITY_PHRASES.has(text.toLowerCase().replace(/’/g,"'"))) return null;
+  if(!text) return null;
+  // Date-only reply ("Friday") names no city. A weekday leading a
+  // multi-word place ("Friday Harbor") or pinned by a region
+  // ("Friday, Washington") still parses below.
+  if(STORE_DAY_WORDS.includes(text.toLowerCase())) return null;
+  const comma=text.match(/^(.+?)\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2})$/);
+  const city=(comma ? comma[1] : text).trim();
+  const region=comma?.[2]?.trim();
+  if(region && (STORE_DAY_WORDS.includes(region.toLowerCase()) || region.toLowerCase() in STORE_MONTHS)) return null;
+  const words=city.split(/\s+/);
+  if(words.length>4 || city.length<2 || city.length>40) return null;
+  if(!words.every(w=>/^[A-Za-z][A-Za-z.'-]*$/.test(w))) return null;
+  const lower=words.map(w=>w.toLowerCase().replace(/’/g,"'"));
+  if(/^(?:of|or|de|la|le)$/.test(lower[0])) return null;
+  if(lower.some(w=>STORE_FRAGMENT_PREDICATE_WORDS.has(w) || STORE_FRAGMENT_ACTION_WORDS.has(w) ||
+    STORE_FRAGMENT_NON_PLACES.has(w) || STORE_CITY_REPLY_NON_CITIES.has(w) ||
+    /^(?:me|us|here|there|near|in|at|on|for|to|from|with|and|the|a|an|my|our|it|that|this|today|tomorrow|tonight|open|opens|closed|close|closes|hours)$/.test(w))) return null;
+  if(!region && STORE_KNOWN_BUSINESS_NAMES.has(lower.join(" "))) return null;
+  return region ? `${city}, ${region}` : city;
+}
+
 export function isStoreHoursFollowUpCandidate(message: string): boolean {
   const trimmed=message.trim();
-  if(!extractStoreHoursPlace(trimmed)) return false;
   // A finite/action verb makes it a sentence or a new request, not a
   // fragment answering the clarification ("...is hiring", "...sells TVs").
   if(/\b(?:is|are|was|were|has|have|hiring|sells|offers|carries|stocks|provides)\b/i.test(trimmed)) return false;
+  // City-only reply ("Muskegon") and ZIP/address-only replies carry no
+  // preposition or comma for extractStoreHoursPlace to pin. Shape only:
+  // resolveStoreHoursTurn requires the pending clarification.
+  if(parseBareCityReply(trimmed)) return true;
+  if(/^\d{5}(?:-\d{4})?$/.test(trimmed)) return true;
+  if(/^\d{1,6}\s+[A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*){0,3}\s+(?:Ave|Avenue|St|Street|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Ct|Court|Pkwy|Parkway)[.?!]?$/.test(trimmed)) return true;
+  if(!extractStoreHoursPlace(trimmed)) return false;
   return /^(?:i mean|the one|that one|in|at|near)\b/i.test(trimmed)
     || /^[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,2}\s*,\s*(?:[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2})[.?!]?$/.test(trimmed)
     // Whole-message fragment answering a branch clarification:
@@ -1023,11 +1126,65 @@ export function resolveStoreHoursTurn(message: string, history: ConversationTurn
   // unless the user explicitly corrects ("I mean the Target in ...").
   const fragmentMatchesPending=!fragment || explicitCorrection || !pendingClarify || !pendingBusiness ||
     pendingBusiness==="that store" || normBusiness(fragment.business)===normBusiness(pendingBusiness);
-  const isFollowUp=Boolean(priorUser && detectStoreHoursIntent(priorUser.content) && isStoreHoursFollowUpCandidate(message) && fragmentMatchesPending && (pendingClarify || explicitCorrection));
+  // City-only reply ("Muskegon" after "Which city or branch of Best
+  // Buy...?"): the place is the whole reply, the business and date
+  // inherit from the pending ask. The pending business may ride along
+  // without a preposition ("Best Buy Muskegon" / "Muskegon Best Buy");
+  // the business alone ("Best Buy") names no place and never resolves.
+  const bareCity=parseBareCityReply(message);
+  let bareCityPlace: string | null = null;
+  let bareCityIsBusinessOnly=false;
+  let bareCityIsDifferentBusiness=false;
+  let correctedBusiness: string | null = null;
+  // A different known store riding along without a preposition
+  // ("Target Muskegon" answering a Best Buy clarification) is a new
+  // topic, never a bogus place for the pending business. An explicit
+  // correction ("I mean Target Muskegon") resolves to that store.
+  if(bareCity) {
+    const commaAt=bareCity.indexOf(",");
+    const cityPart=(commaAt>=0 ? bareCity.slice(0,commaAt) : bareCity).trim();
+    const regionPart=commaAt>=0 ? bareCity.slice(commaAt+1).trim() : "";
+    const words=cityPart.split(/\s+/);
+    const normWord=(w:string)=>w.toLowerCase().replace(/’/g,"'");
+    for(const name of STORE_KNOWN_BUSINESS_FRAGMENT_NAMES) {
+      const nameWords=name.split(" ");
+      if(words.length<=nameWords.length) continue;
+      const prefix=words.slice(0,nameWords.length).map(normWord).join(" ")===name;
+      const suffix=!prefix && words.slice(-nameWords.length).map(normWord).join(" ")===name;
+      if(!prefix && !suffix) continue;
+      const businessText=(prefix ? words.slice(0,nameWords.length) : words.slice(-nameWords.length)).join(" ");
+      const remainder=(prefix ? words.slice(nameWords.length) : words.slice(0,-nameWords.length)).join(" ");
+      if(pendingBusiness && pendingBusiness!=="that store" && normBusiness(businessText)===normBusiness(pendingBusiness)) {
+        bareCityPlace=regionPart ? `${remainder}, ${regionPart}` : remainder;
+      } else if(explicitCorrection) {
+        correctedBusiness=businessText;
+        bareCityPlace=regionPart ? `${remainder}, ${regionPart}` : remainder;
+      } else {
+        bareCityIsDifferentBusiness=true;
+      }
+      break;
+    }
+  }
+  if(bareCity && !bareCityPlace && !bareCityIsDifferentBusiness && pendingBusiness && pendingBusiness!=="that store" && !bareCity.includes(",")) {
+    const cityWords=bareCity.split(/\s+/);
+    const pendingWords=normBusiness(pendingBusiness).split(" ").filter(Boolean);
+    const normWords=(ws:string[])=>normBusiness(ws.join(" "));
+    if(normWords(cityWords)===pendingWords.join(" ")) {
+      bareCityIsBusinessOnly=true;
+    } else if(cityWords.length>pendingWords.length && normWords(cityWords.slice(0,pendingWords.length))===pendingWords.join(" ")) {
+      bareCityPlace=cityWords.slice(pendingWords.length).join(" ");
+    } else if(cityWords.length>pendingWords.length && normWords(cityWords.slice(-pendingWords.length))===pendingWords.join(" ")) {
+      bareCityPlace=cityWords.slice(0,-pendingWords.length).join(" ");
+    }
+  }
+  if(bareCity && !bareCityPlace && !bareCityIsBusinessOnly) bareCityPlace=bareCity;
+  const isFollowUp=Boolean(priorUser && detectStoreHoursIntent(priorUser.content) && isStoreHoursFollowUpCandidate(message) && fragmentMatchesPending && !bareCityIsBusinessOnly && !bareCityIsDifferentBusiness && (pendingClarify || explicitCorrection));
   const direct=detectStoreHoursIntent(message);
   if(!direct && !isFollowUp) return null;
   const source=isFollowUp && priorUser ? priorUser.content : message;
-  let place=extractStoreHoursPlace(message) ?? (isFollowUp ? extractStoreHoursPlace(source) : null);
+  // A bare-city reply's place outranks the generic extractor, which
+  // reads "I mean Muskegon, Michigan" as city "I mean Muskegon".
+  let place=(isFollowUp && bareCityPlace ? bareCityPlace : extractStoreHoursPlace(message)) ?? (isFollowUp ? extractStoreHoursPlace(source) : null);
   // Pronoun follow-up ("Is it open tomorrow?"): business is the referent
   // from history, never "Is it". A named local facility searches directly;
   // a chain referent still clarifies branch.
@@ -1038,10 +1195,22 @@ export function resolveStoreHoursTurn(message: string, history: ConversationTurn
   }
   const currentBusiness=extractStoreBusiness(message, place);
   const sourceBusiness=extractStoreBusiness(source, place);
-  const business = referent ?? (isFollowUp
+  // A bare-city reply names no business: inherit the pending one.
+  // Extracting from the reply reads the city itself as the business
+  // ("I mean Muskegon" / "Muskegon tomorrow" -> business "Muskegon").
+  const business = referent ?? correctedBusiness ?? (isFollowUp && bareCityPlace && place===bareCityPlace
+    ? (pendingBusiness && pendingBusiness!=="that store" ? pendingBusiness : sourceBusiness)
+    : isFollowUp
     ? (currentBusiness!=="that store" && !/^(?:the one|that one)$/i.test(currentBusiness) ? currentBusiness : sourceBusiness)
     : currentBusiness);
-  const dateMessage=hasStoreDateWord(message) ? message : source;
+  // A weekday inside the place name ("Friday Harbor") is not a date.
+  // Scan for a date only outside the place text; a real date suffix
+  // ("Friday Harbor on Friday", "Muskegon tomorrow") still wins, and
+  // otherwise the pending ask's date inherits.
+  const messageWithoutPlace=place
+    ? message.replace(new RegExp(place.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"),"i")," ")
+    : message;
+  const dateMessage=hasStoreDateWord(messageWithoutPlace) ? messageWithoutPlace : (isFollowUp ? source : messageWithoutPlace);
   const date=storeHoursDate(dateMessage, now, isValidTimeZone(timeZone) ? timeZone : "America/New_York");
   const askText=`${source} ${message}`.toLowerCase();
   const ask: "open"|"close"|"hours" = /\b(close|closes|closing)\b/.test(message.toLowerCase()) || (isFollowUp && /\b(close|closes|closing)\b/.test(source.toLowerCase()))
