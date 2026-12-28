@@ -4,6 +4,15 @@ Status: **blocked on `LITT_BRAIN_KEY` in staging.** No secret value is in this r
 
 Exact Windows path: `C:\LiTT\Worktrees\studio-port-shell-20261227\docs\qa\freebuff-master-brain-handoff-20261228.md`
 
+Registry entry: `.devin/workspace-registry.md` (section `2026-12-28 Studio staging qualification — Studio AI on Cloudflare, Brain pending`).
+
+## Verified Studio baseline (2026-12-28 17:20 UTC)
+
+- Staging web `/api/health`: `ok`; build `fa6a554577b5f94afb61acf3c5783328ee135fae`.
+- Studio AI works on staging through the free Cloudflare Workers AI lane (simple chat, streaming, buffered regenerate; `provider: cloudflare`). No paid lane was used.
+- No rebuild or code change is needed to connect Brain. `LITT_BRAIN_KEY` is read from the staging environment only, and the Brain fetch is fail-safe: a missing key, error, or empty reply becomes no Brain context and never fails a chat turn.
+- Keep `LITT_BRAIN_V1_STUDIO_BLOCK` off until Freebuff Master confirms and the Brain migrations are approved.
+
 ## Current staging behavior
 
 - `src/lib/brain-context.ts` calls `https://n8n-production-313dbc71.up.railway.app/webhook/litt-brain-reader`.
