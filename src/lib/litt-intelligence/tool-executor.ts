@@ -1636,15 +1636,33 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     const geekSegments=labeledSegments.filter(x=>x.label==="geek").map(x=>x.seg);
     // Overlapping departments: a pharmacy/optical/etc. ask reads
     // only that department's schedule, never the main store's. A
-    // disclaimer alone is not department evidence.
-    const askedDept=turn.business.toLowerCase().match(/\b(pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto)\b/)?.[1];
+    // disclaimer alone is not department evidence. The department
+    // word must trail the business name ("Walmart pharmacy",
+    // "Walmart auto center"): inside a longer name it is part of
+    // the store itself ("NAPA Auto Parts", "Advance Auto Parts"),
+    // and treating it as a department discarded the store's own
+    // opening schedule.
+    const askedDept=turn.business.trim().toLowerCase()
+      .match(/\b(auto center|tire center|garden center|photo center|vision center|optical center|health clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto)(?:\s+department)?$/)?.[1];
     if(askedDept && !askedGeekSquad){
-      const deptRe=new RegExp(`\\b${askedDept}\\b`,"i");
+      const deptRe=new RegExp(`\\b${askedDept.replace(/\s+/g,"\\s+")}\\b`,"i");
+      // A segment carrying the store schedule before the
+      // department heading ("Store Hours: Tuesday: 6-11 Auto
+      // Center Hours: Tuesday: 7-7") reads from the department
+      // heading on, or the store range wins by position.
+      const deptSlice=(seg:string)=>{
+        const idx=seg.search(deptRe);
+        if(idx<=0) return seg;
+        const before=seg.slice(0,idx);
+        return /\b(?:main\s+)?store\s+hours?\b/i.test(before)
+          || /\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*[-–]/i.test(before)
+          ? seg.slice(idx) : seg;
+      };
       if(deptRe.test(r.title) || deptRe.test(r.url)){
-        const own=labeledSegments.filter(x=>x.label!=="store").map(x=>x.seg);
+        const own=labeledSegments.filter(x=>x.label!=="store").map(x=>deptSlice(x.seg));
         return own.length ? `${r.title} ${own.join(". ")}` : null;
       }
-      const deptSegments=segments.filter(seg=>deptRe.test(seg) && segmentHasSchedule(seg));
+      const deptSegments=segments.filter(seg=>deptRe.test(seg) && segmentHasSchedule(seg)).map(deptSlice);
       return deptSegments.length ? `${r.title} ${deptSegments.join(". ")}` : null;
     }
     if(askedGeekSquad){
@@ -1949,11 +1967,16 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
         const range=closedDay ? null : text.match(new RegExp(`${day}[^0-9]{0,30}${time}\\s*(?:-|–|to)\\s*${time}`,"i"))
           ?? text.match(new RegExp(`${time}\\s*(?:-|–|to)\\s*${time}[^a-z]{0,12}${day}(?!\\s*,?\\s*(?:${monthAlt})\\.?\\s*\\d)`,"i"));
         const opens=closedDay ? null : text.match(new RegExp(`${day}[^.]{0,40}opens?\\s+(?:at\\s+)?${time}`,"i"))
-          ?? text.match(new RegExp(`opens?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"));
+          ?? text.match(new RegExp(`opens?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"))
+          // "The store opens Tuesday at 7:30 AM": the weekday rides
+          // between the verb and the time.
+          ?? text.match(new RegExp(`opens?\\s+(?:on\\s+)?${day}\\s+(?:at\\s+)?${time}`,"i"));
         const closes=closedDay ? null : text.match(new RegExp(`${day}[^.]{0,40}closes?\\s+(?:at\\s+)?${time}`,"i"))
-          ?? text.match(new RegExp(`closes?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"));
+          ?? text.match(new RegExp(`closes?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"))
+          ?? text.match(new RegExp(`closes?\\s+(?:on\\s+)?${day}\\s+(?:at\\s+)?${time}`,"i"));
         if(closedDay) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} is closed on ${dayLabel}`,closed:true,open:null,close:null,complete:2});
         else if(range) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} is open ${range[1]} - ${range[2]} on ${dayLabel}`,closed:false,open:toMinutes(range[1]),close:toMinutes(range[2]),complete:2});
+        else if(opens && closes) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} is open ${opens[1]} - ${closes[1]} on ${dayLabel}`,closed:false,open:toMinutes(opens[1]),close:toMinutes(closes[1]),complete:2});
         else if(turn.ask==="close" && closes) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} closes at ${closes[1]} on ${dayLabel}`,closed:false,open:null,close:toMinutes(closes[1]),complete:1});
         else if(turn.ask!=="close" && opens) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} opens at ${opens[1]} on ${dayLabel}`,closed:false,open:toMinutes(opens[1]),close:null,complete:1});
       }

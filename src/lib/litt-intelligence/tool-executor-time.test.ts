@@ -2307,4 +2307,38 @@ describe("live-proof convergence Dec 26", () => {
     ];
     for (const [q, r, expected] of cases) expect.soft(formatStoreHoursSearchResult(ask(q), [r]), q).toContain(expected);
   });
+
+  it("review matrix: department word inside a business name is not a department ask", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const ask = (q: string) => { const t = resolveStoreHoursTurn(q, [], now, "America/Detroit"); if (!t || t.kind !== "search") throw new Error(q); return t; };
+    const cases: Array<[string, {title:string;url:string;description:string}, string]> = [
+      // "Auto" is part of the store's name, not a department inside
+      // another store: the store's own opening schedule verifies.
+      ["when does NAPA Auto Parts in Muskegon open tomorrow?",
+        { title: "NAPA Auto Parts in Muskegon, MI", url: "https://www.napaonline.com/en/mi/muskegon/store/123", description: "NAPA Auto Parts Muskegon, Michigan. The store opens Tuesday at 7:30 AM and closes at 6:00 PM." },
+        "7:30 AM"],
+      ["when does NAPA Auto Parts in Muskegon open tomorrow?",
+        { title: "NAPA Muskegon, MI", url: "https://www.napaonline.com/en/mi/muskegon/store/123", description: "NAPA Auto Parts Muskegon, Michigan. Main Store Hours: Tuesday: 7:30 AM - 6:00 PM" },
+        "7:30 AM - 6:00 PM"],
+      ["when does Advance Auto Parts in Muskegon open tomorrow?",
+        { title: "Advance Auto Parts Muskegon, MI", url: "https://stores.advanceautoparts.com/mi/muskegon/123", description: "Advance Auto Parts Muskegon, Michigan. Store Hours: Tuesday: 7:30 AM - 9:00 PM" },
+        "7:30 AM - 9:00 PM"],
+      ["when does O'Reilly Auto Parts in Muskegon open tomorrow?",
+        { title: "O'Reilly Auto Parts Muskegon, MI", url: "https://locations.oreillyauto.com/mi/muskegon/123", description: "O'Reilly Auto Parts Muskegon, Michigan. The store is open Tuesday: 7:30 AM - 10:00 PM" },
+        "7:30 AM - 10:00 PM"],
+      // A trailing department word is still a department ask: the
+      // main store's schedule alone never verifies it, its own does.
+      ["when does Walmart auto center in Muskegon open tomorrow?",
+        { title: "Walmart Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi", description: "Walmart Muskegon, Michigan Tuesday: 6:00 AM - 11:00 PM" },
+        "couldn't verify"],
+      ["when does Walmart auto center in Muskegon open tomorrow?",
+        { title: "Walmart Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi", description: "Walmart Muskegon, Michigan Store Hours: Tuesday: 6:00 AM - 11:00 PM Auto Center Hours: Tuesday: 7:00 AM - 7:00 PM" },
+        "7:00 AM - 7:00 PM"],
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { title: "Walmart Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi", description: "Walmart Muskegon, Michigan Pharmacy Hours: Tuesday: 9:00 AM - 7:00 PM Store Hours: Tuesday: 6:00 AM - 11:00 PM" },
+        "9:00 AM - 7:00 PM"],
+    ];
+    for (const [q, r, expected] of cases) expect.soft(formatStoreHoursSearchResult(ask(q), [r]), q).toContain(expected);
+  });
 });
