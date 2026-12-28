@@ -444,7 +444,11 @@ export default function BoardPanelBindings(props: BoardPanelBindingsProps) {
               tab now also surfaces the same checks summary above the
               deploy controls, since checking health before deploying
               is the real reason anyone looks at both together. */}
-          <div className="shrink-0 border-b" style={{ borderColor: "var(--studio-border)", maxHeight: "40%" }}>
+          <div
+            className="shrink-0 overflow-x-hidden overflow-y-auto overscroll-contain border-b"
+            style={{ borderColor: "var(--studio-border)", maxHeight: "40%" }}
+            data-testid="deploy-health-section"
+          >
             <StudioHealthPanel
               mode="checks"
               projectId={projectId}

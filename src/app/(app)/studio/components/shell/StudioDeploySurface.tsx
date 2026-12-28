@@ -263,7 +263,7 @@ export default function StudioDeploySurface({
   useEffect(() => () => setPanelStatus("deploy", null), [setPanelStatus]);
 
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-5 overflow-y-auto p-8" data-testid="studio-deploy-surface">
+    <div className="flex h-full flex-col items-center justify-start gap-5 overflow-y-auto p-8 md:justify-center" data-testid="studio-deploy-surface">
       <div className="w-full max-w-md">
         <div className="mb-4 flex items-center gap-2">
           <Rocket size={16} style={{ color: "var(--litt-primary)" }} />

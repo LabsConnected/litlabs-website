@@ -100,6 +100,13 @@ afterEach(() => {
 });
 
 describe("StudioDeploySurface — deploy request + stable URL", () => {
+  it("starts at the top on small screens so the deploy heading is not clipped", async () => {
+    render(<StudioDeploySurface projectId="proj-1" onDeployRequest={vi.fn()} />);
+    const surface = screen.getByTestId("studio-deploy-surface");
+    expect(surface).toHaveClass("justify-start", "md:justify-center", "overflow-y-auto");
+    await screen.findByTestId("deploy-surface-deploy");
+  });
+
   it("presents the STABLE project URL as the live address, not the snapshot URL", async () => {
     render(<StudioDeploySurface projectId="proj-1" onDeployRequest={vi.fn()} />);
     const link = await screen.findByTestId("deploy-live-url");
