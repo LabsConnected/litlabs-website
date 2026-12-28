@@ -445,7 +445,7 @@ export default function BoardPanelBindings(props: BoardPanelBindingsProps) {
               deploy controls, since checking health before deploying
               is the real reason anyone looks at both together. */}
           <div
-            className="shrink-0 overflow-x-hidden overflow-y-auto overscroll-contain border-b"
+            className="shrink-0 overflow-x-hidden overflow-y-auto overscroll-contain border-b p-3 md:p-4"
             style={{ borderColor: "var(--studio-border)", maxHeight: "40%" }}
             data-testid="deploy-health-section"
           >

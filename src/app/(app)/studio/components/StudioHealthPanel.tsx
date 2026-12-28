@@ -449,15 +449,15 @@ export default function StudioHealthPanel({
             type="button"
             onClick={() => void runAllChecks()}
             disabled={runningAll}
-            className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[9px] font-bold transition-colors hover:opacity-80 disabled:opacity-30"
+            className="flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[9px] font-bold transition-colors hover:opacity-80 disabled:opacity-30"
             style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 12%, transparent)", color: "var(--litt-primary)", border: "1px solid color-mix(in srgb, var(--color-accent) 25%, transparent)" }}
             aria-label="Run all checks"
             title="Run TypeScript, lint, tests, build, and security audit — if the workspace can't run them, the reason shows in this panel"
           >
-            {runningAll ? <Loader2 size={11} className="animate-spin" /> : <Zap size={11} />}
+            {runningAll ? <Loader2 size={11} className="shrink-0 animate-spin" /> : <Zap size={11} className="shrink-0" />}
             Run all
           </button>
-          <button type="button" onClick={() => void load()} disabled={loading} className="grid h-10 w-10 place-items-center rounded-lg hover:bg-white/8 disabled:opacity-40" aria-label="Refresh project checks"><RefreshCw size={13} className={loading ? "animate-spin" : ""} /></button>
+          <button type="button" onClick={() => void load()} disabled={loading} className="grid h-10 w-10 shrink-0 place-items-center rounded-lg hover:bg-white/8 disabled:opacity-40" aria-label="Refresh project checks"><RefreshCw size={13} className={`shrink-0 ${loading ? "animate-spin" : ""}`} /></button>
         </div>
       </div>
 
@@ -526,7 +526,7 @@ export default function StudioHealthPanel({
               <span className="shrink-0 text-[9px] font-bold" style={{ color: statusColor(check.status) }}>{statusLabel(check.status)}</span>
               {RUNNABLE_CHECKS.has(check.id) && (
                 <button type="button" onClick={() => void runCheck(check.id)} disabled={running !== null || runningAll} className="grid h-9 w-9 shrink-0 place-items-center rounded-md hover:bg-white/8 disabled:opacity-35" aria-label={`Run ${check.label}`} title={`Run ${check.label}`}>
-                  {running === check.id ? <Loader2 size={11} className="animate-spin" /> : <Play size={11} />}
+                  {running === check.id ? <Loader2 size={11} className="shrink-0 animate-spin" /> : <Play size={11} className="shrink-0" />}
                 </button>
               )}
             </div>

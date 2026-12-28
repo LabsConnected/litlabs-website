@@ -263,10 +263,10 @@ export default function StudioDeploySurface({
   useEffect(() => () => setPanelStatus("deploy", null), [setPanelStatus]);
 
   return (
-    <div className="flex h-full flex-col items-center justify-start gap-5 overflow-y-auto p-8 md:justify-center" data-testid="studio-deploy-surface">
-      <div className="w-full max-w-md">
+    <div className="flex h-full flex-col items-center justify-start gap-5 overflow-y-auto p-4 md:p-8" data-testid="studio-deploy-surface">
+      <div className="my-auto w-full max-w-md">
         <div className="mb-4 flex items-center gap-2">
-          <Rocket size={16} style={{ color: "var(--litt-primary)" }} />
+          <Rocket size={16} className="shrink-0" style={{ color: "var(--litt-primary)" }} />
           <h2 className="text-[15px] font-extrabold" style={{ color: "var(--text-main)" }}>Deploy</h2>
         </div>
 
@@ -275,7 +275,7 @@ export default function StudioDeploySurface({
           <p className="mb-2 text-[11px] font-bold uppercase tracking-wide" style={{ color: "var(--text-muted)" }}>
             Publish to
           </p>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {TARGET_OPTIONS.map((option) => {
               const selected = target === option.choice;
               return (
@@ -343,7 +343,7 @@ export default function StudioDeploySurface({
                     style={{ color: "var(--litt-primary)" }}
                   >
                     {displayUrl.replace(/^https?:\/\//, "")}
-                    <ExternalLink size={11} />
+                    <ExternalLink size={11} className="shrink-0" />
                   </a>
                 )}
                 {dep.status === "failed" && dep.errorMessage && (
@@ -386,7 +386,7 @@ export default function StudioDeploySurface({
                     </div>
                   );
                 })}
-                {inFlight && <Loader2 size={11} className="animate-spin" style={{ color: "var(--text-muted)" }} />}
+                {inFlight && <Loader2 size={11} className="shrink-0 animate-spin" style={{ color: "var(--text-muted)" }} />}
               </div>
             )}
 
@@ -456,7 +456,7 @@ export default function StudioDeploySurface({
                   className="flex w-full items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-[13px] font-extrabold transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                   style={{ borderColor: "rgba(190,145,255,0.35)", backgroundColor: "rgba(139,92,246,0.12)", color: "var(--text-main)" }}
                 >
-                  <Rocket size={14} className="pointer-events-none" style={{ color: "var(--litt-primary)" }} />
+                  <Rocket size={14} className="pointer-events-none shrink-0" style={{ color: "var(--litt-primary)" }} />
                   {dep
                     ? target === "netlify" ? "Redeploy to Netlify" : "Redeploy with LiTT"
                     : target === "netlify" ? "Deploy to Netlify" : "Deploy with LiTT"}
@@ -533,7 +533,7 @@ export default function StudioDeploySurface({
                             style={{ color: "var(--litt-primary)" }}
                             aria-label={`Open the ${targetLabel(record.target)} deployment`}
                           >
-                            <ExternalLink size={11} />
+                            <ExternalLink size={11} className="shrink-0" />
                           </a>
                         )}
                       </li>

@@ -340,7 +340,7 @@ describe("BoardPanelBindings (B3)", () => {
   it("deploy health section scrolls inside its capped area instead of spilling into the deploy controls", () => {
     renderBinding("deploy", { onDeployRequest: vi.fn() });
     const section = screen.getByTestId("deploy-health-section");
-    expect(section).toHaveClass("overflow-y-auto", "overflow-x-hidden", "overscroll-contain");
+    expect(section).toHaveClass("overflow-y-auto", "overflow-x-hidden", "overscroll-contain", "p-3", "md:p-4");
     expect(section).toHaveStyle({ maxHeight: "40%" });
     expect(section).toContainElement(screen.getByTestId("studio-health-panel"));
   });
