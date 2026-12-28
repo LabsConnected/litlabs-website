@@ -1582,7 +1582,7 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     // despite the official dated list riding in the same result.
     // Strip the disclaimer wherever it rides; a real Geek Squad
     // schedule elsewhere in the snippet is untouched.
-    const description=r.description.replace(/\bgeek\s*squad(?:\u00ae)?\s+hours?\s+may\s+vary\s+from\s+(?:the\s+)?store\s+hours?\.?/gi," ");
+    const description=r.description.replace(/\b(?:geek\s*squad(?:\u00ae)?|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto|holiday|department)\s+hours?\s+(?:may\s+)?(?:vary|differ)(?:\s+from\s+(?:the\s+)?store(?:'s)?(?:\s+hours?)?|\s+by\s+(?:location|store|branch))?\.?/gi," ");
     const rawSegments=description.split(new RegExp(`(?<=[.!?])\\s+(?=[A-Z])|\\s*[;|]\\s*|,\\s+(?=(?:geek\\s*squad|best\\s*buy|main\\s+store\\s+hours|store hours)\\b)|(?<!\\bmain|\\bgeek\\s+squad(?:\\s+department)?(?:['’]s)?|\\bbest\\s*buy)\\s+(?=(?:main\\s+store|store)\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:geek\\s+squad(?:['’]s)?\\s+(?:department\\s+)?(?:store\\s+)?|best\\s*buy\\s+(?:store\\s+)?)hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:best\\s*buy|geek\\s*squad)(?:\\s+in)?(?:\\s+(?!services?\\b|repairs?\\b|support\\b|available\\b|during\\b)[A-Z][\\w.'-]*){1,4}(?:,\\s*[A-Z][\\w.'-]*)?\\s+store\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))`,"i")).filter(Boolean);
     // An owner-and-city heading is one segment whole: "Best Buy
     // Muskegon, Michigan Store Hours: Tuesday: ..." on the Geek
@@ -1634,6 +1634,19 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
       currentLabel=label;
     }
     const geekSegments=labeledSegments.filter(x=>x.label==="geek").map(x=>x.seg);
+    // Overlapping departments: a pharmacy/optical/etc. ask reads
+    // only that department's schedule, never the main store's. A
+    // disclaimer alone is not department evidence.
+    const askedDept=turn.business.toLowerCase().match(/\b(pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto)\b/)?.[1];
+    if(askedDept && !askedGeekSquad){
+      const deptRe=new RegExp(`\\b${askedDept}\\b`,"i");
+      if(deptRe.test(r.title) || deptRe.test(r.url)){
+        const own=labeledSegments.filter(x=>x.label!=="store").map(x=>x.seg);
+        return own.length ? `${r.title} ${own.join(". ")}` : null;
+      }
+      const deptSegments=segments.filter(seg=>deptRe.test(seg) && segmentHasSchedule(seg));
+      return deptSegments.length ? `${r.title} ${deptSegments.join(". ")}` : null;
+    }
     if(askedGeekSquad){
       if(titleGeek || urlGeek){
         // The department page's own schedule is Geek Squad evidence

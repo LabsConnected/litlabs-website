@@ -2288,4 +2288,23 @@ describe("live-proof convergence Dec 26", () => {
       expect.soft(formatStoreHoursSearchResult(ask(q), results), q).toContain(expected);
     }
   });
+
+  it("audit matrix: disclaimer variants, departments, holiday, store-specific", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const ask = (q: string) => { const t = resolveStoreHoursTurn(q, [], now, "America/Detroit"); if (!t || t.kind !== "search") throw new Error(q); return t; };
+    const bb = { title: "Best Buy in Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/5425-harvey-st-480.html" };
+    const dated = "Store Hours MondayDec. 288:00 AM - 10:00 PMTuesdayDec. 2910:00 AM - 9:00 PM";
+    const cases: Array<[string, {title:string;url:string;description:string}, string]> = [
+      ["when does Best Buy in Muskegon open tomorrow?", { ...bb, description: `Geek Squad hours differ from store hours Best Buy Muskegon, MI ${dated}` }, "10:00 AM - 9:00 PM"],
+      ["when does Best Buy in Muskegon open tomorrow?", { ...bb, description: `Geek Squad hours may differ from the store's hours Best Buy Muskegon, MI ${dated}` }, "10:00 AM - 9:00 PM"],
+      ["when does Best Buy in Muskegon open tomorrow?", { ...bb, description: `Geek Squad hours vary by location Best Buy Muskegon, MI ${dated}` }, "10:00 AM - 9:00 PM"],
+      ["when does Walmart in Muskegon open tomorrow?", { title: "Walmart Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi", description: "Pharmacy hours may vary from store hours Walmart Muskegon, Michigan Tuesday: 6:00 AM - 11:00 PM" }, "6:00 AM - 11:00 PM"],
+      ["when does Walmart pharmacy in Muskegon open tomorrow?", { title: "Walmart Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi", description: "Pharmacy hours may vary from store hours Walmart Muskegon, Michigan Tuesday: 6:00 AM - 11:00 PM" }, "couldn't verify"],
+      ["when does Geek Squad in Muskegon open tomorrow?", { ...bb, description: "Geek Squad hours may vary from Store hours Best Buy Muskegon, MI Store Hours: Tuesday: 10:00 AM - 9:00 PM Geek Squad Store Hours: Tuesday: 11:00 AM - 7:00 PM" }, "11:00 AM - 7:00 PM"],
+      ["when does Best Buy in Muskegon open tomorrow?", { ...bb, description: "Best Buy Muskegon, MI Holiday Hours TuesdayDec. 298:00 AM - 10:00 PM Store Hours Tuesday: 10:00 AM - 9:00 PM" }, "8:00 AM - 10:00 PM"],
+      ["when does Best Buy in Muskegon open tomorrow?", { title: "Best Buy in Grand Rapids, MI", url: "https://stores.bestbuy.com/mi/grand-rapids/store.html", description: `Geek Squad hours may vary from Store hours Best Buy Grand Rapids, Michigan ${dated}` }, "couldn't verify"],
+    ];
+    for (const [q, r, expected] of cases) expect.soft(formatStoreHoursSearchResult(ask(q), [r]), q).toContain(expected);
+  });
 });
