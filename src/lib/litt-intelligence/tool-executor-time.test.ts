@@ -2184,4 +2184,108 @@ describe("live-proof convergence Dec 26", () => {
     expect.soft(formatStoreHoursSearchResult(bestBuyTue, [storeBareHeading])).toContain("10:00 AM - 9:00 PM");
     expect.soft(formatStoreHoursSearchResult(geekTue, [storeBareHeading])).toContain("couldn't verify");
   });
+
+  it("live Muskegon official page text variants verify despite Geek Squad disclaimer", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const history = [
+      { role: "user" as const, content: "when does Best Buy open tomorrow" },
+      { role: "assistant" as const, content: "Which city or branch of Best Buy should I check for Tuesday, December 29, 2026? Hours vary by location, so I won't guess from another store." },
+    ];
+    const turn = resolveStoreHoursTurn("Muskegon", history, now, "America/Detroit");
+    if (!turn || turn.kind !== "search") throw new Error("expected search");
+    const title = "Best Buy in Muskegon, MI - 5425 Harvey St - Electronics, Appliances & More";
+    const url = "https://stores.bestbuy.com/mi/muskegon/5425-harvey-st-480.html";
+    const disclaimer = "Geek Squad hours may vary from Store hours. Schedule an appointment to ensure Agent availability";
+    const variants = [
+      // Real official page order: disclaimer first, compact schema
+      // after the address sentence.
+      `${disclaimer} Best Buy, 5425 Harvey St, Muskegon, MI 49444. Hours: Mo,Tu,We,Sa 10:00-21:00, Th 10:00-19:00, Fr,Su 10:00-20:00`,
+      // Disclaimer run into the dated Store Hours list with no
+      // sentence break, as search snippets flatten the page.
+      `${disclaimer} Best Buy Muskegon 5425 Harvey St Muskegon, MI 49444 Store Hours Curbside Hours MondayDec. 288:00 AM - 10:00 PMTuesdayDec. 2910:00 AM - 9:00 PMWednesdayDec. 3010:00 AM - 9:00 PM ${disclaimer}`,
+      // Disclaimer after the schedule must not relabel it either.
+      `Best Buy Muskegon, MI 49444. Hours: Mo,Tu,We,Sa 10:00-21:00, Th 10:00-19:00, Fr,Su 10:00-20:00. ${disclaimer}`,
+      // Generic weekday list behind the disclaimer.
+      `${disclaimer} Best Buy Muskegon, MI Tuesday: 10:00 AM - 9:00 PM`,
+    ];
+    for (const description of variants) {
+      const out = formatStoreHoursSearchResult(turn, [{ title, url, description }]);
+      expect.soft(out, description).toContain("10:00 AM - 9:00 PM");
+      expect.soft(out, description).not.toContain("couldn't verify");
+    }
+    // Flattened snippet shapes of the same official page:
+    // registered-mark disclaimer, ellipsis joins, newline joins,
+    // and both schedules riding with the disclaimer.
+    const moreVariants = [
+      `Geek Squad\u00ae hours may vary from store hours Best Buy Muskegon, MI Store Hours MondayDec. 288:00 AM - 10:00 PMTuesdayDec. 2910:00 AM - 9:00 PM`,
+      `Best Buy Muskegon, MI \u2026 ${disclaimer} \u2026 Hours: Mo,Tu,We,Sa 10:00-21:00, Th 10:00-19:00, Fr,Su 10:00-20:00`,
+      `Best Buy Muskegon, MI\n${disclaimer}\nStore Hours\nMondayDec. 288:00 AM - 10:00 PMTuesdayDec. 2910:00 AM - 9:00 PM`,
+      `${disclaimer} Best Buy Muskegon, MI Store Hours: Tuesday: 10:00 AM - 9:00 PM Geek Squad Store Hours: Tuesday: 11:00 AM - 7:00 PM`,
+    ];
+    for (const description of moreVariants) {
+      const out = formatStoreHoursSearchResult(turn, [{ title, url, description }]);
+      expect.soft(out, description).toContain("10:00 AM - 9:00 PM");
+      expect.soft(out, description).not.toContain("couldn't verify");
+    }
+    // Conflicting official crawls: the exact dated entry outranks
+    // stale compact holiday hours from another official result.
+    const conflict = formatStoreHoursSearchResult(turn, [
+      { title, url, description: "Best Buy, 5425 Harvey St, Muskegon, MI 49444. Hours: Mo,Tu,We,Su 08:00-22:00, Th 08:00-19:00, Fr 00:00-00:00, Sa 09:00-22:00" },
+      { title, url, description: variants[1] },
+      { title: "Best Buy - Muskegon, MI - Hours", url: "https://www.storeopeninghours.com/best-buy-muskegon-mi", description: "Best Buy Muskegon, MI Tuesday: 11:00 AM - 7:00 PM" },
+    ]);
+    expect(conflict).toContain("10:00 AM - 9:00 PM");
+    expect(conflict).not.toContain("storeopeninghours");
+    // The disclaimer alone carries no schedule and verifies nothing,
+    // and a Geek Squad ask still cannot read the store schedule.
+    expect(formatStoreHoursSearchResult(turn, [{ title, url, description: `Best Buy Muskegon, MI. ${disclaimer}` }])).toContain("couldn't verify");
+    const geekTurn = resolveStoreHoursTurn("when does Geek Squad in Muskegon open tomorrow?", [], now, "America/Detroit");
+    if (!geekTurn || geekTurn.kind !== "search") throw new Error("expected search");
+    expect(formatStoreHoursSearchResult(geekTurn, [{ title, url, description: variants[0] }])).toContain("couldn't verify");
+  });
+
+  it("bounded candidate matrix: businesses, locations, unavailable evidence", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const ask = (q: string) => {
+      const turn = resolveStoreHoursTurn(q, [], now, "America/Detroit");
+      if (!turn || turn.kind !== "search") throw new Error(`expected search: ${q}`);
+      return turn;
+    };
+    const cases: Array<[string, Array<{title:string;url:string;description:string}>, string]> = [
+      ["when does Target in Grand Rapids open tomorrow?",
+        [{ title: "Target Grand Rapids, MI", url: "https://www.target.com/store-locator/find-stores", description: "Target Grand Rapids, Michigan Tuesday: 8:00 AM - 10:00 PM" }],
+        "8:00 AM - 10:00 PM"],
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        [{ title: "Walmart Pharmacy Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi/pharmacy", description: "Walmart Pharmacy Muskegon, Michigan Tuesday: 9:00 AM - 7:00 PM" },
+         { title: "Walmart Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi", description: "Walmart Muskegon, Michigan Tuesday: 6:00 AM - 11:00 PM" }],
+        "9:00 AM - 7:00 PM"],
+      ["when does Trader Joe's in Ann Arbor open tomorrow?",
+        [{ title: "Trader Joe's Ann Arbor hours", url: "https://www.storeopeninghours.com/trader-joes-ann-arbor", description: "Trader Joe's Ann Arbor, Michigan Tuesday: 8:00 AM - 8:00 PM" },
+         { title: "Trader Joe's Ann Arbor, MI", url: "https://locations.traderjoes.com/mi/ann-arbor/", description: "Trader Joe's Ann Arbor, Michigan Tuesday: 9:00 AM - 9:00 PM" }],
+        "9:00 AM - 9:00 PM"],
+      ["when does Costco in Lake in the Hills, Illinois open tomorrow?",
+        [{ title: "Costco Lake in the Hills, IL", url: "https://www.costco.com/warehouse-locations/lake-in-the-hills-il-1047.html", description: "Costco Lake in the Hills, Illinois Tuesday: 10:00 AM - 8:30 PM" },
+         { title: "Costco Lake Zurich, IL", url: "https://www.costco.com/warehouse-locations/lake-zurich-il-371.html", description: "Costco Lake Zurich, Illinois Tuesday: 9:00 AM - 8:30 PM" }],
+        "10:00 AM - 8:30 PM"],
+      // Unavailable evidence stays unavailable: no guessing.
+      ["when does Best Buy in Muskegon open tomorrow?",
+        [{ title: "Best Buy in Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/5425-harvey-st-480.html", description: "Best Buy Muskegon, MI. Shop TVs, computers, appliances and more. Geek Squad hours may vary from Store hours." }],
+        "couldn't verify"],
+      ["when does Best Buy in Muskegon open tomorrow?",
+        [{ title: "Best Buy in Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/5425-harvey-st-480.html", description: "Best Buy Muskegon Store Hours MondayDec. 218:00 AM - 10:00 PMTuesdayDec. 228:00 AM - 10:00 PM" }],
+        "couldn't verify"],
+      ["when does Best Buy in Muskegon open tomorrow?",
+        [{ title: "Best Buy in Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/5425-harvey-st-480.html", description: "Best Buy Muskegon, MI Hours: Mo,Tu,We 10:00-21:00" },
+         { title: "Best Buy in Muskegon, MI", url: "https://www.bestbuy.com/store-details/00160/muskegon-mi", description: "Best Buy Muskegon, MI Hours: Mo,Tu,We 08:00-22:00" }],
+        "couldn't verify"],
+      ["when does Best Buy in Muskegon open tomorrow?",
+        [{ title: "Best Buy in Grand Rapids, MI", url: "https://stores.bestbuy.com/mi/grand-rapids/store.html", description: "Best Buy Grand Rapids, Michigan Tuesday: 10:00 AM - 9:00 PM" }],
+        "couldn't verify"],
+    ];
+    for (const [q, results, expected] of cases) {
+      expect.soft(formatStoreHoursSearchResult(ask(q), results), q).toContain(expected);
+    }
+  });
 });

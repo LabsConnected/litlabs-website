@@ -1574,7 +1574,16 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     // between the owner and "Store", orphaning the label and
     // leaving a bare "Store Hours:" list to inherit or read as
     // the store's. Bare "Store Hours:" still starts a segment.
-    const rawSegments=r.description.split(new RegExp(`(?<=[.!?])\\s+(?=[A-Z])|\\s*[;|]\\s*|,\\s+(?=(?:geek\\s*squad|best\\s*buy|main\\s+store\\s+hours|store hours)\\b)|(?<!\\bmain|\\bgeek\\s+squad(?:\\s+department)?(?:['’]s)?|\\bbest\\s*buy)\\s+(?=(?:main\\s+store|store)\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:geek\\s+squad(?:['’]s)?\\s+(?:department\\s+)?(?:store\\s+)?|best\\s*buy\\s+(?:store\\s+)?)hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:best\\s*buy|geek\\s*squad)(?:\\s+in)?(?:\\s+(?!services?\\b|repairs?\\b|support\\b|available\\b|during\\b)[A-Z][\\w.'-]*){1,4}(?:,\\s*[A-Z][\\w.'-]*)?\\s+store\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))`,"i")).filter(Boolean);
+    // The official page disclaimer "Geek Squad hours may vary
+    // from Store hours" is not a schedule. Flattened search
+    // snippets run it into the store's dated list with no
+    // sentence break, and the department label then poisons the
+    // whole segment: live Muskegon returned couldn't verify
+    // despite the official dated list riding in the same result.
+    // Strip the disclaimer wherever it rides; a real Geek Squad
+    // schedule elsewhere in the snippet is untouched.
+    const description=r.description.replace(/\bgeek\s*squad(?:\u00ae)?\s+hours?\s+may\s+vary\s+from\s+(?:the\s+)?store\s+hours?\.?/gi," ");
+    const rawSegments=description.split(new RegExp(`(?<=[.!?])\\s+(?=[A-Z])|\\s*[;|]\\s*|,\\s+(?=(?:geek\\s*squad|best\\s*buy|main\\s+store\\s+hours|store hours)\\b)|(?<!\\bmain|\\bgeek\\s+squad(?:\\s+department)?(?:['’]s)?|\\bbest\\s*buy)\\s+(?=(?:main\\s+store|store)\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:geek\\s+squad(?:['’]s)?\\s+(?:department\\s+)?(?:store\\s+)?|best\\s*buy\\s+(?:store\\s+)?)hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:best\\s*buy|geek\\s*squad)(?:\\s+in)?(?:\\s+(?!services?\\b|repairs?\\b|support\\b|available\\b|during\\b)[A-Z][\\w.'-]*){1,4}(?:,\\s*[A-Z][\\w.'-]*)?\\s+store\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))`,"i")).filter(Boolean);
     // An owner-and-city heading is one segment whole: "Best Buy
     // Muskegon, Michigan Store Hours: Tuesday: ..." on the Geek
     // Squad page heads the STORE's schedule. The splitter cuts
