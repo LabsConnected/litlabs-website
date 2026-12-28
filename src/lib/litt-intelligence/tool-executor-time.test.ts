@@ -1894,4 +1894,143 @@ describe("live-proof convergence Dec 26", () => {
     expect.soft(gardenOut).toContain("Best Buy in Garden City");
     expect.soft(gardenOut).toContain("10:00 AM - 9:00 PM");
   });
+
+  it("review matrix: Federal Way, Business Bay, usually, Main Store Hours", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const search = (q: string, history: Array<{ role: string; content: string }> = []) => {
+      const turn = resolveStoreHoursTurn(q, history as never, now, "America/Detroit");
+      expect.soft(turn?.kind, q).toBe("search");
+      return (turn?.kind === "search" ? turn : { kind: "search", business: "", place: "", dateLabel: "Tuesday, December 29, 2026", query: "", ask: "open", weekday: "Tuesday" }) as Extract<NonNullable<typeof turn>, { kind: "search" }>;
+    };
+
+    // Federal Way is a city, not the head of an organization name:
+    // the federal-continuation guard that protects "Apple Federal
+    // Credit Union" must not swallow it after a host store.
+    for (const [q, business, place] of [
+      ["When does Best Buy in Federal Way open tomorrow?", "best buy", "Federal Way"],
+      ["When does Best Buy Federal Way open tomorrow?", "best buy", "Federal Way"],
+      ["When does Geek Squad at Best Buy Federal Way open tomorrow?", "geek squad", "Federal Way"],
+      ["When does Geek Squad at Best Buy in Federal Way open tomorrow?", "geek squad", "Federal Way"],
+      ["What are the hours at Best Buy Federal Way tomorrow?", "best buy", "Federal Way"],
+      ["When does Apple in Federal Way open tomorrow?", "apple", "Federal Way"],
+      ["When does Apple Federal Credit Union in Federal Way open tomorrow?", "apple federal credit union", "Federal Way"],
+      ["What are the hours at Apple Federal Credit Union in Fairfax tomorrow?", "apple federal credit union", "Fairfax"],
+    ] as Array<[string, string, string]>) {
+      const turn = search(q);
+      expect.soft(turn.business.toLowerCase(), q).toBe(business);
+      expect.soft(turn.place, q).toBe(place);
+    }
+    const federalTurn = search("When does Geek Squad at Best Buy Federal Way open tomorrow?");
+    const federalOfficial = { title: "Geek Squad Federal Way, WA", url: "https://stores.bestbuy.com/wa/federal-way/geek-squad.html", description: "Geek Squad Federal Way, Washington Tuesday: 11:00 AM - 7:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(federalTurn, [federalOfficial])).toContain("11:00 AM - 7:00 PM");
+
+    // Business Bay is a place, not a schedule modifier: "business"
+    // only modifies "hours" when hours actually follows. A bare
+    // "Business Hours" ask with no branch still clarifies.
+    for (const [q, business, place] of [
+      ["When does Best Buy in Business Bay open tomorrow?", "best buy", "Business Bay"],
+      ["when does best buy in business bay open tomorrow?", "best buy", "business bay"],
+      ["When does Best Buy Business Bay open tomorrow?", "best buy", "Business Bay"],
+      ["What are Best Buy Business Bay hours tomorrow?", "best buy", "Business Bay"],
+      ["What are the hours for Best Buy in Business Bay tomorrow?", "best buy", "Business Bay"],
+      ["When does Best Buy near Business Bay, Dubai open tomorrow?", "best buy", "Business Bay, Dubai"],
+    ] as Array<[string, string, string]>) {
+      const turn = search(q);
+      expect.soft(turn.business.toLowerCase(), q).toBe(business);
+      expect.soft(turn.place, q).toBe(place);
+    }
+    for (const q of [
+      "What are Best Buy Business Hours tomorrow?",
+      "What are Best Buy business hours tomorrow?",
+    ]) {
+      const turn = resolveStoreHoursTurn(q, [], now, "America/Detroit");
+      expect.soft(turn?.kind, q).toBe("clarify");
+      expect.soft(turn?.business.toLowerCase(), q).toBe("best buy");
+    }
+    const bayTurn = search("When does Best Buy in Business Bay open tomorrow?");
+    const bayOfficial = { title: "Best Buy Business Bay, Dubai", url: "https://stores.bestbuy.com/business-bay/store.html", description: "Best Buy Business Bay, Dubai Tuesday: 10:00 AM - 10:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(bayTurn, [bayOfficial])).toContain("10:00 AM - 10:00 PM");
+
+    // "usually" (and its kin) is a temporal adverb, never part of
+    // the city or the business name, in any position.
+    for (const [q, business, place] of [
+      ["When does Best Buy in Muskegon usually open tomorrow?", "best buy", "Muskegon"],
+      ["When does Best Buy usually open in Muskegon tomorrow?", "best buy", "Muskegon"],
+      ["What time does Best Buy in Muskegon usually open?", "best buy", "Muskegon"],
+      ["When does Best Buy Muskegon usually open tomorrow?", "best buy", "Muskegon"],
+      ["What are Best Buy Muskegon usual hours tomorrow?", "best buy", "Muskegon"],
+      ["When does Best Buy in Muskegon typically close tomorrow?", "best buy", "Muskegon"],
+      ["When does Geek Squad in Muskegon normally open tomorrow?", "geek squad", "Muskegon"],
+      ["What are the hours for Best Buy usually in Muskegon tomorrow?", "best buy", "Muskegon"],
+    ] as Array<[string, string, string]>) {
+      const turn = search(q);
+      expect.soft(turn.business.toLowerCase(), q).toBe(business);
+      expect.soft(turn.place, q).toBe(place);
+    }
+    const usuallyTurn = search("When does Best Buy in Muskegon usually open tomorrow?");
+    const muskegonOfficial = { title: "Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/store.html", description: "Best Buy Muskegon, Michigan Tuesday: 10:00 AM - 9:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(usuallyTurn, [muskegonOfficial])).toContain("10:00 AM - 9:00 PM");
+    // A bare-city reply carrying the adverb still answers.
+    const pending = [
+      { role: "user", content: "when does Best Buy open tomorrow" },
+      { role: "assistant", content: "Which city or branch of Best Buy should I check for Tuesday, December 29, 2026?" },
+    ];
+    expect.soft(search("Muskegon usually", pending).place).toBe("Muskegon");
+    expect.soft(search("Federal Way", pending).place).toBe("Federal Way");
+    expect.soft(search("Business Bay", pending).place).toBe("Business Bay");
+    expect.soft(search("Best Buy in Business Bay", pending).place).toBe("Business Bay");
+    const pendingGeek = [
+      { role: "user", content: "when does Geek Squad open tomorrow" },
+      { role: "assistant", content: "Which city or branch of Geek Squad should I check for Tuesday, December 29, 2026?" },
+    ];
+    const federalFragment = search("Geek Squad at Best Buy Federal Way", pendingGeek);
+    expect.soft(federalFragment.business.toLowerCase()).toBe("geek squad");
+    expect.soft(federalFragment.place).toBe("Federal Way");
+    expect.soft(search("when does geek squad at best buy federal way open tomorrow?").place).toBe("federal way");
+
+    // "Main Store Hours" is explicitly the main store's schedule:
+    // it never inherits a Geek Squad label, switches back after a
+    // department schedule, and is not part of the business name
+    // when the user asks for it.
+    const bestBuyTue = search("when does Best Buy in Muskegon open tomorrow?");
+    const bestBuyWed = search("when does Best Buy in Muskegon open Wednesday?");
+    const geekTue = search("when does Geek Squad in Muskegon open tomorrow?");
+    const geekWed = search("when does Geek Squad in Muskegon open Wednesday?");
+    const mainAfterGeek = { title: "Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/store.html", description: "Best Buy Muskegon, Michigan. Geek Squad hours: Tuesday: 11:00 AM - 7:00 PM. Main Store Hours: Wednesday: 10:00 AM - 9:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(geekTue, [mainAfterGeek])).toContain("11:00 AM - 7:00 PM");
+    expect.soft(formatStoreHoursSearchResult(bestBuyWed, [mainAfterGeek])).toContain("10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekWed, [mainAfterGeek])).toContain("couldn't verify");
+    const mainList = { title: "Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/store.html", description: "Best Buy Muskegon, Michigan. Geek Squad hours: Tuesday: 11:00 AM - 7:00 PM; Wednesday: 11:00 AM - 7:00 PM. Main Store Hours: Tuesday: 10:00 AM - 9:00 PM; Wednesday: 10:00 AM - 9:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(bestBuyTue, [mainList])).toContain("10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(bestBuyWed, [mainList])).toContain("10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekTue, [mainList])).toContain("11:00 AM - 7:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekWed, [mainList])).toContain("11:00 AM - 7:00 PM");
+    // Run together with no sentence break, the heading still
+    // starts the store's own segment.
+    const mainRunTogether = { title: "Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/store.html", description: "Best Buy Muskegon, Michigan Geek Squad hours Tuesday: 11:00 AM - 7:00 PM Main Store Hours: Tuesday: 10:00 AM - 9:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(bestBuyTue, [mainRunTogether])).toContain("10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekTue, [mainRunTogether])).toContain("11:00 AM - 7:00 PM");
+    // As the opening heading it labels the store's list, and a
+    // department page carrying only main-store hours verifies
+    // neither ask from that page.
+    const mainOpening = { title: "Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/store.html", description: "Best Buy Muskegon, Michigan. Main Store Hours: Tuesday: 10:00 AM - 9:00 PM; Wednesday: 10:00 AM - 9:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(bestBuyTue, [mainOpening])).toContain("10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(bestBuyWed, [mainOpening])).toContain("10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekTue, [mainOpening])).toContain("couldn't verify");
+    const geekPageMainOnly = { title: "Geek Squad Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/geek-squad.html", description: "Geek Squad Muskegon, MI. Main Store Hours: Tuesday: 10:00 AM - 9:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(geekTue, [geekPageMainOnly])).toContain("couldn't verify");
+    expect.soft(formatStoreHoursSearchResult(bestBuyTue, [geekPageMainOnly])).toContain("couldn't verify");
+    for (const q of [
+      "What are Best Buy Main Store Hours in Muskegon tomorrow?",
+      "What are the main store hours for Best Buy in Muskegon tomorrow?",
+    ]) {
+      const turn = search(q);
+      expect.soft(turn.business.toLowerCase(), q).toBe("best buy");
+      expect.soft(turn.place, q).toBe("Muskegon");
+    }
+    const mainAsk = resolveStoreHoursTurn("What are Best Buy Main Store Hours tomorrow?", [], now, "America/Detroit");
+    expect.soft(mainAsk?.kind).toBe("clarify");
+    expect.soft(mainAsk?.business.toLowerCase()).toBe("best buy");
+  });
 });

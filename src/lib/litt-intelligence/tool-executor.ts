@@ -907,6 +907,7 @@ const STORE_GEOGRAPHIC_SUFFIX_WORDS = new Set([
   "valley","city","harbor","harbour","falls","springs","beach","park","heights",
   "grove","ridge","point","island","lake","hills","mountain","mountains","river",
   "creek","shore","shores","town","village","landing","crossing","junction","gap",
+  "bay","way",
 ]);
 function isGeographicSuffixRemainder(words: string[]): boolean {
   return words.length===1 && STORE_GEOGRAPHIC_SUFFIX_WORDS.has(words[0].toLowerCase());
@@ -916,7 +917,12 @@ function isGeographicSuffixRemainder(words: string[]): boolean {
 // Holiday Hours" places Muskegon. A region-pinned city keeps the
 // name ("Holiday, Florida").
 const STORE_SCHEDULE_MODIFIER_WORDS = new Set([
-  "holiday","christmas","thanksgiving","easter","halloween","store","opening","closing","business","regular","special",
+  "holiday","christmas","thanksgiving","easter","halloween","store","opening","closing","business","regular","special","main","usual",
+]);
+// Temporal adverbs ride beside the verb, never inside a city or
+// business name: "in Muskegon usually open" places Muskegon.
+const STORE_TEMPORAL_ADVERB_WORDS = new Set([
+  "usually","typically","normally","generally","ordinarily","commonly",
 ]);
 // Departments ride after a chain name in any casing and are part
 // of the asked business: "walmart pharmacy" is not the main store.
@@ -964,9 +970,13 @@ function stripKnownHostPrefix(city: string, prep: string): string | null {
     // A department or organization continuation is a longer
     // business name, not a city: "at Apple Federal Credit Union
     // in Fairfax" and "at Walmart Pharmacy in Muskegon" name no
-    // place in the at-phrase; the later in-phrase does.
+    // place in the at-phrase; the later in-phrase does. But
+    // "Federal Way" is a city: federal only continues an
+    // organization name before an organization noun.
     if(departmentSuffixAfter(rest.join(" "))
-      || /^(?:federal|credit|union)\b/i.test(rest[0])) return null;
+      || /^(?:credit|union)$/i.test(rest[0])
+      || (/^federal$/i.test(rest[0])
+        && /^(?:credit|union|bank|reserve|building|plaza|express)$/i.test(rest[1] ?? ""))) return null;
     // "at Best Buy Outlet Muskegon": branch format is not the city.
     // "at Best Buy Outlet" alone still names no place.
     if(/^(?:supercenter|marketplace|market|store|stores|outlet|location|branch|express|center|centre)$/i.test(rest[0])) rest=rest.slice(1);
@@ -998,13 +1008,17 @@ export function extractStoreHoursPlace(message: string): string | null {
     // place when it stands alone or trails the city ("Muskegon Friday").
     const stopAt=words.findIndex((w,i)=>{
       if(i>0 && /^(?:in|at|near)$/i.test(w)) return !isInTheCityConnector(words,i);
+      if(STORE_TEMPORAL_ADVERB_WORDS.has(w.toLowerCase())) return true;
       if(STORE_SCHEDULE_MODIFIER_WORDS.has(w.toLowerCase())) {
         if(i>0) return true;
         // A place-capable modifier right after the preposition is
         // the city when a verb or date follows ("in Holiday open
         // tomorrow" is Holiday, Florida); only a following
-        // "hours"/"season" makes it a schedule phrase.
-        const placeCapable=/^(?:holiday|christmas|thanksgiving|easter|halloween)$/i.test(w);
+        // "hours"/"season" makes it a schedule phrase. A modifier
+        // completed by a geographic suffix is likewise a place
+        // ("in Business Bay open tomorrow"), never a schedule.
+        const placeCapable=/^(?:holiday|christmas|thanksgiving|easter|halloween)$/i.test(w)
+          || STORE_GEOGRAPHIC_SUFFIX_WORDS.has((words[i+1] ?? "").toLowerCase());
         if(!placeCapable) return true;
         if(/^(?:hours|season)$/i.test(words[i+1] ?? "")) return true;
         return false;
@@ -1032,7 +1046,7 @@ export function extractStoreHoursPlace(message: string): string | null {
     let state: string | undefined=m[2]?.trim().replace(/[.?!]+$/,"");
     if(state) {
       // "in Muskegon, Michigan, on Friday": state capture stops at Michigan.
-      state=state.replace(/\s+(?:on|tomorrow|today|tonight|open|opens|opening|close|closes|closing|hours|holiday|sunday|monday|tuesday|wednesday|thursday|friday|saturday|this|weekend)\b.*$/i,"").trim();
+      state=state.replace(/\s+(?:on|tomorrow|today|tonight|open|opens|opening|close|closes|closing|hours|holiday|usually|typically|normally|generally|ordinarily|commonly|usual|main|sunday|monday|tuesday|wednesday|thursday|friday|saturday|this|weekend)\b.*$/i,"").trim();
       // Keep non-US regions (Toronto, Ontario / Paris, France) so the search
       // and formatter stay pinned to the right place; drop only date words.
       if(STORE_DAY_WORDS.includes(state.toLowerCase()) || state.toLowerCase() in STORE_MONTHS) state=undefined;
@@ -1057,9 +1071,10 @@ export function extractStoreHoursPlace(message: string): string | null {
   if(/\b(?:hours|open|opens|opening|close|closes|closing)\b/i.test(message)) {
     const names=[...STORE_KNOWN_BUSINESS_NAMES].filter(n=>n.includes(" ")).sort((a,b)=>b.length-a.length)
       .map(n=>n.split("").map(c=>/[a-z]/.test(c) ? `[${c}${c.toUpperCase()}]` : c==="'" ? "['’]" : c.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join(""));
-    const m2=message.match(new RegExp(`\\b(?:${names.join("|")})\\s+([A-Z][A-Za-z.'-]*(?:\\s+[A-Z][A-Za-z.'-]*){0,2})(?:\\s*,\\s*([A-Za-z][A-Za-z.'-]*(?:\\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?\\s+(?:[Hh]ours|[Oo]pen|[Oo]pens|[Oo]pening|[Cc]lose|[Cc]loses|[Cc]losing|[Tt]oday|[Tt]omorrow|[Tt]onight|[Oo]n\\s+(?:[Ss]unday|[Mm]onday|[Tt]uesday|[Ww]ednesday|[Tt]hursday|[Ff]riday|[Ss]aturday))\\b`));
+    const m2=message.match(new RegExp(`\\b(?:${names.join("|")})\\s+([A-Z][A-Za-z.'-]*(?:\\s+[A-Z][A-Za-z.'-]*){0,2})(?:\\s*,\\s*([A-Za-z][A-Za-z.'-]*(?:\\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?(?:\\s+(?:[Uu]sually|[Tt]ypically|[Nn]ormally|[Gg]enerally|[Oo]rdinarily|[Cc]ommonly|[Uu]sual))?\\s+(?:[Hh]ours|[Oo]pen|[Oo]pens|[Oo]pening|[Cc]lose|[Cc]loses|[Cc]losing|[Tt]oday|[Tt]omorrow|[Tt]onight|[Oo]n\\s+(?:[Ss]unday|[Mm]onday|[Tt]uesday|[Ww]ednesday|[Tt]hursday|[Ff]riday|[Ss]aturday))\\b`));
     if(m2 && !STORE_KNOWN_BUSINESS_NAMES.has(m2[1].toLowerCase())) {
-      const cityWords=m2[1].split(/\s+/).filter(w=>!/^(?:hours|open|opens|close|closes|today|tomorrow|tonight)$/i.test(w));
+      const cityWords=m2[1].split(/\s+/).filter(w=>!/^(?:hours|open|opens|close|closes|today|tomorrow|tonight)$/i.test(w)
+        && !STORE_TEMPORAL_ADVERB_WORDS.has(w.toLowerCase()));
       if(cityWords.length>1 && /^(?:supercenter|marketplace|market|store|stores|outlet|location|branch|express|center|centre)$/i.test(cityWords[0])) cityWords.shift();
       // Trailing schedule/date words are not the city ("Muskegon
       // Holiday Hours", "Muskegon Sunday open"); stripping them all
@@ -1069,7 +1084,7 @@ export function extractStoreHoursPlace(message: string): string | null {
       // Region capture can swallow the verb ("Muskegon, MI open",
       // "Muskegon, Michigan hours"): keep only the region itself.
       let region: string | undefined=m2[2]?.trim().replace(/[.?!]+$/,"")
-        .replace(/\s+(?:on|tomorrow|today|tonight|open|opens|opening|close|closes|closing|hours|holiday|sunday|monday|tuesday|wednesday|thursday|friday|saturday|this|weekend)\b.*$/i,"").trim();
+        .replace(/\s+(?:on|tomorrow|today|tonight|open|opens|opening|close|closes|closing|hours|holiday|usually|typically|normally|generally|ordinarily|commonly|usual|main|sunday|monday|tuesday|wednesday|thursday|friday|saturday|this|weekend)\b.*$/i,"").trim();
       if(region && (STORE_DAY_WORDS.includes(region.toLowerCase()) || region.toLowerCase() in STORE_MONTHS)) region=undefined;
       // City + region with no comma ("Muskegon Michigan hours",
       // "Austin Texas hours"): a trailing state/province name is
@@ -1131,6 +1146,7 @@ function extractStoreBusiness(message: string, place: string | null): string {
         || /^(?:in|at|near|on|this|weekend|today|tomorrow|tonight|now|open|opens|opening|close|closes|closing|hours|hour)$/i.test(lw)
         || /^(?:supercenter|marketplace|market|store|stores|outlet|location|branch|express|center|centre)$/i.test(lw)
         || STORE_SCHEDULE_MODIFIER_WORDS.has(lw)
+        || STORE_TEMPORAL_ADVERB_WORDS.has(lw)
         || STORE_DAY_WORDS.includes(lw)
         || lw in STORE_MONTHS) break;
       continuation.push(w);
@@ -1246,6 +1262,7 @@ function parseStoreHoursFragment(message: string): { business: string; place: st
     // "src", "Muskegon near me").
     if(cityWords.length>6 || city.length>48) continue;
     if(cityLower.some((w,i)=>STORE_FRAGMENT_PREDICATE_WORDS.has(w) || STORE_FRAGMENT_NON_PLACES.has(w) ||
+      STORE_TEMPORAL_ADVERB_WORDS.has(w) ||
       (/^(?:me|us|here|there|near|today|tomorrow|tonight|open|opens|close|closes|hours)$/.test(w))
       || ((w==="in" || w==="the") && !isInTheCityConnector(cityWords,w==="in"?i:i-1)))) continue;
     candidates.push({
@@ -1277,6 +1294,7 @@ const STORE_CITY_REPLY_NON_CITIES = new Set([
   // answer the clarification with no place at all, never a city.
   "dunno","idk","anywhere","whatever","whichever","unsure","know","matter",
   "don't","dont","doesn't","doesnt",
+  "usually","typically","normally","generally","ordinarily","commonly","usual","main",
 ]);
 const STORE_CITY_REPLY_NON_CITY_PHRASES = new Set([
   "good morning","good afternoon","good evening","good night",
@@ -1323,7 +1341,11 @@ function parseBareCityReply(message: string): string | null {
   if(STORE_CITY_REPLY_NON_CITY_PHRASES.has(text.toLowerCase().replace(/’/g,"'"))) return null;
   // Optional date suffix ("Muskegon tomorrow", "Muskegon on Friday"):
   // the date rides in the original message for storeHoursDate.
+  // A trailing temporal adverb is likewise not part of the city
+  // ("Muskegon usually").
+  text=text.replace(/\s+(?:usually|typically|normally|generally|ordinarily|commonly)$/i,"").trim();
   text=text.replace(/\s+(?:on\s+)?(?:today|tomorrow|tonight|sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i,"").trim();
+  text=text.replace(/\s+(?:usually|typically|normally|generally|ordinarily|commonly)$/i,"").trim();
   // Hedge phrase with a date riding along ("you pick tomorrow").
   if(STORE_CITY_REPLY_NON_CITY_PHRASES.has(text.toLowerCase().replace(/’/g,"'"))) return null;
   if(!text) return null;
@@ -1529,6 +1551,12 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     && !isGeekScheduleSegment(seg)
     && ((/\bbest\s*buy\b/i.test(seg) && !/\bgeek\s*squad\b/i.test(seg))
       || /\bduring store hours\b/i.test(seg)
+      // "Main Store Hours" explicitly heads the main store's
+      // schedule, unlike a bare "Store Hours" heading on the
+      // department page, which heads the department's own list.
+      // It never inherits a Geek Squad label.
+      || /\bmain\s+store\s+hours?\b/i.test(seg)
+      || /^\s*(?:the\s+)?main\s+store\b/i.test(seg)
       // An explicit store subject is store evidence even after a
       // Geek Squad schedule: "Geek Squad hours: Tuesday: 11-7.
       // The store is closed on Wednesday." must not inherit the
@@ -1540,7 +1568,7 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     const urlGeek=/geek-?squad/i.test(r.url);
     // Sentence/clause segments; month abbreviations ("Dec. 29") do
     // not split because the next word is not capitalized.
-    const segments=r.description.split(/(?<=[.!?])\s+(?=[A-Z])|\s*[;|]\s*|,\s+(?=(?:geek\s*squad|best\s*buy|store hours)\b)/i).filter(Boolean);
+    const segments=r.description.split(/(?<=[.!?])\s+(?=[A-Z])|\s*[;|]\s*|,\s+(?=(?:geek\s*squad|best\s*buy|main\s+store\s+hours|store hours)\b)|(?<!\bmain)\s+(?=(?:main\s+store|store)\s+hours?\s*:)|\s+(?=geek\s+squad\s+(?:department\s+)?hours?\s*:)/i).filter(Boolean);
     // Semicolon schedule lists inherit their opening label:
     // "Geek Squad hours Tuesday: 11-7; Wednesday: 11-7" makes the
     // Wednesday segment department evidence, and "store hours
