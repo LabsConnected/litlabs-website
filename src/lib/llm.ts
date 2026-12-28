@@ -63,6 +63,7 @@ export type LLMProvider =
   | "openrouter-llama"
   | "openrouter-trinity"
   | "openrouter-vision"
+  | "cloudflare"
   | "ollama";
 
 export type ModelCategory = "auto" | "free" | "fast" | "code" | "creative" | "vision" | "byok" | "litt-alias" | "local";
@@ -91,6 +92,8 @@ export const PROVIDER_COST_CLASS: Record<LLMProvider, "included" | "litt_paid"> 
   "openrouter-llama": "included",
   "openrouter-trinity": "included",
   "openrouter-vision": "included",
+  /** Cloudflare Workers AI — free managed fallback (same as V2 registry). */
+  cloudflare: "included",
   /** Local inference — zero marginal cost, LiTT pays nothing. */
   ollama: "included",
 };
@@ -219,6 +222,14 @@ const GROQ_BASE = "https://api.groq.com/openai/v1";
 const OPENAI_KEY = (process.env.OPENAI_API_KEY || "").trim();
 const OPENAI_BASE = "https://api.openai.com/v1";
 const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-4o";
+const CLOUDFLARE_ACCOUNT_ID = (process.env.CLOUDFLARE_ACCOUNT_ID || "").trim();
+const CLOUDFLARE_AI_TOKEN = (process.env.CLOUDFLARE_AI_API_TOKEN || "").trim();
+const CLOUDFLARE_BASE = CLOUDFLARE_ACCOUNT_ID
+  ? `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(CLOUDFLARE_ACCOUNT_ID)}/ai/v1`
+  : "";
+function cloudflareConfigured(): boolean {
+  return !!CLOUDFLARE_ACCOUNT_ID && !!CLOUDFLARE_AI_TOKEN;
+}
 
 const GEMINI_PRIMARY_MODEL =
   process.env.GEMINI_PRIMARY_MODEL || "gemini-flash-latest";
@@ -261,6 +272,8 @@ export const DEFAULT_MODELS: Record<LLMProvider, string> = {
   "openrouter-llama": "google/gemma-4-31b-it:free",
   "openrouter-trinity": "nvidia/nemotron-3.5-lightning:free",
   "openrouter-vision": "google/gemma-4-31b-it:free",
+  cloudflare:
+    process.env.CLOUDFLARE_AI_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
 };
 
 /* Lazy singleton — don't construct until first use. */
@@ -363,6 +376,28 @@ function defaultChain(task: LLMTask, opts: LLMOptions): LLMProvider[] {
   // wait for it to fail first. Set GEMINI_DISABLED=true in production.
   const geminiDisabled = process.env.GEMINI_DISABLED === "true";
   const withoutGemini = geminiDisabled ? chain.filter((p) => p !== "gemini") : chain;
+  const pinnedExplicitProvider =
+    !!opts.provider && opts.category !== "litt-alias";
+  // Append the free Cloudflare Workers AI lane before the local Ollama tail
+  // whenever its credentials are configured. Pinned/explicit providers,
+  // vision, transcription, and BYOK chains stay untouched.
+  const withCloudflareLane = (list: LLMProvider[]): LLMProvider[] => {
+    if (
+      !cloudflareConfigured() ||
+      list.includes("cloudflare") ||
+      pinnedExplicitProvider ||
+      task === "vision" ||
+      task === "transcription" ||
+      opts.category === "byok" ||
+      opts.category === "vision"
+    ) {
+      return list;
+    }
+    const ollamaIdx = list.indexOf("ollama");
+    return ollamaIdx === -1
+      ? [...list, "cloudflare"]
+      : [...list.slice(0, ollamaIdx), "cloudflare", ...list.slice(ollamaIdx)];
+  };
 
   if (opts.allowLittPaidProviders) {
     if (withoutGemini.length > 0) return withoutGemini;
@@ -373,7 +408,7 @@ function defaultChain(task: LLMTask, opts: LLMOptions): LLMProvider[] {
     return geminiDisabled ? unpinned.filter((p) => p !== "gemini") : unpinned;
   }
 
-  const included = withoutGemini.filter((p) => !isLittPaidProvider(p));
+  const included = withCloudflareLane(withoutGemini.filter((p) => !isLittPaidProvider(p)));
   if (included.length > 0) {
     // Free-only order is Groq → Gemini → OpenRouter free (Larry
     // 2026-12-15), whatever order the raw category chain used before
@@ -389,7 +424,9 @@ function defaultChain(task: LLMTask, opts: LLMOptions): LLMProvider[] {
 
   // Every candidate was litt_paid (e.g. a forged provider: "openai").
   return withOllamaTail(
-    INCLUDED_FALLBACK_CHAIN.filter((p) => !isLittPaidProvider(p) && (!geminiDisabled || p !== "gemini")),
+    withCloudflareLane(
+      INCLUDED_FALLBACK_CHAIN.filter((p) => !isLittPaidProvider(p) && (!geminiDisabled || p !== "gemini")),
+    ),
     task,
     opts,
   );
@@ -834,6 +871,67 @@ async function generateViaOpenRouter(
   return { text, usage, model: data.model ?? modelName };
 }
 
+async function generateViaCloudflare(
+  p: GenerateParams,
+  modelName: string,
+  timeoutMs: number,
+): Promise<{ text: string; usage?: LLMUsage; model: string }> {
+  if (!cloudflareConfigured()) {
+    throw new ProviderError(
+      "cloudflare",
+      null,
+      "CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_AI_API_TOKEN not set",
+    );
+  }
+  const body: Record<string, unknown> = {
+    model: modelName,
+    messages: [
+      ...(p.systemPrompt ? [{ role: "system", content: p.systemPrompt }] : []),
+      { role: "user", content: p.prompt },
+    ],
+  };
+  if (p.opts.maxTokens) body.max_tokens = p.opts.maxTokens;
+  if (p.opts.temperature !== undefined) body.temperature = p.opts.temperature;
+  else if (p.task === "creative") body.temperature = 0.9;
+  else if (p.task === "precise" || p.task === "json") body.temperature = 0.2;
+  else if (p.task === "code") body.temperature = 0.1;
+  else if (p.task === "chat") body.temperature = 0.7;
+  if (p.opts.stop) body.stop = p.opts.stop;
+
+  const res = await fetchWithTimeout(
+    `${CLOUDFLARE_BASE}/chat/completions`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${CLOUDFLARE_AI_TOKEN}`,
+      },
+      body: JSON.stringify(body),
+    },
+    timeoutMs,
+    p.opts.signal,
+  );
+  if (!res.ok) {
+    const txt = await res.text().catch(() => "");
+    throw new ProviderError(
+      "cloudflare",
+      res.status,
+      `Cloudflare ${res.status}: ${txt.slice(0, 200)}`,
+    );
+  }
+  const data = await res.json();
+  const choice = data.choices?.[0];
+  const text: string = choice?.message?.content ?? "";
+  const usage: LLMUsage | undefined = data.usage
+    ? {
+      prompt: data.usage.prompt_tokens ?? 0,
+      completion: data.usage.completion_tokens ?? 0,
+      total: data.usage.total_tokens ?? 0,
+    }
+    : undefined;
+  return { text, usage, model: data.model ?? modelName };
+}
+
 async function generateViaGroq(
   p: GenerateParams,
   provider: LLMProvider,
@@ -1089,6 +1187,9 @@ async function dispatchProvider(
   }
   if (provider === "openai") {
     return generateViaOpenAI(p, modelName, timeoutMs);
+  }
+  if (provider === "cloudflare") {
+    return generateViaCloudflare(p, modelName, timeoutMs);
   }
   if (provider === "ollama") {
     // The generic modelName above is just the DEFAULT_MODELS placeholder;
@@ -1440,6 +1541,15 @@ export async function streamText(
       } else if (provider === "groq" || provider === "groq-whisper") {
         result = await streamViaGroq(
           provider,
+          { prompt, systemPrompt, task, opts: options },
+          wrappedOnChunk,
+          t0,
+          failover,
+          timeoutMs,
+          onReasoning,
+        );
+      } else if (provider === "cloudflare") {
+        result = await streamViaCloudflare(
           { prompt, systemPrompt, task, opts: options },
           wrappedOnChunk,
           t0,
@@ -2003,6 +2113,109 @@ async function generateViaOllama(
 /** Stream from local Ollama via its OpenAI-compatible /v1 endpoint so the
  *  same SSE parser as streamViaOpenRouter applies. No Authorization header:
  *  Ollama is local and unauthenticated. */
+async function streamViaCloudflare(
+  p: GenerateParams,
+  onChunk: (text: string) => void,
+  t0: number,
+  failover: LLMProvider[],
+  timeoutMs: number,
+  onReasoning?: (text: string) => void,
+): Promise<{
+  provider: LLMProvider;
+  model: string;
+  latencyMs: number;
+  failover: LLMProvider[];
+  finishReason?: string;
+}> {
+  if (!cloudflareConfigured()) {
+    throw new ProviderError(
+      "cloudflare",
+      null,
+      "CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_AI_API_TOKEN not set",
+    );
+  }
+  const modelName =
+    p.opts.modelOverride?.cloudflare ?? DEFAULT_MODELS.cloudflare;
+  const body: Record<string, unknown> = {
+    model: modelName,
+    stream: true,
+    messages: [
+      ...(p.systemPrompt ? [{ role: "system", content: p.systemPrompt }] : []),
+      { role: "user", content: p.prompt },
+    ],
+  };
+  if (p.opts.maxTokens) body.max_tokens = p.opts.maxTokens;
+  if (p.opts.temperature !== undefined) body.temperature = p.opts.temperature;
+  if (p.opts.stop) body.stop = p.opts.stop;
+
+  const res = await fetchWithTimeout(
+    `${CLOUDFLARE_BASE}/chat/completions`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${CLOUDFLARE_AI_TOKEN}`,
+      },
+      body: JSON.stringify(body),
+    },
+    timeoutMs,
+    p.opts.signal,
+  );
+  if (!res.ok || !res.body) {
+    const txt = await res.text().catch(() => "");
+    throw new ProviderError(
+      "cloudflare",
+      res.status,
+      `Cloudflare stream ${res.status}: ${txt.slice(0, 200)}`,
+    );
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  const abortReader = () => { void reader.cancel().catch(() => {}); };
+  if (p.opts.signal?.aborted) {
+    abortReader();
+  } else {
+    p.opts.signal?.addEventListener("abort", abortReader, { once: true });
+  }
+  let buffer = "";
+  let finishReason: string | undefined;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) continue;
+      const payload = trimmed.slice(5).trim();
+      if (payload === "[DONE]") continue;
+      try {
+        const json = JSON.parse(payload);
+        const choice = json.choices?.[0];
+        const delta = choice?.delta;
+        if (delta?.content) onChunk(delta.content);
+        if (choice?.finish_reason) finishReason = choice.finish_reason;
+        if (onReasoning && delta?.reasoning) onReasoning(delta.reasoning);
+      } catch {
+        // ignore malformed chunk
+      }
+    }
+  }
+  p.opts.signal?.removeEventListener("abort", abortReader);
+  if (p.opts.signal?.aborted) {
+    throw new DOMException("The operation was aborted.", "AbortError");
+  }
+  return {
+    provider: "cloudflare",
+    model: modelName,
+    latencyMs: Date.now() - t0,
+    failover,
+    finishReason,
+  };
+}
+
 async function streamViaOllama(
   p: GenerateParams,
   onChunk: (text: string) => void,
@@ -2328,6 +2541,7 @@ export interface LLMHealth {
   groq: { available: boolean; model: string };
   openai: { available: boolean; model: string };
   openrouter: { available: boolean; model: string };
+  cloudflare: { available: boolean; model: string };
   preferFree: boolean;
   primary: LLMProvider;
 }
@@ -2340,6 +2554,10 @@ export function llmHealth(): LLMHealth {
     openrouter: {
       available: !!OPENROUTER_KEY,
       model: DEFAULT_MODELS["openrouter-free"],
+    },
+    cloudflare: {
+      available: cloudflareConfigured(),
+      model: DEFAULT_MODELS.cloudflare,
     },
     preferFree: !OPENAI_KEY && !GEMINI_KEY,
     primary: defaultChain("chat", {})[0],

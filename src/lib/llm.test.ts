@@ -305,6 +305,8 @@ describe("generateText — entitled pinned-provider-filtered-out fallback", () =
     vi.stubEnv("OPENROUTER_API_KEY", "");
     vi.stubEnv("GEMINI_API_KEY", "");
     vi.stubEnv("GOOGLE_API_KEY", "");
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "");
+    vi.stubEnv("CLOUDFLARE_AI_API_TOKEN", "");
   });
 
   afterEach(() => {
@@ -397,6 +399,8 @@ describe("streamText — local Ollama failover tail", () => {
     vi.stubEnv("OPENROUTER_API_KEY", "");
     vi.stubEnv("OPENAI_API_KEY", "");
     vi.stubEnv("GEMINI_DISABLED", "");
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "");
+    vi.stubEnv("CLOUDFLARE_AI_API_TOKEN", "");
   });
 
   afterEach(() => {
@@ -617,5 +621,73 @@ describe("streamText — free-only order, 429 retry, named lane failures", () =>
     expect(err.message).toContain("groq 429");
     expect(err.message).toContain("gemini 503");
     expect(err.message).toContain("openrouter-free 429");
+  });
+});
+
+describe("free chain — Cloudflare Workers AI fallback", () => {
+  function cloudflareSse(text: string) {
+    return new Response(
+      `data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+      { status: 200 },
+    );
+  }
+
+  beforeEach(() => {
+    vi.stubEnv("GEMINI_API_KEY", "");
+    vi.stubEnv("GOOGLE_API_KEY", "");
+    vi.stubEnv("GROQ_API_KEY", "stale-groq-key");
+    vi.stubEnv("OPENROUTER_API_KEY", "valid-or-key");
+    vi.stubEnv("OPENAI_API_KEY", "");
+    vi.stubEnv("GEMINI_DISABLED", "");
+    vi.stubEnv("LITT_DISABLE_OLLAMA", "1");
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "acct-123");
+    vi.stubEnv("CLOUDFLARE_AI_API_TOKEN", "cf-test-token");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("streamText fails over to Cloudflare when Groq is 401 and OpenRouter free is 429", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: unknown, init?: RequestInit) => {
+      const u = String(url);
+      urls.push(u);
+      if (u.includes("api.groq.com")) return new Response("invalid key", { status: 401 });
+      if (u.includes("openrouter.ai")) return new Response("rate limited", { status: 429 });
+      if (u.includes("api.cloudflare.com")) {
+        expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer cf-test-token");
+        expect(JSON.parse(String(init?.body))).toMatchObject({
+          model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+          stream: true,
+        });
+        return cloudflareSse("Cloudflare answer");
+      }
+      return new Response("down", { status: 503 });
+    }));
+    vi.resetModules();
+    const { streamText } = await import("./llm");
+    const chunks: string[] = [];
+    const result = await streamText("hi", (c) => chunks.push(c), { task: "chat", preferFree: true });
+    expect(chunks.join("")).toBe("Cloudflare answer");
+    expect(result.provider).toBe("cloudflare");
+    expect(urls).toContain(
+      "https://api.cloudflare.com/client/v4/accounts/acct-123/ai/v1/chat/completions",
+    );
+  });
+
+  it("generateText can use Cloudflare directly and parses usage", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      choices: [{ message: { role: "assistant", content: "hello from cf" } }],
+      usage: { prompt_tokens: 3, completion_tokens: 4, total_tokens: 7 },
+    }), { status: 200, headers: { "Content-Type": "application/json" } })));
+    vi.resetModules();
+    const { generateText } = await import("./llm");
+    const result = await generateText("hi", { task: "chat", provider: "cloudflare" });
+    expect(result.provider).toBe("cloudflare");
+    expect(result.text).toBe("hello from cf");
+    expect(result.usage).toEqual({ prompt: 3, completion: 4, total: 7 });
   });
 });
