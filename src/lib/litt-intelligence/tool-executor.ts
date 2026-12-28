@@ -1276,6 +1276,17 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
       if(/^closed$/i.test(m[4])) return {closed:true,range:null};
       return {closed:false,range:[m[5],m[6]]};
     }
+    // Ambiguous concatenation: "TuesdayDec. 112:00 PM" splits as
+    // Dec 11 at 2:00 PM (primary parse above) or Dec 1 at 12:00 PM.
+    // The greedy two-digit day capture hides the second split, so try
+    // it explicitly: single-digit day immediately followed by a
+    // 10-12 opening hour. Only the exact target date selects it.
+    const alt=new RegExp(`${day}\\s*,?\\s*(${monthAlt})\\.?\\s*(\\d)((?:1[0-2])(?::\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?))\\s*(?:-|–|to)\\s*${datedTime}`,"gi");
+    for(const m of text.matchAll(alt)){
+      if(STORE_MONTHS[m[1].toLowerCase()]!==target.month) continue;
+      if(Number(m[2])!==target.day) continue;
+      return {closed:false,range:[m[3],m[4]]};
+    }
     return null;
   };
   // The same pages emit compact schema hours: grouped two-letter days

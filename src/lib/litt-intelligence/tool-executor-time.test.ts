@@ -1130,4 +1130,29 @@ describe("live-proof convergence Dec 26", () => {
     ]);
     expect(geekSquad).toContain("couldn't verify");
   });
+
+  it("concatenated Dec.112:00 splits by the exact target date", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const officialTitle = "Best Buy in Muskegon, MI - 5425 Harvey St - Electronics, Appliances & More";
+    const officialUrl = "https://stores.bestbuy.com/mi/muskegon/5425-harvey-st-480.html";
+    // "TuesdayDec. 112:00 PM" is ambiguous concatenated text: Dec 1 at
+    // 12:00 PM or Dec 11 at 2:00 PM. The exact asked date decides.
+    const description = "Best Buy Muskegon 5425 Harvey St Muskegon, MI 49444 Store Hours MondayNov. 308:00 AM - 10:00 PMTuesdayDec. 112:00 PM - 9:00 PMWednesdayDec. 210:00 AM - 9:00 PM";
+    const dec1 = resolveStoreHoursTurn("when does Best Buy in Muskegon open tomorrow", [], new Date("2026-11-30T08:02:00-05:00"), "America/Detroit");
+    if (!dec1 || dec1.kind !== "search") throw new Error("expected search");
+    expect(dec1.dateLabel).toContain("Tuesday, December 1, 2026");
+    const dec1Out = formatStoreHoursSearchResult(dec1, [{ title: officialTitle, url: officialUrl, description }]);
+    expect(dec1Out).toContain("12:00 PM - 9:00 PM");
+    expect(dec1Out).toContain("Tuesday, December 1, 2026");
+    expect(dec1Out).not.toContain("couldn't verify");
+    // Same concatenated text asked as Tuesday, December 11 (2029):
+    // the other split verifies, 2:00 PM, not 12:00 PM.
+    const dec11 = resolveStoreHoursTurn("when does Best Buy in Muskegon open tomorrow", [], new Date("2029-12-10T08:02:00-05:00"), "America/Detroit");
+    if (!dec11 || dec11.kind !== "search") throw new Error("expected search");
+    expect(dec11.dateLabel).toContain("Tuesday, December 11, 2029");
+    const dec11Out = formatStoreHoursSearchResult(dec11, [{ title: officialTitle, url: officialUrl, description }]);
+    expect(dec11Out).toContain("2:00 PM - 9:00 PM");
+    expect(dec11Out).not.toContain("12:00 PM - 9:00 PM");
+    expect(dec11Out).not.toContain("couldn't verify");
+  });
 });
