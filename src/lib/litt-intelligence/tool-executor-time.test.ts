@@ -875,6 +875,41 @@ describe("live-proof convergence Dec 26", () => {
       expect.soft(variant?.business, msg).toBe("Best Buy");
       if (variant?.kind === "search") expect.soft(variant.place, msg).toBe(place);
     }
+    // Weekday-named city: "Friday" is part of the place, not the date.
+    // The pending tomorrow (Tuesday) date still inherits.
+    const fridayHarbor = resolveStoreHoursTurn("Friday Harbor", history, now, "America/Detroit");
+    expect(fridayHarbor?.kind).toBe("search");
+    if (fridayHarbor?.kind === "search") {
+      expect(fridayHarbor.business).toBe("Best Buy");
+      expect(fridayHarbor.place).toBe("Friday Harbor");
+      expect(fridayHarbor.dateLabel).toContain("Tuesday, December 29, 2026");
+    }
+    const fridayHarborDirect = resolveStoreHoursTurn("when does Best Buy in Friday Harbor open tomorrow", [], now, "America/Detroit");
+    expect(fridayHarborDirect?.kind).toBe("search");
+    if (fridayHarborDirect?.kind === "search") {
+      expect(fridayHarborDirect.place).toBe("Friday Harbor");
+      expect(fridayHarborDirect.dateLabel).toContain("Tuesday, December 29, 2026");
+    }
+    const fridayHarborToday = resolveStoreHoursTurn("when does Best Buy in Friday Harbor open", [], now, "America/Detroit");
+    expect(fridayHarborToday?.kind).toBe("search");
+    if (fridayHarborToday?.kind === "search") {
+      expect(fridayHarborToday.place).toBe("Friday Harbor");
+      expect(fridayHarborToday.dateLabel).toContain("Monday, December 28, 2026");
+    }
+    // Date-only reply names no city and never becomes a place search.
+    expect(isStoreHoursFollowUpCandidate("Friday")).toBe(false);
+    expect(resolveStoreHoursTurn("Friday", history, now, "America/Detroit")).toBeNull();
+    expect(resolveStoreHoursTurn("on Friday", history, now, "America/Detroit")).toBeNull();
+    // A different store riding along without a preposition is not a
+    // bogus place for the pending business; explicit correction wins.
+    expect(resolveStoreHoursTurn("Target Muskegon", history, now, "America/Detroit")).toBeNull();
+    expect(resolveStoreHoursTurn("Muskegon Target", history, now, "America/Detroit")).toBeNull();
+    const targetCorrection = resolveStoreHoursTurn("I mean Target Muskegon", history, now, "America/Detroit");
+    expect(targetCorrection?.kind).toBe("search");
+    if (targetCorrection?.kind === "search") {
+      expect(targetCorrection.business).toBe("Target");
+      expect(targetCorrection.place).toBe("Muskegon");
+    }
     // No pending clarification: a bare city must not hijack the turn.
     expect(resolveStoreHoursTurn("Muskegon", [], now)).toBeNull();
     expect(detectToolIntent("Muskegon", [])?.tool).not.toBe("web_search");
