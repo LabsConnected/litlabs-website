@@ -910,6 +910,28 @@ describe("live-proof convergence Dec 26", () => {
       expect(targetCorrection.business).toBe("Target");
       expect(targetCorrection.place).toBe("Muskegon");
     }
+    // Hedge replies name no city and never become a place search.
+    for (const msg of [
+      "I don't know",
+      "I don’t know",
+      "don't know",
+      "dunno",
+      "I dunno",
+      "idk",
+      "doesn't matter",
+      "doesnt matter",
+      "it doesn't matter",
+      "anywhere",
+      "anywhere is fine",
+      "whatever",
+      "not sure",
+      "no idea",
+      "you pick",
+      "up to you",
+    ]) {
+      expect.soft(isStoreHoursFollowUpCandidate(msg), msg).toBe(false);
+      expect.soft(resolveStoreHoursTurn(msg, history, now, "America/Detroit"), msg).toBeNull();
+    }
     // No pending clarification: a bare city must not hijack the turn.
     expect(resolveStoreHoursTurn("Muskegon", [], now)).toBeNull();
     expect(detectToolIntent("Muskegon", [])?.tool).not.toBe("web_search");

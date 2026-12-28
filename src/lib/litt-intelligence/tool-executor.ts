@@ -1009,10 +1009,17 @@ const STORE_CITY_REPLY_NON_CITIES = new Set([
   "later","again","soon","already","still","just","only","also","too","very","really","actually",
   "happy","birthday","merry","christmas","congratulations","congrats","sorry","excuse","pardon",
   "moment","second","minute","never","mind","hold","hang",
+  // Hedge words: "I don't know", "dunno", "doesn't matter", "anywhere"
+  // answer the clarification with no place at all, never a city.
+  "dunno","idk","anywhere","whatever","whichever","unsure","know","matter",
+  "don't","dont","doesn't","doesnt",
 ]);
 const STORE_CITY_REPLY_NON_CITY_PHRASES = new Set([
   "good morning","good afternoon","good evening","good night",
   "see you","see you later","never mind","one moment","hold on","hang on",
+  "i don't know","don't know","i dunno","doesn't matter","it doesn't matter",
+  "anywhere is fine","not sure","i'm not sure","no idea","i have no idea",
+  "you pick","you choose","up to you","either one","any one",
 ]);
 // A bare chain name answering "which city?" is a business correction
 // with no place yet, never a city ("Target", "Walmart").
@@ -1048,10 +1055,12 @@ function parseBareCityReply(message: string): string | null {
   // Polite edges are not part of the place ("Muskegon please",
   // "please Muskegon, thanks").
   text=text.replace(/^please[,\s]+/i,"").replace(/[,\s]+(?:please|thanks|thank you)$/i,"").trim();
-  if(STORE_CITY_REPLY_NON_CITY_PHRASES.has(text.toLowerCase())) return null;
+  if(STORE_CITY_REPLY_NON_CITY_PHRASES.has(text.toLowerCase().replace(/’/g,"'"))) return null;
   // Optional date suffix ("Muskegon tomorrow", "Muskegon on Friday"):
   // the date rides in the original message for storeHoursDate.
   text=text.replace(/\s+(?:on\s+)?(?:today|tomorrow|tonight|sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i,"").trim();
+  // Hedge phrase with a date riding along ("you pick tomorrow").
+  if(STORE_CITY_REPLY_NON_CITY_PHRASES.has(text.toLowerCase().replace(/’/g,"'"))) return null;
   if(!text) return null;
   // Date-only reply ("Friday") names no city. A weekday leading a
   // multi-word place ("Friday Harbor") or pinned by a region
@@ -1064,7 +1073,7 @@ function parseBareCityReply(message: string): string | null {
   const words=city.split(/\s+/);
   if(words.length>4 || city.length<2 || city.length>40) return null;
   if(!words.every(w=>/^[A-Za-z][A-Za-z.'-]*$/.test(w))) return null;
-  const lower=words.map(w=>w.toLowerCase());
+  const lower=words.map(w=>w.toLowerCase().replace(/’/g,"'"));
   if(/^(?:of|or|de|la|le)$/.test(lower[0])) return null;
   if(lower.some(w=>STORE_FRAGMENT_PREDICATE_WORDS.has(w) || STORE_FRAGMENT_ACTION_WORDS.has(w) ||
     STORE_FRAGMENT_NON_PLACES.has(w) || STORE_CITY_REPLY_NON_CITIES.has(w) ||
