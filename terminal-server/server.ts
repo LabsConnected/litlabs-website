@@ -339,6 +339,8 @@ const io = new Server({
 const socketIoServers = attachSocketIoToServers(
   io,
   publicServer ? [server, publicServer] : [server],
+  // Bounded graceful drain, comfortably inside shutdown's 10s force exit.
+  { drainTimeoutMs: 5_000 },
 );
 
 // ─── Canonical runtime authority ──────────────────────────────────
@@ -2213,39 +2215,46 @@ io.on("connection", (socket) => {
 
     // ── Natural-language chat ────────────────────────────────────────
     // Thin bridge: authenticated socket → streamLiTTCode → litt:event streaming back
-    socket.on("litt:chat", async (req: { turnId: string; message: string }) => {
-      if (!req?.turnId || typeof req?.message !== "string" || !req.message.trim()) {
-        socket.emit("litt:event", { type: "error", turnId: req?.turnId ?? "unknown", message: "Invalid request: require turnId and non-empty message" });
-        return;
-      }
-
-      const turnId = req.turnId;
-      const message = req.message;
-
-      console.log("[LiTT Chat] turn cwd:", desktopCwd || "none");
-
-      // Call the canonical natural-language entrypoint
+    // The optional ack is the shutdown-drain completion signal: clients
+    // that send one keep this turn tracked until it finishes or the
+    // bounded drain expires. Older clients without an ack still work.
+    socket.on("litt:chat", async (req: { turnId: string; message: string }, ack?: () => void) => {
       try {
-        if (!desktopCwd) {
-          socket.emit("litt:event", {
-            type: "error",
-            turnId,
-            message: "Authenticated Desktop project cwd is unavailable.",
-          });
+        if (!req?.turnId || typeof req?.message !== "string" || !req.message.trim()) {
+          socket.emit("litt:event", { type: "error", turnId: req?.turnId ?? "unknown", message: "Invalid request: require turnId and non-empty message" });
           return;
         }
 
-        await streamLiTTOperator(
-          message,
-          desktopCwd,
-          (event: LiTTEvent) => {
-            // Re-emit only to the originating authenticated Desktop turn.
-            socket.emit("litt:event", { ...event, turnId });
-          },
-        );
-      } catch (err) {
-        const errorMsg = err instanceof Error ? err.message : "LiTT chat failed";
-        socket.emit("litt:event", { type: "error", turnId, message: errorMsg });
+        const turnId = req.turnId;
+        const message = req.message;
+
+        console.log("[LiTT Chat] turn cwd:", desktopCwd || "none");
+
+        // Call the canonical natural-language entrypoint
+        try {
+          if (!desktopCwd) {
+            socket.emit("litt:event", {
+              type: "error",
+              turnId,
+              message: "Authenticated Desktop project cwd is unavailable.",
+            });
+            return;
+          }
+
+          await streamLiTTOperator(
+            message,
+            desktopCwd,
+            (event: LiTTEvent) => {
+              // Re-emit only to the originating authenticated Desktop turn.
+              socket.emit("litt:event", { ...event, turnId });
+            },
+          );
+        } catch (err) {
+          const errorMsg = err instanceof Error ? err.message : "LiTT chat failed";
+          socket.emit("litt:event", { type: "error", turnId, message: errorMsg });
+        }
+      } finally {
+        ack?.();
       }
     });
 

@@ -74,4 +74,84 @@ describe("attachSocketIoToServers", () => {
     await handle.close();
     agent.destroy();
   });
+
+  it("drains an in-flight HTTP chat response before destroying sockets", async () => {
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const app = (_req: http.IncomingMessage, res: http.ServerResponse) => {
+      markStarted();
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.write("first\n");
+      setTimeout(() => res.end("done\n"), 100);
+    };
+    const server = http.createServer(app);
+    const io = new Server();
+    const handle = attachSocketIoToServers(io, [server], { drainTimeoutMs: 1_000 });
+    const port = await listen(server);
+
+    const response = new Promise<string>((resolve, reject) => {
+      http.get({ host: "127.0.0.1", port, path: "/api/chat" }, (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => { body += chunk; });
+        res.once("end", () => resolve(body));
+        res.once("error", reject);
+      }).once("error", reject);
+    });
+    await started;
+    const closing = handle.close();
+
+    await expect(response).resolves.toBe("first\ndone\n");
+    await closing;
+    expect(server.listening).toBe(false);
+  });
+
+  it("drains an in-flight Socket.IO chat acknowledgement", async () => {
+    const server = http.createServer((_req, res) => res.end("ok"));
+    const io = new Server();
+    io.on("connection", (socket) => {
+      socket.on("litt:chat", (_payload: unknown, ack: (value: string) => void) => {
+        setTimeout(() => ack("complete"), 100);
+      });
+    });
+    const handle = attachSocketIoToServers(io, [server], { drainTimeoutMs: 1_000 });
+    const port = await listen(server);
+    const client = await connect(port, ["websocket"]);
+
+    const acknowledgement = client.emitWithAck("litt:chat", { turnId: "t1", message: "hi" });
+    const clientDisconnected = disconnected(client);
+    // Let the packet reach the handler before shutdown starts.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const closing = handle.close();
+
+    await expect(acknowledgement).resolves.toBe("complete");
+    await closing;
+    await Promise.race([
+      clientDisconnected,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("client did not disconnect")), 1_000)),
+    ]);
+    expect(client.connected).toBe(false);
+  });
+
+  it("bounds drain when an HTTP response never finishes", async () => {
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const server = http.createServer((_req, res) => {
+      markStarted();
+      res.writeHead(200);
+      res.write("partial");
+      // Deliberately never end: shutdown must force-close after its bound.
+    });
+    const io = new Server();
+    const handle = attachSocketIoToServers(io, [server], { drainTimeoutMs: 50 });
+    const port = await listen(server);
+    const request = http.get({ host: "127.0.0.1", port, path: "/api/chat" }, (res) => res.resume());
+    request.once("error", () => {});
+    await started;
+
+    const startedAt = Date.now();
+    await handle.close();
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(server.listening).toBe(false);
+  });
 });
