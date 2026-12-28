@@ -1251,24 +1251,164 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
   const time="(\\d{1,2}(?::\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?))";
   const days=turn.weekday ? [turn.weekday] : ["Saturday","Sunday"];
   const found=new Map<string,{sentence:string;source:string}>();
-  for(const r of matching){
-    const text=`${r.title} ${r.description}`;
-    for(const day of days){
-      if(found.has(day)) continue;
-      const closedDay=new RegExp(`${day}[^a-z0-9]{0,20}closed\\b`,"i").test(text)
-        || new RegExp(`\\bclosed\\s*(?:on\\s+)?\\(?${day}\\)?\\b`,"i").test(text);
-      const range=closedDay ? null : text.match(new RegExp(`${day}[^0-9]{0,30}${time}\\s*(?:-|–|to)\\s*${time}`,"i"))
-        ?? text.match(new RegExp(`${time}\\s*(?:-|–|to)\\s*${time}[^a-z]{0,12}${day}`,"i"));
-      const opens=closedDay ? null : text.match(new RegExp(`${day}[^.]{0,40}opens?\\s+(?:at\\s+)?${time}`,"i"))
-        ?? text.match(new RegExp(`opens?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"));
-      const closes=closedDay ? null : text.match(new RegExp(`${day}[^.]{0,40}closes?\\s+(?:at\\s+)?${time}`,"i"))
-        ?? text.match(new RegExp(`closes?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"));
-      const dayLabel=turn.weekday ? turn.dateLabel : day;
-      const source=`${r.title}${r.url ? ` (${r.url})` : ""}`;
-      if(closedDay) found.set(day,{sentence:`${turn.business} in ${turn.place} is closed on ${dayLabel}`,source});
-      else if(range) found.set(day,{sentence:`${turn.business} in ${turn.place} is open ${range[1]} - ${range[2]} on ${dayLabel}`,source});
-      else if(turn.ask==="close" && closes) found.set(day,{sentence:`${turn.business} in ${turn.place} closes at ${closes[1]} on ${dayLabel}`,source});
-      else if(turn.ask!=="close" && opens) found.set(day,{sentence:`${turn.business} in ${turn.place} opens at ${opens[1]} on ${dayLabel}`,source});
+  // Exact target date per weekday, parsed from the turn's own label
+  // ("Tuesday, December 29, 2026"; weekend labels carry both dates).
+  const targetDates=new Map<string,{month:number;day:number;year:number}>();
+  for(const m of turn.dateLabel.matchAll(/(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday),\s+([A-Za-z]+)\s+(\d{1,2}),\s+(\d{4})/g)){
+    const month=STORE_MONTHS[m[2].toLowerCase()];
+    if(month!==undefined) targetDates.set(m[1],{month,day:Number(m[3]),year:Number(m[4])});
+  }
+  const monthAlt="january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec";
+  const datedTime="((?:1[0-2]|[1-9])(?::\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?))";
+  // Official store pages (Best Buy) render a dated list with weekday
+  // and date concatenated and entries run together:
+  // "MondayDec. 288:00 AM - 10:00 PMTuesdayDec. 2910:00 AM - 9:00 PM".
+  // Only an entry whose month/day (and year, when present) exactly
+  // matches the asked date verifies; a stale dated list never does.
+  //
+  // Concatenation can be genuinely ambiguous: "TuesdayMar. 311:00"
+  // splits as Mar 3 at 11:00 or Mar 31 at 1:00, and "TuesdayDec.
+  // 112:00" as Dec 1 at 12:00 or Dec 11 at 2:00. The asked date must
+  // never select the split (that is circular: a stale Mar 31 list
+  // would "verify" Mar 3). Instead the immediate neighbor entries in
+  // the dated list prove which week it belongs to: Mar 2 / Mar 4
+  // neighbors prove Mar 3, Mar 30 / Apr 1 neighbors prove Mar 31, and
+  // an isolated ambiguous entry verifies neither split. Splits with
+  // only one valid reading need no neighbors (Dec 29 at 10, Mar 7 at
+  // 11 because Mar 71 is not a date, Feb 3 at 11 because Feb 31 is
+  // not a date), and neither do explicit separators, ordinals, or
+  // years.
+  const weekdayAlt="Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday";
+  const weekdayIdx:Record<string,number>={Sunday:0,Monday:1,Tuesday:2,Wednesday:3,Thursday:4,Friday:5,Saturday:6};
+  const maxMonthDay=[31,29,31,30,31,30,31,31,30,31,30,31];
+  type DatedOption={month:number;day:number;year?:number;range:[string,string]|null};
+  type DatedEntry={index:number;end:number;weekday:string;ambiguous:boolean;options:DatedOption[]};
+  const datedEntries=(text:string):DatedEntry[]=>{
+    const re=new RegExp(`(${weekdayAlt})\\s*,?\\s*(${monthAlt})\\.?\\s*(\\d{1,2})(st|nd|rd|th)?(?:\\s*,\\s*(\\d{4}))?(\\s*[:\\-–]?\\s*)(closed|${datedTime}\\s*(?:-|–|to)\\s*${datedTime})`,"gi");
+    const entries:DatedEntry[]=[];
+    for(const m of text.matchAll(re)){
+      const weekday=m[1][0].toUpperCase()+m[1].slice(1).toLowerCase();
+      const month=STORE_MONTHS[m[2].toLowerCase()];
+      const dayNum=Number(m[3]);
+      const closed=/^closed$/i.test(m[7]);
+      const options:DatedOption[]=[];
+      if(dayNum>=1 && dayNum<=maxMonthDay[month]){
+        options.push({month,day:dayNum,year:m[5]?Number(m[5]):undefined,range:closed?null:[m[8],m[9]]});
+      }
+      // Alternate split of a concatenated day+hour: the day's second
+      // digit is the opening hour's first digit ("311:00" read as
+      // day 31 at 1:00 is also day 3 at 11:00). Only when nothing
+      // separates day from hour: no ordinal, no year, no separator,
+      // and the parsed opening hour is a single digit 1 or 2.
+      let ambiguous=false;
+      const openHour=!closed && m[8].match(/^([12])(?::|\s*[ap])/i);
+      if(!m[4] && !m[5] && m[6]==="" && openHour && dayNum%10===1){
+        const altDay=Math.floor(dayNum/10);
+        if(altDay>=1 && altDay<=maxMonthDay[month]){
+          options.push({month,day:altDay,range:[`${10+Number(openHour[1])}${m[8].slice(1)}`,m[9]]});
+          ambiguous=options.length>1;
+        }
+      }
+      entries.push({index:m.index,end:m.index+m[0].length,weekday,ambiguous,options});
+    }
+    return entries;
+  };
+  // An ambiguous entry verifies only when its immediate list
+  // neighbors (adjacent dated entries, run together or separated by
+  // a few punctuation characters) all sit on the calendar dates the
+  // asked date implies. A distant dated mention is not a neighbor,
+  // and one contradicting neighbor rejects the entry.
+  const neighborsProve=(text:string,entries:DatedEntry[],entry:DatedEntry,day:string,target:{month:number;day:number;year:number}):boolean=>{
+    const gapOk=(gap:string)=>gap.length<=6 && /^[\s·•|,;\/\-–—]*$/.test(gap);
+    const prev=[...entries].reverse().find(e=>e.end<=entry.index);
+    const next=entries.find(e=>e.index>=entry.end);
+    const neighbors:Array<{entry:DatedEntry;sign:number}>=[];
+    if(prev && gapOk(text.slice(prev.end,entry.index))) neighbors.push({entry:prev,sign:-1});
+    if(next && gapOk(text.slice(entry.end,next.index))) neighbors.push({entry:next,sign:1});
+    if(!neighbors.length) return false;
+    return neighbors.every(({entry:neighbor,sign})=>{
+      const delta=sign<0
+        ? ((weekdayIdx[day]-weekdayIdx[neighbor.weekday]+7)%7 || 7)
+        : ((weekdayIdx[neighbor.weekday]-weekdayIdx[day]+7)%7 || 7);
+      const expected=new Date(Date.UTC(target.year,target.month,target.day+sign*delta));
+      return neighbor.options.some(o=>
+        o.month===expected.getUTCMonth()
+        && o.day===expected.getUTCDate()
+        && (!o.year || o.year===expected.getUTCFullYear()));
+    });
+  };
+  const datedEvidence=(text:string,day:string):{closed:boolean;range:[string,string]|null}|null=>{
+    const target=targetDates.get(day);
+    if(!target) return null;
+    const entries=datedEntries(text);
+    for(const entry of entries){
+      if(entry.weekday!==day) continue;
+      for(const option of entry.options){
+        if(option.month!==target.month || option.day!==target.day) continue;
+        if(option.year && option.year!==target.year) continue;
+        if(entry.ambiguous && !neighborsProve(text,entries,entry,day,target)) continue;
+        return {closed:option.range===null,range:option.range};
+      }
+    }
+    return null;
+  };
+  // The same pages emit compact schema hours: grouped two-letter days
+  // with 24-hour ranges ("Hours: Mo,Tu,We,Sa 10:00-21:00, Th
+  // 10:00-19:00"). 00:00-00:00 is the schema's closed marker.
+  const compactEvidence=(text:string,day:string):{closed:boolean;range:[string,string]|null}|null=>{
+    const seg=text.match(/\bhours?\s*:\s*([^.;]+)/i)?.[1];
+    if(!seg) return null;
+    const abbr:Record<string,string>={Sunday:"Su",Monday:"Mo",Tuesday:"Tu",Wednesday:"We",Thursday:"Th",Friday:"Fr",Saturday:"Sa"};
+    const fmt24=(h:number,min:string)=>{
+      const suffix=h<12||h===24?"AM":"PM";
+      const hour=h%12===0?12:h%12;
+      return `${hour}:${min} ${suffix}`;
+    };
+    for(const m of seg.matchAll(/\b((?:Mo|Tu|We|Th|Fr|Sa|Su)(?:\s*,\s*(?:Mo|Tu|We|Th|Fr|Sa|Su))*)\s+(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/g)){
+      if(!m[1].split(",").map(x=>x.trim()).includes(abbr[day])) continue;
+      const [h1,h2]=[Number(m[2]),Number(m[4])];
+      if(h1>23||h2>24||Number(m[3])>59||Number(m[5])>59) continue;
+      if(h1===0&&h2===0&&m[3]==="00"&&m[5]==="00") return {closed:true,range:null};
+      return {closed:false,range:[fmt24(h1,m[3]),fmt24(h2,m[5])]};
+    }
+    return null;
+  };
+  // Evidence strength order: exact dated entry, then compact schema,
+  // then the legacy weekday phrasings. A Geek Squad page's hours may
+  // vary from the store's, so its dated/compact shapes never verify
+  // store hours.
+  for(const mode of ["dated","compact","generic"] as const){
+    for(const r of matching){
+      const text=`${r.title} ${r.description}`;
+      for(const day of days){
+        if(found.has(day)) continue;
+        const dayLabel=turn.weekday ? turn.dateLabel : day;
+        const source=`${r.title}${r.url ? ` (${r.url})` : ""}`;
+        if(mode!=="generic"){
+          if(/geek squad/i.test(r.title)) continue;
+          const evidence=mode==="dated" ? datedEvidence(text,day) : compactEvidence(text,day);
+          if(!evidence) continue;
+          if(evidence.closed) found.set(day,{sentence:`${turn.business} in ${turn.place} is closed on ${dayLabel}`,source});
+          else if(evidence.range) found.set(day,{sentence:`${turn.business} in ${turn.place} is open ${evidence.range[0]} - ${evidence.range[1]} on ${dayLabel}`,source});
+          continue;
+        }
+        const closedDay=new RegExp(`${day}[^a-z0-9]{0,20}closed\\b`,"i").test(text)
+          || new RegExp(`\\bclosed\\s*(?:on\\s+)?\\(?${day}\\)?\\b`,"i").test(text);
+        // A weekday immediately followed by a month/date is the next
+        // dated entry's label, not attribution for the range before
+        // it ("...10:00 PMTuesdayDec. 29..." is Monday's range).
+        const range=closedDay ? null : text.match(new RegExp(`${day}[^0-9]{0,30}${time}\\s*(?:-|–|to)\\s*${time}`,"i"))
+          ?? text.match(new RegExp(`${time}\\s*(?:-|–|to)\\s*${time}[^a-z]{0,12}${day}(?!\\s*,?\\s*(?:${monthAlt})\\.?\\s*\\d)`,"i"));
+        const opens=closedDay ? null : text.match(new RegExp(`${day}[^.]{0,40}opens?\\s+(?:at\\s+)?${time}`,"i"))
+          ?? text.match(new RegExp(`opens?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"));
+        const closes=closedDay ? null : text.match(new RegExp(`${day}[^.]{0,40}closes?\\s+(?:at\\s+)?${time}`,"i"))
+          ?? text.match(new RegExp(`closes?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"));
+        if(closedDay) found.set(day,{sentence:`${turn.business} in ${turn.place} is closed on ${dayLabel}`,source});
+        else if(range) found.set(day,{sentence:`${turn.business} in ${turn.place} is open ${range[1]} - ${range[2]} on ${dayLabel}`,source});
+        else if(turn.ask==="close" && closes) found.set(day,{sentence:`${turn.business} in ${turn.place} closes at ${closes[1]} on ${dayLabel}`,source});
+        else if(turn.ask!=="close" && opens) found.set(day,{sentence:`${turn.business} in ${turn.place} opens at ${opens[1]} on ${dayLabel}`,source});
+      }
+      if(found.size===days.length) break;
     }
     if(found.size===days.length) break;
   }
