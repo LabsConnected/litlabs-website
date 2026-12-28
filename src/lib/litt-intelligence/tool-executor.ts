@@ -899,7 +899,7 @@ export function extractStoreHoursPlace(message: string): string | null {
   // through to the comma pattern.
   const placeRe=/\b(in|at|near)\s+([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,3})(?:\s*,\s*([A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)?|[A-Z]{2}))?/gi;
   const matches: RegExpMatchArray[]=[];
-  for(let mm=placeRe.exec(message); mm; mm=placeRe.exec(message)){ matches.push([mm[0],mm[2],mm[3]] as unknown as RegExpMatchArray); placeRe.lastIndex=mm.index+mm[1].length; }
+  for(let mm=placeRe.exec(message); mm; mm=placeRe.exec(message)){ matches.push([mm[0],mm[2],mm[3],mm[1].toLowerCase()] as unknown as RegExpMatchArray); placeRe.lastIndex=mm.index+mm[1].length; }
   let m: RegExpMatchArray | undefined; let city="";
   for(const cand of matches){
     const words=cand[1].split(/\s+/);
@@ -907,6 +907,7 @@ export function extractStoreHoursPlace(message: string): string | null {
     // city ("Friday Harbor"), not a date boundary. It only stops the
     // place when it stands alone or trails the city ("Muskegon Friday").
     const stopAt=words.findIndex((w,i)=>{
+      if(i>0 && /^(?:in|at|near)$/i.test(w)) return true;
       if(!/^(?:open|opens|opening|close|closes|closing|hours|tomorrow|today|tonight|on|this|weekend|sunday|monday|tuesday|wednesday|thursday|friday|saturday)$/i.test(w)) return false;
       const dateWord=STORE_DAY_WORDS.includes(w.toLowerCase()) || w.toLowerCase() in STORE_MONTHS;
       if(i===0 && dateWord && words.length>1 &&
@@ -915,6 +916,11 @@ export function extractStoreHoursPlace(message: string): string | null {
     });
     const c=(stopAt>=0 ? words.slice(0,stopAt) : words).join(" ").trim();
     if(!c || /^(?:the|a|an|my|this|that|me|us|here|there|home)$/i.test(c.split(/\s+/)[0])) continue;
+    // "Geek Squad at Best Buy in Muskegon": the at-phrase names the
+    // host store, the in-phrase names the place. A known business
+    // after "at" is never the city when a later in/near place exists.
+    if(cand[3]==="at" && STORE_KNOWN_BUSINESS_NAMES.has(c.toLowerCase())
+      && matches.some(other=>other!==cand && (other[3]==="in" || other[3]==="near"))) continue;
     m=cand; city=c; break;
   }
   if(m) {
@@ -946,7 +952,7 @@ function extractStoreBusiness(message: string, place: string | null): string {
   }
   text=text.replace(/\b\d{1,6}\s+[A-Z][A-Za-z.'-]*(?:\s+[A-Z][A-Za-z.'-]*){0,3}\s+(?:Ave|Avenue|St|Street|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Ct|Court|Pkwy|Parkway)\b/g," ");
   const phrases=text.match(/[A-Z][A-Za-z'.]*(?:\s+(?:[A-Z][A-Za-z'.]*|&))+/g) ?? [];
-  const cleaned=phrases.map(x=>x.replace(/^(?:What Time Does|When Does|What Are|What|When|How|I Mean The|I Mean|The)\s+/i,"").trim())
+  const cleaned=phrases.map(x=>x.replace(/^(?:What Time Does|When Does|What Are|What|When|How|I Mean The|I Mean|The)\s+/i,"").replace(/['’]s$/i,"").trim())
     .filter(x=>x.length>2 && !STORE_DAY_WORDS.includes(x.toLowerCase()) && !/^(?:Is It|What Time|When Does)$/i.test(x));
   if(cleaned.length) return cleaned.sort((a,b)=>b.length-a.length)[0];
   const stripped=text.replace(/^(?:what time does|when does|what are|what is|is|i mean the|i mean|the)\s+/i,"")
@@ -1024,7 +1030,7 @@ const STORE_CITY_REPLY_NON_CITY_PHRASES = new Set([
 // A bare chain name answering "which city?" is a business correction
 // with no place yet, never a city ("Target", "Walmart").
 const STORE_KNOWN_BUSINESS_NAMES = new Set([
-  "best buy","target","walmart","costco","kroger","meijer","home depot","lowe's","lowes",
+  "best buy","geek squad","target","walmart","costco","kroger","meijer","home depot","lowe's","lowes",
   "amazon","google","apple","microsoft","walgreens","cvs","rite aid","dollar general",
   "family dollar","dollar tree","aldi","trader joe's","whole foods","safeway","publix",
   "mcdonald's","mcdonalds","starbucks","subway","domino's","pizza hut","taco bell","wendy's","burger king",
@@ -1033,7 +1039,7 @@ const STORE_KNOWN_BUSINESS_NAMES = new Set([
 // ("Target Muskegon"). Common-word brands that also lead real city
 // names ("Apple Valley") are excluded so a city answer still parses.
 const STORE_KNOWN_BUSINESS_FRAGMENT_NAMES = [
-  "best buy","home depot","dollar general","family dollar","dollar tree",
+  "best buy","geek squad","home depot","dollar general","family dollar","dollar tree",
   "trader joe's","whole foods","rite aid","pizza hut","taco bell","burger king",
   "target","walmart","costco","kroger","meijer","lowe's","lowes","walgreens","cvs",
   "mcdonald's","mcdonalds","starbucks","domino's","wendy's",
@@ -1230,10 +1236,19 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     ?? stateRaw.toLowerCase();
   const stateAbbr=US_STATES[stateRaw.toLowerCase()] ?? CA_PROVINCES[stateRaw.toLowerCase()] ?? stateRaw.toUpperCase();
   const isAddress=/^\d/.test(turn.place) || turn.place===turn.business;
+  // Geek Squad hours may vary from the host store's. Asked about
+  // Best Buy, Geek Squad evidence is excluded below; asked about
+  // Geek Squad directly, only Geek Squad evidence may verify — the
+  // parent store's page mentioning Geek Squad services is not it.
+  const askedGeekSquad=/\bgeek\s*squad\b/i.test(turn.business);
+  const isGeekSquadEvidence=(r:{title:string;url:string;description:string})=>
+    /\bgeek\s*squad\b/i.test(r.title) || /geek-?squad/i.test(r.url)
+    || /\bgeek\s*squad\b[^.]{0,60}\b(?:hours?|closed|opens?|closes?|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i.test(r.description);
   const matching=results.filter(r=>{
     const text=`${r.title} ${r.description} ${r.url}`;
     const n=` ${norm(text)} `;
     if(!businessTokens.every(t=>n.includes(` ${t} `) || n.includes(t))) return false;
+    if(askedGeekSquad && !isGeekSquadEvidence(r)) return false;
     if(isAddress) {
       // A street address or ZIP pins one branch: the result must carry that
       // exact address/ZIP, not merely the business name. A named facility
@@ -1386,33 +1401,87 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     catch{ return (url.toLowerCase().match(/^(?:https?:\/\/)?(?:www\.)?([^\/:?#]+)/)?.[1] ?? ""); }
   };
   const businessSlug=turn.business.toLowerCase().replace(/[^a-z0-9]+/g,"");
-  const slugAliases:Record<string,string[]>={cvspharmacy:["cvs"],walmartsupercenter:["walmart"],wholefoods:["wholefoodsmarket"],wholefoodsmarket:["wholefoods"],napaautoparts:["napaonline"],oreillyautoparts:["oreillyauto"],dunkindonuts:["dunkin"],dunkin:["dunkindonuts"]};
-  const officialSlugs=new Set([businessSlug,businessTokens.join(""),businessTokens[0] ?? "",...(slugAliases[businessSlug] ?? [])].filter(x=>x.length>=3));
-  const isOfficial=(url:string)=>{
-    const host=hostOf(url);
+  const slugAliases:Record<string,string[]>={cvspharmacy:["cvs"],walmartsupercenter:["walmart"],wholefoods:["wholefoodsmarket"],wholefoodsmarket:["wholefoods"],napaautoparts:["napaonline"],oreillyautoparts:["oreillyauto"],dunkindonuts:["dunkin"],dunkin:["dunkindonuts"],geeksquad:["bestbuy"],geeksquadatbestbuy:["bestbuy","geeksquad"],targetcorporation:["target"],costcowholesale:["costco"],amazonfresh:["amazon"]};
+  // The first token alone is an official slug only when the rest of
+  // the name is a generic descriptor ("CVS Pharmacy" -> cvs.com).
+  // Otherwise it mints lookalikes: "Best Buy" must not make best.com
+  // official, nor "Geek Squad" geek.com.
+  const genericDescriptors=new Set(["pharmacy","supercenter","corporation","inc","llc","company","store","stores","market","fresh","express","warehouse","wholesale","club","outlet","superstore","hypermarket"]);
+  const firstTokenSlug=businessTokens.length>1 && businessTokens.slice(1).every(t=>genericDescriptors.has(t))
+    ? businessTokens[0] : "";
+  const officialSlugs=new Set([businessSlug,businessTokens.join(""),firstTokenSlug,...(slugAliases[businessSlug] ?? [])].filter(x=>x.length>=3));
+  // Which country a result's branch sits in. An explicit province
+  // or state in the ask pins it. Province-less asks ("Toronto")
+  // take the country from the evidence itself: city+region
+  // adjacency first, then locale, postal/ZIP, and region names.
+  // Toronto, Ontario and Toronto, Ohio are different branches, and
+  // each country's official domain is official only for its own.
+  const explicitCountry: "CA"|"US"|null=
+    CA_PROVINCES[stateRaw.toLowerCase()] || Object.values(CA_PROVINCES).includes(stateRaw.toUpperCase()) ? "CA"
+    : US_STATES[stateRaw.toLowerCase()] || Object.values(US_STATES).includes(stateRaw.toUpperCase()) ? "US"
+    : null;
+  const resultCountry=(r:{title:string;url:string;description:string}): "CA"|"US"|null=>{
+    if(explicitCountry) return explicitCountry;
+    const text=`${r.title} ${r.description}`;
+    const n=` ${norm(text)} `;
+    const cityNorm=norm(city);
+    // City matches any casing; the region abbreviation must stay
+    // uppercase so "Toronto on Tuesday" is not Ontario evidence.
+    const cityPattern=city.split("").map(c=>/[a-z]/i.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : c.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join("");
+    const adjacent=new Set<string>();
+    for(const [name,abbr] of Object.entries(CA_PROVINCES)){
+      if(n.includes(` ${cityNorm} ${name} `) || new RegExp(`${cityPattern},?\\s+${abbr}\\b`).test(text)) adjacent.add("CA");
+    }
+    for(const [name,abbr] of Object.entries(US_STATES)){
+      if(n.includes(` ${cityNorm} ${name} `) || new RegExp(`${cityPattern},?\\s+${abbr}\\b`).test(text)) adjacent.add("US");
+    }
+    if(adjacent.size===1) return [...adjacent][0] as "CA"|"US";
+    if(adjacent.size>1) return null;
+    const signals=new Set<string>();
+    if(/(?:^|[\/_-])(?:en|fr)-ca(?:[\/_-]|$)/i.test(r.url)) signals.add("CA");
+    if(/(?:^|[\/_-])en-us(?:[\/_-]|$)/i.test(r.url)) signals.add("US");
+    if(/\bcanada\b|\bcanadian\b/i.test(text)
+      || /\b[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z]\s?\d[ABCEGHJ-NPRSTV-Z]\d\b/.test(text)
+      || Object.keys(CA_PROVINCES).some(name=>n.includes(` ${name} `))
+      || /,\s*(?:AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\b/.test(text)) signals.add("CA");
+    if(/\bunited states\b|\busa\b/i.test(text)
+      || /\b\d{5}(?:-\d{4})?\b/.test(text)
+      || Object.keys(US_STATES).some(name=>name!=="georgia" && name!=="washington" && n.includes(` ${name} `))
+      || /,\s*(?:AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY)\b/.test(text)) signals.add("US");
+    return signals.size===1 ? [...signals][0] as "CA"|"US" : null;
+  };
+  const isOfficial=(r:{title:string;url:string;description:string})=>{
+    const host=hostOf(r.url);
     if(!host) return false;
     const labels=host.split(".");
-    // A foreign ccTLD is a different country's operation (bestbuy.ca
-    // does not verify a Michigan store; bestbuy.com does not verify
-    // an Ontario one).
-    const tld=labels[labels.length-1];
-    const placeIsCA=!!CA_PROVINCES[stateRaw.toLowerCase()] || Object.values(CA_PROVINCES).includes(stateRaw.toUpperCase());
-    if(placeIsCA && tld==="com") return false;
-    if(!placeIsCA && tld==="ca") return false;
     // The business slug must be the registrable label: subdomains of
     // it are official (stores.bestbuy.com); lookalikes are not
     // (bestbuy.com.evil.example, evilbestbuy.com,
     // bestbuy.storeopeninghours.com).
+    let suffix: string[] | null=null;
     for(let i=0;i<labels.length;i++){
       if(!officialSlugs.has(labels[i].replace(/-/g,""))) continue;
-      const suffix=labels.slice(i+1);
-      if(suffix.length===1 && /^[a-z]{2,}$/.test(suffix[0])) return true;
-      if(suffix.length===2 && ["co","com","org","net","ac"].includes(suffix[0]) && /^[a-z]{2}$/.test(suffix[1])) return true;
+      const rest=labels.slice(i+1);
+      if(rest.length===1 && /^[a-z]{2,}$/.test(rest[0])) suffix=rest;
+      else if(rest.length===2 && ["co","com","org","net","ac"].includes(rest[0]) && /^[a-z]{2}$/.test(rest[1])) suffix=rest;
     }
-    return false;
+    if(!suffix) return false;
+    // A foreign operation's domain does not verify this branch:
+    // bestbuy.ca does not verify a Michigan store, bestbuy.com does
+    // not verify an Ontario one, and bestbuy.co.uk verifies neither.
+    // With no country evidence either way (province-less ask, bare
+    // snippet), each domain stays an official candidate and the
+    // conflict rule above decides instead of a default country.
+    const country=resultCountry(r);
+    const tld=suffix[suffix.length-1];
+    if(tld==="ca") return country!=="US";
+    if(tld==="us") return country!=="CA";
+    if(tld==="com" && suffix.length===1) return country!=="CA";
+    if(tld.length===2 && !["io","co","me","tv","ai"].includes(tld)) return country===null;
+    return true;
   };
   const aggregatorHosts=["storeopeninghours","hours-locations","openinghours","storehours","hoursguide","storeopeningtimes","openingtimes","findopen","yelp.","tripadvisor.","mapquest.","chamberofcommerce."];
-  const tierOf=(url:string)=>isOfficial(url) ? 0 : aggregatorHosts.some(h=>hostOf(url).includes(h)) ? 2 : 1;
+  const tierOf=(r:{title:string;url:string;description:string})=>isOfficial(r) ? 0 : aggregatorHosts.some(h=>hostOf(r.url).includes(h)) ? 2 : 1;
   const toMinutes=(t:string)=>{
     const m=t.toLowerCase().match(/(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?/);
     if(!m) return null;
@@ -1428,11 +1497,12 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
   const modeRank={dated:0,compact:1,generic:2} as const;
   for(const mode of ["dated","compact","generic"] as const){
     matching.forEach((r,index)=>{
-      // Geek Squad hours may vary from the store's, in every shape.
-      if(/geek squad/i.test(r.title)) return;
+      // Geek Squad hours may vary from the store's, in every shape:
+      // excluded unless Geek Squad is the business asked about.
+      if(!askedGeekSquad && isGeekSquadEvidence(r)) return;
       const text=`${r.title} ${r.description}`;
       const source=`${r.title}${r.url ? ` (${r.url})` : ""}`;
-      const tier=tierOf(r.url);
+      const tier=tierOf(r);
       for(const day of days){
         const dayLabel=turn.weekday ? turn.dateLabel : day;
         const base={source,tier,mode:modeRank[mode],index};

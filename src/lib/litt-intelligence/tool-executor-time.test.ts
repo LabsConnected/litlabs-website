@@ -1294,4 +1294,128 @@ describe("live-proof convergence Dec 26", () => {
     expect.soft(formatStoreHoursSearchResult(turn, [geekGeneric])).toContain("couldn't verify");
     expect.soft(formatStoreHoursSearchResult(turn, [geekGeneric, thirdParty])).toContain("11:00 AM - 7:00 PM");
   });
+
+  it("Canada official domain without a province, and Geek Squad asked directly", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const search = (q: string, history: Array<{ role: "user" | "assistant"; content: string }> = []) => {
+      const turn = resolveStoreHoursTurn(q, history, now, "America/Detroit");
+      if (!turn || turn.kind !== "search") throw new Error(`expected search for ${q}: ${JSON.stringify(turn)}`);
+      return turn;
+    };
+    const caToronto = { title: "Best Buy Toronto, ON", url: "https://www.bestbuy.ca/en-ca/store/123", description: "Best Buy Toronto, Ontario Tuesday: 10:00 AM - 9:00 PM" };
+    const usToronto = { title: "Best Buy Toronto, OH", url: "https://stores.bestbuy.com/oh/toronto/store.html", description: "Best Buy Toronto, Ohio Tuesday: 11:00 AM - 7:00 PM" };
+    const aggregatorToronto = { title: "Best Buy Toronto Store Hours", url: "https://www.storeopeninghours.com/best-buy-toronto", description: "Best Buy Toronto, Ontario Tuesday: 11:00 AM - 7:00 PM" };
+
+    // Province-less Toronto is genuinely ambiguous (Ontario vs Ohio):
+    // each country's official page is official for its own branch, so
+    // disagreeing official evidence verifies nothing instead of the
+    // .com page winning by default.
+    const torontoBare = search("when does Best Buy in Toronto open tomorrow?");
+    expect.soft(torontoBare.place).toBe("Toronto");
+    expect.soft(formatStoreHoursSearchResult(torontoBare, [usToronto, caToronto])).toContain("couldn't verify");
+    expect.soft(formatStoreHoursSearchResult(torontoBare, [caToronto, usToronto])).toContain("couldn't verify");
+    // With no US branch in evidence, the Canadian official domain
+    // outranks an aggregator even though no province was asked.
+    const caWins = formatStoreHoursSearchResult(torontoBare, [aggregatorToronto, caToronto]);
+    expect.soft(caWins).toContain("10:00 AM - 9:00 PM");
+    expect.soft(caWins).toContain("bestbuy.ca");
+    expect.soft(caWins).not.toContain("storeopeninghours");
+    // A .com page describing the Ontario branch is the wrong
+    // country's operation for that evidence: .ca still wins.
+    const comOntario = { title: "Best Buy Toronto, ON", url: "https://www.bestbuy.com/store/toronto", description: "Best Buy Toronto, Ontario Tuesday: 11:00 AM - 7:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(torontoBare, [comOntario, caToronto])).toContain("10:00 AM - 9:00 PM");
+    // Province-less Calgary: Alberta evidence on .ca beats a .com
+    // page carrying the same Alberta branch, and beats an aggregator.
+    const calgaryBare = search("when does Best Buy in Calgary open tomorrow?");
+    const caCalgary = { title: "Best Buy Calgary, AB", url: "https://stores.bestbuy.ca/ab/calgary/store.html", description: "Best Buy Calgary, Alberta Tuesday: 10:00 AM - 9:00 PM" };
+    const comCalgary = { title: "Best Buy Calgary, AB", url: "https://www.bestbuy.com/store/calgary", description: "Best Buy Calgary, Alberta Tuesday: 11:00 AM - 7:00 PM" };
+    const calgaryOut = formatStoreHoursSearchResult(calgaryBare, [comCalgary, caCalgary]);
+    expect.soft(calgaryOut).toContain("10:00 AM - 9:00 PM");
+    expect.soft(calgaryOut).toContain("bestbuy.ca");
+    // Canadian evidence can also arrive as a postal code or a
+    // province abbreviation with no province name in the snippet.
+    const postalCalgary = { title: "Best Buy Calgary", url: "https://www.bestbuy.ca/en-ca/store/456", description: "Best Buy Calgary T2P 1J9 Tuesday: 10:00 AM - 9:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(calgaryBare, [comCalgary, postalCalgary])).toContain("10:00 AM - 9:00 PM");
+    // Explicit province/state still pins the country both ways.
+    const torontoOn = search("when does Best Buy in Toronto, Ontario open tomorrow?");
+    expect.soft(formatStoreHoursSearchResult(torontoOn, [comOntario, caToronto])).toContain("10:00 AM - 9:00 PM");
+    const torontoOh = search("when does Best Buy in Toronto, Ohio open tomorrow?");
+    const caOhio = { title: "Best Buy Toronto, OH", url: "https://www.bestbuy.ca/en-ca/store/789", description: "Best Buy Toronto, Ohio Tuesday: 9:00 AM - 8:00 PM" };
+    const ohioOut = formatStoreHoursSearchResult(torontoOh, [caOhio, usToronto]);
+    expect.soft(ohioOut).toContain("11:00 AM - 7:00 PM");
+    expect.soft(ohioOut).toContain("bestbuy.com");
+    // State-less Muskegon with Michigan evidence: .ca is not the US
+    // official domain, and neither is a foreign ccTLD like .co.uk.
+    const muskegonBare = search("when does Best Buy in Muskegon open tomorrow?");
+    const usMuskegon = { title: "Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/store.html", description: "Best Buy Muskegon, Michigan Tuesday: 10:00 AM - 9:00 PM" };
+    for (const url of ["https://www.bestbuy.ca/en-ca/store/306", "https://www.bestbuy.co.uk/store/muskegon", "https://bestbuy.ca.evil.example/toronto", "https://evilbestbuy.ca/toronto"]) {
+      const out = formatStoreHoursSearchResult(muskegonBare, [
+        { title: "Best Buy Muskegon, MI", url, description: "Best Buy Muskegon, Michigan Tuesday: 11:00 AM - 7:00 PM" },
+        usMuskegon,
+      ]);
+      expect.soft(out, url).toContain("10:00 AM - 9:00 PM");
+      expect.soft(out, url).toContain("stores.bestbuy.com");
+    }
+    // Canadian lookalikes are not official for a Canadian branch.
+    for (const url of ["https://bestbuy.ca.evil.example/toronto", "https://evilbestbuy.ca/toronto", "https://bestbuy.storeopeninghours.ca/toronto"]) {
+      const out = formatStoreHoursSearchResult(torontoBare, [
+        { title: "Best Buy Toronto, ON", url, description: "Best Buy Toronto, Ontario Tuesday: 11:00 AM - 7:00 PM" },
+        caToronto,
+      ]);
+      expect.soft(out, url).toContain("10:00 AM - 9:00 PM");
+      expect.soft(out, url).toContain("bestbuy.ca/en-ca");
+    }
+
+    // Geek Squad asked directly: its own page verifies its own hours
+    // in every shape, official Best Buy domain included.
+    const geekTurn = search("when does Geek Squad in Muskegon open tomorrow?");
+    expect.soft(geekTurn.business.toLowerCase()).toContain("geek squad");
+    const geekOfficial = { title: "Geek Squad at Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/geeksquad.html", description: "Geek Squad Best Buy Muskegon, Michigan Tuesday: 10:00 AM - 9:00 PM" };
+    const geekAggregator = { title: "Geek Squad Muskegon Store Hours", url: "https://www.storeopeninghours.com/geek-squad-muskegon", description: "Geek Squad Muskegon, Michigan Tuesday: 11:00 AM - 7:00 PM" };
+    const geekOut = formatStoreHoursSearchResult(geekTurn, [geekAggregator, geekOfficial]);
+    expect.soft(geekOut).toContain("Geek Squad in Muskegon is open 10:00 AM - 9:00 PM");
+    expect.soft(geekOut).toContain("stores.bestbuy.com");
+    expect.soft(geekOut).not.toContain("storeopeninghours");
+    const geekCompact = { ...geekOfficial, description: "Geek Squad Muskegon, MI Hours: Mo,Tu,We,Sa 10:00-21:00, Th 10:00-19:00, Fr,Su 10:00-20:00" };
+    expect.soft(formatStoreHoursSearchResult(geekTurn, [geekCompact])).toContain("10:00 AM - 9:00 PM");
+    const geekDated = { ...geekOfficial, description: "Geek Squad Muskegon, MI Store Hours MondayDec. 288:00 AM - 10:00 PMTuesdayDec. 2910:00 AM - 9:00 PMWednesdayDec. 3010:00 AM - 9:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(geekTurn, [geekDated])).toContain("10:00 AM - 9:00 PM");
+    const geekClosed = { ...geekOfficial, description: "Geek Squad Best Buy Muskegon, Michigan Tuesday: Closed" };
+    expect.soft(formatStoreHoursSearchResult(geekTurn, [geekAggregator, geekClosed]).toLowerCase()).toContain("closed on tuesday");
+    // The parent store's hours never verify Geek Squad hours, even
+    // when the store snippet mentions Geek Squad services.
+    const storePage = { title: "Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/store.html", description: "Geek Squad services available. Best Buy Muskegon, Michigan Tuesday: 9:00 AM - 8:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(geekTurn, [storePage])).toContain("couldn't verify");
+    expect.soft(formatStoreHoursSearchResult(geekTurn, [storePage, geekOfficial])).toContain("10:00 AM - 9:00 PM");
+    // Geek Squad evidence identified only by its URL path is still
+    // Geek Squad evidence: excluded for Best Buy, valid for Geek Squad.
+    const geekUrlOnly = { title: "Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/geeksquad.html", description: "Best Buy Muskegon, Michigan Tuesday: 10:00 AM - 9:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(muskegonBare, [geekUrlOnly])).toContain("couldn't verify");
+    // Direct phrasings and the bare-city follow-up keep Geek Squad as
+    // the asked business.
+    for (const q of [
+      "when does Geek Squad at Best Buy in Muskegon open tomorrow?",
+      "What are Geek Squad's hours in Muskegon tomorrow?",
+    ]) {
+      const turn = search(q);
+      expect.soft(turn.business.toLowerCase(), q).toContain("geek squad");
+      expect.soft(formatStoreHoursSearchResult(turn, [geekOfficial]), q).toContain("10:00 AM - 9:00 PM");
+    }
+    const geekFollowUp = search("Muskegon", [
+      { role: "user", content: "when does Geek Squad open tomorrow" },
+      { role: "assistant", content: "Which city or branch of Geek Squad should I check for Tuesday, December 29, 2026? Hours vary by location, so I won't guess from another store." },
+    ]);
+    expect.soft(geekFollowUp.business.toLowerCase()).toContain("geek squad");
+    expect.soft(formatStoreHoursSearchResult(geekFollowUp, [geekOfficial])).toContain("10:00 AM - 9:00 PM");
+    // Combined: province-less Toronto Geek Squad on bestbuy.ca beats
+    // an aggregator, and a US Geek Squad page for Toronto, Ohio
+    // conflicts instead of winning by default.
+    const geekToronto = search("when does Geek Squad in Toronto open tomorrow?");
+    const geekCa = { title: "Geek Squad at Best Buy Toronto, ON", url: "https://www.bestbuy.ca/en-ca/store/123/geeksquad", description: "Geek Squad Toronto, Ontario Tuesday: 10:00 AM - 9:00 PM" };
+    const geekUs = { title: "Geek Squad at Best Buy Toronto, OH", url: "https://stores.bestbuy.com/oh/toronto/geeksquad.html", description: "Geek Squad Toronto, Ohio Tuesday: 11:00 AM - 7:00 PM" };
+    const geekAggToronto = { title: "Geek Squad Toronto Store Hours", url: "https://www.storeopeninghours.com/geek-squad-toronto", description: "Geek Squad Toronto, Ontario Tuesday: 11:00 AM - 7:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(geekToronto, [geekAggToronto, geekCa])).toContain("10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekToronto, [geekUs, geekCa])).toContain("couldn't verify");
+  });
 });
