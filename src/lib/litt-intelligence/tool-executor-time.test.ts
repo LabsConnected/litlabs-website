@@ -1774,4 +1774,124 @@ describe("live-proof convergence Dec 26", () => {
     }
     expect.soft(search("What are the hours for Best Buy in Muskegon tomorrow?").business.toLowerCase()).toBe("best buy");
   });
+
+  it("review matrix: Holiday city, longer business names, department Store Hours heading, state-named cities, Garden cities", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const search = (q: string) => {
+      const turn = resolveStoreHoursTurn(q, [], now, "America/Detroit");
+      if (!turn || turn.kind !== "search") throw new Error(`expected search for ${q}: ${JSON.stringify(turn)}`);
+      return turn;
+    };
+
+    // A place-capable schedule word after a preposition is the
+    // city when a verb/date follows, not a schedule modifier:
+    // Holiday and Christmas are real Florida cities. "Holiday
+    // Hours" with no branch still clarifies (matrix above).
+    for (const [q, place] of [
+      ["When does Publix in Holiday open tomorrow?", "Holiday"],
+      ["When does Publix in Christmas open tomorrow?", "Christmas"],
+      ["when does publix in holiday open tomorrow?", "holiday"],
+      ["When does Publix near Holiday open tomorrow?", "Holiday"],
+      ["When does Publix in Holiday, Florida open tomorrow?", "Holiday, Florida"],
+    ] as Array<[string, string]>) {
+      const turn = search(q);
+      expect.soft(turn.business.toLowerCase(), q).toBe("publix");
+      expect.soft(turn.place, q).toBe(place);
+    }
+    const holidayTurn = search("When does Publix in Holiday open tomorrow?");
+    const holidayOfficial = { title: "Publix Holiday, FL", url: "https://www.publix.com/locations/holiday", description: "Publix Holiday, Florida Tuesday: 7:00 AM - 10:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(holidayTurn, [holidayOfficial])).toContain("7:00 AM - 10:00 PM");
+
+    // A known chain that is only the head of a longer business
+    // name must not cut the name short, in hours-of, hours-at,
+    // and direct phrasing, capitalized or lowercase.
+    for (const q of [
+      "What are the hours for Apple Federal Credit Union in Fairfax tomorrow?",
+      "What are the hours of Apple Federal Credit Union in Fairfax tomorrow?",
+      "What are the hours at Apple Federal Credit Union in Fairfax tomorrow?",
+      "When does Apple Federal Credit Union in Fairfax open tomorrow?",
+      "what are the hours for apple federal credit union in fairfax tomorrow?",
+      "when does apple federal credit union in fairfax open tomorrow?",
+    ]) {
+      const turn = search(q);
+      expect.soft(turn.business.toLowerCase(), q).toBe("apple federal credit union");
+      expect.soft(turn.place.toLowerCase(), q).toBe("fairfax");
+    }
+    for (const q of [
+      "What are the hours for Subway Sandwiches in Muskegon tomorrow?",
+      "when does subway sandwiches in muskegon open tomorrow?",
+    ]) {
+      expect.soft(search(q).business.toLowerCase(), q).toBe("subway sandwiches");
+    }
+    // The plain chain still reads plain when nothing longer rides.
+    const atPharmacy = search("What are the hours at Walmart Pharmacy in Muskegon tomorrow?");
+    expect.soft(atPharmacy.business.toLowerCase()).toBe("walmart pharmacy");
+    expect.soft(atPharmacy.place).toBe("Muskegon");
+    expect.soft(search("What are the hours for Apple in Muskegon tomorrow?").business.toLowerCase()).toBe("apple");
+    expect.soft(search("When does Apple in Muskegon open tomorrow?").business.toLowerCase()).toBe("apple");
+
+    // On the department's own page, a bare "Store Hours:" heading
+    // heads the department schedule: Tuesday and the inherited
+    // Wednesday both verify for Geek Squad. On the store page the
+    // same heading is store evidence and never Geek Squad's.
+    const geekTue = search("when does Geek Squad in Muskegon open tomorrow?");
+    const geekWed = search("when does Geek Squad in Muskegon open Wednesday?");
+    const bestBuyTue = search("when does Best Buy in Muskegon open tomorrow?");
+    const bestBuyWed = search("when does Best Buy in Muskegon open Wednesday?");
+    const geekHeadingPage = { title: "Geek Squad Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/geek-squad.html", description: "Geek Squad Muskegon, MI. Store Hours: Tuesday: 11:00 AM - 7:00 PM; Wednesday: 11:00 AM - 7:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(geekTue, [geekHeadingPage])).toContain("11:00 AM - 7:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekWed, [geekHeadingPage])).toContain("11:00 AM - 7:00 PM");
+    expect.soft(formatStoreHoursSearchResult(bestBuyTue, [geekHeadingPage])).toContain("couldn't verify");
+    const storeHeadingPage = { title: "Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/store.html", description: "Best Buy Muskegon, Michigan. Store Hours: Tuesday: 10:00 AM - 9:00 PM; Wednesday: 10:00 AM - 9:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(bestBuyTue, [storeHeadingPage])).toContain("10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(bestBuyWed, [storeHeadingPage])).toContain("10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekTue, [storeHeadingPage])).toContain("couldn't verify");
+    // A Store Hours heading after an explicit Geek Squad schedule
+    // on the store page switches back to the store's schedule.
+    const bothPage = { title: "Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/store.html", description: "Best Buy Muskegon, Michigan. Geek Squad hours: Tuesday: 11:00 AM - 7:00 PM. Store Hours: Wednesday: 10:00 AM - 9:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(geekTue, [bothPage])).toContain("11:00 AM - 7:00 PM");
+    expect.soft(formatStoreHoursSearchResult(bestBuyWed, [bothPage])).toContain("10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekWed, [bothPage])).toContain("couldn't verify");
+
+    // A state name completing a city is not a region split:
+    // Port Washington and West New York stay whole, and a wrong
+    // Port Orchard branch never verifies for Port Washington.
+    for (const [q, place] of [
+      ["When does Best Buy Port Washington open tomorrow?", "Port Washington"],
+      ["When does Best Buy West New York open tomorrow?", "West New York"],
+      ["When does Best Buy in Port Washington open tomorrow?", "Port Washington"],
+      ["When does Best Buy Muskegon Michigan open tomorrow?", "Muskegon, Michigan"],
+      ["When does Best Buy Austin Texas open tomorrow?", "Austin, Texas"],
+    ] as Array<[string, string]>) {
+      expect.soft(search(q).place, q).toBe(place);
+    }
+    const portTurn = search("When does Best Buy Port Washington open tomorrow?");
+    const portOrchard = { title: "Best Buy Port Orchard, WA", url: "https://stores.bestbuy.com/wa/port-orchard/store.html", description: "Best Buy Port Orchard, Washington Tuesday: 10:00 AM - 9:00 PM" };
+    const portWashington = { title: "Best Buy Port Washington, NY", url: "https://stores.bestbuy.com/ny/port-washington/store.html", description: "Best Buy Port Washington, New York Tuesday: 11:00 AM - 8:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(portTurn, [portOrchard])).toContain("couldn't verify");
+    expect.soft(formatStoreHoursSearchResult(portTurn, [portOrchard, portWashington])).toContain("11:00 AM - 8:00 PM");
+
+    // Garden riding before a geographic suffix is the city, not
+    // a department: Garden City and Garden Grove stay places,
+    // while a real garden department still attaches.
+    for (const [q, business, place] of [
+      ["When does Best Buy Garden City open tomorrow?", "best buy", "Garden City"],
+      ["When does Home Depot Garden Grove open tomorrow?", "home depot", "Garden Grove"],
+      ["What are the hours for Best Buy Garden City tomorrow?", "best buy", "Garden City"],
+      ["What are the hours of Home Depot in Garden Grove tomorrow?", "home depot", "Garden Grove"],
+      ["When does Best Buy in Garden City open tomorrow?", "best buy", "Garden City"],
+      ["When does Walmart Garden in Muskegon open tomorrow?", "walmart garden", "Muskegon"],
+      ["When does Walmart Garden Center in Muskegon open tomorrow?", "walmart garden center", "Muskegon"],
+    ] as Array<[string, string, string]>) {
+      const turn = search(q);
+      expect.soft(turn.business.toLowerCase(), q).toBe(business);
+      expect.soft(turn.place, q).toBe(place);
+    }
+    const gardenTurn = search("When does Best Buy Garden City open tomorrow?");
+    const gardenOfficial = { title: "Best Buy Garden City, NY", url: "https://stores.bestbuy.com/ny/garden-city/store.html", description: "Best Buy Garden City, New York Tuesday: 10:00 AM - 9:00 PM" };
+    const gardenOut = formatStoreHoursSearchResult(gardenTurn, [gardenOfficial]);
+    expect.soft(gardenOut).toContain("Best Buy in Garden City");
+    expect.soft(gardenOut).toContain("10:00 AM - 9:00 PM");
+  });
 });
