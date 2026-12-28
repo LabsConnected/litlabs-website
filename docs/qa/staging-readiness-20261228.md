@@ -2,7 +2,7 @@
 
 ## Verdict
 
-**Staging is not ready for broad user rollout.** Core project ownership, project lifecycle, Files, Static Preview, the Board UI, and the phone layout pass on staging. Physical Android real-device checks pass on the phone's Chromium, and the narrow-width Deploy layout defect is fixed on staging. Chat AI replies are blocked by invalid/unauthorised staging LLM credentials, Shared Brain injection is disabled, and terminal execution is disabled. Ten migrations remain unapplied by design.
+**Staging is not ready for broad user rollout.** Core project ownership, project lifecycle, Files, Static Preview, the Board UI, and the phone layout pass on staging. Physical Android real-device checks pass on the phone's Chromium, and the narrow-width Deploy layout defect is fixed on staging. Chat AI replies now pass on staging build `fa6a55457` through the free Cloudflare Workers AI lane; Shared Brain injection is still disabled because `LITT_BRAIN_KEY` is unset, and terminal execution is disabled. Ten migrations remain unapplied by design.
 
 No production changes, deployments, merges, or paid-service activations were made.
 
@@ -58,20 +58,31 @@ Finding: V2 already had Cloudflare Workers AI as a free managed provider, but V1
 Fix committed on the feature branch (staging only): `fa6a554577b5f94afb61acf3c5783328ee135fae` — add `cloudflare` to the V1 `LLMProvider` union, cost class, default models, generate/stream dispatch, and health payload; append Cloudflare as a free fallback before Ollama when `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_AI_API_TOKEN` are configured, excluding pinned/vision/transcription/BYOK chains. No paid lane was added.
 
 - Local checks: `pnpm exec vitest run src/lib/llm.test.ts` — 22/22 passed (including new Cloudflare failover/generate tests); `pnpm exec tsc --noEmit` — exit 0.
-- Staging deploy workflow run `52340669355` was dispatched for `fa6a554577b5f94afb61acf3c5783328ee135fae` (staging only). At the last check the workflow was still `in_progress` in step `Verify staging health + deployed SHA`, and staging `/api/health` still returned `ok` with build `6190a63c` (not `fa6a55457`). Final CI verdict and live staging chat proof are therefore still pending.
+- Staging deploy workflow run `52340669355` completed `success` for `fa6a554577b5f94afb61acf3c5783328ee135fae` (staging only); live staging proof is recorded in the deployment resolution subsection above.
+
+### Staging deployment SHA resolution and functional chat qualification (after fix)
+
+- Staging is serving `fa6a554577b5f94afb61acf3c5783328ee135fae`: `/api/health` returns `status: ok` with `build.detail: fa6a554577b5f94afb61acf3c5783328ee135fae`.
+- Railway deployment `6bcc5bdf-0204-4d00-a8d1-5055a389755a` has status `SUCCESS` (service `@litlabs/litt-shell`, staging environment). Railway build logs show `pnpm build:webpack`, image push (`26.97s`), and `Healthcheck succeeded`. The deployment started at 16:49:52 UTC. The workflow log shows polls 1–22 returning the previous build `6190a63c` and poll 23 at 16:56:39 UTC returning `fa6a55457`, followed by `STAGING_DEPLOY_VERIFIED`. Workflow run `52340669355` concluded `success`.
+- Cause of the earlier SHA mismatch: the staging build took about 6 minutes 40 seconds. Earlier checks landed during the build and correctly saw the previous build `6190a63c`. The workflow deployed to the requested staging service and commit; no stale-service or wrong-commit fault was found.
+- Live staging chat qualification (`step3.mjs`, saved to `step3-results.json`): 13/13 passed. Simple chat returned a completed reply; the general chat turn completed with `provider: cloudflare`; assistant messages persisted as `completed`; cleanup succeeded. Railway deploy logs show `message:simple_chat ... provider="cloudflare"` and `message:sent ... provider="cloudflare"`.
+- Buffered and streaming Studio qualification (`verify_studio_cloudflare.mjs`, saved to `studio-cloudflare-results.json`): 7/7 passed. Streaming SSE returned 9 text chunks and a `done` event with `provider: cloudflare`; the buffered Studio regenerate call returned HTTP `200`, `provider: cloudflare`, `model: @cf/meta/llama-3.3-70b-instruct-fp8-fast`, `latencyMs: 5155`, and a completed persisted reply. Railway logs show `message:regenerated ... provider="cloudflare"`. Test conversation and project were deleted (`200`).
+- Free-tier and billing guard: Cloudflare API (`/accounts/{id}/observability/usage/limit`) reports `plan: free` (no Workers Paid or Enterprise plan). Workers AI free allocation is 10,000 Neurons per day, reset at 00:00 UTC; default text generation rate limit is 300 requests per minute. On Workers Free, usage above the daily allocation fails with an error rather than billing. Today's usage at 17:12 UTC was 9 inferences and `170.37` Neurons (about 1.7% of the daily free allocation). Llama 3.3 70B FP8 Fast unit pricing is $0.293/M input tokens and $2.253/M output tokens (26,668 / 204,805 Neurons per million tokens).
+- Paid fallback guard in V1 `src/lib/llm.ts`: free lanes filter out `litt_paid` providers unless the server-derived `allowLittPaidProviders` is true. The simple-chat fast lane sets `allowLittPaidProviders: false`; the main messages lane derives it from server-side entitlements. Free chain order is Groq → Gemini → OpenRouter free → Cloudflare → local Ollama. Both live chat tests used Cloudflare; no paid provider was called. `OPENAI_API_KEY` exists in the staging env for entitled premium use, not as a free-lane fallback.
 
 ### Shared Brain integration
 
-- Staging env still has no `LITT_BRAIN_KEY`; the webhook call to `https://n8n-production-313dbc71.up.railway.app/webhook/litt-brain-reader` is gated by `X-LiTT-Brain-Key` and fails safe to no Shared Brain context with `brain_context_unavailable reason="key_unset"`.
+- Staging env still has no `LITT_BRAIN_KEY`; the webhook call to `https://n8n-production-313dbc71.up.railway.app/webhook/litt-brain-reader` is gated by `X-LiTT-Brain-Key` and fails safe to no Shared Brain context with `brain_context_unavailable reason="key_unset"`. Live chat logs on 2026-12-28 still show `reason="key_unset"`.
 - No direct messaging channel to Freebuff Master exists in this repo or the available tools. The coordination request is recorded in `docs/qa/freebuff-master-brain-handoff-20261228.md`: confirm the Shared Brain webhook key owner, provide staging-only `LITT_BRAIN_KEY`, confirm the n8n reader workflow is active, and confirm whether `LITT_BRAIN_V1_STUDIO_BLOCK` should be enabled. Do not commit the key; configure it in the staging host and re-test `/api/brain/context` plus Studio logs.
+- Exact Windows path for Freebuff Master: `C:\LiTT\Worktrees\studio-port-shell-20261227\docs\qa\freebuff-master-brain-handoff-20261228.md`.
 
 ## Staging identity and checkpoint
 
 | Item | Verified value |
 | --- | --- |
 | Worktree checkpoint | `checkpoint-studio-connectivity-remediation-20261228` at `8eb3f3b22` |
-| Local branch | `agent/studio-port-shell-20261226-rebase` (not pushed) |
-| Staging web | `https://litlabslitt-shell-staging.up.railway.app` — commit `04c706b7` |
+| Local branch | `agent/studio-port-shell-20261226-rebase` (pushed; includes Deploy polish and AI fix/docs commits) |
+| Staging web | `https://litlabslitt-shell-staging.up.railway.app` — commit `fa6a55457` |
 | Staging terminal | `https://terminal-server-staging.up.railway.app` — commit `8eb3f3b2` |
 | Staging database | `txsalzljvglbrnldikco.supabase.co` |
 | Production database | `rokbfvuoqildggnhappy.supabase.co` (separate project; not touched) |
@@ -81,9 +92,9 @@ Fix committed on the feature branch (staging only): `fa6a554577b5f94afb61acf3c57
 
 Backup and schema evidence is in `.tmp/staging-backup-20261228/` (ignored). It includes the pre-apply `project_files` record, post-apply full public-schema snapshot (186 tables, 613 constraints, 737 indexes, 560 policies, 42 triggers, 127 functions), ACL snapshot, and migration list.
 
-Live staging health at `2026-12-28 15:32 UTC`:
+Live staging health at `2026-12-28 17:12 UTC`:
 
-- Web `/api/health`: `ok`; build `04c706b7cf9b4f149ebf0d5dfce15060bdd2d54e`; database `supabase-sky-candle authoritative`; storage `Supabase Storage`.
+- Web `/api/health`: `ok`; build `fa6a554577b5f94afb61acf3c5783328ee135fae`; database `supabase-sky-candle authoritative`; storage `Supabase Storage`.
 - Terminal `/health`: `readiness: ready`; execution `disabled`; mode `none`; Docker `false`; sandbox provider `e2b`; sandbox state `failed`; active sessions `0`.
 
 ## Method
@@ -248,8 +259,8 @@ Recommendation:
 
 | Blocker | What is needed |
 | --- | --- |
-| Chat replies fail | Cloudflare Workers AI credentials were validated and the V1 free fallback was added in `fa6a55457`. Staging deploy workflow `52340669355` was still `in_progress` at the last check and staging still served `6190a63c`; live staging chat proof is still required. Valid Groq/Gemini/OpenRouter-free credentials also remain unavailable; no paid lane may be activated. |
-| Shared Brain injection disabled | `LITT_BRAIN_KEY` (and any required Brain v1 flag) configured for staging; confirm n8n endpoint and active reader workflow with Freebuff Master. No direct agent-to-agent channel was available. |
+| Chat replies | PASS on staging build `fa6a55457` through Cloudflare Workers AI: simple chat, general chat (streaming), and buffered Studio regenerate all completed with `provider: cloudflare`; Cloudflare account is Workers Free, and usage was 170.37 / 10,000 Neurons at 17:12 UTC. No paid fallback was used. Groq/Gemini keys remain invalid and OpenRouter free remains rate-limited; keep no paid lane enabled. |
+| Shared Brain injection disabled | `LITT_BRAIN_KEY` (and any required Brain v1 flag) configured for staging; confirm n8n endpoint and active reader workflow with Freebuff Master. Handoff document Windows path for Freebuff Master: `C:\LiTT\Worktrees\studio-port-shell-20261227\docs\qa\freebuff-master-brain-handoff-20261228.md`. No direct agent-to-agent channel was available. |
 | Memory recall | Review and approve/apply `20261225120000` (and related Brain migrations) with backup. |
 | Terminal execution | Keep E2B disabled. To qualify, provide valid E2B credentials/template, get a fresh green canary, and confirm owner allowlist with approval. Any non-E2B hosted provider needs integration first. |
 | Phone Deploy manual Chrome check | Mobile Deploy overlap fix is on staging at `6190a63cc` (polish pass verified at 360/390/430 px and desktop); owner manual check in Android Chrome is pending. |
@@ -274,6 +285,9 @@ All under ignored `.tmp/staging-qual-20261228/` unless noted:
 - `deploy-before-results.json`, `deploy-after-results.json` — width measurements.
 - `deploy-polish-after-audit-results.json`, `deploy_polish_after_audit.mjs`, `deploy-polish-after-desktop-{page,panel,lint}.png`, `deploy-polish-after-mobile-{360,390,430}-{top,lint}.png` — post-polish staging desktop/mobile evidence.
 - `validate-ai-creds-results.json`, `probe-free-lanes-results.json`, `probe_free_lanes.mjs` — AI credential probes (no secret values).
+- `step3-results.json`, `step3-results.before-cloudflare.json` — chat/Shared Brain qualification before and after the Cloudflare fix.
+- `verify_studio_cloudflare.mjs`, `studio-cloudflare-results.json` — buffered + streaming Studio qualification via Cloudflare Workers AI.
+- `cloudflare-plan-usage.json` — Cloudflare Workers Free plan and daily Neuron usage check.
 - `.tmp/staging-backup-20261228/` — DB backup/schema/migration evidence.
 - `tests/playwright/.clerk/user-a.json`, `user-b.json` — staging auth storage states; treat as sensitive and do not commit.
 

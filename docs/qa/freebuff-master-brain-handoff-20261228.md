@@ -2,11 +2,13 @@
 
 Status: **blocked on `LITT_BRAIN_KEY` in staging.** No secret value is in this repository or this note.
 
+Exact Windows path: `C:\LiTT\Worktrees\studio-port-shell-20261227\docs\qa\freebuff-master-brain-handoff-20261228.md`
+
 ## Current staging behavior
 
 - `src/lib/brain-context.ts` calls `https://n8n-production-313dbc71.up.railway.app/webhook/litt-brain-reader`.
 - The request sends header `X-LiTT-Brain-Key`.
-- Staging web env has no `LITT_BRAIN_KEY`. The call fails safe to no Shared Brain context and logs `brain_context_unavailable reason="key_unset"`.
+- Staging web env has no `LITT_BRAIN_KEY`. The call fails safe to no Shared Brain context and logs `brain_context_unavailable reason="key_unset"`. Live chat logs on staging build `fa6a55457` still show `reason="key_unset"`.
 - `GET /api/brain/context` still returns `200` with local project Brain data; it is not the n8n Shared Brain injection path.
 - `LITT_BRAIN_V1_STUDIO_BLOCK` is also absent in staging.
 
