@@ -1373,23 +1373,74 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     }
     return null;
   };
-  // Evidence strength order: exact dated entry, then compact schema,
-  // then the legacy weekday phrasings. A Geek Squad page's hours may
-  // vary from the store's, so its dated/compact shapes never verify
-  // store hours.
+  // Evidence ranking: the business's own domain outranks every
+  // third-party listing, whatever shape each emits and wherever
+  // search ranked them. A live retest cited storeopeninghours
+  // 11 AM-7 PM over the official Best Buy page's 10 AM-9 PM because
+  // the aggregator came first in generic results. Within a tier,
+  // exact dated beats compact schema beats generic weekday phrasing.
+  // Candidates at the winning tier+strength that disagree verify
+  // nothing: first-wins guessing is how wrong hours get cited.
+  const hostOf=(url:string)=>{
+    try{ return new URL(url).hostname.toLowerCase().replace(/^www\./,""); }
+    catch{ return (url.toLowerCase().match(/^(?:https?:\/\/)?(?:www\.)?([^\/:?#]+)/)?.[1] ?? ""); }
+  };
+  const businessSlug=turn.business.toLowerCase().replace(/[^a-z0-9]+/g,"");
+  const slugAliases:Record<string,string[]>={cvspharmacy:["cvs"],walmartsupercenter:["walmart"],wholefoods:["wholefoodsmarket"],wholefoodsmarket:["wholefoods"],napaautoparts:["napaonline"],oreillyautoparts:["oreillyauto"],dunkindonuts:["dunkin"],dunkin:["dunkindonuts"]};
+  const officialSlugs=new Set([businessSlug,businessTokens.join(""),businessTokens[0] ?? "",...(slugAliases[businessSlug] ?? [])].filter(x=>x.length>=3));
+  const isOfficial=(url:string)=>{
+    const host=hostOf(url);
+    if(!host) return false;
+    const labels=host.split(".");
+    // A foreign ccTLD is a different country's operation (bestbuy.ca
+    // does not verify a Michigan store; bestbuy.com does not verify
+    // an Ontario one).
+    const tld=labels[labels.length-1];
+    const placeIsCA=!!CA_PROVINCES[stateRaw.toLowerCase()] || Object.values(CA_PROVINCES).includes(stateRaw.toUpperCase());
+    if(placeIsCA && tld==="com") return false;
+    if(!placeIsCA && tld==="ca") return false;
+    // The business slug must be the registrable label: subdomains of
+    // it are official (stores.bestbuy.com); lookalikes are not
+    // (bestbuy.com.evil.example, evilbestbuy.com,
+    // bestbuy.storeopeninghours.com).
+    for(let i=0;i<labels.length;i++){
+      if(!officialSlugs.has(labels[i].replace(/-/g,""))) continue;
+      const suffix=labels.slice(i+1);
+      if(suffix.length===1 && /^[a-z]{2,}$/.test(suffix[0])) return true;
+      if(suffix.length===2 && ["co","com","org","net","ac"].includes(suffix[0]) && /^[a-z]{2}$/.test(suffix[1])) return true;
+    }
+    return false;
+  };
+  const aggregatorHosts=["storeopeninghours","hours-locations","openinghours","storehours","hoursguide","storeopeningtimes","openingtimes","findopen","yelp.","tripadvisor.","mapquest.","chamberofcommerce."];
+  const tierOf=(url:string)=>isOfficial(url) ? 0 : aggregatorHosts.some(h=>hostOf(url).includes(h)) ? 2 : 1;
+  const toMinutes=(t:string)=>{
+    const m=t.toLowerCase().match(/(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?/);
+    if(!m) return null;
+    return (Number(m[1])%12+(m[3]==="p"?12:0))*60+Number(m[2] ?? 0);
+  };
+  type Candidate={sentence:string;source:string;tier:number;mode:number;index:number;closed:boolean;open:number|null;close:number|null;complete:number};
+  const candidates=new Map<string,Candidate[]>();
+  const addCandidate=(day:string,c:Candidate)=>{
+    const list=candidates.get(day) ?? [];
+    list.push(c);
+    candidates.set(day,list);
+  };
+  const modeRank={dated:0,compact:1,generic:2} as const;
   for(const mode of ["dated","compact","generic"] as const){
-    for(const r of matching){
+    matching.forEach((r,index)=>{
+      // Geek Squad hours may vary from the store's, in every shape.
+      if(/geek squad/i.test(r.title)) return;
       const text=`${r.title} ${r.description}`;
+      const source=`${r.title}${r.url ? ` (${r.url})` : ""}`;
+      const tier=tierOf(r.url);
       for(const day of days){
-        if(found.has(day)) continue;
         const dayLabel=turn.weekday ? turn.dateLabel : day;
-        const source=`${r.title}${r.url ? ` (${r.url})` : ""}`;
+        const base={source,tier,mode:modeRank[mode],index};
         if(mode!=="generic"){
-          if(/geek squad/i.test(r.title)) continue;
           const evidence=mode==="dated" ? datedEvidence(text,day) : compactEvidence(text,day);
           if(!evidence) continue;
-          if(evidence.closed) found.set(day,{sentence:`${turn.business} in ${turn.place} is closed on ${dayLabel}`,source});
-          else if(evidence.range) found.set(day,{sentence:`${turn.business} in ${turn.place} is open ${evidence.range[0]} - ${evidence.range[1]} on ${dayLabel}`,source});
+          if(evidence.closed) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} is closed on ${dayLabel}`,closed:true,open:null,close:null,complete:2});
+          else if(evidence.range) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} is open ${evidence.range[0]} - ${evidence.range[1]} on ${dayLabel}`,closed:false,open:toMinutes(evidence.range[0]),close:toMinutes(evidence.range[1]),complete:2});
           continue;
         }
         const closedDay=new RegExp(`${day}[^a-z0-9]{0,20}closed\\b`,"i").test(text)
@@ -1403,14 +1454,27 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
           ?? text.match(new RegExp(`opens?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"));
         const closes=closedDay ? null : text.match(new RegExp(`${day}[^.]{0,40}closes?\\s+(?:at\\s+)?${time}`,"i"))
           ?? text.match(new RegExp(`closes?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"));
-        if(closedDay) found.set(day,{sentence:`${turn.business} in ${turn.place} is closed on ${dayLabel}`,source});
-        else if(range) found.set(day,{sentence:`${turn.business} in ${turn.place} is open ${range[1]} - ${range[2]} on ${dayLabel}`,source});
-        else if(turn.ask==="close" && closes) found.set(day,{sentence:`${turn.business} in ${turn.place} closes at ${closes[1]} on ${dayLabel}`,source});
-        else if(turn.ask!=="close" && opens) found.set(day,{sentence:`${turn.business} in ${turn.place} opens at ${opens[1]} on ${dayLabel}`,source});
+        if(closedDay) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} is closed on ${dayLabel}`,closed:true,open:null,close:null,complete:2});
+        else if(range) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} is open ${range[1]} - ${range[2]} on ${dayLabel}`,closed:false,open:toMinutes(range[1]),close:toMinutes(range[2]),complete:2});
+        else if(turn.ask==="close" && closes) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} closes at ${closes[1]} on ${dayLabel}`,closed:false,open:null,close:toMinutes(closes[1]),complete:1});
+        else if(turn.ask!=="close" && opens) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} opens at ${opens[1]} on ${dayLabel}`,closed:false,open:toMinutes(opens[1]),close:null,complete:1});
       }
-      if(found.size===days.length) break;
-    }
-    if(found.size===days.length) break;
+    });
+  }
+  for(const day of days){
+    const list=candidates.get(day);
+    if(!list?.length) continue;
+    const tier=Math.min(...list.map(c=>c.tier));
+    const inTier=list.filter(c=>c.tier===tier);
+    const mode=Math.min(...inTier.map(c=>c.mode));
+    const winners=inTier.filter(c=>c.mode===mode);
+    const conflict=winners.some((a,i)=>winners.slice(i+1).some(b=>
+      a.closed!==b.closed
+      || (a.open!==null && b.open!==null && a.open!==b.open)
+      || (a.close!==null && b.close!==null && a.close!==b.close)));
+    if(conflict) continue;
+    winners.sort((a,b)=>b.complete-a.complete || a.index-b.index);
+    found.set(day,{sentence:winners[0].sentence,source:winners[0].source});
   }
   if(found.size){
     const parts=days.filter(d=>found.has(d)).map(d=>found.get(d)!);
