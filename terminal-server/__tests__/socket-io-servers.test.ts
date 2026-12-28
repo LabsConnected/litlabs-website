@@ -133,6 +133,44 @@ describe("attachSocketIoToServers", () => {
     expect(client.connected).toBe(false);
   });
 
+  it("flushes final websocket packets before destroying sockets", async () => {
+    const server = http.createServer((_req, res) => res.end("ok"));
+    const io = new Server();
+    const chunk = "x".repeat(256 * 1024);
+    const chunkCount = 32;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    io.on("connection", (socket) => {
+      socket.on("litt:chat", (_payload: unknown, ack: (value: string) => void) => {
+        markStarted();
+        // Give shutdown a chance to begin, then emit the turn's final
+        // streamed packets immediately before the ack. Those packets are
+        // still queued in the websocket sender when the ack resolves the
+        // drain; destroying the TCP socket right away would drop them.
+        setTimeout(() => {
+          for (let i = 0; i < chunkCount; i += 1) socket.emit("litt:event", chunk);
+          ack("complete");
+        }, 50);
+      });
+    });
+    const handle = attachSocketIoToServers(io, [server], { drainTimeoutMs: 5_000 });
+    const port = await listen(server);
+    const client = await connect(port, ["websocket"]);
+
+    let received = 0;
+    client.on("litt:event", (data: string) => { received += data.length; });
+    const acknowledgement = client.emitWithAck("litt:chat", { turnId: "t1", message: "hi" });
+    const clientDisconnected = disconnected(client);
+    await started;
+    const closing = handle.close();
+
+    await expect(acknowledgement).resolves.toBe("complete");
+    await closing;
+    await clientDisconnected;
+    expect(received).toBe(chunk.length * chunkCount);
+    expect(client.connected).toBe(false);
+  });
+
   it("bounds drain when an HTTP response never finishes", async () => {
     let markStarted!: () => void;
     const started = new Promise<void>((resolve) => { markStarted = resolve; });
