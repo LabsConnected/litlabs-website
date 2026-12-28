@@ -2105,4 +2105,83 @@ describe("live-proof convergence Dec 26", () => {
     expect.soft(formatStoreHoursSearchResult(bestBuyTue, [servicesPage])).toContain("10:00 AM - 9:00 PM");
     expect.soft(formatStoreHoursSearchResult(geekTue, [servicesPage])).toContain("couldn't verify");
   });
+
+  it("review matrix: Geek Squad page Best Buy city store hours segment whole", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const search = (q: string) => {
+      const turn = resolveStoreHoursTurn(q, [], now, "America/Detroit");
+      expect.soft(turn?.kind, q).toBe("search");
+      return (turn?.kind === "search" ? turn : { kind: "search", business: "", place: "", dateLabel: "Tuesday, December 29, 2026", query: "", ask: "open", weekday: "Tuesday" }) as Extract<NonNullable<typeof turn>, { kind: "search" }>;
+    };
+    const geekTue = search("when does Geek Squad in Muskegon open tomorrow?");
+    const geekWed = search("when does Geek Squad in Muskegon open Wednesday?");
+    const bestBuyTue = search("when does Best Buy in Muskegon open tomorrow?");
+    const bestBuyWed = search("when does Best Buy in Muskegon open Wednesday?");
+    const geekPage = (description: string) => ({ title: "Geek Squad Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/geek-squad.html", description });
+    const storePage = (description: string) => ({ title: "Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/store.html", description });
+
+    // On the department page, a store schedule headed by the
+    // host store and city is the STORE's segment whole: the
+    // splitter must not cut before "Store Hours" and orphan the
+    // Best Buy label, or the bare list reads as the department's
+    // own schedule. It verifies neither ask from that page.
+    for (const description of [
+      "Geek Squad Muskegon, MI. Best Buy Muskegon Store Hours: Tuesday: 10:00 AM - 9:00 PM",
+      "Geek Squad Muskegon, MI. Best Buy Muskegon, Michigan Store Hours: Tuesday: 10:00 AM - 9:00 PM",
+      "Geek Squad Muskegon, MI. Best Buy Muskegon, MI Store Hours: Tuesday: 10:00 AM - 9:00 PM",
+      "Geek Squad Muskegon, MI. best buy muskegon store hours: Tuesday: 10:00 AM - 9:00 PM",
+      "Geek Squad Muskegon, MI. Best Buy in Muskegon Store Hours: Tuesday: 10:00 AM - 9:00 PM",
+      "Geek Squad Muskegon, MI. Best Buy Muskegon Store Hours Tuesday: 10:00 AM - 9:00 PM",
+      "Geek Squad Muskegon, MI Best Buy Muskegon, Michigan Store Hours: Tuesday: 10:00 AM - 9:00 PM",
+      "Geek Squad Muskegon, MI. Best Buy Muskegon, Michigan. Store Hours: Tuesday: 10:00 AM - 9:00 PM",
+      "Geek Squad Muskegon, MI. Best Buy Federal Way, Washington Store Hours: Tuesday: 10:00 AM - 9:00 PM",
+    ]) {
+      const page = geekPage(description);
+      expect.soft(formatStoreHoursSearchResult(geekTue, [page]), description).toContain("couldn't verify");
+      expect.soft(formatStoreHoursSearchResult(bestBuyTue, [page]), description).toContain("couldn't verify");
+    }
+
+    // Wednesday inherits the store label through the semicolon
+    // list, never the department's.
+    const geekPageStoreList = geekPage("Geek Squad Muskegon, MI. Best Buy Muskegon, Michigan Store Hours: Tuesday: 10:00 AM - 9:00 PM; Wednesday: 10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekTue, [geekPageStoreList])).toContain("couldn't verify");
+    expect.soft(formatStoreHoursSearchResult(geekWed, [geekPageStoreList])).toContain("couldn't verify");
+    expect.soft(formatStoreHoursSearchResult(bestBuyWed, [geekPageStoreList])).toContain("couldn't verify");
+
+    // Both schedules on the department page in either order:
+    // Geek Squad reads only its own list.
+    for (const description of [
+      "Geek Squad Muskegon, MI. Best Buy Muskegon, Michigan Store Hours: Tuesday: 10:00 AM - 9:00 PM Geek Squad Store Hours: Tuesday: 11:00 AM - 7:00 PM",
+      "Geek Squad Muskegon, MI. Geek Squad Store Hours: Tuesday: 11:00 AM - 7:00 PM Best Buy Muskegon, Michigan Store Hours: Tuesday: 10:00 AM - 9:00 PM",
+      "Geek Squad Muskegon, MI. Best Buy Muskegon Store Hours: Tuesday: 10:00 AM - 9:00 PM; Wednesday: 10:00 AM - 9:00 PM. Geek Squad Store Hours: Tuesday: 11:00 AM - 7:00 PM; Wednesday: 11:00 AM - 7:00 PM",
+      "Geek Squad Muskegon, MI Best Buy Muskegon, Michigan Store Hours: Tuesday: 10:00 AM - 9:00 PM Geek Squad Muskegon Store Hours: Tuesday: 11:00 AM - 7:00 PM",
+    ]) {
+      const page = geekPage(description);
+      expect.soft(formatStoreHoursSearchResult(geekTue, [page]), description).toContain("11:00 AM - 7:00 PM");
+      expect.soft(formatStoreHoursSearchResult(bestBuyTue, [page]), description).toContain("couldn't verify");
+    }
+    const geekPageBothLists = geekPage("Geek Squad Muskegon, MI. Best Buy Muskegon Store Hours: Tuesday: 10:00 AM - 9:00 PM; Wednesday: 10:00 AM - 9:00 PM. Geek Squad Store Hours: Tuesday: 11:00 AM - 7:00 PM; Wednesday: 11:00 AM - 7:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekWed, [geekPageBothLists])).toContain("11:00 AM - 7:00 PM");
+
+    // The same whole segment on the store page is store
+    // evidence, and a department list riding after it still
+    // answers only the Geek Squad ask.
+    const storeCityHeading = storePage("Best Buy Muskegon, Michigan Store Hours: Tuesday: 10:00 AM - 9:00 PM; Wednesday: 10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(bestBuyTue, [storeCityHeading])).toContain("10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(bestBuyWed, [storeCityHeading])).toContain("10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekTue, [storeCityHeading])).toContain("couldn't verify");
+    const storeBoth = storePage("Best Buy Muskegon, Michigan Store Hours: Tuesday: 10:00 AM - 9:00 PM Geek Squad Store Hours: Tuesday: 11:00 AM - 7:00 PM");
+    expect.soft(formatStoreHoursSearchResult(bestBuyTue, [storeBoth])).toContain("10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekTue, [storeBoth])).toContain("11:00 AM - 7:00 PM");
+
+    // A bare "Store Hours:" heading with no owner-and-city
+    // segment before it still heads the page owner's own list.
+    const geekBareHeading = geekPage("Geek Squad Muskegon, MI. Store Hours: Tuesday: 11:00 AM - 7:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekTue, [geekBareHeading])).toContain("11:00 AM - 7:00 PM");
+    expect.soft(formatStoreHoursSearchResult(bestBuyTue, [geekBareHeading])).toContain("couldn't verify");
+    const storeBareHeading = storePage("Best Buy Muskegon, MI. Store Hours: Tuesday: 10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(bestBuyTue, [storeBareHeading])).toContain("10:00 AM - 9:00 PM");
+    expect.soft(formatStoreHoursSearchResult(geekTue, [storeBareHeading])).toContain("couldn't verify");
+  });
 });

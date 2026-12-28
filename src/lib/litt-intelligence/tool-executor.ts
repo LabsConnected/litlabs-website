@@ -1574,7 +1574,28 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     // between the owner and "Store", orphaning the label and
     // leaving a bare "Store Hours:" list to inherit or read as
     // the store's. Bare "Store Hours:" still starts a segment.
-    const segments=r.description.split(new RegExp(`(?<=[.!?])\\s+(?=[A-Z])|\\s*[;|]\\s*|,\\s+(?=(?:geek\\s*squad|best\\s*buy|main\\s+store\\s+hours|store hours)\\b)|(?<!\\bmain|\\bgeek\\s+squad(?:\\s+department)?(?:['’]s)?|\\bbest\\s*buy)\\s+(?=(?:main\\s+store|store)\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:geek\\s+squad(?:['’]s)?\\s+(?:department\\s+)?(?:store\\s+)?|best\\s*buy\\s+(?:store\\s+)?)hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))`,"i")).filter(Boolean);
+    const rawSegments=r.description.split(new RegExp(`(?<=[.!?])\\s+(?=[A-Z])|\\s*[;|]\\s*|,\\s+(?=(?:geek\\s*squad|best\\s*buy|main\\s+store\\s+hours|store hours)\\b)|(?<!\\bmain|\\bgeek\\s+squad(?:\\s+department)?(?:['’]s)?|\\bbest\\s*buy)\\s+(?=(?:main\\s+store|store)\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:geek\\s+squad(?:['’]s)?\\s+(?:department\\s+)?(?:store\\s+)?|best\\s*buy\\s+(?:store\\s+)?)hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:best\\s*buy|geek\\s*squad)(?:\\s+in)?(?:\\s+(?!services?\\b|repairs?\\b|support\\b|available\\b|during\\b)[A-Z][\\w.'-]*){1,4}(?:,\\s*[A-Z][\\w.'-]*)?\\s+store\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))`,"i")).filter(Boolean);
+    // An owner-and-city heading is one segment whole: "Best Buy
+    // Muskegon, Michigan Store Hours: Tuesday: ..." on the Geek
+    // Squad page heads the STORE's schedule. The splitter cuts
+    // before "Store Hours" because the city rides between owner
+    // and heading, orphaning the Best Buy label and leaving a
+    // bare list the department page would claim as its own.
+    // Rejoin a bare "Store Hours" segment to a preceding
+    // schedule-free owner-and-place segment ("Best Buy Muskegon",
+    // "Geek Squad Federal Way, Washington", lowercase forms).
+    const ownerPlaceTail=/(?:best\s*buy|geek\s*squad)(?:\s+in)?(?:\s+(?!services?\b|repairs?\b|support\b|available\b|during\b)(?:[A-Z][\w.'-]*|\d[\w.'-]*))+(?:,\s*(?:[A-Z][\w.'-]*|[A-Z]{2}))?\.?$/i;
+    const ownerPlaceTailLower=/(?:best\s*buy|geek\s*squad)(?:\s+in)?(?:\s+(?!services?\b|repairs?\b|support\b|available\b|during\b)[a-z][\w.'-]*){1,3}(?:,\s*[a-z][\w.'-]*)?\.?$/;
+    const segments: string[]=[];
+    for(const seg of rawSegments){
+      const prev=segments[segments.length-1];
+      if(prev
+        && new RegExp(`^\\s*store\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b)`,"i").test(seg)
+        && !segmentHasSchedule(prev)
+        && (ownerPlaceTail.test(prev.trim()) || ownerPlaceTailLower.test(prev.trim()))){
+        segments[segments.length-1]=`${prev.trim().replace(/\.$/,"")} ${seg.trim()}`;
+      } else segments.push(seg);
+    }
     // Semicolon schedule lists inherit their opening label:
     // "Geek Squad hours Tuesday: 11-7; Wednesday: 11-7" makes the
     // Wednesday segment department evidence, and "store hours
