@@ -1136,7 +1136,9 @@ describe("live-proof convergence Dec 26", () => {
     const officialTitle = "Best Buy in Muskegon, MI - 5425 Harvey St - Electronics, Appliances & More";
     const officialUrl = "https://stores.bestbuy.com/mi/muskegon/5425-harvey-st-480.html";
     // "TuesdayDec. 112:00 PM" is ambiguous concatenated text: Dec 1 at
-    // 12:00 PM or Dec 11 at 2:00 PM. The exact asked date decides.
+    // 12:00 PM or Dec 11 at 2:00 PM. The asked date alone cannot decide
+    // (that would be circular); the neighbor entries Nov 30 / Dec 2
+    // prove this list is the Dec 1 week.
     const description = "Best Buy Muskegon 5425 Harvey St Muskegon, MI 49444 Store Hours MondayNov. 308:00 AM - 10:00 PMTuesdayDec. 112:00 PM - 9:00 PMWednesdayDec. 210:00 AM - 9:00 PM";
     const dec1 = resolveStoreHoursTurn("when does Best Buy in Muskegon open tomorrow", [], new Date("2026-11-30T08:02:00-05:00"), "America/Detroit");
     if (!dec1 || dec1.kind !== "search") throw new Error("expected search");
@@ -1146,13 +1148,101 @@ describe("live-proof convergence Dec 26", () => {
     expect(dec1Out).toContain("Tuesday, December 1, 2026");
     expect(dec1Out).not.toContain("couldn't verify");
     // Same concatenated text asked as Tuesday, December 11 (2029):
-    // the other split verifies, 2:00 PM, not 12:00 PM.
+    // the neighbors contradict the Dec 11 split, so this stale list
+    // must not verify Dec 11 at 2:00 PM.
     const dec11 = resolveStoreHoursTurn("when does Best Buy in Muskegon open tomorrow", [], new Date("2029-12-10T08:02:00-05:00"), "America/Detroit");
     if (!dec11 || dec11.kind !== "search") throw new Error("expected search");
     expect(dec11.dateLabel).toContain("Tuesday, December 11, 2029");
     const dec11Out = formatStoreHoursSearchResult(dec11, [{ title: officialTitle, url: officialUrl, description }]);
-    expect(dec11Out).toContain("2:00 PM - 9:00 PM");
-    expect(dec11Out).not.toContain("12:00 PM - 9:00 PM");
-    expect(dec11Out).not.toContain("couldn't verify");
+    expect(dec11Out).toContain("couldn't verify");
+    expect(dec11Out).not.toContain("2:00 PM - 9:00 PM");
+  });
+
+  it("dated parser matrix: neighbor dates disambiguate concatenated splits", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const title = "Best Buy in Muskegon, MI - 5425 Harvey St - Electronics, Appliances & More";
+    const url = "https://stores.bestbuy.com/mi/muskegon/5425-harvey-st-480.html";
+    const ask = (date: string, description: string) => {
+      const turn = resolveStoreHoursTurn(
+        `when does Best Buy in Muskegon open on ${date}?`,
+        [],
+        new Date("2026-01-01T08:02:00-05:00"),
+        "America/Detroit",
+      );
+      if (!turn || turn.kind !== "search") throw new Error(`expected search for ${date}`);
+      return formatStoreHoursSearchResult(turn, [{ title, url, description }]);
+    };
+    const head = "Best Buy Muskegon 5425 Harvey St Muskegon, MI 49444 Store Hours ";
+    // Mar 3 and Mar 31, 2026 are both Tuesdays, and "Mar. 311:00"
+    // splits as Mar 3 at 11:00 or Mar 31 at 1:00. Only the neighbor
+    // entries prove which week the list belongs to.
+    const mar3List = `${head}MondayMar. 28:00 AM - 10:00 PMTuesdayMar. 311:00 AM - 9:00 PMWednesdayMar. 48:00 AM - 10:00 PM`;
+    const mar31List = `${head}MondayMar. 308:00 AM - 10:00 PMTuesdayMar. 311:00 PM - 9:00 PMWednesdayApr. 18:00 AM - 10:00 PM`;
+    expect.soft(ask("March 3, 2026", mar3List)).toContain("11:00 AM - 9:00 PM");
+    expect.soft(ask("March 3, 2026", mar31List)).toContain("couldn't verify");
+    expect.soft(ask("March 31, 2026", mar31List)).toContain("1:00 PM - 9:00 PM");
+    expect.soft(ask("March 31, 2026", mar3List)).toContain("couldn't verify");
+    // Isolated ambiguous concatenation has no neighbor proof: neither
+    // split verifies, whichever date was asked.
+    const isolated = `${head}TuesdayMar. 311:00 AM - 9:00 PM`;
+    expect.soft(ask("March 3, 2026", isolated)).toContain("couldn't verify");
+    expect.soft(ask("March 31, 2026", isolated)).toContain("couldn't verify");
+    // One supporting neighbor is enough; one contradicting neighbor
+    // is enough to reject.
+    expect.soft(ask("March 3, 2026", `${head}MondayMar. 28:00 AM - 10:00 PMTuesdayMar. 311:00 AM - 9:00 PM`)).toContain("11:00 AM - 9:00 PM");
+    expect.soft(ask("March 3, 2026", `${head}TuesdayMar. 311:00 AM - 9:00 PMWednesdayMar. 48:00 AM - 10:00 PM`)).toContain("11:00 AM - 9:00 PM");
+    expect.soft(ask("March 3, 2026", `${head}MondayMar. 308:00 AM - 10:00 PMTuesdayMar. 311:00 AM - 9:00 PM`)).toContain("couldn't verify");
+    expect.soft(ask("March 31, 2026", `${head}TuesdayMar. 311:00 PM - 9:00 PMWednesdayApr. 18:00 AM - 10:00 PM`)).toContain("1:00 PM - 9:00 PM");
+    // Inconsistent neighbors (one supports, one contradicts) reject.
+    expect.soft(ask("March 3, 2026", `${head}MondayMar. 28:00 AM - 10:00 PMTuesdayMar. 311:00 AM - 9:00 PMWednesdayApr. 18:00 AM - 10:00 PM`)).toContain("couldn't verify");
+    // Neighbors that are themselves ambiguous still anchor the week:
+    // Mar 2 / Mar 4 at 11 AM, not Mar 21 / Mar 41.
+    const allAmbiguous = `${head}MondayMar. 211:00 AM - 9:00 PMTuesdayMar. 311:00 AM - 9:00 PMWednesdayMar. 411:00 AM - 9:00 PM`;
+    expect.soft(ask("March 3, 2026", allAmbiguous)).toContain("11:00 AM - 9:00 PM");
+    expect.soft(ask("March 31, 2026", allAmbiguous)).toContain("couldn't verify");
+    // Closed neighbors anchor too.
+    expect.soft(ask("March 3, 2026", `${head}MondayMar. 2ClosedTuesdayMar. 311:00 AM - 9:00 PMWednesdayMar. 4Closed`)).toContain("11:00 AM - 9:00 PM");
+    // A distant dated mention is not a list neighbor.
+    expect.soft(ask("March 3, 2026", `${head}MondayMar. 28:00 AM - 10:00 PM. Holiday hours may vary by location. TuesdayMar. 311:00 AM - 9:00 PM`)).toContain("couldn't verify");
+    // Stale and fresh lists in one snippet: the matching occurrence
+    // verifies, the stale occurrence does not block it.
+    expect.soft(ask("March 3, 2026", `${mar31List} ${mar3List}`)).toContain("11:00 AM - 9:00 PM");
+    expect.soft(ask("March 31, 2026", `${mar3List} ${mar31List}`)).toContain("1:00 PM - 9:00 PM");
+    // Explicit separators, ordinals, and years are unambiguous and
+    // need no neighbors.
+    expect.soft(ask("March 3, 2026", `${head}TuesdayMar. 3 11:00 AM - 9:00 PM`)).toContain("11:00 AM - 9:00 PM");
+    expect.soft(ask("March 31, 2026", `${head}TuesdayMar. 31 1:00 PM - 9:00 PM`)).toContain("1:00 PM - 9:00 PM");
+    expect.soft(ask("March 3, 2026", `${head}Tuesday, March 3rd, 2026 11:00 AM - 9:00 PM`)).toContain("11:00 AM - 9:00 PM");
+    expect.soft(ask("March 31, 2026", `${head}Tuesday, March 31, 2025 1:00 PM - 9:00 PM`)).toContain("couldn't verify");
+    // Unambiguous concatenations need no neighbors: Dec 29 at 10,
+    // Mar 7 at 11 (Mar 71 is not a date), Feb 3 at 11 (Feb 31 is not
+    // a date), Mar 3 at 10 (Mar 31 at 0 is not a time).
+    expect.soft(ask("December 29, 2026", `${head}TuesdayDec. 2910:00 AM - 9:00 PM`)).toContain("10:00 AM - 9:00 PM");
+    expect.soft(ask("March 7, 2026", `${head}SaturdayMar. 711:00 AM - 9:00 PM`)).toContain("11:00 AM - 9:00 PM");
+    expect.soft(ask("February 3, 2026", `${head}TuesdayFeb. 311:00 AM - 9:00 PM`)).toContain("11:00 AM - 9:00 PM");
+    expect.soft(ask("March 3, 2026", `${head}TuesdayMar. 310:00 AM - 9:00 PM`)).toContain("10:00 AM - 9:00 PM");
+    // No-minutes ambiguous hour follows the same neighbor rule.
+    expect.soft(ask("March 3, 2026", `${head}MondayMar. 28 AM - 10 PMTuesdayMar. 311 AM - 9 PMWednesdayMar. 48 AM - 10 PM`)).toContain("11 AM - 9 PM");
+    expect.soft(ask("March 3, 2026", `${head}TuesdayMar. 311 AM - 9 PM`)).toContain("couldn't verify");
+    // Year boundary: Jan 1, 2027 at 11 AM vs Jan 11 at 1 PM, proven
+    // by Dec 31 / Jan 2 neighbors.
+    const jan1List = `${head}ThursdayDec. 318:00 AM - 10:00 PMFridayJan. 111:00 AM - 9:00 PMSaturdayJan. 28:00 AM - 10:00 PM`;
+    expect.soft(ask("January 1, 2027", jan1List)).toContain("11:00 AM - 9:00 PM");
+    expect.soft(ask("January 11, 2030", jan1List)).toContain("couldn't verify");
+    // Leap year: Mar 1, 2028 at 11 AM proven by Feb 29 / Mar 2.
+    const leapList = `${head}TuesdayFeb. 298:00 AM - 10:00 PMWednesdayMar. 111:00 AM - 9:00 PMThursdayMar. 28:00 AM - 10:00 PM`;
+    expect.soft(ask("March 1, 2028", leapList)).toContain("11:00 AM - 9:00 PM");
+    // List-shape variants: full month names with years, hyphen and
+    // bullet separators, a missing Monday, and lowercase entries.
+    expect.soft(ask("March 3, 2026", `${head}Monday, March 2, 2026 8:00 AM - 10:00 PM - TuesdayMar. 311:00 AM - 9:00 PM · Wednesday, March 4, 2026 8:00 AM - 10:00 PM`)).toContain("11:00 AM - 9:00 PM");
+    expect.soft(ask("March 3, 2026", `${head}SundayMar. 18:00 AM - 10:00 PMTuesdayMar. 311:00 AM - 9:00 PM`)).toContain("11:00 AM - 9:00 PM");
+    expect.soft(ask("March 3, 2026", `${head}mondaymar. 28:00 am - 10:00 pmtuesdaymar. 311:00 am - 9:00 pmwednesdaymar. 48:00 am - 10:00 pm`)).toContain("11:00 am - 9:00 pm");
+    expect.soft(ask("March 31, 2026", `${head}Monday, March 30, 2025 8:00 AM - 10:00 PMTuesdayMar. 311:00 PM - 9:00 PM`)).toContain("couldn't verify");
+    // Geek Squad dated hours still never verify store hours.
+    const geek = formatStoreHoursSearchResult(
+      (() => { const t = resolveStoreHoursTurn("when does Best Buy in Muskegon open on March 3, 2026?", [], new Date("2026-01-01T08:02:00-05:00"), "America/Detroit"); if (!t || t.kind !== "search") throw new Error("expected search"); return t; })(),
+      [{ title: "Geek Squad at Best Buy Muskegon, MI", url, description: mar3List }],
+    );
+    expect.soft(geek).toContain("couldn't verify");
   });
 });

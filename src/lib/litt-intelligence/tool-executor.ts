@@ -1265,27 +1265,90 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
   // "MondayDec. 288:00 AM - 10:00 PMTuesdayDec. 2910:00 AM - 9:00 PM".
   // Only an entry whose month/day (and year, when present) exactly
   // matches the asked date verifies; a stale dated list never does.
+  //
+  // Concatenation can be genuinely ambiguous: "TuesdayMar. 311:00"
+  // splits as Mar 3 at 11:00 or Mar 31 at 1:00, and "TuesdayDec.
+  // 112:00" as Dec 1 at 12:00 or Dec 11 at 2:00. The asked date must
+  // never select the split (that is circular: a stale Mar 31 list
+  // would "verify" Mar 3). Instead the immediate neighbor entries in
+  // the dated list prove which week it belongs to: Mar 2 / Mar 4
+  // neighbors prove Mar 3, Mar 30 / Apr 1 neighbors prove Mar 31, and
+  // an isolated ambiguous entry verifies neither split. Splits with
+  // only one valid reading need no neighbors (Dec 29 at 10, Mar 7 at
+  // 11 because Mar 71 is not a date, Feb 3 at 11 because Feb 31 is
+  // not a date), and neither do explicit separators, ordinals, or
+  // years.
+  const weekdayAlt="Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday";
+  const weekdayIdx:Record<string,number>={Sunday:0,Monday:1,Tuesday:2,Wednesday:3,Thursday:4,Friday:5,Saturday:6};
+  const maxMonthDay=[31,29,31,30,31,30,31,31,30,31,30,31];
+  type DatedOption={month:number;day:number;year?:number;range:[string,string]|null};
+  type DatedEntry={index:number;end:number;weekday:string;ambiguous:boolean;options:DatedOption[]};
+  const datedEntries=(text:string):DatedEntry[]=>{
+    const re=new RegExp(`(${weekdayAlt})\\s*,?\\s*(${monthAlt})\\.?\\s*(\\d{1,2})(st|nd|rd|th)?(?:\\s*,\\s*(\\d{4}))?(\\s*[:\\-–]?\\s*)(closed|${datedTime}\\s*(?:-|–|to)\\s*${datedTime})`,"gi");
+    const entries:DatedEntry[]=[];
+    for(const m of text.matchAll(re)){
+      const weekday=m[1][0].toUpperCase()+m[1].slice(1).toLowerCase();
+      const month=STORE_MONTHS[m[2].toLowerCase()];
+      const dayNum=Number(m[3]);
+      const closed=/^closed$/i.test(m[7]);
+      const options:DatedOption[]=[];
+      if(dayNum>=1 && dayNum<=maxMonthDay[month]){
+        options.push({month,day:dayNum,year:m[5]?Number(m[5]):undefined,range:closed?null:[m[8],m[9]]});
+      }
+      // Alternate split of a concatenated day+hour: the day's second
+      // digit is the opening hour's first digit ("311:00" read as
+      // day 31 at 1:00 is also day 3 at 11:00). Only when nothing
+      // separates day from hour: no ordinal, no year, no separator,
+      // and the parsed opening hour is a single digit 1 or 2.
+      let ambiguous=false;
+      const openHour=!closed && m[8].match(/^([12])(?::|\s*[ap])/i);
+      if(!m[4] && !m[5] && m[6]==="" && openHour && dayNum%10===1){
+        const altDay=Math.floor(dayNum/10);
+        if(altDay>=1 && altDay<=maxMonthDay[month]){
+          options.push({month,day:altDay,range:[`${10+Number(openHour[1])}${m[8].slice(1)}`,m[9]]});
+          ambiguous=options.length>1;
+        }
+      }
+      entries.push({index:m.index,end:m.index+m[0].length,weekday,ambiguous,options});
+    }
+    return entries;
+  };
+  // An ambiguous entry verifies only when its immediate list
+  // neighbors (adjacent dated entries, run together or separated by
+  // a few punctuation characters) all sit on the calendar dates the
+  // asked date implies. A distant dated mention is not a neighbor,
+  // and one contradicting neighbor rejects the entry.
+  const neighborsProve=(text:string,entries:DatedEntry[],entry:DatedEntry,day:string,target:{month:number;day:number;year:number}):boolean=>{
+    const gapOk=(gap:string)=>gap.length<=6 && /^[\s·•|,;\/\-–—]*$/.test(gap);
+    const prev=[...entries].reverse().find(e=>e.end<=entry.index);
+    const next=entries.find(e=>e.index>=entry.end);
+    const neighbors:Array<{entry:DatedEntry;sign:number}>=[];
+    if(prev && gapOk(text.slice(prev.end,entry.index))) neighbors.push({entry:prev,sign:-1});
+    if(next && gapOk(text.slice(entry.end,next.index))) neighbors.push({entry:next,sign:1});
+    if(!neighbors.length) return false;
+    return neighbors.every(({entry:neighbor,sign})=>{
+      const delta=sign<0
+        ? ((weekdayIdx[day]-weekdayIdx[neighbor.weekday]+7)%7 || 7)
+        : ((weekdayIdx[neighbor.weekday]-weekdayIdx[day]+7)%7 || 7);
+      const expected=new Date(Date.UTC(target.year,target.month,target.day+sign*delta));
+      return neighbor.options.some(o=>
+        o.month===expected.getUTCMonth()
+        && o.day===expected.getUTCDate()
+        && (!o.year || o.year===expected.getUTCFullYear()));
+    });
+  };
   const datedEvidence=(text:string,day:string):{closed:boolean;range:[string,string]|null}|null=>{
     const target=targetDates.get(day);
     if(!target) return null;
-    const re=new RegExp(`${day}\\s*,?\\s*(${monthAlt})\\.?\\s*(\\d{1,2})(?:st|nd|rd|th)?(?:\\s*,\\s*(\\d{4}))?\\s*[:\\-–]?\\s*(closed|${datedTime}\\s*(?:-|–|to)\\s*${datedTime})`,"gi");
-    for(const m of text.matchAll(re)){
-      if(STORE_MONTHS[m[1].toLowerCase()]!==target.month) continue;
-      if(Number(m[2])!==target.day) continue;
-      if(m[3] && Number(m[3])!==target.year) continue;
-      if(/^closed$/i.test(m[4])) return {closed:true,range:null};
-      return {closed:false,range:[m[5],m[6]]};
-    }
-    // Ambiguous concatenation: "TuesdayDec. 112:00 PM" splits as
-    // Dec 11 at 2:00 PM (primary parse above) or Dec 1 at 12:00 PM.
-    // The greedy two-digit day capture hides the second split, so try
-    // it explicitly: single-digit day immediately followed by a
-    // 10-12 opening hour. Only the exact target date selects it.
-    const alt=new RegExp(`${day}\\s*,?\\s*(${monthAlt})\\.?\\s*(\\d)((?:1[0-2])(?::\\d{2})?\\s*(?:a\\.?m\\.?|p\\.?m\\.?))\\s*(?:-|–|to)\\s*${datedTime}`,"gi");
-    for(const m of text.matchAll(alt)){
-      if(STORE_MONTHS[m[1].toLowerCase()]!==target.month) continue;
-      if(Number(m[2])!==target.day) continue;
-      return {closed:false,range:[m[3],m[4]]};
+    const entries=datedEntries(text);
+    for(const entry of entries){
+      if(entry.weekday!==day) continue;
+      for(const option of entry.options){
+        if(option.month!==target.month || option.day!==target.day) continue;
+        if(option.year && option.year!==target.year) continue;
+        if(entry.ambiguous && !neighborsProve(text,entries,entry,day,target)) continue;
+        return {closed:option.range===null,range:option.range};
+      }
     }
     return null;
   };
