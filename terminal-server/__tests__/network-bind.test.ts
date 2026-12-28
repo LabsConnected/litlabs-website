@@ -4,6 +4,7 @@ import {
   isRailwayRuntime,
   parseNetworkFlags,
   resolveBindHost,
+  resolveTerminalPorts,
 } from "../network-bind";
 
 const NO_TAILSCALE = () => null;
@@ -108,13 +109,13 @@ describe("resolveBindHost — LOCAL", () => {
 });
 
 describe("resolveBindHost — RAILWAY", () => {
-  it("Railway markers force 0.0.0.0 regardless of flags", () => {
+  it("Railway markers force dual-stack :: regardless of flags", () => {
     const result = resolveBindHost({
       argv: [],
       env: { RAILWAY_ENVIRONMENT_ID: "env_abc" },
       findTailscaleAddress: NO_TAILSCALE,
     });
-    expect(result).toEqual({ host: "0.0.0.0", reason: "railway", isRailway: true });
+    expect(result).toEqual({ host: "::", reason: "railway", isRailway: true });
   });
 
   it("Railway detection works for preview/staging environments (ID present, name is not production)", () => {
@@ -126,7 +127,7 @@ describe("resolveBindHost — RAILWAY", () => {
       },
       findTailscaleAddress: NO_TAILSCALE,
     });
-    expect(result.host).toBe("0.0.0.0");
+    expect(result.host).toBe("::");
     expect(result.isRailway).toBe(true);
   });
 
@@ -136,7 +137,7 @@ describe("resolveBindHost — RAILWAY", () => {
       env: { RAILWAY_SERVICE_ID: "svc_abc" },
       findTailscaleAddress: NO_TAILSCALE, // would normally throw — must never be reached
     });
-    expect(result).toEqual({ host: "0.0.0.0", reason: "railway", isRailway: true });
+    expect(result).toEqual({ host: "::", reason: "railway", isRailway: true });
   });
 
   it("Railway does not get 127.0.0.1", () => {
@@ -160,5 +161,34 @@ describe("findTailscaleAddress (real os.networkInterfaces(), environment-depende
     } else {
       expect(addr).toBeNull();
     }
+  });
+});
+
+describe("resolveTerminalPorts", () => {
+  it("Railway: TERMINAL_SERVER_PORT is primary and PORT stays public-health listener", () => {
+    expect(resolveTerminalPorts({
+      TERMINAL_SERVER_PORT: "4001",
+      PORT: "8080",
+      RAILWAY_ENVIRONMENT_ID: "env_staging",
+    })).toEqual({ primaryPort: 4001, publicPort: 8080 });
+  });
+
+  it("Railway: PORT is primary when no terminal port is configured", () => {
+    expect(resolveTerminalPorts({ PORT: "8080", RAILWAY_SERVICE_ID: "svc" }))
+      .toEqual({ primaryPort: 8080, publicPort: null });
+  });
+
+  it("local: terminal port wins without opening a second public listener", () => {
+    expect(resolveTerminalPorts({ TERMINAL_SERVER_PORT: "4001", PORT: "8080" }))
+      .toEqual({ primaryPort: 4001, publicPort: null });
+  });
+
+  it("defaults to 4001 and ignores invalid port values", () => {
+    expect(resolveTerminalPorts({})).toEqual({ primaryPort: 4001, publicPort: null });
+    expect(resolveTerminalPorts({
+      TERMINAL_SERVER_PORT: "not-a-port",
+      PORT: "8080",
+      RAILWAY_PROJECT_ID: "proj",
+    })).toEqual({ primaryPort: 8080, publicPort: null });
   });
 });

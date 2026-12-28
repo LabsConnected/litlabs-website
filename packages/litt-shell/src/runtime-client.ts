@@ -209,7 +209,9 @@ export class DesktopRuntimeClient {
   // Send a natural-language turn to the terminal-server LiTT runtime
   async sendMessage(turnId: string, message: string): Promise<void> {
     if (!this.socket || this._state !== "SHARED") return;
-    this.socket.emit("litt:chat", { turnId, message });
+    // Ack callback marks the turn in-flight so server shutdown can drain
+    // it gracefully instead of destroying the socket mid-stream.
+    this.socket.emit("litt:chat", { turnId, message }, () => {});
   }
 
   subscribeChatEvent(listener: (event: { type: string; turnId: string; text?: string; message?: string; usage?: { total_tokens: number }; timing?: { ttftMs: number; generationMs: number; totalMs: number } }) => void): () => void {
