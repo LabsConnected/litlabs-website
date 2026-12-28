@@ -1090,4 +1090,44 @@ describe("live-proof convergence Dec 26", () => {
     expect(out.toLowerCase()).toContain("closed on sunday");
     expect(out).not.toContain("9 a.m.");
   });
+
+  it("official Best Buy store page shapes verify Tuesday Dec 29", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const history = [
+      { role: "user" as const, content: "when does Best Buy open tomorrow" },
+      { role: "assistant" as const, content: "Which city or branch of Best Buy should I check for Tuesday, December 29, 2026? Hours vary by location, so I won't guess from another store." },
+    ];
+    const turn = resolveStoreHoursTurn("Muskegon", history, now, "America/Detroit");
+    if (!turn || turn.kind !== "search") throw new Error("expected search");
+    const officialTitle = "Best Buy in Muskegon, MI - 5425 Harvey St - Electronics, Appliances & More";
+    const officialUrl = "https://stores.bestbuy.com/mi/muskegon/5425-harvey-st-480.html";
+    // Dated list exactly as the official store page renders it:
+    // weekday and date concatenated, entries run together.
+    const dated = formatStoreHoursSearchResult(turn, [
+      { title: officialTitle, url: officialUrl, description: "Best Buy Muskegon 5425 Harvey St Muskegon, MI 49444 Store Hours MondayDec. 288:00 AM - 10:00 PMTuesdayDec. 2910:00 AM - 9:00 PMWednesdayDec. 3010:00 AM - 9:00 PM" },
+    ]);
+    expect(dated).toContain("10:00 AM - 9:00 PM");
+    expect(dated).toContain("Tuesday, December 29, 2026");
+    expect(dated).not.toContain("couldn't verify");
+    // Compact schema hours exactly as the official page emits them:
+    // grouped two-letter days, 24-hour ranges, no am/pm.
+    const compact = formatStoreHoursSearchResult(turn, [
+      { title: officialTitle, url: officialUrl, description: "Best Buy, 5425 Harvey St, Muskegon, MI 49444. Hours: Mo,Tu,We,Sa 10:00-21:00, Th 10:00-19:00, Fr,Su 10:00-20:00" },
+    ]);
+    expect(compact).toContain("10:00 AM - 9:00 PM");
+    expect(compact).toContain("Tuesday, December 29, 2026");
+    expect(compact).not.toContain("couldn't verify");
+    // A stale dated entry for a different Tuesday never verifies Dec 29.
+    const stale = formatStoreHoursSearchResult(turn, [
+      { title: officialTitle, url: officialUrl, description: "Best Buy Muskegon Store Hours MondayDec. 218:00 AM - 10:00 PMTuesdayDec. 228:00 AM - 10:00 PMWednesdayDec. 238:00 AM - 10:00 PM" },
+    ]);
+    expect(stale).toContain("couldn't verify");
+    // Geek Squad hours may vary from store hours: its page alone does
+    // not verify the store's Tuesday hours.
+    const geekSquad = formatStoreHoursSearchResult(turn, [
+      { title: "Geek Squad at Best Buy at 5425 Harvey St Muskegon, MI", url: "https://stores.bestbuy.com/en/mi/muskegon/5425-harvey-st-480/geeksquad.html", description: "Geek Squad Muskegon, MI Hours: Mo,Tu,We,Sa 10:00-21:00, Th 10:00-19:00, Fr,Su 10:00-20:00" },
+    ]);
+    expect(geekSquad).toContain("couldn't verify");
+  });
 });
