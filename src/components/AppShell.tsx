@@ -507,6 +507,29 @@ function MobileMainMenu({
   );
 }
 
+/**
+ * StudioHeaderCluster — notifications + owner + account, rendered
+ * INSIDE the Studio's own single header (prototype alignment,
+ * 2026-12-29). The app TopBar no longer stacks a second bar over
+ * Studio; its Studio-relevant controls live here so sign-out,
+ * notifications and the account menu stay reachable in the one
+ * merged header row.
+ */
+export function StudioHeaderCluster() {
+  const { resolvedColors, theme } = useTheme();
+  const systemPrefersDark = useSystemPrefersDark();
+  const effectiveDark =
+    theme.mode === "dark" || (theme.mode === "system" && systemPrefersDark);
+  const T = topBarColorsFor(resolvedColors, true, effectiveDark);
+  return (
+    <div className="flex shrink-0 items-center gap-1.5" data-testid="studio-header-cluster">
+      <NotificationsBell T={T} />
+      <OwnerTestModeIndicator placement="inline" />
+      <IdentityDock T={T} />
+    </div>
+  );
+}
+
 function TopBar() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -539,6 +562,12 @@ function TopBar() {
     getVisibleMainNav(),
     searchParams?.get("project"),
   );
+  // Merged single header (prototype, 2026-12-29): Studio renders ONE
+  // header row — CommandStudioHeader / MobileStudioTopBar carry the
+  // logo, project, status and StudioHeaderCluster (notifications,
+  // owner, account). This app bar steps aside entirely on Studio
+  // instead of stacking a second bar above it.
+  if (isStudio) return null;
   return (
     <header
       // Studio owns a viewport-locked, overflow-hidden layout. A sticky
@@ -710,7 +739,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className={isStudio ? "flex h-dvh flex-col overflow-hidden" : "flex min-h-dvh flex-col"}>
       {/* Top bar — wrapped in Suspense for useSearchParams SSG safety */}
-      <Suspense fallback={<div className="h-14 shrink-0" />}>
+      <Suspense fallback={isStudio ? null : <div className="h-14 shrink-0" />}>
         <TopBar />
       </Suspense>
       {/* Global LiTT floating entry removed app-wide (Larry, 2026-11-13):

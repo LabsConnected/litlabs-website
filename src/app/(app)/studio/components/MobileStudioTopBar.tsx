@@ -23,6 +23,8 @@
 
 import { useState } from "react";
 import { ChevronLeft, Menu, type LucideIcon } from "lucide-react";
+import { BrandLogo } from "@/components/branding/BrandLogo";
+import { StudioHeaderCluster } from "@/components/AppShell";
 import StudioProjectPicker from "./StudioProjectPicker";
 import StudioMenuSheet from "./StudioMenuSheet";
 
@@ -75,6 +77,14 @@ export interface MobileStudioTopBarProps {
    * the utility bar above the composer), and neither is Clear.
    */
   navItems?: MobileNavItem[];
+  /**
+   * Mobile left drawer (prototype, 2026-12-29): when provided, the
+   * hamburger sits at the LEFT and opens the drawer (projects,
+   * search, recent, Board tools) over a scrim, replacing the bottom
+   * menu sheet as the phone's navigation. The merged single header
+   * also carries the logo and account cluster in this row.
+   */
+  onOpenDrawer?: () => void;
 }
 
 const BAR_STYLE = {
@@ -97,6 +107,7 @@ export default function MobileStudioTopBar({
   panelTab,
   onPanelTabChange,
   navItems,
+  onOpenDrawer,
 }: MobileStudioTopBarProps) {
   const [navOpen, setNavOpen] = useState(false);
 
@@ -119,6 +130,26 @@ export default function MobileStudioTopBar({
           wrong bar one more up." It now renders in the AppShell
           top row (beside OWNER + avatar), which is the top of
           Studio on every route. This row is picker + hamburger. */}
+      {onOpenDrawer && (
+        <button
+          type="button"
+          onClick={onOpenDrawer}
+          className="relative grid min-h-11 min-w-11 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
+          style={{ color: "var(--text-secondary)" }}
+          aria-label="Open navigation"
+          aria-haspopup="dialog"
+          data-testid="mobile-studio-drawer-open"
+        >
+          <Menu size={20} className="pointer-events-none" aria-hidden />
+          {busy && (
+            <span className="absolute right-1.5 top-1.5 h-2 w-2 animate-pulse rounded-full" style={{ backgroundColor: "var(--litt-primary)" }} data-testid="mobile-menu-busy-dot" aria-hidden />
+          )}
+        </button>
+      )}
+      {/* The one logo, in the one merged header row. */}
+      <div className="shrink-0" data-testid="studio-header-logo">
+        <BrandLogo href="/studio" size={19} showText={false} variant="full" />
+      </div>
       {chatOpen ? (
         <div className="min-w-0 flex-1">
           <StudioProjectPicker
@@ -162,7 +193,8 @@ export default function MobileStudioTopBar({
           bar above the composer is the one phone New Chat. This
           supersedes Amendment 4, which had kept the pill here. */}
 
-      {(onOpenMenu || navItems) && (
+      <StudioHeaderCluster />
+      {!onOpenDrawer && (onOpenMenu || navItems) && (
         <button
           type="button"
           onClick={() => {
@@ -201,7 +233,7 @@ export default function MobileStudioTopBar({
           utility bar above the composer holds the one phone New
           Chat), and neither is Clear. The Chat tile keeps the old
           panel's one job: return the chat panel to its Chat tab. */}
-      {navItems && (
+      {!onOpenDrawer && navItems && (
         <StudioMenuSheet
           open={navOpen}
           onClose={() => setNavOpen(false)}

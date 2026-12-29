@@ -719,10 +719,14 @@ function CommandStudioContent() {
   // cap below so the chat/board split stays correct-by-construction
   // against the rail's now-permanent footprint, not by incidental
   // headroom. Kept in sync with --studio-nav-w in globals.css.
+  // Prototype split (2026-12-29): chat takes ~37% of the row, the
+  // Board the rest; chat never exceeds the 800px reading cap
+  // (--studio-composer-max-w) and never starves the Board below a
+  // usable panel at laptop widths. The divider still overrides.
   const [chatColumnWidth, setChatColumnWidth] = useState(() =>
     typeof window === "undefined"
-      ? 640
-      : Math.max(420, Math.min(640, window.innerWidth - 680 - RAIL_W)),
+      ? 520
+      : Math.max(360, Math.min(800, Math.round((window.innerWidth - RAIL_W) * 0.37))),
   );
   const preExpandChatWidthRef = useRef<number | null>(null);
   // Advanced workspace touches (Larry, 2026-12-25): the Board must
@@ -733,8 +737,21 @@ function CommandStudioContent() {
   // saved chat width are untouched, and each toggle restores exactly.
   const [studioLayoutMode, dispatchWorkspace] = useReducer(workspaceReducer, initialWorkspaceMode);
   const boardCollapsed = studioLayoutMode === "CHAT_ONLY";
+  // Front Board panel drives the pill tab strip's active tab.
+  const boardFrontPanelId = useBoardLayoutStore((s) => {
+    if (!userId) return null;
+    const scope = boardScopeKey(userId, boardScopeProjectId);
+    const panels = s.scopes[scope]?.panels;
+    if (!panels) return null;
+    const open = Object.values(panels).filter((p) => p.id !== "chat" && p.open && !p.minimized);
+    if (open.length === 0) return null;
+    return open.reduce((front, p) => (p.z > front.z ? p : front), open[0]).id;
+  });
   const previewFocus = studioLayoutMode === "TOOL_FOCUS";
   const [boardNarrowOpen, setBoardNarrowOpen] = useState(false);
+  // Mobile left drawer (prototype, 2026-12-29): projects / search /
+  // recent / Board tools over a scrim. Starts closed on every entry.
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   // Escape always gets Larry back to chat (2026-12-25: "I cant even
   // close or nothing"). Menus own Escape first; typing fields keep it.
   useEffect(() => {
@@ -1004,12 +1021,16 @@ function CommandStudioContent() {
     // pull the board sheet up over the chat the link named. A link
     // that names a real surface (?tool=preview, ?tool=code, …) pulls
     // the sheet up with that surface on it.
+    // Prototype discrepancy fix (2026-12-29): an explicit ?tool=
+    // link (tool=preview above all) OPENS that Board panel — the
+    // link named a surface, so the surface is what renders, split
+    // beside chat on desktop and as the full sheet on the phone.
+    // Only chat-equivalent entries (?tool=chat / ?tool=home) land
+    // chat-only. A plain returning load carries no tool surface
+    // after canonicalization to chat, so chat-first entry holds.
     summonBoardPanel(panelBySurface[surface], {
-      revealOnNarrow:
-        !isInitialToolLink && tool !== "chat" && tool !== "home",
-      // Chat-dominant landing: a returning ?tool= link readies the
-      // panel but chat keeps the screen until Larry summons it.
-      revealBoard: !isInitialToolLink && tool !== "chat" && tool !== "home",
+      revealOnNarrow: tool !== "chat" && tool !== "home",
+      revealBoard: tool !== "chat" && tool !== "home",
     });
   }, [studioShellActive, userId, boardProjectId, searchParams, summonBoardPanel]);
 
@@ -3902,6 +3923,34 @@ function CommandStudioContent() {
         // Names the target of zero-arg gates (project.deploy): the card's
         // structural subject uses the run's own project name verbatim.
         projectName={displayProjectName || undefined}
+        constraints={[
+          ...(displayProjectName
+            ? [{ label: "Project scope", detail: `Only ${displayProjectName} is touched by this gate.`, state: "held" as const }]
+            : []),
+          {
+            label: "Mode",
+            detail:
+              executionMode === "plan"
+                ? "PLAN mode: inspect and explain, no file changes."
+                : executionMode === "act"
+                  ? "ACT mode: writes require your approval."
+                  : "AUTO mode: LiTT chooses when to plan and when to act; deploy still requires you.",
+            state: "held" as const,
+          },
+          {
+            label: visiblePendingApproval.toolId === "project.deploy" ? "Publish gate" : "Approval gate",
+            detail:
+              visiblePendingApproval.toolId === "project.deploy"
+                ? "Nothing goes live until you approve this exact deploy."
+                : "This action does not run until you approve it.",
+            state: "waiting" as const,
+          },
+          {
+            label: "Conversation scope",
+            detail: "This gate belongs to this conversation only; other projects cannot approve it.",
+            state: "held" as const,
+          },
+        ]}
       />
     </div>
   ) : null;
@@ -5034,6 +5083,7 @@ function CommandStudioContent() {
               surfaceLabel={boardNarrowOpen ? "Board" : undefined}
               onBackToChat={() => setBoardNarrowOpen(false)}
               onOpenMenu={() => setBoardNarrowOpen(true)}
+              onOpenDrawer={() => setMobileDrawerOpen(true)}
               panelTab={phonePanelTab}
               onPanelTabChange={setPhonePanelTab}
               navItems={phoneNavItems}
@@ -5061,6 +5111,7 @@ function CommandStudioContent() {
             surfaceLabel={mobileSurfaceLabel}
             onBackToChat={openMobileChat}
             onOpenMenu={() => setMobileToolsOpen(true)}
+            onOpenDrawer={() => setMobileDrawerOpen(true)}
             busy={conversation.busy}
           />
           )
@@ -5196,6 +5247,35 @@ function CommandStudioContent() {
           onDeleteProject={handleDeleteProject}
           onNewChat={() => { void conversation.createConversation({ forceNew: true }); }}
           onSummonBoardPanel={summonBoardPanel}
+          recentConversations={conversation.conversations}
+          selectedConversationId={conversation.selectedConversationId}
+          onSelectConversation={handleSelectConversation}
+          onSummonTool={summonBoardPanel}
+        />
+        {/* Mobile left drawer — same nav IA over a scrim. */}
+        <CommandStudioNav
+          variant="drawer"
+          drawerOpen={mobileDrawerOpen}
+          onCloseDrawer={() => setMobileDrawerOpen(false)}
+          active={destination}
+          onSelect={setDestination}
+          onSelectMoreMode={setMoreMode}
+          onSelectStage={(stage) => {
+            setDestination("studio");
+            setStudioMode(stage);
+            summonBoardPanel(stage);
+          }}
+          projectId={boardProjectId}
+          projectName={displayProjectName}
+          onSelectProject={handleSelectProject}
+          onCreateProject={openProjectNameDialog}
+          onDeleteProject={handleDeleteProject}
+          onNewChat={() => { void conversation.createConversation({ forceNew: true }); }}
+          onSummonBoardPanel={summonBoardPanel}
+          recentConversations={conversation.conversations}
+          selectedConversationId={conversation.selectedConversationId}
+          onSelectConversation={handleSelectConversation}
+          onSummonTool={summonBoardPanel}
         />
         {viewportTier === null && destination === "studio" ? (
           // First paint before the viewport tier resolves (Studio
@@ -5333,7 +5413,7 @@ function CommandStudioContent() {
                     aria-orientation="vertical"
                     aria-label="Resize chat column"
                     aria-valuemin={320}
-                    aria-valuemax={900}
+                    aria-valuemax={800}
                     aria-valuenow={Math.round(chatColumnWidth)}
                     aria-valuetext={`${Math.round(chatColumnWidth)} pixels`}
                     tabIndex={boardCollapsed || previewFocus ? -1 : 0}
@@ -5349,7 +5429,7 @@ function CommandStudioContent() {
                       // effect and the divider feels dead (PR #1373).
                       const maxWidth = Math.max(
                         320,
-                        Math.min(900, Math.floor((window.innerWidth - RAIL_W) * 0.75)),
+                        Math.min(800, Math.floor((window.innerWidth - RAIL_W) * 0.75)),
                       );
                       const clampWidth = (w: number) =>
                         Math.min(maxWidth, Math.max(320, w));
@@ -5385,7 +5465,7 @@ function CommandStudioContent() {
                       if (boardCollapsed || previewFocus) return;
                       const maxWidth = Math.max(
                         320,
-                        Math.min(900, Math.floor((window.innerWidth - RAIL_W) * 0.75)),
+                        Math.min(800, Math.floor((window.innerWidth - RAIL_W) * 0.75)),
                       );
                       if (event.key === "ArrowLeft") {
                         event.preventDefault();
@@ -5430,14 +5510,9 @@ function CommandStudioContent() {
                       : undefined
                   }
                 >
-                  {!boardNarrow && (
-                    <div className="flex shrink-0 items-center justify-between border-b px-3 py-1.5" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-surface)" }}>
-                      <span className="text-[12px] font-bold uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>Board</span>
-                      <button type="button" data-testid="studio-board-hide" aria-label="Hide Board" className="flex min-h-9 items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[13px] font-bold shadow-sm hover:opacity-80" style={{ borderColor: "var(--studio-border-strong)", backgroundColor: "var(--studio-elevated)", color: "var(--text-primary)" }} onClick={() => dispatchWorkspace({ type: "CLOSE_TOOL" })}>
-                        <PanelRightClose size={14} aria-hidden /> Hide Board
-                      </button>
-                    </div>
-                  )}
+                  {/* Board title row merged into the pill tab strip
+                      below (prototype, 2026-12-29) — one chrome row,
+                      Hide Board rides at its right end. */}
                   {!boardNarrow && (
                     // Board tab strip (approved-redesign piece 6,
                     // 2026-12-27): the 7 real tools, horizontal, theme-
@@ -5452,19 +5527,27 @@ function CommandStudioContent() {
                     // not counted among the 7.
                     <div
                       data-testid="studio-board-rail"
+                      role="tablist"
                       aria-label="Board tools"
                       className="flex shrink-0 items-center gap-1 overflow-x-auto border-b px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
                       style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-surface)" }}
                     >
+                      <span className="shrink-0 px-1 text-[11px] font-black uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Board</span>
                       {BOARD_TOOLS.map(([id, Icon, label]) => (
                         <button
                           key={id}
                           type="button"
+                          role="tab"
+                          aria-selected={boardFrontPanelId === id}
                           data-testid={`studio-summon-${id}`}
                           aria-label={`Open ${label}`}
                           title={label}
-                          className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-bold transition-colors hover:bg-black/5"
-                          style={{ color: "var(--text-secondary)" }}
+                          className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12px] font-bold transition-colors hover:bg-black/5"
+                          style={
+                            boardFrontPanelId === id
+                              ? { backgroundColor: "var(--color-accent)", borderColor: "var(--color-accent)", color: "#fff" }
+                              : { color: "var(--text-secondary)", borderColor: "var(--studio-border)", backgroundColor: "var(--studio-elevated)" }
+                          }
                           onClick={() => summonBoardPanel(id)}
                         >
                           <Icon size={14} aria-hidden />
@@ -5484,6 +5567,9 @@ function CommandStudioContent() {
                       >
                         <Eye size={14} aria-hidden />
                         {previewFocus ? "Exit focus" : "Focus"}
+                      </button>
+                      <button type="button" data-testid="studio-board-hide" aria-label="Hide Board" className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12px] font-bold hover:opacity-80" style={{ borderColor: "var(--studio-border-strong)", backgroundColor: "var(--studio-elevated)", color: "var(--text-primary)" }} onClick={() => dispatchWorkspace({ type: "CLOSE_TOOL" })}>
+                        <PanelRightClose size={14} aria-hidden /> Hide Board
                       </button>
                     </div>
                   )}
@@ -5579,19 +5665,26 @@ function CommandStudioContent() {
                     // sheet at any phone width without wrapping.
                     <div
                       data-testid="studio-board-rail"
+                      role="tablist"
                       aria-label="Board tools"
-                      className="flex shrink-0 items-center gap-1 overflow-x-auto border-b px-2 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                      className="flex shrink-0 items-center gap-1 overflow-x-auto border-b px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
                       style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-surface)" }}
                     >
                       {BOARD_TOOLS.map(([id, Icon, label]) => (
                         <button
                           key={id}
                           type="button"
+                          role="tab"
+                          aria-selected={boardFrontPanelId === id}
                           data-testid={`studio-summon-${id}`}
                           aria-label={`Open ${label}`}
                           title={label}
-                          className="flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-bold"
-                          style={{ color: "var(--text-secondary)" }}
+                          className="flex min-h-9 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-bold"
+                          style={
+                            boardFrontPanelId === id
+                              ? { backgroundColor: "var(--color-accent)", borderColor: "var(--color-accent)", color: "#fff" }
+                              : { color: "var(--text-secondary)", borderColor: "var(--studio-border)", backgroundColor: "var(--studio-elevated)" }
+                          }
                           onClick={() => summonBoardPanel(id)}
                         >
                           <Icon size={13} aria-hidden />
@@ -5601,6 +5694,8 @@ function CommandStudioContent() {
                     </div>
                   )}
                   <StudioBoard
+                    singlePanel
+                    externalTabs
                     userId={userId}
                     projectId={boardScopeProjectId}
                     projectType={boardProjectType}

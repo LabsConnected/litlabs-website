@@ -898,3 +898,38 @@ describe("board toggle (legacy compat)", () => {
     expect(store.getState().enabledByUser[USER]).toBe(true);
   });
 });
+
+describe("StudioBoard single-panel prototype mode (2026-12-29)", () => {
+  it("one panel fills 100%, others stay mounted hidden, pill tabs switch", () => {
+    render(
+      <ThemeProvider>
+        <StudioBoard userId={USER} projectId={PROJECT} projectType="website" singlePanel />
+      </ThemeProvider>,
+    );
+    const preview = screen.getByTestId("board-panel-preview");
+    const files = screen.getByTestId("board-panel-files");
+    // Exactly one visible, filling the region (flex-1 stacked fill).
+    const isHidden = (el: HTMLElement) => el.className.split(" ").includes("hidden");
+    const visible = [preview, files].filter((el) => !isHidden(el));
+    expect(visible).toHaveLength(1);
+    expect(visible[0].className).toContain("flex-1");
+    expect(visible[0].className).toContain("w-full");
+    // Pill tab for the front panel is selected.
+    const frontId = visible[0].getAttribute("data-panel-id");
+    expect(screen.getByTestId(`board-summon-${frontId}`).getAttribute("aria-selected")).toBe("true");
+    // Switching tabs swaps the one visible panel; both stay mounted.
+    const otherId = frontId === "preview" ? "files" : "preview";
+    fireEvent.click(screen.getByTestId(`board-summon-${otherId}`));
+    expect(isHidden(screen.getByTestId(`board-panel-${otherId}`))).toBe(false);
+    expect(isHidden(screen.getByTestId(`board-panel-${frontId}`))).toBe(true);
+  });
+
+  it("externalTabs stands the floating toolbar down (host pill strip owns tabs)", () => {
+    render(
+      <ThemeProvider>
+        <StudioBoard userId={USER} projectId={PROJECT} projectType="website" singlePanel externalTabs />
+      </ThemeProvider>,
+    );
+    expect(screen.getByTestId("board-toolbar").className).toContain("hidden");
+  });
+});

@@ -55,6 +55,7 @@ import {
   Gamepad2,
   BarChart3,
   FileText,
+  MessageSquare,
 } from "lucide-react";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { useWallet } from "@/context/WalletContext";
@@ -88,6 +89,13 @@ export default function CommandStudioNav({
   onDeleteProject,
   onNewChat,
   onSummonBoardPanel,
+  variant = "rail",
+  drawerOpen = false,
+  onCloseDrawer,
+  recentConversations,
+  selectedConversationId,
+  onSelectConversation,
+  onSummonTool,
 }: {
   active: StudioDestination;
   onSelect: (dest: StudioDestination) => void;
@@ -106,7 +114,22 @@ export default function CommandStudioNav({
   /** Opens a Board panel (Browser/Terminal/Deploy) — the same
       summonBoardPanel the Board's own 7-tool strip calls. */
   onSummonBoardPanel?: (id: "browser" | "terminal" | "deploy") => void;
+  /**
+   * Mobile left drawer (prototype, 2026-12-29): the same nav IA —
+   * search, projects, recent conversations, Board tools, site —
+   * slides in from the left over a scrim instead of the old bottom
+   * menu sheet. Rail (desktop) is unchanged.
+   */
+  variant?: "rail" | "drawer";
+  drawerOpen?: boolean;
+  onCloseDrawer?: () => void;
+  recentConversations?: { id: string; title: string | null }[];
+  selectedConversationId?: string | null;
+  onSelectConversation?: (conversationId: string) => void;
+  /** Summon any of the 7 Board tools from the drawer. */
+  onSummonTool?: (id: "preview" | "media" | "files" | "code" | "browser" | "terminal" | "deploy" | "jobs") => void;
 }) {
+  const isDrawer = variant === "drawer";
   const [expanded, setExpanded] = useState(false);
   const [query, setQuery] = useState("");
   const { getToken } = useClerkAuth();
@@ -124,11 +147,20 @@ export default function CommandStudioNav({
   // all (hidden below lg — see the nav's className), so there is
   // nothing further to do for the phone half of that rule here.
   useEffect(() => {
+    if (isDrawer) { setExpanded(true); return; }
     try { setExpanded(window.localStorage.getItem("litt-studio-nav-expanded") === "1"); } catch {}
-  }, []);
+  }, [isDrawer]);
   useEffect(() => {
+    if (isDrawer) return;
     try { window.localStorage.setItem("litt-studio-nav-expanded", expanded ? "1" : "0"); } catch {}
-  }, [expanded]);
+  }, [expanded, isDrawer]);
+  // Drawer: Escape closes, like every other Studio surface.
+  useEffect(() => {
+    if (!isDrawer || !drawerOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onCloseDrawer?.(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isDrawer, drawerOpen, onCloseDrawer]);
 
   // Real project list — same GET /api/studio-projects endpoint
   // StudioProjectPicker already uses. Loaded once on mount and
@@ -175,8 +207,12 @@ export default function CommandStudioNav({
 
   const normalizedQuery = query.trim().toLowerCase();
   const visibleProjects = normalizedQuery
-    ? projects.filter((p) => p.name.toLowerCase().includes(normalizedQuery))
+    ? projects.filter((p) => displayProjectName(p.name).toLowerCase().includes(normalizedQuery))
     : projects;
+  const visibleRecent = (recentConversations ?? []).filter(
+    (c) => !normalizedQuery || (c.title ?? "").toLowerCase().includes(normalizedQuery),
+  ).slice(0, 8);
+  const closeAfter = (fn: () => void) => () => { fn(); if (isDrawer) onCloseDrawer?.(); };
 
   const handleDelete = async (project: SidebarProject) => {
     setDeletingId(project.id);
@@ -237,15 +273,26 @@ export default function CommandStudioNav({
     </button>
   );
 
-  return (
+  const nav = (
     <nav
       aria-label="Studio navigation"
       data-expanded={expanded || undefined}
-      className="hidden lg:flex h-full min-h-0 shrink-0 flex-col border-r transition-[width] duration-200"
+      data-testid={isDrawer ? "studio-mobile-drawer" : undefined}
+      role={isDrawer ? "dialog" : undefined}
+      aria-modal={isDrawer || undefined}
+      className={
+        isDrawer
+          ? "fixed inset-y-0 left-0 z-[10050] flex h-full w-[min(320px,86vw)] flex-col border-r shadow-2xl transition-transform duration-200"
+          : "hidden lg:flex h-full min-h-0 shrink-0 flex-col border-r transition-[width] duration-200"
+      }
       style={{
-        width: expanded ? "var(--studio-nav-w-expanded)" : "var(--studio-nav-w)",
+        ...(isDrawer
+          ? { transform: drawerOpen ? "translateX(0)" : "translateX(-105%)" }
+          : { width: expanded ? "var(--studio-nav-w-expanded)" : "var(--studio-nav-w)" }),
         backgroundColor: "var(--studio-surface)",
         borderRight: "1px solid var(--studio-border)",
+        paddingTop: isDrawer ? "env(safe-area-inset-top)" : undefined,
+        paddingBottom: isDrawer ? "env(safe-area-inset-bottom)" : undefined,
       }}
     >
       {!expanded ? (
@@ -270,14 +317,14 @@ export default function CommandStudioNav({
                 {projectName?.trim() ? displayProjectName(projectName) : "Projects and tools"}
               </div>
             </div>
-            <button type="button" data-testid="studio-nav-collapse" aria-label="Collapse navigation" onClick={() => setExpanded(false)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5" style={{ color: "var(--text-muted)" }}>
+            <button type="button" autoFocus={isDrawer || undefined} data-testid={isDrawer ? "studio-drawer-close" : "studio-nav-collapse"} aria-label={isDrawer ? "Close navigation" : "Collapse navigation"} onClick={() => (isDrawer ? onCloseDrawer?.() : setExpanded(false))} className="grid h-11 w-11 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 lg:h-8 lg:w-8" style={{ color: "var(--text-muted)" }}>
               <PanelLeftClose size={16} />
             </button>
           </div>
 
           <button
             type="button"
-            onClick={() => onNewChat?.()}
+            onClick={closeAfter(() => onNewChat?.())}
             data-testid="studio-nav-new-chat-expanded"
             className="mb-2 flex h-10 w-full shrink-0 items-center justify-center gap-2 rounded-xl text-[13px] font-bold text-white"
             style={{ background: "linear-gradient(135deg, var(--color-accent), #7c3aed)" }}
@@ -290,8 +337,8 @@ export default function CommandStudioNav({
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search projects…"
-              aria-label="Search projects"
+              placeholder="Search projects and chats…"
+              aria-label="Search projects and chats"
               data-testid="studio-nav-search-input"
               className="h-8 w-full rounded-lg border pl-7 pr-2 text-[12px] outline-none"
               style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-elevated)", color: "var(--text-primary)" }}
@@ -326,7 +373,7 @@ export default function CommandStudioNav({
                   <div key={project.id} className="group flex items-center gap-1 rounded-lg px-1 hover:bg-black/5">
                     <button
                       type="button"
-                      onClick={() => onSelectProject(project.id)}
+                      onClick={closeAfter(() => onSelectProject(project.id))}
                       data-testid={`studio-nav-project-${project.id}`}
                       className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 text-left text-[12px] font-bold"
                       style={{ color: project.id === projectId ? "var(--litt-primary)" : "var(--text-secondary)" }}
@@ -347,9 +394,59 @@ export default function CommandStudioNav({
               ))
             )}
             {onCreateProject && (
-              <button type="button" onClick={onCreateProject} data-testid="studio-nav-create-project" className="flex min-h-9 w-full items-center gap-2 rounded-lg px-1.5 text-left text-[12px] font-bold" style={{ color: "var(--litt-primary)" }}>
+              <button type="button" onClick={closeAfter(() => onCreateProject?.())} data-testid="studio-nav-create-project" className="flex min-h-9 w-full items-center gap-2 rounded-lg px-1.5 text-left text-[12px] font-bold" style={{ color: "var(--litt-primary)" }}>
                 <Plus size={13} /> New project
               </button>
+            )}
+
+            {visibleRecent.length > 0 && (
+              <>
+                <div className="mt-3 px-1 pb-1 text-[10px] font-black uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Recent</div>
+                {visibleRecent.map((conv) => (
+                  <button
+                    key={conv.id}
+                    type="button"
+                    onClick={closeAfter(() => onSelectConversation?.(conv.id))}
+                    data-testid={`studio-nav-recent-${conv.id}`}
+                    aria-current={conv.id === selectedConversationId || undefined}
+                    className="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-2 text-left text-[13px] font-bold hover:bg-black/5 lg:min-h-10"
+                    style={{ color: conv.id === selectedConversationId ? "var(--litt-primary)" : "var(--text-secondary)" }}
+                  >
+                    <MessageSquare size={15} className="shrink-0" />
+                    <span className="min-w-0 flex-1 truncate">{conv.title?.trim() ? displayProjectName(conv.title) : "Untitled conversation"}</span>
+                  </button>
+                ))}
+              </>
+            )}
+
+            {onSummonTool && (
+              <>
+                <div className="mt-3 px-1 pb-1 text-[10px] font-black uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Board tools</div>
+                <div className="grid grid-cols-2 gap-1.5 px-0.5">
+                  {([
+                    ["preview", Eye, "Preview"],
+                    ["media", ImageIcon, "Images"],
+                    ["files", FolderOpen, "Files"],
+                    ["code", Code2, "Code"],
+                    ["browser", Globe, "Browser"],
+                    ["terminal", Terminal, "Terminal"],
+                    ["deploy", Rocket, "Deploy"],
+                    ["jobs", Inbox, "Jobs"],
+                  ] as const).map(([id, Icon, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={closeAfter(() => onSummonTool(id))}
+                      data-testid={`studio-nav-tool-${id}`}
+                      className="flex min-h-11 items-center gap-2 rounded-full border px-3 text-left text-[12px] font-bold hover:bg-black/5"
+                      style={{ color: "var(--text-secondary)", borderColor: "var(--studio-border)", backgroundColor: "var(--studio-elevated)" }}
+                    >
+                      <Icon size={14} className="shrink-0" />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </>
             )}
 
             <div className="mt-3 px-1 pb-1 text-[10px] font-black uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Workspace</div>
@@ -362,7 +459,7 @@ export default function CommandStudioNav({
               <button
                 key={stage}
                 type="button"
-                onClick={() => onSelectStage(stage)}
+                onClick={closeAfter(() => onSelectStage(stage))}
                 data-testid={`studio-nav-stage-${stage}`}
                 className="flex h-10 w-full items-center gap-2.5 rounded-xl px-2 text-left text-[13px] font-bold hover:bg-black/5"
                 style={{ color: "var(--text-secondary)" }}
@@ -469,6 +566,20 @@ export default function CommandStudioNav({
           own section now, matching the prototype (collapsed carries
           no destination list at all, just the 3 icons + settings). */}
     </nav>
+  );
+  if (!isDrawer) return nav;
+  if (!drawerOpen) return null;
+  return (
+    <>
+      <button
+        type="button"
+        aria-label="Close navigation"
+        data-testid="studio-drawer-scrim"
+        className="fixed inset-0 z-[10049] bg-black/55"
+        onClick={() => onCloseDrawer?.()}
+      />
+      {nav}
+    </>
   );
 }
 

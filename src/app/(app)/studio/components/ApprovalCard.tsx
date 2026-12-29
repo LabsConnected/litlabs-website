@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Lock, ShieldCheck } from "lucide-react";
 import { customerToolLabel } from "../stores/useExecutionStore";
 
 /* ── Types ────────────────────────────────────────────────────────── */
@@ -63,6 +63,22 @@ export interface ApprovalCardProps {
    * subject falls back to "this project" — the card never invents a name.
    */
   projectName?: string;
+  /**
+   * Constraint ledger (prototype trust surface, 2026-12-29): the real
+   * guardrails in force for THIS gate, supplied by the rendering
+   * surface from live state (mode, project scope, publish gate).
+   * The card renders exactly what it is given — it never invents a
+   * constraint. When absent, the ledger derives only from props the
+   * card already holds (deploy gate, mode, project, paused run).
+   */
+  constraints?: ApprovalConstraint[];
+}
+
+export interface ApprovalConstraint {
+  label: string;
+  detail: string;
+  /** held = enforced now; waiting = enforced once decided. */
+  state: "held" | "waiting";
 }
 
 /* ── Helpers ──────────────────────────────────────────────────────── */
@@ -533,6 +549,7 @@ export function ApprovalCard({
   onRetry,
   mode,
   projectName,
+  constraints,
 }: ApprovalCardProps) {
   // FR-091: plain words, never the raw tool id (code.writeFile).
   const toolLabel = customerToolLabel(approval.toolId);
@@ -583,6 +600,57 @@ export function ApprovalCard({
       : `${executingSeconds}s`;
   const showButtons = !autoApproved && onResolve != null && phase !== "failed";
   const buttonsDisabled = phase === "submitting" || phase === "executing";
+
+  // Constraint ledger rows: caller-supplied live guardrails first;
+  // otherwise only facts this card already holds. No invented rows.
+  const ledger: ApprovalConstraint[] =
+    constraints && constraints.length > 0
+      ? constraints
+      : [
+          ...(projectName
+            ? [{ label: "Project scope", detail: `Only ${projectName} is touched by this gate.`, state: "held" as const }]
+            : []),
+          ...(mode
+            ? [{ label: "Mode", detail: `${mode.toUpperCase()} mode is in effect for this run.`, state: "held" as const }]
+            : []),
+          {
+            label: isDeploy ? "Publish gate" : "Approval gate",
+            detail: isDeploy
+              ? "Nothing goes live until you approve this exact deploy."
+              : "This action does not run until you approve it.",
+            state: "waiting" as const,
+          },
+          ...(approval.pausedRunId
+            ? [{ label: "Paused run", detail: `Run ${approval.pausedRunId.slice(0, 8)} is paused, not running, while you decide.`, state: "held" as const }]
+            : []),
+        ];
+  // Failure timeline: where this gate is in its lifecycle, so a
+  // failure shows what already happened and that retry resumes the
+  // same paused run instead of starting over.
+  const timeline: { label: string; state: "done" | "current" | "todo" | "failed" }[] =
+    phase === "failed"
+      ? [
+          { label: "Waiting for your decision", state: "done" },
+          { label: expired ? "Gate expired" : "Decision did not land", state: "failed" },
+          { label: expired ? "Request a fresh gate" : "Retry resumes the same paused run", state: "current" },
+        ]
+      : phase === "executing"
+        ? [
+            { label: "Waiting for your decision", state: "done" },
+            { label: "Decision recorded", state: "done" },
+            { label: "Running the approved action", state: "current" },
+          ]
+        : phase === "submitting"
+          ? [
+              { label: "Waiting for your decision", state: "done" },
+              { label: "Sending your decision", state: "current" },
+              { label: "Running the approved action", state: "todo" },
+            ]
+          : [
+              { label: "Waiting for your decision", state: "current" },
+              { label: "Decision recorded", state: "todo" },
+              { label: "Running the approved action", state: "todo" },
+            ];
 
   const borderColor = isDeploy ? "#ef444480" : "#e3b34140";
   const backgroundColor = isDeploy ? "#ef44440d" : "#e3b34108";
@@ -859,6 +927,47 @@ export function ApprovalCard({
           )}
         </div>
       )}
+
+      {/* Constraint ledger — the guardrails holding this gate. */}
+      <div
+        data-testid="approval-constraint-ledger"
+        className="mb-2 rounded-lg border px-2 py-1.5"
+        style={{ borderColor: "rgba(255,255,255,0.08)", backgroundColor: "rgba(255,255,255,0.03)" }}
+      >
+        <div className="flex items-center gap-1.5 pb-1 text-[11px] font-black uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
+          <ShieldCheck size={12} aria-hidden /> Constraints holding
+        </div>
+        <ul className="grid gap-1">
+          {ledger.map((row) => (
+            <li key={row.label} className="flex items-start gap-1.5 text-[12px] leading-snug" style={{ color: "var(--text-secondary)" }}>
+              {row.state === "held" ? (
+                <CheckCircle2 size={13} className="mt-0.5 shrink-0" style={{ color: "var(--litt-primary)" }} aria-hidden />
+              ) : (
+                <Lock size={13} className="mt-0.5 shrink-0" style={{ color: accentColor }} aria-hidden />
+              )}
+              <span><span className="font-bold">{row.label}:</span> {row.detail}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      {/* Gate timeline — waiting / decided / running, or the failure
+          path with its resume step named. */}
+      <ol data-testid="approval-timeline" aria-label="Approval progress" className="mb-2 grid gap-1">
+        {timeline.map((step) => (
+          <li
+            key={step.label}
+            data-state={step.state}
+            className="flex items-center gap-1.5 text-[12px] leading-snug"
+            style={{ color: step.state === "failed" ? "#fca5a5" : step.state === "current" ? "var(--text-primary)" : "var(--text-muted)" }}
+          >
+            <span aria-hidden className="grid h-4 w-4 shrink-0 place-items-center rounded-full border text-[9px] font-black" style={{ borderColor: "rgba(255,255,255,0.16)" }}>
+              {step.state === "done" ? "✓" : step.state === "failed" ? "!" : step.state === "current" ? "•" : ""}
+            </span>
+            <span className={step.state === "current" ? "font-bold" : undefined}>{step.label}</span>
+          </li>
+        ))}
+      </ol>
 
       {/* Status line — submitting / executing / failed */}
       {phase === "submitting" && (

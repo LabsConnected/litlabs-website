@@ -82,7 +82,7 @@ export default function StudioWelcome({ onQuickAction, onJustChat }: StudioWelco
   })();
 
   const quickActionClass =
-    "flex items-center gap-2 rounded-full border px-4 py-2 text-[13px] font-bold transition active:scale-95 hover:bg-black/5";
+    "flex min-h-11 items-center justify-center gap-2 rounded-2xl border px-4 py-2.5 text-[13px] font-bold transition active:scale-95 hover:bg-black/5";
   const quickActionStyle = {
     borderColor: "var(--studio-border-strong)",
     color: "var(--text-primary)",
@@ -99,10 +99,10 @@ export default function StudioWelcome({ onQuickAction, onJustChat }: StudioWelco
         className="mt-5 text-[22px] font-black leading-tight"
         style={{ color: "var(--text-main, var(--text-primary))" }}
       >
-        {name ? `Hi, ${name}` : "Welcome"}
+        What do you want to create?
       </h1>
-      <p className="mt-1 text-[14px]" style={{ color: "var(--text-muted)" }}>
-        What are we working on today?
+      <p className="mt-1 max-w-md text-[14px] leading-6" style={{ color: "var(--text-muted)" }}>
+        {name ? `Hi, ${name}. ` : ""}Talk to LiTT naturally, then open the Board when you need a preview, image, file, or code.
       </p>
 
       {continueHref && restore && (
@@ -119,7 +119,7 @@ export default function StudioWelcome({ onQuickAction, onJustChat }: StudioWelco
         </Link>
       )}
 
-      <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+      <div className="mt-6 grid w-full max-w-md grid-cols-2 gap-2" data-testid="studio-welcome-hero-chips">
         <button
           type="button"
           data-testid="studio-welcome-action-website"
