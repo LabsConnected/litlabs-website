@@ -65,9 +65,11 @@ function makeDb() {
           }
           return Promise.resolve({ data: null, error: null });
         },
-        // updateMessageStatus awaits the chain itself.
-        then(resolve: (value: { data: null; error: typeof updateError }) => void) {
-          resolve({ data: null, error: updateError });
+        // updateMessageStatus awaits the chain itself; PostgREST
+        // .update().select("id") returns the updated rows, and the
+        // service now requires a row back (no row = false success).
+        then(resolve: (value: { data: Array<{ id: string }> | null; error: typeof updateError }) => void) {
+          resolve({ data: updateError ? null : [{ id: "msg-1" }], error: updateError });
         },
       };
       return chain;

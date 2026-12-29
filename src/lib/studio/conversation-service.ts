@@ -14,6 +14,7 @@ import {
   legacyGetActiveAssistantMessage,
 } from "@/lib/brain/legacy-tenant-store";
 import { resolveProject } from "./project-resolver";
+import { MAX_MESSAGE_SOURCES, sourceUrlDedupeKey } from "@/lib/litt-intelligence/search-sources";
 import type { TenantQueryBuilder } from "@/lib/brain/tenant-isolation";
 import type { Conversation, ConversationMessage, AgentSlug, AgentMode, MessageStatus, MessageSource } from "./types";
 
@@ -69,12 +70,37 @@ interface DbMessage {
 function sanitizeMessageSources(value: unknown): MessageSource[] | null {
   if (!Array.isArray(value)) return null;
   const sources: MessageSource[] = [];
+  const seen = new Set<string>();
   for (const entry of value) {
     if (!entry || typeof entry !== "object") continue;
-    const { title, url } = entry as { title?: unknown; url?: unknown };
-    if (typeof title === "string" && typeof url === "string" && url) {
-      sources.push({ title, url });
-    }
+    const { title, url, imageUrl, imageAlt, imageCredit } = entry as {
+      title?: unknown;
+      url?: unknown;
+      imageUrl?: unknown;
+      imageAlt?: unknown;
+      imageCredit?: unknown;
+    };
+    if (typeof title !== "string" || typeof url !== "string" || !url) continue;
+    // Only linkable http(s) sources survive a reload, duplicates of
+    // the same page collapse (tracking params / trailing slash /
+    // www spelling), and the list caps at the same five the live
+    // turn showed — stored jsonb must not resurrect a longer or
+    // duplicated Sources list than the answer ever carried.
+    const key = sourceUrlDedupeKey(url);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    sources.push({
+      title,
+      url,
+      ...(typeof imageUrl === "string" && imageUrl.startsWith("https://")
+        ? {
+            imageUrl,
+            ...(typeof imageAlt === "string" ? { imageAlt } : {}),
+            ...(typeof imageCredit === "string" ? { imageCredit } : {}),
+          }
+        : {}),
+    });
+    if (sources.length >= MAX_MESSAGE_SOURCES) break;
   }
   return sources.length > 0 ? sources : null;
 }
@@ -378,17 +404,50 @@ export async function archiveConversation(
     updated_at: new Date().toISOString(),
   };
   const archiveViaRpc = await legacyUpdateConversation(supabaseAdmin, ownerId, conversationId, patch);
-  if (archiveViaRpc.handled) return !archiveViaRpc.error;
-  const { error } = await supabaseAdmin
+  // No matching row returns an empty set with NO error — that is a
+  // failed archive, never a success.
+  if (archiveViaRpc.handled) return !archiveViaRpc.error && archiveViaRpc.data != null;
+  const { data, error } = await supabaseAdmin
     .from("studio_conversations")
     .update({
       archived_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     })
     .eq("id", conversationId)
-    .eq("owner_id", ownerId);
+    .eq("owner_id", ownerId)
+    .select("id");
 
-  return !error;
+  return !error && Array.isArray(data) && data.length > 0;
+}
+
+async function getMessageByClientRequestId(
+  ownerId: string,
+  conversationId: string,
+  clientRequestId: string,
+): Promise<ConversationMessage | null> {
+  const existingViaRpc = await legacyGetMessageByClientRequest(
+    supabaseAdmin,
+    ownerId,
+    conversationId,
+    clientRequestId,
+  );
+  if (existingViaRpc.handled) {
+    if (!existingViaRpc.error && existingViaRpc.data) {
+      return mapMessage(existingViaRpc.data as unknown as DbMessage);
+    }
+    return null;
+  }
+  const { data: existing } = await supabaseAdmin
+    .from("studio_conversation_messages")
+    .select("*")
+    .eq("owner_id", ownerId)
+    .eq("conversation_id", conversationId)
+    .eq("client_request_id", clientRequestId)
+    .limit(1);
+  if (existing && existing.length > 0) {
+    return mapMessage(existing[0] as DbMessage);
+  }
+  return null;
 }
 
 /**
@@ -415,30 +474,29 @@ export async function insertMessage(
 ): Promise<{ message: ConversationMessage | null; duplicate: boolean; error?: string }> {
   // Check for existing message with same client_request_id (idempotency)
   if (message.clientRequestId) {
-    const existingViaRpc = await legacyGetMessageByClientRequest(
-      supabaseAdmin,
+    const existing = await getMessageByClientRequestId(
       message.ownerId,
       message.conversationId,
       message.clientRequestId,
     );
-    if (existingViaRpc.handled) {
-      if (!existingViaRpc.error && existingViaRpc.data) {
-        return { message: mapMessage(existingViaRpc.data as unknown as DbMessage), duplicate: true };
-      }
-    } else {
-      const { data: existing } = await supabaseAdmin
-        .from("studio_conversation_messages")
-        .select("*")
-        .eq("owner_id", message.ownerId)
-        .eq("conversation_id", message.conversationId)
-        .eq("client_request_id", message.clientRequestId)
-        .limit(1);
-
-      if (existing && existing.length > 0) {
-        return { message: mapMessage(existing[0] as DbMessage), duplicate: true };
-      }
-    }
+    if (existing) return { message: existing, duplicate: true };
   }
+
+  // A concurrent send with the same client_request_id can win the
+  // unique index between the check above and the insert below. The
+  // loser's 23505 is a duplicate, not a failure: resolve it to the
+  // winner's row so retries reconcile instead of erroring.
+  const resolveUniqueViolation = async (
+    error: { code?: string; message?: string } | null | undefined,
+  ): Promise<{ message: ConversationMessage; duplicate: true } | null> => {
+    if (!message.clientRequestId || error?.code !== "23505") return null;
+    const winner = await getMessageByClientRequestId(
+      message.ownerId,
+      message.conversationId,
+      message.clientRequestId,
+    );
+    return winner ? { message: winner, duplicate: true } : null;
+  };
 
   const insertPayload: Record<string, unknown> = {
     conversation_id: message.conversationId,
@@ -474,6 +532,8 @@ export async function insertMessage(
   const insertViaRpc = await legacyInsertMessage(supabaseAdmin, message.ownerId, insertPayload);
   if (insertViaRpc.handled) {
     if (insertViaRpc.error || !insertViaRpc.data) {
+      const duplicate = await resolveUniqueViolation(insertViaRpc.error);
+      if (duplicate) return duplicate;
       const errMsg = insertViaRpc.error?.message || "Unknown error";
       console.error("[conversation-service] insertMessage failed:", errMsg);
       return { message: null, duplicate: false, error: errMsg };
@@ -510,6 +570,8 @@ export async function insertMessage(
       .single();
 
     if (fbError || !fbData) {
+      const duplicate = await resolveUniqueViolation(fbError);
+      if (duplicate) return duplicate;
       const errMsg = fbError?.message || error.message;
       console.error("[conversation-service] insertMessage fallback failed:", errMsg);
       return { message: null, duplicate: false, error: errMsg };
@@ -518,6 +580,8 @@ export async function insertMessage(
   }
 
   if (error || !data) {
+    const duplicate = await resolveUniqueViolation(error);
+    if (duplicate) return duplicate;
     const errMsg = error?.message || "Unknown error";
     console.error("[conversation-service] insertMessage failed:", errMsg);
     return { message: null, duplicate: false, error: errMsg };
@@ -599,35 +663,40 @@ export async function updateMessageStatus(
   if (content !== undefined) updateData.content = content;
   if (sources !== undefined) updateData.sources = sources;
 
+  // brain_update_message returns the updated row count; 0 with no
+  // error means the write matched nothing and must not read as a
+  // landed completion.
   const updateViaRpc = await legacyUpdateMessage(supabaseAdmin, ownerId, messageId, updateData);
   if (updateViaRpc.handled) {
     if (updateViaRpc.error && updateViaRpc.error.code === "42703" && updateData.sources !== undefined) {
       const fallbackData = { ...updateData };
       delete fallbackData.sources;
       const retry = await legacyUpdateMessage(supabaseAdmin, ownerId, messageId, fallbackData);
-      if (retry.handled) return !retry.error;
+      if (retry.handled) return !retry.error && Number(retry.data ?? 0) > 0;
     }
-    return !updateViaRpc.error;
+    return !updateViaRpc.error && Number(updateViaRpc.data ?? 0) > 0;
   }
 
-  const { error } = await supabaseAdmin
+  const { data, error } = await supabaseAdmin
     .from("studio_conversation_messages")
     .update(updateData)
     .eq("id", messageId)
-    .eq("owner_id", ownerId);
+    .eq("owner_id", ownerId)
+    .select("id");
 
   if (error && error.code === "42703" && updateData.sources !== undefined) {
     const fallbackData = { ...updateData };
     delete fallbackData.sources;
-    const { error: fallbackError } = await supabaseAdmin
+    const { data: fallbackDataRows, error: fallbackError } = await supabaseAdmin
       .from("studio_conversation_messages")
       .update(fallbackData)
       .eq("id", messageId)
-      .eq("owner_id", ownerId);
-    return !fallbackError;
+      .eq("owner_id", ownerId)
+      .select("id");
+    return !fallbackError && Array.isArray(fallbackDataRows) && fallbackDataRows.length > 0;
   }
 
-  return !error;
+  return !error && Array.isArray(data) && data.length > 0;
 }
 
 /**
@@ -655,15 +724,16 @@ export async function touchStreamingMessage(
     { updated_at: new Date().toISOString() },
     "streaming",
   );
-  if (touchViaRpc.handled) return !touchViaRpc.error;
-  const { error } = await supabaseAdmin
+  if (touchViaRpc.handled) return !touchViaRpc.error && Number(touchViaRpc.data ?? 0) > 0;
+  const { data, error } = await supabaseAdmin
     .from("studio_conversation_messages")
     .update({ updated_at: new Date().toISOString() })
     .eq("id", messageId)
     .eq("owner_id", ownerId)
-    .eq("status", "streaming");
+    .eq("status", "streaming")
+    .select("id");
 
-  return !error;
+  return !error && Array.isArray(data) && data.length > 0;
 }
 
 /**
@@ -747,7 +817,10 @@ export async function updateConversationFields(
   opts: { expectedRevision?: number | null; matchRevision?: number | null } = {},
 ): Promise<boolean> {
   const viaRpc = await legacyUpdateConversation(client, ownerId, conversationId, patch, opts);
-  if (viaRpc.handled) return !viaRpc.error;
+  // Empty set + no error = revision mismatch or no such conversation.
+  // Reporting success there is how a project rebind "landed" while
+  // the conversation stayed bound to the old project.
+  if (viaRpc.handled) return !viaRpc.error && viaRpc.data != null;
   if (!client || typeof (client as { from?: unknown }).from !== "function") return false;
   let query = (client as { from: (table: string) => TenantQueryBuilder })
     .from("studio_conversations")
@@ -756,6 +829,6 @@ export async function updateConversationFields(
     .eq("owner_id", ownerId);
   if (opts.expectedRevision != null) query = query.eq("revision", opts.expectedRevision);
   if (opts.matchRevision != null) query = query.eq("revision", opts.matchRevision);
-  const { error } = await query;
-  return !error;
+  const { data, error } = await query.select("id");
+  return !error && Array.isArray(data) && data.length > 0;
 }

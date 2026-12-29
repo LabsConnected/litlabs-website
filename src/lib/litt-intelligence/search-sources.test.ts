@@ -127,6 +127,24 @@ describe("sourcesFromToolResult", () => {
     expect(sourcesFromToolResult(result)).toEqual([]);
   });
 
+  it("collapses same-page variants so distinct sources keep their slots", () => {
+    const result = braveRawResult();
+    const raw = result.raw as { data: { results: unknown[] } };
+    raw.data.results = [
+      { title: "Official store", url: "https://www.bestbuy.com/store/muskegon", description: "" },
+      { title: "Official with tracking", url: "https://bestbuy.com/store/muskegon/?utm_source=chat#hours", description: "" },
+      { title: "Script link", url: "javascript:alert(1)", description: "" },
+      { title: "Distinct page", url: "https://www.bestbuy.com/store/muskegon/geek-squad", description: "" },
+      { title: "Distinct query", url: "https://example.org/search?q=hours", description: "" },
+      { title: "Same query, tracking added", url: "https://example.org/search?utm_medium=x&q=hours", description: "" },
+    ];
+    expect(sourcesFromToolResult(result)).toEqual([
+      { title: "Official store", url: "https://www.bestbuy.com/store/muskegon" },
+      { title: "Distinct page", url: "https://www.bestbuy.com/store/muskegon/geek-squad" },
+      { title: "Distinct query", url: "https://example.org/search?q=hours" },
+    ]);
+  });
+
   it("returns no sources for non-search tools and missing raw payloads", () => {
     const weather = {
       executed: true,
