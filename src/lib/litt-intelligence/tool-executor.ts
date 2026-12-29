@@ -1307,7 +1307,7 @@ const STORE_CITY_REPLY_NON_CITY_PHRASES = new Set([
 // with no place yet, never a city ("Target", "Walmart").
 const STORE_KNOWN_BUSINESS_NAMES = new Set([
   "best buy","geek squad","target","walmart","costco","kroger","meijer","home depot","lowe's","lowes",
-  "amazon","google","apple","microsoft","walgreens","cvs","rite aid","dollar general",
+  "amazon","google","apple","microsoft","walgreens","cvs","cvs pharmacy","discount tire","olive garden","rite aid","dollar general",
   "family dollar","dollar tree","aldi","trader joe's","whole foods","safeway","publix",
   "mcdonald's","mcdonalds","starbucks","subway","domino's","pizza hut","taco bell","wendy's","burger king",
   "jack in the box",
@@ -1645,7 +1645,14 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     // the store itself ("NAPA Auto Parts", "Advance Auto Parts"),
     // and treating it as a department discarded the store's own
     // opening schedule.
-    const askedDept=turn.business.trim().toLowerCase()
+    // A department word completing a brand name is the store
+    // itself, not a department inside another store: "Discount
+    // Tire", "Olive Garden", and "CVS Pharmacy" ask for the
+    // store's schedule (CVS store hours, not the pharmacy
+    // counter's), exactly like "NAPA Auto Parts".
+    const brandDeptNames=new Set(["discount tire","olive garden","cvs pharmacy"]);
+    const askedDept=brandDeptNames.has(turn.business.trim().toLowerCase()) ? undefined
+      : turn.business.trim().toLowerCase()
       .match(/\b(auto care center|auto center|tire center|garden center|photo center|vision center|optical center|health clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto)(?:\s+department)?$/)?.[1];
     if(askedDept && !askedGeekSquad){
       // Walmart names the department both ways: an "auto care
@@ -1703,7 +1710,22 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     // evidence. Bare "auto" is excluded: it rides inside store
     // names ("NAPA Auto Parts") that are the store itself.
     const deptPageRe=/\b(auto care center|auto center|tire center|garden center|photo center|vision center|optical center|health clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire)\b/i;
-    if(deptPageRe.test(r.title) || deptPageRe.test(r.url.replace(/[-_]+/g," "))){
+    // A department word inside the asked brand ("Discount Tire",
+    // "Olive Garden", "CVS Pharmacy") or inside the place city
+    // ("Garden Grove") does not make this a department page:
+    // strip those phrases before testing, or the store's own
+    // schedule is discarded as a department's. A genuine
+    // department riding after the chain ("Walmart pharmacy",
+    // ".../garden-center") survives the strip and still labels.
+    const stripBrandPlace=(s:string)=>{
+      let out=s.replace(/[-_]+/g," ");
+      for(const phrase of [turn.business, turn.place.split(",")[0]]){
+        const p=phrase.trim().toLowerCase();
+        if(p) out=out.replace(new RegExp(`\\b${p.replace(/[.*+?^${}()|[\]\\]/g,"\\$&").replace(/\s+/g,"\\s+")}\\b`,"gi")," ");
+      }
+      return out;
+    };
+    if(deptPageRe.test(stripBrandPlace(r.title)) || deptPageRe.test(stripBrandPlace(r.url))){
       const mainStoreSegments=labeledSegments.filter(x=>x.label==="store").map(x=>x.seg);
       return mainStoreSegments.length ? `${r.title} ${mainStoreSegments.join(". ")}` : null;
     }

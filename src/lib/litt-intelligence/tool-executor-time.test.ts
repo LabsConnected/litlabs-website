@@ -2425,4 +2425,44 @@ describe("live-proof convergence Dec 26", () => {
     ];
     for (const [q, r, expected] of cases) expect.soft(formatStoreHoursSearchResult(ask(q), [r]), q).toContain(expected);
   });
+
+  it("review matrix: Garden Grove city and brand department traps", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const ask = (q: string) => { const t = resolveStoreHoursTurn(q, [], now, "America/Detroit"); if (!t || t.kind !== "search") throw new Error(q); return t; };
+    const cases: Array<[string, {title:string;url:string;description:string}, string]> = [
+      // Garden Grove is the city, never a garden department.
+      ["when does Best Buy in Garden Grove open tomorrow?",
+        { title: "Best Buy Garden Grove, CA", url: "https://stores.bestbuy.com/ca/garden-grove/123.html", description: "Best Buy Garden Grove, California. Store Hours: Tuesday: 10:00 AM - 9:00 PM" },
+        "10:00 AM - 9:00 PM"],
+      ["Best Buy Garden Grove hours tomorrow",
+        { title: "Best Buy Garden Grove, CA", url: "https://stores.bestbuy.com/ca/garden-grove/123.html", description: "Best Buy Garden Grove, California Tuesday: 10:00 AM - 9:00 PM" },
+        "10:00 AM - 9:00 PM"],
+      ["when does Walmart in Garden Grove open tomorrow?",
+        { title: "Walmart Garden Grove, CA", url: "https://www.walmart.com/store/123-garden-grove-ca", description: "Walmart Garden Grove, California Store Hours: Tuesday: 6:00 AM - 11:00 PM Garden Center Hours: Tuesday: 7:00 AM - 8:00 PM" },
+        "6:00 AM - 11:00 PM"],
+      // Department words inside brand names are the store itself.
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { title: "Discount Tire Muskegon, MI", url: "https://www.discounttire.com/store/mi/muskegon/s/123", description: "Discount Tire Muskegon, Michigan. Store Hours: Tuesday: 8:00 AM - 6:00 PM" },
+        "8:00 AM - 6:00 PM"],
+      ["when does Olive Garden in Muskegon open tomorrow?",
+        { title: "Olive Garden Muskegon, MI", url: "https://www.olivegarden.com/locations/mi/muskegon/123", description: "Olive Garden Muskegon, Michigan Tuesday: 11:00 AM - 10:00 PM" },
+        "11:00 AM - 10:00 PM"],
+      ["when does CVS Pharmacy in Muskegon open tomorrow?",
+        { title: "CVS Pharmacy Muskegon, MI", url: "https://www.cvs.com/store-locator/muskegon-mi", description: "CVS Pharmacy Muskegon, Michigan Store Hours: Tuesday: 8:00 AM - 10:00 PM Pharmacy Hours: Tuesday: 9:00 AM - 7:00 PM" },
+        "8:00 AM - 10:00 PM"],
+      // Genuine departments still read only their own schedule.
+      ["when does Walmart garden center in Muskegon open tomorrow?",
+        { title: "Walmart Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi", description: "Walmart Muskegon, Michigan Store Hours: Tuesday: 6:00 AM - 11:00 PM Garden Center Hours: Tuesday: 7:00 AM - 8:00 PM" },
+        "7:00 AM - 8:00 PM"],
+      ["when does Walmart tire center in Muskegon open tomorrow?",
+        { title: "Walmart Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi", description: "Walmart Muskegon, Michigan Store Hours: Tuesday: 6:00 AM - 11:00 PM" },
+        "couldn't verify"],
+    ];
+    for (const [q, r, expected] of cases) expect.soft(formatStoreHoursSearchResult(ask(q), [r]), q).toContain(expected);
+    expect.soft(ask("when does Best Buy in Garden Grove open tomorrow?").place).toContain("Garden Grove");
+    expect.soft(ask("when does Discount Tire in Muskegon open tomorrow?").business.toLowerCase()).toContain("discount tire");
+    expect.soft(ask("when does Olive Garden in Muskegon open tomorrow?").business.toLowerCase()).toContain("olive garden");
+    expect.soft(ask("when does CVS Pharmacy in Muskegon open tomorrow?").business.toLowerCase()).toContain("cvs pharmacy");
+  });
 });
