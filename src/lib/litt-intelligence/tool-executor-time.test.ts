@@ -2341,4 +2341,47 @@ describe("live-proof convergence Dec 26", () => {
     ];
     for (const [q, r, expected] of cases) expect.soft(formatStoreHoursSearchResult(ask(q), [r]), q).toContain(expected);
   });
+
+  it("review matrix: Walmart auto care center is a department ask", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const ask = (q: string) => { const t = resolveStoreHoursTurn(q, [], now, "America/Detroit"); if (!t || t.kind !== "search") throw new Error(q); return t; };
+    const wm = { title: "Walmart Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi" };
+    const cases: Array<[string, {title:string;url:string;description:string}, string]> = [
+      // The main store's schedule alone never verifies the
+      // auto care center, in any casing or phrasing.
+      ["when does Walmart auto care center in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Tuesday: 6:00 AM - 11:00 PM" },
+        "couldn't verify"],
+      ["when does walmart auto care center in muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Store Hours: Tuesday: 6:00 AM - 11:00 PM" },
+        "couldn't verify"],
+      ["what are the hours for Walmart auto care center in Muskegon tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Store Hours: Tuesday: 6:00 AM - 11:00 PM" },
+        "couldn't verify"],
+      // Its own schedule beside the store's verifies, whichever
+      // heading the snippet uses for the department.
+      ["when does Walmart auto care center in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Store Hours: Tuesday: 6:00 AM - 11:00 PM Auto Care Center Hours: Tuesday: 7:00 AM - 7:00 PM" },
+        "7:00 AM - 7:00 PM"],
+      ["when does Walmart auto care center in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Auto Center Hours: Tuesday: 7:00 AM - 7:00 PM Store Hours: Tuesday: 6:00 AM - 11:00 PM" },
+        "7:00 AM - 7:00 PM"],
+      // The department's own page verifies from its schedule.
+      ["when does Walmart auto care center in Muskegon open tomorrow?",
+        { title: "Walmart Auto Care Center in Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi/auto-care-center", description: "Walmart Auto Care Center Muskegon, Michigan Tuesday: 7:00 AM - 7:00 PM" },
+        "7:00 AM - 7:00 PM"],
+      // The disclaimer alone is not department evidence, and it
+      // does not poison the main store's own schedule.
+      ["when does Walmart auto care center in Muskegon open tomorrow?",
+        { ...wm, description: "Auto Care Center hours may vary from store hours Walmart Muskegon, Michigan Tuesday: 6:00 AM - 11:00 PM" },
+        "couldn't verify"],
+      ["when does Walmart in Muskegon open tomorrow?",
+        { ...wm, description: "Auto Care Center hours may vary from store hours Walmart Muskegon, Michigan Tuesday: 6:00 AM - 11:00 PM" },
+        "6:00 AM - 11:00 PM"],
+    ];
+    for (const [q, r, expected] of cases) expect.soft(formatStoreHoursSearchResult(ask(q), [r]), q).toContain(expected);
+    // The extracted business keeps the whole department name.
+    expect.soft(ask("when does Walmart auto care center in Muskegon open tomorrow?").business.toLowerCase()).toContain("auto care center");
+  });
 });

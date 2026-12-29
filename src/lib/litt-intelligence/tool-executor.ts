@@ -927,7 +927,7 @@ const STORE_TEMPORAL_ADVERB_WORDS = new Set([
 // Departments ride after a chain name in any casing and are part
 // of the asked business: "walmart pharmacy" is not the main store.
 const STORE_DEPARTMENT_PHRASES = [
-  "auto center","tire center","garden center","photo center","vision center","health clinic",
+  "auto care center","auto center","tire center","garden center","photo center","vision center","health clinic",
   "pharmacy","optical","vision","clinic","bakery","deli","salon","bank","fuel","garden","photo","tire","auto",
 ];
 function departmentSuffixAfter(text: string, place?: string | null): string {
@@ -1513,7 +1513,10 @@ export function resolveStoreHoursTurn(message: string, history: ConversationTurn
 
 export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:"search"}>, results: Array<{title:string;url:string;description:string}>): string {
   const norm=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g," ").trim().split(" ").map(w=>({avenue:"ave",street:"st",road:"rd",boulevard:"blvd",drive:"dr",lane:"ln",court:"ct",parkway:"pkwy"} as Record<string,string>)[w] ?? w).join(" ");
-  const businessTokens=norm(turn.business).split(" ").filter(t=>t.length>2);
+  // "Auto care center" evidence may name the department "Auto
+  // Center": the care token must not filter that result out.
+  const businessTokens=norm(turn.business).split(" ").filter(t=>t.length>2)
+    .filter((t,i,all)=>!(t==="care" && all[i-1]==="auto" && all[i+1]==="center"));
   const placeParts=turn.place.split(",").map(x=>x.trim());
   const city=placeParts[0].toLowerCase();
   const stateRaw=placeParts[1] ?? "";
@@ -1582,7 +1585,7 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     // despite the official dated list riding in the same result.
     // Strip the disclaimer wherever it rides; a real Geek Squad
     // schedule elsewhere in the snippet is untouched.
-    const description=r.description.replace(/\b(?:geek\s*squad(?:\u00ae)?|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto|holiday|department)\s+hours?\s+(?:may\s+)?(?:vary|differ)(?:\s+from\s+(?:the\s+)?store(?:'s)?(?:\s+hours?)?|\s+by\s+(?:location|store|branch))?\.?/gi," ");
+    const description=r.description.replace(/\b(?:geek\s*squad(?:\u00ae)?|auto\s+care\s+center|auto\s+center|tire\s+center|garden\s+center|photo\s+center|vision\s+center|optical\s+center|health\s+clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto|holiday|department)\s+hours?\s+(?:may\s+)?(?:vary|differ)(?:\s+from\s+(?:the\s+)?store(?:'s)?(?:\s+hours?)?|\s+by\s+(?:location|store|branch))?\.?/gi," ");
     const rawSegments=description.split(new RegExp(`(?<=[.!?])\\s+(?=[A-Z])|\\s*[;|]\\s*|,\\s+(?=(?:geek\\s*squad|best\\s*buy|main\\s+store\\s+hours|store hours)\\b)|(?<!\\bmain|\\bgeek\\s+squad(?:\\s+department)?(?:['’]s)?|\\bbest\\s*buy)\\s+(?=(?:main\\s+store|store)\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:geek\\s+squad(?:['’]s)?\\s+(?:department\\s+)?(?:store\\s+)?|best\\s*buy\\s+(?:store\\s+)?)hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:best\\s*buy|geek\\s*squad)(?:\\s+in)?(?:\\s+(?!services?\\b|repairs?\\b|support\\b|available\\b|during\\b)[A-Z][\\w.'-]*){1,4}(?:,\\s*[A-Z][\\w.'-]*)?\\s+store\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))`,"i")).filter(Boolean);
     // An owner-and-city heading is one segment whole: "Best Buy
     // Muskegon, Michigan Store Hours: Tuesday: ..." on the Geek
@@ -1643,9 +1646,14 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     // and treating it as a department discarded the store's own
     // opening schedule.
     const askedDept=turn.business.trim().toLowerCase()
-      .match(/\b(auto center|tire center|garden center|photo center|vision center|optical center|health clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto)(?:\s+department)?$/)?.[1];
+      .match(/\b(auto care center|auto center|tire center|garden center|photo center|vision center|optical center|health clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto)(?:\s+department)?$/)?.[1];
     if(askedDept && !askedGeekSquad){
-      const deptRe=new RegExp(`\\b${askedDept.replace(/\s+/g,"\\s+")}\\b`,"i");
+      // Walmart names the department both ways: an "auto care
+      // center" ask reads an "Auto Center Hours" heading and the
+      // reverse, never the main store's schedule.
+      const deptRe=/^auto (?:care )?center$/.test(askedDept)
+        ? /\bauto\s+(?:care\s+)?center\b/i
+        : new RegExp(`\\b${askedDept.replace(/\s+/g,"\\s+")}\\b`,"i");
       // A segment carrying the store schedule before the
       // department heading ("Store Hours: Tuesday: 6-11 Auto
       // Center Hours: Tuesday: 7-7") reads from the department
