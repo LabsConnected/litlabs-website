@@ -1666,7 +1666,11 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
           || /\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*[-–]/i.test(before)
           ? seg.slice(idx) : seg;
       };
-      if(deptRe.test(r.title) || deptRe.test(r.url)){
+      // URL slugs hyphenate the department (".../auto-care-center",
+      // ".../vision-center"): normalize separators or a generic
+      // title leaves the department's own page unrecognized and
+      // its schedule discarded.
+      if(deptRe.test(r.title) || deptRe.test(r.url.replace(/[-_]+/g," "))){
         const own=labeledSegments.filter(x=>x.label!=="store").map(x=>deptSlice(x.seg));
         return own.length ? `${r.title} ${own.join(". ")}` : null;
       }
@@ -1691,6 +1695,18 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     // even when its snippet carries a store-hours label: the dated
     // list on that page is the department's schedule.
     if(titleGeek || urlGeek) return null;
+    // Same rule for other departments: a generic-titled page whose
+    // URL slug names the department (".../auto-care-center",
+    // ".../pharmacy") carries that department's unlabeled
+    // schedule, not the main store's. Only an explicitly
+    // main-store-labeled segment riding on the page is store
+    // evidence. Bare "auto" is excluded: it rides inside store
+    // names ("NAPA Auto Parts") that are the store itself.
+    const deptPageRe=/\b(auto care center|auto center|tire center|garden center|photo center|vision center|optical center|health clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire)\b/i;
+    if(deptPageRe.test(r.title) || deptPageRe.test(r.url.replace(/[-_]+/g," "))){
+      const mainStoreSegments=labeledSegments.filter(x=>x.label==="store").map(x=>x.seg);
+      return mainStoreSegments.length ? `${r.title} ${mainStoreSegments.join(". ")}` : null;
+    }
     const storeSegments=labeledSegments.filter(x=>x.label!=="geek").map(x=>x.seg);
     return storeSegments.length ? `${r.title} ${storeSegments.join(". ")}` : null;
   };
