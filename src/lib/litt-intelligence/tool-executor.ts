@@ -1884,8 +1884,12 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
       // a genuine name resets a competing continuation, and a
       // competing name claims the unlabeled schedule after it.
       if(item.chainAmbiguous || item.chainLast==="competing"){ currentLabel="competing"; currentDeptName=null; }
-      else if(item.chainLast==="genuine"){ currentLabel="store"; currentDeptName=null; }
       else if(label===null){ currentLabel=null; currentDeptName=null; }
+      // An explicit department heading after the chain name
+      // ("Discount Tire Muskegon, Michigan Auto Center Hours:
+      // Monday: ...; Tuesday: ...") owns its continuations;
+      // the genuine chain name must not relabel them as the
+      // main store's hours.
       else if(lastDept && lastDept.index>storeIdx && lastDept.index>geekIdx){ currentLabel="dept"; currentDeptName=lastDept.name; }
       // "Geek Squad Muskegon, MI Store Hours: Tuesday: ..."
       // heads the department list: the store heading inside a
@@ -1894,6 +1898,7 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
       else if(label==="geek" && geekIdx>=0
         && (storeIdx<0 || !/\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*[-–]|\bclosed\b/i.test(seg.slice(geekIdx,storeIdx)))){ currentLabel="geek"; currentDeptName=null; }
       else if(geekIdx>storeIdx && geekIdx>=0){ currentLabel="geek"; currentDeptName=null; }
+      else if(item.chainLast==="genuine"){ currentLabel="store"; currentDeptName=null; }
       else if(label==="store" || hasExplicitStoreOwner(seg)){ currentLabel="store"; currentDeptName=null; }
       else { currentLabel=label; currentDeptName=label==="dept" ? deptName : null; }
     }

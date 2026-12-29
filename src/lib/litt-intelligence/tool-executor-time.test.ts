@@ -2785,4 +2785,60 @@ describe("live-proof convergence Dec 26", () => {
     ];
     for (const [q, r, expected] of cases) expect.soft(formatStoreHoursSearchResult(ask(q), [r]), `${q} :: ${r.description}`).toContain(expected);
   });
+
+  it("auto center heading ownership matrix", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const ask = (q: string) => { const t = resolveStoreHoursTurn(q, [], now, "America/Detroit"); if (!t || t.kind !== "search") throw new Error(q); return t; };
+    const dt = { title: "Discount Tire Muskegon, MI", url: "https://www.discounttire.com/store/mi/muskegon/s/123" };
+    const mavis = { title: "Mavis Discount Tire Muskegon, MI", url: "https://www.mavistire.com/store/muskegon-mi" };
+    const wm = { title: "Walmart Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi" };
+    const cases: Array<[string, {title:string;url:string;description:string}, string]> = [
+      // Review case: a department heading after the chain name
+      // owns its continuations; the chain name alone must not
+      // relabel them as main-store hours.
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { ...dt, description: "Discount Tire Muskegon, Michigan Auto Center Hours: Monday: 9:00 AM - 7:00 PM; Tuesday: 9:00 AM - 7:00 PM" },
+        "couldn't verify"],
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { ...dt, description: "Discount Tire Muskegon, Michigan Auto Care Center Hours: Monday: 9:00 AM - 7:00 PM; Tuesday: 9:00 AM - 7:00 PM" },
+        "couldn't verify"],
+      ["when does Mavis Discount Tire in Muskegon open tomorrow?",
+        { ...mavis, description: "Mavis Discount Tire Muskegon, Michigan Auto Center Hours: Monday: 9:00 AM - 7:00 PM; Tuesday: 9:00 AM - 7:00 PM" },
+        "couldn't verify"],
+      // Genuine chain continuations and explicit store headings
+      // still verify the store.
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { ...dt, description: "Discount Tire Muskegon, Michigan; Monday: 8:00 AM - 6:00 PM; Tuesday: 8:00 AM - 6:00 PM" },
+        "8:00 AM - 6:00 PM"],
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { ...dt, description: "Discount Tire Muskegon, Michigan Store Hours: Monday: 8:00 AM - 6:00 PM; Tuesday: 8:00 AM - 6:00 PM" },
+        "8:00 AM - 6:00 PM"],
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { ...dt, description: "Discount Tire Muskegon, Michigan Tire Center Hours: Monday: 8:00 AM - 6:00 PM; Tuesday: 8:00 AM - 6:00 PM" },
+        "8:00 AM - 6:00 PM"],
+      // Mixed headings: continuations follow the last heading.
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { ...dt, description: "Discount Tire Muskegon, Michigan Store Hours: Monday: 8:00 AM - 6:00 PM Auto Center Hours: Monday: 9:00 AM - 7:00 PM; Tuesday: 9:00 AM - 7:00 PM" },
+        "couldn't verify"],
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { ...dt, description: "Discount Tire Muskegon, Michigan Auto Center Hours: Monday: 9:00 AM - 7:00 PM Store Hours: Monday: 8:00 AM - 6:00 PM; Tuesday: 8:00 AM - 6:00 PM" },
+        "8:00 AM - 6:00 PM"],
+      // The same heading answers a department ask, never the
+      // main store, in either order.
+      ["when does Walmart auto center in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Auto Center Hours: Monday: 7:00 AM - 7:00 PM; Tuesday: 7:00 AM - 7:00 PM Store Hours: Monday: 6:00 AM - 11:00 PM; Tuesday: 6:00 AM - 11:00 PM" },
+        "7:00 AM - 7:00 PM"],
+      ["when does Walmart in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Auto Center Hours: Monday: 7:00 AM - 7:00 PM; Tuesday: 7:00 AM - 7:00 PM Store Hours: Monday: 6:00 AM - 11:00 PM; Tuesday: 6:00 AM - 11:00 PM" },
+        "6:00 AM - 11:00 PM"],
+      ["when does Walmart auto care center in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Store Hours: Monday: 6:00 AM - 11:00 PM; Tuesday: 6:00 AM - 11:00 PM Auto Center Hours: Monday: 7:00 AM - 7:00 PM; Tuesday: 7:00 AM - 7:00 PM" },
+        "7:00 AM - 7:00 PM"],
+      ["when does Walmart in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Auto Center Hours: Monday: 7:00 AM - 7:00 PM; Tuesday: 7:00 AM - 7:00 PM" },
+        "couldn't verify"],
+    ];
+    for (const [q, r, expected] of cases) expect.soft(formatStoreHoursSearchResult(ask(q), [r]), `${q} :: ${r.description}`).toContain(expected);
+  });
 });
