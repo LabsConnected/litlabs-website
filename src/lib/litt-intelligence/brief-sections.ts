@@ -54,10 +54,17 @@ const NONE: BriefSections = {
  */
 export function sectionsFromBrief(text: string): BriefSections {
   if (!text) return { ...NONE };
-  const t = text.toLowerCase();
+  // Explicit negations are not requests (2026-12-29 qualification:
+  // "no services, no booking, no contact form" read as requesting all
+  // three). Strip each negated clause before testing, clause-local
+  // like the build-ask gate, so a later positive clause still counts.
+  const t = text
+    .toLowerCase()
+    .replace(/\b(?:no|not|never|without|don'?t|do not|doesn'?t|does not)\b[^.!?;,]*/g, " ");
   return {
     services: /\bservices?\b/.test(t),
-    about: /\babout(\s+us)?\b/.test(t),
+    // "a website about astronomy" names a topic, not an About section.
+    about: /\babout[\s-]+(?:us|section|page)\b/.test(t),
     gallery: /\bgallery\b|\bphotos?\b|\bpictures?\b/.test(t),
     hours: /\bhours?\b|\bopening times?\b/.test(t),
     booking: /\bbooking\b|\bbook\s+(a|an|online)\b|\bappointments?\b|\breservations?\b/.test(t),

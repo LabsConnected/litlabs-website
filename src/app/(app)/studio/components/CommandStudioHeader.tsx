@@ -6,6 +6,8 @@ import { createPortal } from "react-dom";
 import { useWallet } from "@/context/WalletContext";
 import { getWalletDisplay, type WalletDisplay } from "@/lib/wallet-display";
 import StudioProjectPicker from "./StudioProjectPicker";
+import { BrandLogo } from "@/components/branding/BrandLogo";
+import { StudioHeaderCluster } from "@/components/AppShell";
 import {
   useStudioModelStore,
   type ProviderHealth,
@@ -301,13 +303,12 @@ export default function CommandStudioHeader({
       }}
       data-testid="studio-header"
     >
-      {/* Brand */}
-      {/* No brand block in the project header (Larry's directive,
-          2026-11-10): the bar is his projects and the repo workspace
-          status — the app-level top bar above carries the brand.
-          The Global LiTT header entry was removed 2026-11-13 (Larry):
-          the persistent left chat already covers that role. The
-          Global LiTT backend, routes, and overlay are untouched. */}
+      {/* Brand — merged single header (prototype, 2026-12-29): the
+          app top bar no longer stacks above Studio, so the one logo
+          lives here, top-left, exactly once. */}
+      <div className="shrink-0" data-testid="studio-header-logo">
+        <BrandLogo href="/studio" size={22} showText={false} variant="full" />
+      </div>
       <StudioProjectPicker
         projectId={capabilities.projectId}
         projectName={capabilities.projectName}
@@ -544,6 +545,9 @@ export default function CommandStudioHeader({
       >
         <MoreHorizontal size={15} />
       </button>
+      {/* Notifications + owner + account — merged in from the retired
+          second app bar so nothing was lost in the merge. */}
+      <StudioHeaderCluster />
       {overflowOpen && overflowRect &&
         createPortal(
           <OverflowMenu

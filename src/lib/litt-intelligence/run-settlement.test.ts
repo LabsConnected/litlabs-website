@@ -195,3 +195,40 @@ describe("settleRunOutcome — milestone-aware settlement (coordination fix)", (
     expect(reason).toBe(`first line ${"x".repeat(400)} and the final word matters.`);
   });
 });
+
+
+describe("settleRunOutcome — 2026-12-29 qualification false success", () => {
+  it("a failed mutating call with no landed mutation settles failed", () => {
+    const s = settleRunOutcome({
+      cancelled: false,
+      toolCalls: [{ toolId: "site.compose", success: false, summary: "write failed", mutating: true }],
+      qualityVerdictOk: null,
+    });
+    expect(s.outcome).toBe("failed");
+  });
+
+  it("a landed mutation after a failure still settles completed", () => {
+    const s = settleRunOutcome({
+      cancelled: false,
+      toolCalls: [
+        { toolId: "site.compose", success: false, summary: "write failed", mutating: true },
+        { toolId: "files.write", success: true, summary: "index.html written", mutating: true, persisted: true },
+      ],
+      qualityVerdictOk: null,
+      workspaceChange: { status: "changed" as const },
+    });
+    expect(s.outcome).toBe("completed");
+  });
+
+  it("persisted:false defeats the completed-with-warning upgrade", () => {
+    const s = settleRunOutcome({
+      cancelled: false,
+      toolCalls: [{ toolId: "site.compose", success: true, summary: "composed", mutating: true, persisted: false }],
+      qualityVerdictOk: null,
+      workspaceChange: { status: "unknown" as const },
+      modelFailed: "routes failed",
+    });
+    expect(s.outcome).toBe("failed");
+    expect(s.completedWithWarning).toBeUndefined();
+  });
+});

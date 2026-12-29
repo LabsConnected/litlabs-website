@@ -45,3 +45,19 @@ describe("sectionsFromBrief", () => {
     expect(briefRequestsAnySection("")).toBe(false);
   });
 });
+
+
+describe("sectionsFromBrief — 2026-12-29 qualification negations", () => {
+  it("refused sections are not requested sections", () => {
+    const s = sectionsFromBrief("A website, not a business: no services, no booking, no contact form, no pricing.");
+    expect(s.services).toBe(false);
+    expect(s.booking).toBe(false);
+    expect(s.contact).toBe(false);
+    expect(s.pricing).toBe(false);
+  });
+
+  it("a topic is not an About section; a named About section still counts", () => {
+    expect(sectionsFromBrief("Build a website about backyard astronomy").about).toBe(false);
+    expect(sectionsFromBrief("Build a website with an about section").about).toBe(true);
+  });
+});

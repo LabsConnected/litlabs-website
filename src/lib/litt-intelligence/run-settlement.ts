@@ -85,6 +85,8 @@ export interface RunSettlementToolCall {
    * live publish).
    */
   bounced?: boolean;
+  /** Read-back evidence: false = the claimed write did not persist. */
+  persisted?: boolean;
 }
 
 export interface RunSettlementInput {
@@ -237,7 +239,9 @@ export function primaryFailureReason(
 
 /** The run's requested work is done: a mutation landed and the gate passed. */
 export function deliverableSucceeded(input: RunSettlementInput): boolean {
-  const mutationLanded = input.toolCalls.some((c) => c.success && c.mutating);
+  const mutationLanded = input.toolCalls.some(
+    (c) => c.success && c.mutating && c.persisted !== false,
+  );
   if (!mutationLanded) return false;
   // A verified-unchanged workspace contradicts the success flags: the
   // claimed mutation never persisted, so "complete" would be a false claim.
@@ -301,6 +305,17 @@ export function settleRunOutcome(input: RunSettlementInput): RunSettlement {
     };
   }
   if (input.modelFailed || input.failedHonestly) {
+    return { outcome: "failed", failureContributors };
+  }
+  // A mutating call that failed (not bounced) with no landed mutation
+  // is work that did not happen; settling completed over it is the
+  // false-success report (2026-12-29 qualification). A later landed
+  // mutation recovers it; non-mutating failures stay contributors on
+  // an otherwise completed conversational run.
+  const mutatingFailure = input.toolCalls.some(
+    (c) => !c.success && c.mutating && c.bounced !== true,
+  );
+  if (mutatingFailure && !deliverableSucceeded(input)) {
     return { outcome: "failed", failureContributors };
   }
   return { outcome: "completed", failureContributors };

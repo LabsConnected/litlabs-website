@@ -238,7 +238,7 @@ export default function BoardChatPanel({
               data-testid="board-chat-progress"
               role="status"
               className="mx-2 mb-2 flex shrink-0 items-center gap-2 rounded-xl border px-3 py-2"
-              style={{ borderColor: tokens.border, backgroundColor: tokens.surfaceElevated }}
+              style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-elevated)" }}
             >
               <LoaderCircle
                 size={14}
@@ -255,7 +255,7 @@ export default function BoardChatPanel({
           {showResultCard && (
             <div
               className="mx-2 mb-2 shrink-0 rounded-xl border p-3"
-              style={{ borderColor: tokens.border, backgroundColor: tokens.surfaceElevated }}
+              style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-elevated)" }}
               data-testid="board-chat-result-card"
             >
               <div className="flex items-center gap-2">

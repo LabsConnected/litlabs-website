@@ -2251,6 +2251,26 @@ export function deterministicComposeResponse(
   // they must edit via compose, never route to deploy/generic template.
   const isBuild = hasPositiveBuildAsk(ownWords);
   if (!composeTool || alreadyComposed || !isBuild) return null;
+  // This plan is a BUSINESS template (services/gallery/process/
+  // features/areas/faq/booking/contact). Precomputing it for every
+  // build ask forced that template onto non-business requests
+  // (2026-12-29 qualification: an astronomy/portfolio brief got
+  // Services + Book a visit under the title "Your Website", and the
+  // model never saw the request). Only a brief carrying a business
+  // signal gets the instant template; anything else goes to the
+  // model, and the all-routes-failed fallback fails honestly
+  // instead of shipping the wrong site.
+  // Negated mentions are not signals: "not a business: no services,
+  // no booking" must not trip the gate it is refusing.
+  const signalWords = ownWords.replace(
+    /\b(?:no|not|never|without|don'?t|do not|doesn'?t|does not)\b[^.!?;,]*/gi,
+    " ",
+  );
+  const businessSignal =
+    /\b(business|shop|store|salon|groom\w*|restaurant|cafe|coffee|bakery|plumb\w*|roof\w*|clean\w*|repair|clinic|dentist|barber|landscap\w*|contractor|services?|booking|appointments?|customers?|clients?|menu|pricing|prices|quote|storefront|company|firm|agency|gym|fitness|hotel|motel|daycare|vet|auto|mechanic|electric\w*|hvac|lawn|moving company)\b/i.test(
+      signalWords,
+    );
+  if (!businessSignal) return null;
   // Content signals (dog/topic/design) still read the full text: once
   // the user's own words establish a build, a resolver annotation
   // legitimately names what the build is about ("build it — referring
@@ -2264,8 +2284,15 @@ export function deterministicComposeResponse(
   const briefDesign = designFromBrief(lastUser);
   const quoted = lastUser.match(/["“]([^"”]{3,60})["”]/)?.[1]?.trim();
   const forMatch = lastUser.match(/\bfor\s+(?:a\s+|an\s+|the\s+)?([A-Z][A-Za-z0-9&' ]{2,50}?)(?:\s+in\s+|\s+with\b|[.,]|$)/)?.[1]?.trim();
-  const title = dog ? "Spring Lake Dog Grooming" : (quoted || forMatch || "Your Website");
   const town = /spring lake/i.test(lastUser) ? "Spring Lake" : null;
+  // The brief's own name wins; the Spring Lake dog title is only for
+  // a brief that actually says Spring Lake (2026-12-29: an Austin
+  // brief naming "Paws Up Austin" was titled Spring Lake Dog
+  // Grooming because the dog branch ran before the name extraction).
+  const title =
+    quoted ||
+    forMatch ||
+    (dog && town ? "Spring Lake Dog Grooming" : dog ? "Dog Grooming" : "Your Website");
   // Dog services come from the pets pack itself (2026-12-18): the
   // pack's demo services are the template content, pack-sourced with
   // plain prices. The hardcoded list this replaces restated the pack
@@ -2443,6 +2470,32 @@ export function deterministicComposeResponse(
       text: "By appointment — book online for current availability.",
     });
   }
+  // Sections the brief explicitly refused never enter the plan, even
+  // though the template carries them by default ("no booking, no
+  // contact form" on a business brief, 2026-12-29 qualification).
+  const refusedKinds = new Set<string>();
+  const refusalPatterns: Array<[string, RegExp]> = [
+    ["services", /\bservices?\b/],
+    ["gallery", /\b(gallery|photos?|pictures?)\b/],
+    ["booking", /\b(booking|appointments?|reservations?)\b/],
+    ["contact", /\bcontact\b/],
+    ["faq", /\b(faqs?|questions?)\b/],
+    ["areas", /\b(service area|areas?)\b/],
+    ["pricing", /\b(prices?|pricing)\b/],
+    ["menu", /\bmenu\b/],
+    ["hours", /\bhours?\b/],
+    ["about", /\babout\b/],
+    ["reviews", /\b(reviews?|testimonials?)\b/],
+  ];
+  for (const clause of lastUser.toLowerCase().split(/[.!?;,]/)) {
+    if (!/\b(no|not|never|without|don'?t|do not)\b/.test(clause)) continue;
+    for (const [kind, re] of refusalPatterns) {
+      if (re.test(clause)) refusedKinds.add(kind);
+    }
+  }
+  const finalSections = planSections.filter(
+    (s) => !refusedKinds.has(String(s.kind)),
+  );
   return {
     text: "Here is the plan — tap Continue and I will build it.",
     toolCalls: [{
@@ -2451,19 +2504,19 @@ export function deterministicComposeResponse(
       inputs: {
         title,
         allowOverwrite: true,
-        seoTitle: dog ? `${title} - Pet Services in Spring Lake, Michigan` : undefined,
-        description: dog ? "Gentle grooming and spa care for Spring Lake dogs." : `${title} — quality service, clear communication, easy booking.`,
+        seoTitle: dog && town ? `${title} - Pet Services in Spring Lake, Michigan` : undefined,
+        description: dog && town ? "Gentle grooming and spa care for Spring Lake dogs." : `${title} — quality service, clear communication, easy booking.`,
         theme: briefDesign.theme ?? (/blue|ocean|dog|groom/i.test(lastUser) ? "ocean" : "light"),
         accentHue: briefDesign.accentHue ?? 210,
         hero: {
           variant: "split",
-          heading: dog ? "Gentle Grooming & Spa for Spring Lake Dogs" : title,
+          heading: dog && town ? "Gentle Grooming & Spa for Spring Lake Dogs" : title,
           subheading: dog ? "Baths, full grooms, puppy first visits, and nail care — book a visit today." : "Quality service, clear prices, easy booking.",
           cta: "Book a visit",
           href: "#booking",
           image: dog ? "dog grooming salon happy dog" : "small business team working",
         },
-        sections: planSections,
+        sections: finalSections,
       },
     }],
     finishReason: "tool_calls",

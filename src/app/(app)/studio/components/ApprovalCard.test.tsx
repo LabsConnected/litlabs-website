@@ -409,3 +409,42 @@ describe("ApprovalCard — request details: WHAT is being approved (approve-in-c
     expect(screen.getAllByText(/src\/index\.html/).length).toBe(1);
   });
 });
+
+describe("ApprovalCard constraint ledger + timeline (prototype, 2026-12-29)", () => {
+  it("renders caller-supplied constraints and the waiting timeline", () => {
+    render(
+      <ApprovalCard
+        approval={{ toolId: "project.deploy", reason: "Publish", pausedRunId: "run123456" }}
+        isDeploy
+        mode="act"
+        projectName="Sudsy Paws"
+        constraints={[
+          { label: "Project scope", detail: "Only Sudsy Paws is touched.", state: "held" },
+          { label: "Publish gate", detail: "Nothing goes live until you approve.", state: "waiting" },
+        ]}
+        onResolve={vi.fn()}
+      />,
+    );
+    const ledger = screen.getByTestId("approval-constraint-ledger");
+    expect(ledger.textContent).toContain("Constraints holding");
+    expect(ledger.textContent).toContain("Only Sudsy Paws is touched.");
+    expect(ledger.textContent).toContain("Nothing goes live until you approve.");
+    const timeline = screen.getByTestId("approval-timeline");
+    expect(timeline.textContent).toContain("Waiting for your decision");
+  });
+
+  it("failed gate timeline names the resume step, never a restart", () => {
+    render(
+      <ApprovalCard
+        approval={{ toolId: "code.writeFile", reason: "Edit", pausedRunId: "run123456" }}
+        phase="failed"
+        error="Network dropped"
+        onRetry={vi.fn()}
+      />,
+    );
+    const timeline = screen.getByTestId("approval-timeline");
+    expect(timeline.textContent).toContain("Decision did not land");
+    expect(timeline.textContent).toContain("Retry resumes the same paused run");
+    expect(screen.getByTestId("approval-retry")).toBeTruthy();
+  });
+});

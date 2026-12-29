@@ -29,14 +29,17 @@ describe("globals.css — Studio dark re-scope", () => {
     expect(css).toContain("@media (prefers-color-scheme: dark)");
   });
 
-  it("re-points the Studio surface tokens at the theme's root variables", () => {
+  it("pins the dark Studio tokens to the plum prototype palette", () => {
     for (const block of [darkBlock, systemBlock]) {
-      expect(block).toContain("--studio-bg: var(--bg-color)");
-      expect(block).toContain("--studio-surface: var(--box-bg)");
-      expect(block).toContain("--studio-elevated: var(--box-bg)");
-      expect(block).toContain("--studio-card: var(--box-bg)");
-      expect(block).toContain("--studio-border: var(--border-color)");
-      expect(block).toContain("--text-primary: var(--text-color)");
+      // Prototype alignment (2026-12-29): near-black plum, not the
+      // charcoal account skin that read grey on staging.
+      expect(block).toContain("--studio-bg: #140b22");
+      expect(block).toContain("--studio-surface: #1c112e");
+      expect(block).toContain("--studio-elevated: #261840");
+      expect(block).toContain("--studio-card: #211436");
+      expect(block).toContain("--studio-border: rgba(167, 139, 250, 0.22)");
+      expect(block).toContain("--text-primary: #f5f0ff");
+      expect(block).not.toContain("var(--box-bg)");
       // Purple ruling (Larry, 2026-12-26): dark Studio accent is pinned
       // purple, not the theme accent; on-accent stays white for contrast.
       expect(block).toContain("--color-accent: #a78bfa");

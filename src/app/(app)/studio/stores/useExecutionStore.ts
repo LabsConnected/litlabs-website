@@ -637,7 +637,7 @@ const TOOL_LABELS: Record<string, string> = {
   "files.patch": "Updated a file",
   "workspace.write": "Wrote a file",
   apply_patch: "Updated your files",
-  "site.compose": "Built your page",
+  "site.compose": "Building your page…",
   "site.patch": "Updated your page",
   "project.scan": "Scanned your project",
   "project.read_context": "Looked over your project",

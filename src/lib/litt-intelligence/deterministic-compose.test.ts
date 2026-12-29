@@ -292,3 +292,38 @@ describe("round 16 — internal prompts never supply the build intent", () => {
     expect(deterministicComposeResponse(messages, tools)).not.toBeNull();
   });
 });
+
+
+describe("2026-12-29 qualification — request fidelity", () => {
+  it("does not force the business template onto a non-business brief", () => {
+    const brief =
+      "Build me a website about backyard astronomy for beginners, just an intro " +
+      "and a list of constellations. This is not a business: no services, no booking, no contact form.";
+    expect(
+      deterministicComposeResponse([{ role: "user", content: brief }] as never[], tools),
+    ).toBeNull();
+  });
+
+  it("the brief's own quoted name and town win over the dog template title", () => {
+    const res = deterministicComposeResponse(
+      [{ role: "user", content: 'Build a website for a dog grooming business in Austin, Texas called "Paws Up Austin" with baths and haircuts.' }] as never[],
+      tools,
+    );
+    const inputs = res?.toolCalls?.[0]?.inputs as { title?: string; hero?: { heading?: string } };
+    expect(inputs?.title).toBe("Paws Up Austin");
+    expect(inputs?.hero?.heading).not.toContain("Spring Lake");
+  });
+
+  it("explicitly refused sections never enter the plan", () => {
+    const res = deterministicComposeResponse(
+      [{ role: "user", content: "Build a website for my plumbing business in Grand Haven. No booking form, no contact section, no FAQ." }] as never[],
+      tools,
+    );
+    const inputs = res?.toolCalls?.[0]?.inputs as { sections?: Array<{ kind: string }> };
+    const kinds = (inputs?.sections ?? []).map((s) => s.kind);
+    expect(kinds).not.toContain("booking");
+    expect(kinds).not.toContain("contact");
+    expect(kinds).not.toContain("faq");
+    expect(kinds).toContain("services");
+  });
+});

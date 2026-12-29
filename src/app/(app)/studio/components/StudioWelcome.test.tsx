@@ -35,8 +35,10 @@ describe("StudioWelcome — layout order §4 (Larry, 2026-12-18)", () => {
 
   it("greets by preferred name, asks the settled question, and carries ONE orb", () => {
     render(<StudioWelcome onQuickAction={vi.fn()} onJustChat={vi.fn()} />);
-    expect(screen.getByText("Hi, Larry")).toBeTruthy();
-    expect(screen.getByText("What are we working on today?")).toBeTruthy();
+    expect(screen.getByText("What do you want to create?")).toBeTruthy();
+    expect(screen.getByText(/Hi, Larry/)).toBeTruthy();
+    // Hero chips: two-column grid (prototype, 2026-12-29).
+    expect(screen.getByTestId("studio-welcome-hero-chips").className).toContain("grid-cols-2");
     expect(document.querySelectorAll("litt-voice-orb")).toHaveLength(1);
   });
 
