@@ -201,10 +201,13 @@ describe("AppShell top bar", () => {
         <div>content</div>
       </AppShell>,
     );
-    // Only the desktop inline nav renders; the mobile strip is skipped
+    // Studio fail #3 (2026-12-27): the desktop inline nav is hidden on
+    // Studio too — CommandStudioNav's sidebar is the real nav there and
+    // its Site section carries every destination. The mobile strip is
+    // likewise skipped, so no Primary nav renders in the bar at all.
     expect(
       getHeader().querySelectorAll('nav[aria-label="Primary"]').length,
-    ).toBe(1);
+    ).toBe(0);
     // Studio fills exactly the space below the bar
     const main = document.getElementById("main-content");
     expect(main).not.toBeNull();
