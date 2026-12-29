@@ -714,7 +714,7 @@ export default function StudioBoard({
             ? `${def.title}, ${status.label}`
             : def.title
         }
-        className="pointer-events-auto flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-1 text-[11px] font-medium transition-colors"
+        className="pointer-events-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1.5 text-[11px] font-bold transition-colors"
         style={
           open
             ? { backgroundColor: BOARD_ACCENT_VIOLET, color: "#FFFFFF" }
@@ -733,6 +733,7 @@ export default function StudioBoard({
             />
           )}
         </span>
+        <span>{id === "preview" ? "Preview" : id === "media" ? "Images" : id === "terminal" ? "Terminal" : def.title}</span>
         {status?.badge != null && status.badge > 0 && (
           <span
             data-testid={`board-summon-badge-${id}`}
@@ -967,7 +968,7 @@ export default function StudioBoard({
         data-board-chrome
         data-testid="board-toolbar"
         className={`pointer-events-none absolute left-1/2 top-2 z-[9999] max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-0.5 rounded-full border px-1.5 py-1 shadow-md ${narrow ? "hidden" : "flex"}`}
-        style={{ backgroundColor: tokens.surface, borderColor: tokens.border }}
+        style={{ backgroundColor: "var(--studio-surface)", borderColor: "var(--studio-border)" }}
       >
         {/* The horizontal scroll region wraps ONLY the summon row.
             It must never contain the Layout or Board Settings menus:
@@ -1004,7 +1005,7 @@ export default function StudioBoard({
             <div
               data-testid="board-layout-menu-popover"
               className="pointer-events-auto absolute right-0 top-[calc(100%+8px)] w-52 rounded-xl border p-1.5 shadow-lg"
-              style={{ backgroundColor: tokens.surface, borderColor: tokens.border }}
+              style={{ backgroundColor: "var(--studio-surface)", borderColor: "var(--studio-border)" }}
             >
               {MENU_PANELS.map((id) => {
                 const def = boardDefinition(id);
@@ -1187,7 +1188,7 @@ export default function StudioBoard({
           data-board-chrome
           data-testid="board-tray"
           className="absolute bottom-3 left-1/2 z-[9999] flex -translate-x-1/2 items-center gap-1.5 rounded-full border px-2 py-1.5 shadow-md"
-          style={{ backgroundColor: tokens.surface, borderColor: tokens.border }}
+          style={{ backgroundColor: "var(--studio-surface)", borderColor: "var(--studio-border)" }}
         >
           {minimized.map((panel) => (
             <button
@@ -1301,7 +1302,7 @@ export default function StudioBoard({
               data-board-chrome
               data-testid="board-mobile-more-sheet"
               className="absolute inset-x-3 bottom-[calc(76px+env(safe-area-inset-bottom))] z-[9999] rounded-2xl border p-2 shadow-xl"
-              style={{ backgroundColor: tokens.surface, borderColor: tokens.border }}
+              style={{ backgroundColor: "var(--studio-surface)", borderColor: "var(--studio-border)" }}
             >
               <div className="grid grid-cols-2 gap-1">
                 {BOARD_PANEL_IDS.filter((id) => id !== "chat").map((id) => {

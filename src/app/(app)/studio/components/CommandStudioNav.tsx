@@ -60,6 +60,7 @@ import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { useWallet } from "@/context/WalletContext";
 import { getWalletDisplay } from "@/lib/wallet-display";
 import { isManagedSourceType } from "@/lib/projects/project-source";
+import { displayProjectName } from "./project-name-display";
 import type {
   StudioDestination,
   MoreMode,
@@ -218,13 +219,15 @@ export default function CommandStudioNav({
       aria-label={label}
       title={label}
       data-testid={opts?.testId}
-      className="group relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-all hover:bg-black/5"
+      className="group relative flex h-[52px] w-11 shrink-0 flex-col items-center justify-center gap-1 rounded-xl border transition-all hover:bg-black/5"
       style={{
         color: opts?.active ? "var(--litt-primary)" : "var(--text-muted)",
-        backgroundColor: opts?.active ? "color-mix(in srgb, var(--color-accent) 10%, transparent)" : "transparent",
+        backgroundColor: opts?.active ? "color-mix(in srgb, var(--color-accent) 14%, transparent)" : "var(--studio-elevated)",
+        borderColor: opts?.active ? "var(--studio-border-strong)" : "var(--studio-border)",
       }}
     >
       <Icon size={17} className="pointer-events-none" />
+      <span className="pointer-events-none text-[9px] font-bold leading-none">{label === "New Chat" ? "New" : label}</span>
       <span
         className="pointer-events-none absolute left-full ml-2 whitespace-nowrap rounded-lg border px-2 py-1 text-[12px] font-bold opacity-0 transition-opacity duration-200 group-hover:opacity-100 z-50"
         style={{ backgroundColor: "var(--studio-elevated)", borderColor: "var(--studio-border-strong)", color: "var(--text-primary)" }}
@@ -246,15 +249,15 @@ export default function CommandStudioNav({
       }}
     >
       {!expanded ? (
-        <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto overflow-x-visible py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="flex min-h-0 flex-1 flex-col items-center gap-2 overflow-y-auto overflow-x-visible py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {collapsedButton("New Chat", Plus, () => onNewChat?.(), { testId: "studio-nav-new-chat" })}
           {collapsedButton("Search", Search, () => setExpanded(true), { testId: "studio-nav-search" })}
           {collapsedButton("Workspace", LayoutGrid, () => setExpanded(true), { active: expanded, testId: "studio-nav-workspace" })}
           <div className="min-h-0 flex-1" />
-          <Link href="/settings" aria-label="Settings" title="Settings" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-all hover:bg-black/5" style={{ color: "var(--text-muted)" }}>
+          <Link href="/settings" aria-label="Settings" title="Settings" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-all hover:bg-black/5" style={{ color: "var(--text-muted)", backgroundColor: "var(--studio-elevated)", borderColor: "var(--studio-border)" }}>
             <SettingsIcon size={17} />
           </Link>
-          <Link href="/wallet" aria-label="View wallet" title={walletDisplay.kind === "value" ? `LiTTBits: ${walletDisplay.text}` : "LiTTBits"} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border text-[10px] font-black" style={{ borderColor: "var(--studio-border)", color: "var(--litt-primary)" }}>
+          <Link href="/wallet" aria-label="View wallet" title={walletDisplay.kind === "value" ? `LiTTBits: ${walletDisplay.text}` : "LiTTBits"} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border text-[10px] font-black" style={{ borderColor: "var(--studio-border)", color: "var(--litt-primary)" }}>
             {walletDisplay.kind === "value" ? walletDisplay.compact : walletDisplay.kind === "error" ? "--" : <Loader2 size={13} className="animate-spin" />}
           </Link>
         </div>
@@ -264,7 +267,7 @@ export default function CommandStudioNav({
             <div>
               <div className="text-[13px] font-black" style={{ color: "var(--text-primary)" }}>Workspace</div>
               <div className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
-                {projectName?.trim() ? projectName : "Projects and tools"}
+                {projectName?.trim() ? displayProjectName(projectName) : "Projects and tools"}
               </div>
             </div>
             <button type="button" data-testid="studio-nav-collapse" aria-label="Collapse navigation" onClick={() => setExpanded(false)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5" style={{ color: "var(--text-muted)" }}>
@@ -311,7 +314,7 @@ export default function CommandStudioNav({
               visibleProjects.map((project) => (
                 confirmDeleteId === project.id ? (
                   <div key={project.id} className="m-1 rounded-lg border p-2" style={{ borderColor: "#ef444440", backgroundColor: "#ef444408" }}>
-                    <div className="text-[11px] font-black" style={{ color: "var(--text-primary)" }}>Delete “{project.name}”?</div>
+                    <div className="text-[11px] font-black" style={{ color: "var(--text-primary)" }}>Delete “{displayProjectName(project.name)}”?</div>
                     <div className="mt-1 flex gap-1.5">
                       <button type="button" onClick={() => setConfirmDeleteId(null)} className="rounded-md border px-2 py-1 text-[11px] font-bold" style={{ borderColor: "var(--studio-border)", color: "var(--text-secondary)" }}>Cancel</button>
                       <button type="button" onClick={() => void handleDelete(project)} disabled={deletingId === project.id} className="rounded-md px-2 py-1 text-[11px] font-black text-white" style={{ backgroundColor: "#dc2626" }}>
@@ -329,7 +332,7 @@ export default function CommandStudioNav({
                       style={{ color: project.id === projectId ? "var(--litt-primary)" : "var(--text-secondary)" }}
                     >
                       <FolderKanban size={14} className="shrink-0" />
-                      <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                      <span className="min-w-0 flex-1 truncate">{displayProjectName(project.name)}</span>
                       <span className="shrink-0 text-[10px] font-normal" style={{ color: "var(--text-muted)" }}>
                         {isManagedSourceType(project.sourceType ?? null) ? "LiTT" : "GitHub"}
                       </span>
@@ -361,7 +364,7 @@ export default function CommandStudioNav({
                 type="button"
                 onClick={() => onSelectStage(stage)}
                 data-testid={`studio-nav-stage-${stage}`}
-                className="flex h-9 w-full items-center gap-2.5 rounded-lg px-1.5 text-left text-[12px] font-bold hover:bg-black/5"
+                className="flex h-10 w-full items-center gap-2.5 rounded-xl px-2 text-left text-[13px] font-bold hover:bg-black/5"
                 style={{ color: "var(--text-secondary)" }}
               >
                 <Icon size={15} className="shrink-0" />
@@ -383,7 +386,7 @@ export default function CommandStudioNav({
                 type="button"
                 onClick={onClick}
                 data-testid={`studio-nav-more-${id}`}
-                className="flex h-9 w-full items-center gap-2.5 rounded-lg px-1.5 text-left text-[12px] font-bold hover:bg-black/5"
+                className="flex h-10 w-full items-center gap-2.5 rounded-xl px-2 text-left text-[13px] font-bold hover:bg-black/5"
                 style={{ color: active === id ? "var(--litt-primary)" : "var(--text-secondary)" }}
               >
                 <Icon size={15} className="shrink-0" />
@@ -408,7 +411,7 @@ export default function CommandStudioNav({
                     type="button"
                     onClick={() => onSelectMoreMode(mode)}
                     data-testid={`studio-nav-moremode-${mode}`}
-                    className="flex h-9 w-full items-center gap-2.5 rounded-lg px-1.5 text-left text-[12px] font-bold hover:bg-black/5"
+                    className="flex h-10 w-full items-center gap-2.5 rounded-xl px-2 text-left text-[13px] font-bold hover:bg-black/5"
                     style={{ color: active === "more" ? "var(--litt-primary)" : "var(--text-secondary)" }}
                   >
                     <Icon size={15} className="shrink-0" />
@@ -439,7 +442,7 @@ export default function CommandStudioNav({
                 key={href}
                 href={href}
                 data-testid={`studio-nav-site-${href.slice(1)}`}
-                className="flex h-9 w-full items-center gap-2.5 rounded-lg px-1.5 text-left text-[12px] font-bold hover:bg-black/5"
+                className="flex h-10 w-full items-center gap-2.5 rounded-xl px-2 text-left text-[13px] font-bold hover:bg-black/5"
                 style={{ color: "var(--text-secondary)" }}
               >
                 <Icon size={15} className="shrink-0" />

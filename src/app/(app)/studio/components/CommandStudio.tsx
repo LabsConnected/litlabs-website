@@ -275,7 +275,7 @@ function AgentVoiceSync() {
 // Kept in sync with --studio-nav-w in globals.css; used only to keep
 // the window.innerWidth-based chat/board width caps correct against
 // the rail's now-permanent footprint.
-const RAIL_W = 56;
+const RAIL_W = 64;
 
 // The Board's 7 real tools (approved-redesign piece 6, 2026-12-27) —
 // exactly Preview, Images, Files, Code, Browser, Terminal, Deploy.

@@ -1210,7 +1210,7 @@ export default function CommandComposer({
           margin: "0 auto",
           borderRadius: 24,
           boxShadow:
-            "inset 0 1px 0 rgba(255,255,255,0.09), 0 18px 44px rgba(3,20,8,0.30)",
+            "inset 0 1px 0 rgba(255,255,255,0.09), 0 18px 44px rgba(20,11,34,0.45)",
         }}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}

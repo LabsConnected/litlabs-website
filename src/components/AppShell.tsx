@@ -72,14 +72,31 @@ export const STUDIO_TOP_BAR_COLORS: Partial<ResolvedColors> = {
   accentColor: "#7c3aed", // --color-accent
 };
 
+/** Dark Studio top bar — the plum palette from the globals.css dark
+ *  re-scope (prototype alignment, 2026-12-29). The bar renders
+ *  outside .studio-shell, so it carries the values explicitly;
+ *  following the charcoal account theme here painted a grey bar
+ *  over the plum Studio (the double-header clash). */
+export const STUDIO_TOP_BAR_COLORS_DARK: Partial<ResolvedColors> = {
+  bgColor: "#1c112e", // --studio-surface (dark)
+  boxBg: "#261840", // --studio-elevated (dark)
+  borderColor: "#4c3575",
+  textColor: "#f5f0ff", // --text-primary (dark)
+  textMuted: "#a695c4", // --text-muted (dark)
+  linkColor: "#a78bfa",
+  headerColor: "#f5f0ff",
+  accentColor: "#a78bfa", // --color-accent (dark)
+};
+
 export function topBarColorsFor(
   resolvedColors: ResolvedColors,
   isStudio: boolean,
   effectiveDark = false,
 ): ResolvedColors {
-  return isStudio && !effectiveDark
-    ? { ...resolvedColors, ...STUDIO_TOP_BAR_COLORS }
-    : resolvedColors;
+  if (!isStudio) return resolvedColors;
+  return effectiveDark
+    ? { ...resolvedColors, ...STUDIO_TOP_BAR_COLORS_DARK }
+    : { ...resolvedColors, ...STUDIO_TOP_BAR_COLORS };
 }
 
 /** Live OS color-scheme, mirroring ThemeProvider's own listener, so
@@ -543,7 +560,7 @@ function TopBar() {
           dark lettering on white, so the chip keeps it reading as
           deliberately placed — on the light Studio bar and on dark
           bars alike — at a legible size. */}
-      <div className={`flex ${"h-14"} min-w-0 items-center gap-2 px-3 md:gap-3 md:px-4`}>
+      <div className={`flex ${isStudio ? "h-11" : "h-14"} min-w-0 items-center gap-2 px-3 md:gap-3 md:px-4`}>
         {/* Phone Studio (top-bar slimming, Larry 2026-12-18): the
             wide brand mark does not render below md on Studio
             routes — it showed as a clipped sliver stacked over the
@@ -558,7 +575,7 @@ function TopBar() {
         <div className={isStudio ? "hidden md:block" : undefined}>
           <BrandLogo
             href="/studio"
-            size={28}
+            size={isStudio ? 22 : 28}
             showText={false}
             variant="full"
           />
@@ -577,7 +594,7 @@ function TopBar() {
             every other route are unchanged. */}
         {isStudio && (
           <div className="md:hidden">
-            <BrandLogo href="/studio" size={24} showText={false} variant="full" />
+            <BrandLogo href="/studio" size={19} showText={false} variant="full" />
           </div>
         )}
 
@@ -604,6 +621,7 @@ function TopBar() {
         <div className="min-w-0 flex-1" />
 
         {/* LiTT health — pill on sm+, dot only on xs */}
+        {!isStudio && (
         <div
           className="hidden shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 sm:flex"
           style={{ borderColor: `${T.borderColor}20`, background: `${T.boxBg}50` }}
@@ -628,9 +646,11 @@ function TopBar() {
             {littHealth.label}
           </span>
         </div>
+        )}
 
-        {/* LiTTBits — signed-in users. Never flash "0" while loading. */}
-        {isSignedIn && (
+        {/* LiTTBits — signed-in users. Never flash "0" while loading.
+            Hidden on Studio: the sidebar footer carries the balance. */}
+        {isSignedIn && !isStudio && (
           <span
             className="hidden shrink-0 whitespace-nowrap text-[11px] font-bold lg:block"
             style={{ color: T.textMuted }}

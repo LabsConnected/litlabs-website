@@ -10,6 +10,7 @@ import {
   PROTECTED_HOME_PROJECT_LABEL,
 } from "@/lib/projects/protected-project";
 import ProjectNameDialog from "./ProjectNameDialog";
+import { displayProjectName } from "./project-name-display";
 
 interface ProjectOption {
   id: string;
@@ -270,7 +271,7 @@ export default function StudioProjectPicker({
               setInlineName(projectName);
             }
           }}
-          className="flex w-full min-w-0 max-w-[200px] items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-[12px] font-bold transition hover:bg-black/5 sm:max-w-[240px]"
+          className="flex min-h-10 w-full min-w-0 max-w-[220px] items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 py-1 text-left text-[12px] font-bold transition hover:bg-black/5 sm:max-w-[260px]"
           style={{ borderColor: "var(--studio-border)", color: "var(--text-secondary)", backgroundColor: "var(--studio-surface)" }}
           aria-expanded={open}
           aria-haspopup="listbox"
@@ -284,7 +285,7 @@ export default function StudioProjectPicker({
               a ?? fallback never fired and the trigger showed only
               the folder icon. Blank names get the label too. */}
           <span className="min-w-0 flex-1 truncate">
-            {projectName?.trim() ? projectName : "Select project"}
+            {projectName?.trim() ? displayProjectName(projectName) : "Select project"}
           </span>
           <ChevronDown size={11} className="shrink-0" style={{ color: "var(--text-muted)" }} />
         </button>
@@ -454,7 +455,7 @@ function ProjectPickerMenu({
               style={{ color: "var(--text-muted)" }}
             >
               <Folder size={13} className="shrink-0" />
-              <span className="min-w-0 flex-1 truncate text-[12px] font-bold">{project.name}</span>
+              <span className="min-w-0 flex-1 truncate text-[12px] font-bold">{displayProjectName(project.name)}</span>
               <span className="shrink-0 text-[11px]">System</span>
             </div>
           ) : confirmDeleteId === project.id ? (
@@ -466,7 +467,7 @@ function ProjectPickerMenu({
               aria-label={`Confirm deletion of ${project.name}`}
             >
               <div className="text-[12px] font-black" style={{ color: "var(--text-primary)" }}>
-                Delete &ldquo;{project.name}&rdquo;?
+                Delete &ldquo;{displayProjectName(project.name)}&rdquo;?
               </div>
               <div className="mt-0.5 text-[11px] leading-relaxed" style={{ color: "var(--text-muted)" }}>
                 This permanently deletes the project and its files. This can&rsquo;t be undone.
@@ -511,7 +512,7 @@ function ProjectPickerMenu({
                 style={{ color: project.id === projectId ? "var(--litt-primary)" : "var(--text-secondary)" }}
               >
                 <Folder size={13} className="shrink-0" />
-                <span className="min-w-0 flex-1 truncate text-[12px] font-bold">{project.name}</span>
+                <span className="min-w-0 flex-1 truncate text-[12px] font-bold">{displayProjectName(project.name)}</span>
                 <span className="shrink-0 text-[11px]" style={{ color: "var(--text-muted)" }}>{isManagedSourceType(project.sourceType ?? null) ? "LiTT Managed" : "GitHub"}</span>
               </button>
               {project.id === projectId && !project.legacy && (

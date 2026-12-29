@@ -154,9 +154,9 @@ export default function StudioMenuSheet({
             animate={{ y: dragY }}
             exit={{ y: "100%" }}
             transition={{ type: "spring", damping: 30, stiffness: 300 }}
-            className="fixed inset-x-0 bottom-0 z-[10041] max-h-[88dvh] overflow-y-auto rounded-t-[28px] border-x border-t px-4 pb-6 pt-2"
+            className="fixed inset-x-0 bottom-0 z-[10041] mx-auto max-h-[88dvh] w-full max-w-[560px] overflow-y-auto rounded-t-[28px] border-x border-t px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2"
             style={{
-              backgroundColor: "var(--bg-elevated, var(--studio-surface))",
+              backgroundColor: "var(--studio-elevated, var(--bg-elevated))",
               borderColor: "var(--studio-border)",
               color: "var(--text-primary)",
             }}
