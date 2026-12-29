@@ -2570,4 +2570,142 @@ describe("live-proof convergence Dec 26", () => {
     for (const [q, r, expected] of brandCases) expect.soft(formatStoreHoursSearchResult(ask(q), [r]), q).toContain(expected);
     expect.soft(ask("when does Mavis Discount Tire in Albany open tomorrow?").business.toLowerCase()).toContain("mavis");
   });
+
+  it("segment ownership audit: pharmacy, store, and Mavis boundaries", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const ask = (q: string) => { const t = resolveStoreHoursTurn(q, [], now, "America/Detroit"); if (!t || t.kind !== "search") throw new Error(q); return t; };
+    const wm = { title: "Walmart Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi" };
+    const wmPharm = { title: "Walmart Pharmacy Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi/pharmacy" };
+    const cvs = { title: "CVS Pharmacy Muskegon, MI", url: "https://www.cvs.com/store-locator/muskegon-mi" };
+    const cases: Array<[string, {title:string;url:string;description:string}, string]> = [
+      // Continuation segments inherit the department label even
+      // when the department word does not repeat.
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Pharmacy Hours: Monday: 9:00 AM - 7:00 PM; Tuesday: 9:00 AM - 7:00 PM Store Hours: Monday: 6:00 AM - 11:00 PM; Tuesday: 6:00 AM - 11:00 PM" },
+        "9:00 AM - 7:00 PM"],
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Pharmacy Hours: Monday: 9:00 AM - 7:00 PM. Tuesday: 9:00 AM - 7:00 PM. Store Hours: Monday: 6:00 AM - 11:00 PM. Tuesday: 6:00 AM - 11:00 PM." },
+        "9:00 AM - 7:00 PM"],
+      ["when does Walmart in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Pharmacy Hours: Monday: 9:00 AM - 7:00 PM. Tuesday: 9:00 AM - 7:00 PM. Store Hours: Monday: 6:00 AM - 11:00 PM. Tuesday: 6:00 AM - 11:00 PM." },
+        "6:00 AM - 11:00 PM"],
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Pharmacy Hours:; Tuesday: 9:00 AM - 7:00 PM" },
+        "9:00 AM - 7:00 PM"],
+      // A department mention is not a department schedule:
+      // services during store hours and a store heading under a
+      // department name never verify the department.
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Pharmacy services available during store hours Tuesday: 6:00 AM - 11:00 PM" },
+        "couldn't verify"],
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Pharmacy Muskegon, Michigan Store Hours: Tuesday: 6:00 AM - 11:00 PM" },
+        "couldn't verify"],
+      ["when does Walmart optical in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Pharmacy Hours: Tuesday: 9:00 AM - 7:00 PM Optical services during store hours Tuesday: 6:00 AM - 11:00 PM" },
+        "couldn't verify"],
+      // On the department page, an unlabeled schedule riding
+      // before the department heading, or after a reset, is not
+      // automatically the department's.
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wmPharm, description: "Walmart Muskegon, Michigan Tuesday: 6:00 AM - 11:00 PM Pharmacy Hours: Monday: 9:00 AM - 7:00 PM" },
+        "couldn't verify"],
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wmPharm, description: "Walmart Muskegon, Michigan Pharmacy Hours: Monday: 9:00 AM - 7:00 PM. Visit us soon. Tuesday: 6:00 AM - 11:00 PM" },
+        "couldn't verify"],
+      // A second department's schedule after the asked
+      // department's heading is not the asked department's.
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Store Hours: Tuesday: 6:00 AM - 11:00 PM Pharmacy Hours: Monday: 9:00 AM - 7:00 PM Optical Hours: Tuesday: 10:00 AM - 8:00 PM" },
+        "couldn't verify"],
+      ["when does Walmart optical in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Store Hours: Tuesday: 6:00 AM - 11:00 PM Pharmacy Hours: Monday: 9:00 AM - 7:00 PM Optical Hours: Tuesday: 10:00 AM - 8:00 PM" },
+        "10:00 AM - 8:00 PM"],
+      // Department prose schedules own their segment, with and
+      // without a following store schedule in the same segment.
+      ["when does Walmart in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Pharmacy opens Tuesday at 9:00 AM and closes at 7:00 PM" },
+        "couldn't verify"],
+      ["when does Walmart in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Pharmacy: Tuesday: 9:00 AM - 7:00 PM" },
+        "couldn't verify"],
+      ["when does Walmart in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Pharmacy opens Tuesday at 9:00 AM and closes at 7:00 PM the store opens Tuesday at 6:00 AM and closes at 11:00 PM" },
+        "6:00 AM"],
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Pharmacy opens Tuesday at 9:00 AM and closes at 7:00 PM the store opens Tuesday at 6:00 AM and closes at 11:00 PM" },
+        "9:00 AM"],
+      ["when does Walmart in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Pharmacy Hours: Tuesday: 9:00 AM - 7:00 PM the store opens Tuesday at 6:00 AM and closes at 11:00 PM" },
+        "6:00 AM"],
+      ["when does CVS in Muskegon open tomorrow?",
+        { ...cvs, description: "CVS Pharmacy Muskegon, Michigan Pharmacy counter opens Tuesday at 9:00 AM and closes at 7:00 PM the store opens Tuesday at 8:00 AM and closes at 10:00 PM" },
+        "8:00 AM"],
+      ["when does CVS in Muskegon open tomorrow?",
+        { ...cvs, description: "CVS Pharmacy Muskegon, Michigan Pharmacy counter opens Tuesday at 9:00 AM and closes at 7:00 PM" },
+        "couldn't verify"],
+      // A closed store schedule before a department heading is
+      // still the store's schedule.
+      ["when does Walmart in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Tuesday: Closed Pharmacy Hours: Tuesday: 9:00 AM - 7:00 PM" },
+        "closed on Tuesday"],
+      // A competing chain mentioned in passing does not poison a
+      // genuine result, and a competing segment beside a genuine
+      // segment does not claim the answer.
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { title: "Discount Tire Muskegon, MI", url: "https://www.discounttire.com/store/mi/muskegon/s/123", description: "Discount Tire Muskegon, Michigan near Mavis Discount Tire. Tuesday: 8:00 AM - 6:00 PM" },
+        "8:00 AM - 6:00 PM"],
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { title: "Tire stores Muskegon, MI", url: "https://www.example.com/tire-stores-muskegon", description: "Mavis Discount Tire Muskegon, Michigan Tuesday: 7:00 AM - 8:00 PM Discount Tire Muskegon, Michigan Tuesday: 8:00 AM - 6:00 PM" },
+        "8:00 AM - 6:00 PM"],
+      ["when does Mavis Discount Tire in Muskegon open tomorrow?",
+        { title: "Mavis Tires & Brakes Muskegon, MI", url: "https://www.mavistire.com/store/muskegon-mi", description: "Mavis Tires & Brakes Muskegon, Michigan Tuesday: 7:00 AM - 8:00 PM" },
+        "7:00 AM - 8:00 PM"],
+      // A tire-center heading at a tire brand heads the store.
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { title: "Discount Tire Muskegon, MI", url: "https://www.discounttire.com/store/mi/muskegon/s/123", description: "Discount Tire Muskegon, Michigan Tire Center Hours: Tuesday: 8:00 AM - 6:00 PM" },
+        "8:00 AM - 6:00 PM"],
+      // Continuations follow the last owner in a mixed segment,
+      // in either order.
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Store Hours: Monday: 6:00 AM - 11:00 PM Pharmacy Hours: Monday: 9:00 AM - 7:00 PM; Tuesday: 9:00 AM - 7:00 PM" },
+        "9:00 AM - 7:00 PM"],
+      ["when does Walmart in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Pharmacy Hours: Monday: 9:00 AM - 7:00 PM Store Hours: Monday: 6:00 AM - 11:00 PM; Tuesday: 6:00 AM - 11:00 PM" },
+        "6:00 AM - 11:00 PM"],
+      // A name-adjacent department schedule answers the
+      // department ask and never the main store.
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Pharmacy Muskegon, Michigan Tuesday: 9:00 AM - 7:00 PM" },
+        "9:00 AM - 7:00 PM"],
+      ["when does Walmart in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Pharmacy Muskegon, Michigan Tuesday: 9:00 AM - 7:00 PM" },
+        "couldn't verify"],
+      // A department Store Hours heading heads the department.
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Pharmacy Store Hours: Tuesday: 9:00 AM - 7:00 PM" },
+        "9:00 AM - 7:00 PM"],
+      ["when does Walmart in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Pharmacy Store Hours: Tuesday: 9:00 AM - 7:00 PM" },
+        "couldn't verify"],
+      // Geek Squad and store prose in one segment each own
+      // their part.
+      ["when does Best Buy in Muskegon open tomorrow?",
+        { title: "Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/store.html", description: "Best Buy Muskegon, Michigan Geek Squad hours: Tuesday: 11:00 AM - 7:00 PM the store opens Tuesday at 10:00 AM and closes at 9:00 PM" },
+        "10:00 AM"],
+      ["when does Geek Squad in Muskegon open tomorrow?",
+        { title: "Best Buy Muskegon, MI", url: "https://stores.bestbuy.com/mi/muskegon/store.html", description: "Best Buy Muskegon, Michigan Geek Squad hours: Tuesday: 11:00 AM - 7:00 PM the store opens Tuesday at 10:00 AM and closes at 9:00 PM" },
+        "11:00 AM - 7:00 PM"],
+      // Reverse chain order in an aggregator segment, and a
+      // competing title still rejects the whole result.
+      ["when does Mavis Discount Tire in Muskegon open tomorrow?",
+        { title: "Tire stores Muskegon, MI", url: "https://www.example.com/tire-stores-muskegon", description: "Discount Tire Muskegon, Michigan Tuesday: 8:00 AM - 6:00 PM Mavis Discount Tire Muskegon, Michigan Tuesday: 7:00 AM - 8:00 PM" },
+        "7:00 AM - 8:00 PM"],
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { title: "Mavis Discount Tire Muskegon, MI", url: "https://www.example.com/mavis-muskegon", description: "Mavis Discount Tire Muskegon, Michigan Tuesday: 7:00 AM - 8:00 PM Discount Tire Muskegon, Michigan Tuesday: 8:00 AM - 6:00 PM" },
+        "couldn't verify"],
+    ];
+    for (const [q, r, expected] of cases) expect.soft(formatStoreHoursSearchResult(ask(q), [r]), `${q} :: ${r.description}`).toContain(expected);
+  });
 });
