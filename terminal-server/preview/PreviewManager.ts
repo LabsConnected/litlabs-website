@@ -106,8 +106,7 @@ const execFileAsync = promisify(execFile);
 
 /**
  * Preview children mirror the parent terminal-server's own resolved bind
- * host (Railway → "::" dual-stack, --tailscale/--lan → explicit, else
- * 127.0.0.1) —
+ * host (Railway → :: (dual-stack), --tailscale/--lan → explicit, else 127.0.0.1) —
  * see ../network-bind.ts. Called at each use site (not cached at module
  * load) so a --tailscale failure surfaces as a normal preview-start error
  * through this file's existing error handling, rather than crashing the

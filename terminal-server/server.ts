@@ -118,12 +118,14 @@ import { respondIfHostExecBlocked, respondWithDispatch } from "./host-exec-http"
 
 import { fileErrorResponse } from "./file-errors";
 import { verifyClerkToken } from "./clerk-verify";
-import { resolveBindHost } from "./network-bind";
+import { resolveBindHost, resolveTerminalPorts } from "./network-bind";
+import { attachSocketIoToServers } from "./socket-io-servers";
 import type { RemoteCommandRequest } from "@litt/agent-core";
 
-const PORT = Number(process.env.PORT || process.env.TERMINAL_SERVER_PORT || 4001);
+const TERMINAL_PORTS = resolveTerminalPorts();
+const PORT = TERMINAL_PORTS.primaryPort;
 
-// Bind-address policy: Railway → 0.0.0.0, --tailscale → tailnet IP,
+// Bind-address policy: Railway → :: (dual-stack), --tailscale → tailnet IP,
 // --lan → 0.0.0.0 (explicit), else 127.0.0.1. See ./network-bind.ts.
 // A missing Tailscale interface aborts startup here — intentional; never
 // silently fall back to a wider bind.
@@ -317,8 +319,14 @@ app.use((req, res, next) => {
 });
 
 const server = http.createServer(app);
+// Railway injects PORT for its public domain/healthcheck. When the explicit
+// TERMINAL_SERVER_PORT differs, keep that public listener alive alongside the
+// primary private/internal listener instead of letting PORT override it.
+const publicServer = TERMINAL_PORTS.publicPort === null
+  ? null
+  : http.createServer(app);
 
-const io = new Server(server, {
+const io = new Server({
   cors: {
     origin: [...ALLOWED_ORIGINS, /^https:\/\/[a-z0-9-]+\.tail[a-z0-9]+\.ts\.net$/],
     credentials: true,
@@ -326,6 +334,14 @@ const io = new Server(server, {
   pingTimeout: 60000,
   pingInterval: 25000,
 });
+// Socket.IO remembers only its last attachment, so retain every Engine.IO
+// transport created for the private/public listeners for clean shutdown.
+const socketIoServers = attachSocketIoToServers(
+  io,
+  publicServer ? [server, publicServer] : [server],
+  // Bounded graceful drain, comfortably inside shutdown's 10s force exit.
+  { drainTimeoutMs: 5_000 },
+);
 
 // ─── Canonical runtime authority ──────────────────────────────────
 // One RuntimeStore owns the truth. Socket.IO clients receive a full
@@ -2202,39 +2218,46 @@ io.on("connection", (socket) => {
 
     // ── Natural-language chat ────────────────────────────────────────
     // Thin bridge: authenticated socket → streamLiTTCode → litt:event streaming back
-    socket.on("litt:chat", async (req: { turnId: string; message: string }) => {
-      if (!req?.turnId || typeof req?.message !== "string" || !req.message.trim()) {
-        socket.emit("litt:event", { type: "error", turnId: req?.turnId ?? "unknown", message: "Invalid request: require turnId and non-empty message" });
-        return;
-      }
-
-      const turnId = req.turnId;
-      const message = req.message;
-
-      console.log("[LiTT Chat] turn cwd:", desktopCwd || "none");
-
-      // Call the canonical natural-language entrypoint
+    // The optional ack is the shutdown-drain completion signal: clients
+    // that send one keep this turn tracked until it finishes or the
+    // bounded drain expires. Older clients without an ack still work.
+    socket.on("litt:chat", async (req: { turnId: string; message: string }, ack?: () => void) => {
       try {
-        if (!desktopCwd) {
-          socket.emit("litt:event", {
-            type: "error",
-            turnId,
-            message: "Authenticated Desktop project cwd is unavailable.",
-          });
+        if (!req?.turnId || typeof req?.message !== "string" || !req.message.trim()) {
+          socket.emit("litt:event", { type: "error", turnId: req?.turnId ?? "unknown", message: "Invalid request: require turnId and non-empty message" });
           return;
         }
 
-        await streamLiTTOperator(
-          message,
-          desktopCwd,
-          (event: LiTTEvent) => {
-            // Re-emit only to the originating authenticated Desktop turn.
-            socket.emit("litt:event", { ...event, turnId });
-          },
-        );
-      } catch (err) {
-        const errorMsg = err instanceof Error ? err.message : "LiTT chat failed";
-        socket.emit("litt:event", { type: "error", turnId, message: errorMsg });
+        const turnId = req.turnId;
+        const message = req.message;
+
+        console.log("[LiTT Chat] turn cwd:", desktopCwd || "none");
+
+        // Call the canonical natural-language entrypoint
+        try {
+          if (!desktopCwd) {
+            socket.emit("litt:event", {
+              type: "error",
+              turnId,
+              message: "Authenticated Desktop project cwd is unavailable.",
+            });
+            return;
+          }
+
+          await streamLiTTOperator(
+            message,
+            desktopCwd,
+            (event: LiTTEvent) => {
+              // Re-emit only to the originating authenticated Desktop turn.
+              socket.emit("litt:event", { ...event, turnId });
+            },
+          );
+        } catch (err) {
+          const errorMsg = err instanceof Error ? err.message : "LiTT chat failed";
+          socket.emit("litt:event", { type: "error", turnId, message: errorMsg });
+        }
+      } finally {
+        ack?.();
       }
     });
 
@@ -2462,6 +2485,13 @@ io.on("connection", (socket) => {
 
 server.listen(PORT, BIND.host, () => {
   console.log(`🔥 LiTTree Terminal Server running on http://${BIND.host}:${PORT} (bind: ${BIND.reason})`);
+  if (publicServer && TERMINAL_PORTS.publicPort !== null) {
+    publicServer.listen(TERMINAL_PORTS.publicPort, BIND.host, () => {
+      console.log(
+        `   Railway public/health listener on http://${BIND.host}:${TERMINAL_PORTS.publicPort}`,
+      );
+    });
+  }
   console.log(`   Allowed origins: ${ALLOWED_ORIGINS.join(", ")}`);
   console.log(`   Workspace root: ${WORKSPACE_ROOT}`);
   console.log(`   Docker mode: ${USE_DOCKER}`);
@@ -2497,17 +2527,24 @@ server.listen(PORT, BIND.host, () => {
 });
 
 // Graceful shutdown
+let shuttingDown = false;
 function shutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(`[terminal-server] Received ${signal}, shutting down...`);
   sandboxStack.verification.stopPeriodicRefresh();
   ptyManager.shutdown();
   sandboxTerminalManager.shutdown();
-  io.close(() => {
-    server.close(() => {
+  void socketIoServers.close().then(
+    () => {
       console.log("[terminal-server] All connections closed.");
       process.exit(0);
-    });
-  });
+    },
+    (err) => {
+      console.error("[terminal-server] Shutdown failed:", err);
+      process.exit(1);
+    },
+  );
   // Force exit after 10s if connections don't close
   setTimeout(() => {
     console.error("[terminal-server] Forcing exit after timeout.");

@@ -281,9 +281,8 @@ if (isMainWorkerProcess) {
   // Default to 8082 (not 8081 — the LiveKit framework's internal broker uses 8081).
   const HEALTH_PORT = Number(process.env.LITT_AGENT_WORKER_PORT || process.env.PORT || 8082);
 
-  // Same bind policy as server.ts: Railway → "::" dual-stack,
-  // --tailscale/--lan → explicit, else 127.0.0.1. A missing Tailscale
-  // interface aborts here.
+  // Same bind policy as server.ts: Railway → :: (dual-stack), --tailscale/--lan →
+  // explicit, else 127.0.0.1. A missing Tailscale interface aborts here.
   let bind: ReturnType<typeof resolveBindHost>;
   try {
     bind = resolveBindHost();

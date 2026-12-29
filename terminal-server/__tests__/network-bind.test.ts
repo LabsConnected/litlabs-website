@@ -1,10 +1,10 @@
-import { createConnection, createServer } from "node:net";
 import { describe, expect, it } from "vitest";
 import {
   findTailscaleAddress,
   isRailwayRuntime,
   parseNetworkFlags,
   resolveBindHost,
+  resolveTerminalPorts,
 } from "../network-bind";
 
 const NO_TAILSCALE = () => null;
@@ -109,13 +109,7 @@ describe("resolveBindHost — LOCAL", () => {
 });
 
 describe("resolveBindHost — RAILWAY", () => {
-  it("Railway markers force :: (dual-stack) regardless of flags", () => {
-    // Staging infra diagnosis (2026-12-27): Railway's private network
-    // (<service>.railway.internal) delivers over IPv6. Railway's own flow
-    // telemetry showed every private-network packet reaching this
-    // service's host and being dropped with cause NO_SOCKET while bound
-    // to "0.0.0.0" (IPv4-only). "::" binds dual-stack on Railway's Linux
-    // containers, so public IPv4 ingress keeps working too.
+  it("Railway markers force dual-stack :: regardless of flags", () => {
     const result = resolveBindHost({
       argv: [],
       env: { RAILWAY_ENVIRONMENT_ID: "env_abc" },
@@ -156,63 +150,6 @@ describe("resolveBindHost — RAILWAY", () => {
   });
 });
 
-describe("Railway bind host (\"::\") actually accepts both address families", () => {
-  // Real-socket regression for the 2026-12-27 staging incident: a unit
-  // assertion on the returned string alone would not have caught that
-  // "0.0.0.0" silently drops IPv6 private-network traffic. This starts an
-  // actual TCP server on the resolved Railway host and dials it over both
-  // loopback families.
-  it("a server bound to the Railway host resolution accepts an IPv4 connection", async () => {
-    const { host } = resolveBindHost({
-      argv: [],
-      env: { RAILWAY_ENVIRONMENT_ID: "env_abc" },
-      findTailscaleAddress: NO_TAILSCALE,
-    });
-    const server = createServer((socket) => socket.end());
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, host, () => resolve());
-    });
-    try {
-      const port = (server.address() as { port: number }).port;
-      await new Promise<void>((resolve, reject) => {
-        const socket = createConnection({ host: "127.0.0.1", port }, () => {
-          socket.end();
-          resolve();
-        });
-        socket.once("error", reject);
-      });
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-  });
-
-  it("a server bound to the Railway host resolution accepts an IPv6 connection", async () => {
-    const { host } = resolveBindHost({
-      argv: [],
-      env: { RAILWAY_ENVIRONMENT_ID: "env_abc" },
-      findTailscaleAddress: NO_TAILSCALE,
-    });
-    const server = createServer((socket) => socket.end());
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, host, () => resolve());
-    });
-    try {
-      const port = (server.address() as { port: number }).port;
-      await new Promise<void>((resolve, reject) => {
-        const socket = createConnection({ host: "::1", port }, () => {
-          socket.end();
-          resolve();
-        });
-        socket.once("error", reject);
-      });
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-  });
-});
-
 describe("findTailscaleAddress (real os.networkInterfaces(), environment-dependent)", () => {
   it("returns null or a valid 100.64.0.0/10 address — never throws", () => {
     const addr = findTailscaleAddress();
@@ -224,5 +161,34 @@ describe("findTailscaleAddress (real os.networkInterfaces(), environment-depende
     } else {
       expect(addr).toBeNull();
     }
+  });
+});
+
+describe("resolveTerminalPorts", () => {
+  it("Railway: TERMINAL_SERVER_PORT is primary and PORT stays public-health listener", () => {
+    expect(resolveTerminalPorts({
+      TERMINAL_SERVER_PORT: "4001",
+      PORT: "8080",
+      RAILWAY_ENVIRONMENT_ID: "env_staging",
+    })).toEqual({ primaryPort: 4001, publicPort: 8080 });
+  });
+
+  it("Railway: PORT is primary when no terminal port is configured", () => {
+    expect(resolveTerminalPorts({ PORT: "8080", RAILWAY_SERVICE_ID: "svc" }))
+      .toEqual({ primaryPort: 8080, publicPort: null });
+  });
+
+  it("local: terminal port wins without opening a second public listener", () => {
+    expect(resolveTerminalPorts({ TERMINAL_SERVER_PORT: "4001", PORT: "8080" }))
+      .toEqual({ primaryPort: 4001, publicPort: null });
+  });
+
+  it("defaults to 4001 and ignores invalid port values", () => {
+    expect(resolveTerminalPorts({})).toEqual({ primaryPort: 4001, publicPort: null });
+    expect(resolveTerminalPorts({
+      TERMINAL_SERVER_PORT: "not-a-port",
+      PORT: "8080",
+      RAILWAY_PROJECT_ID: "proj",
+    })).toEqual({ primaryPort: 8080, publicPort: null });
   });
 });

@@ -17,6 +17,7 @@
 
 import { Server } from "socket.io";
 import { guardShellExecutor } from "./isolation-policy.js";
+import { resolveTerminalPorts } from "./network-bind.js";
 import {
   RuntimeStore,
   createInitialState,
@@ -74,7 +75,7 @@ export function initRuntime(socketServer: Server): void {
  * Returns latency in ms, or throws on failure.
  */
 async function serverHealthProbe(): Promise<number> {
-  const port = Number(process.env.PORT || process.env.TERMINAL_SERVER_PORT || 4001);
+  const port = resolveTerminalPorts().primaryPort;
   const t0 = Date.now();
   const res = await fetch(`http://127.0.0.1:${port}/health/live`, {
     signal: AbortSignal.timeout(5000),
