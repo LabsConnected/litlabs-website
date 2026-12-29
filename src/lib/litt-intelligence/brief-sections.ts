@@ -81,6 +81,183 @@ export function briefRequestsAnySection(text: string): boolean {
   return Object.values(sectionsFromBrief(text)).some(Boolean);
 }
 
+// ─── Refused sections + user constraints (2026-12-29) ───
+//
+// The Paws Up Austin qualification: "No gallery section and no
+// booking section. Do not publish." The deterministic composer
+// honoured the refusals, then pack repair topped the plan back up
+// with the pack's required gallery ("Happy guests") and booking
+// ("Book a visit") sections, and the approval card showed both.
+// A refusal is a user constraint, not a missing-section gap: every
+// layer that can add a section (composer, pack repair top-up,
+// full-love ensure, pack validation, HTML assembly) must consult
+// THIS parser, so the refusal means the same thing everywhere.
+
+/** Section kinds a brief can refuse, with the words customers use. */
+const REFUSAL_TERMS: Array<{ kind: string; label: string; re: RegExp }> = [
+  { kind: "gallery", label: "No gallery section", re: /\b(gallery|photos?|pictures?|happy guests|our work)\b/g },
+  { kind: "booking", label: "No booking section", re: /\b(booking|book a visit|book now|book online|appointments?|reservations?|reserve|schedule a visit)\b/g },
+  { kind: "services", label: "No services section", re: /\bservices?\b/g },
+  { kind: "about", label: "No about section", re: /\babout(?:\s+(?:us|section|page))?\b/g },
+  { kind: "hours", label: "No hours section", re: /\b(hours?|opening times?)\b/g },
+  { kind: "contact", label: "No contact section", re: /\bcontact\b/g },
+  { kind: "faq", label: "No FAQ section", re: /\b(faqs?|questions?)\b/g },
+  { kind: "menu", label: "No menu section", re: /\bmenu\b/g },
+  { kind: "pricing", label: "No pricing section", re: /\b(prices?|pricing)\b/g },
+  { kind: "testimonials", label: "No reviews section", re: /\b(reviews?|testimonials?|ratings?)\b/g },
+  { kind: "areas", label: "No service area section", re: /\b(service areas?|areas we serve)\b/g },
+  { kind: "form", label: "No form section", re: /\b(forms?)\b/g },
+];
+
+const NEGATION_RE = /\b(no|not|never|without|don'?t|do not|doesn'?t|does not|skip|remove|exclude|omit|leave out)\b/g;
+/** Words that end a negation's reach: a contrast or a fresh ask. */
+const NEGATION_BREAK_RE = /\b(but|however|instead|add|include|including|with|plus|and add)\b/;
+
+/**
+ * The section kinds the brief explicitly refuses. A term counts as
+ * refused when a negation precedes it in the same sentence with no
+ * contrast/fresh-ask word in between ("no gallery, but add booking"
+ * refuses only the gallery; "without a gallery, booking or contact
+ * form" refuses all three). Booking and form refuse each other —
+ * they are the same visitor-facing surface under two kind names.
+ */
+export function refusedSectionsFromBrief(text: string): Set<string> {
+  const refused = new Set<string>();
+  if (!text) return refused;
+  for (const sentence of text.toLowerCase().split(/[.!?;\n]/)) {
+    NEGATION_RE.lastIndex = 0;
+    const negations = [...sentence.matchAll(NEGATION_RE)].map((m) => m.index ?? 0);
+    if (negations.length === 0) continue;
+    for (const term of REFUSAL_TERMS) {
+      term.re.lastIndex = 0;
+      for (const m of sentence.matchAll(term.re)) {
+        const at = m.index ?? 0;
+        // "no contact form" refuses the contact form, not every
+        // form-shaped section on the page.
+        if (term.kind === "form" && /\b(?:contact|booking)\s+$/.test(sentence.slice(0, at))) continue;
+        const neg = [...negations].reverse().find((n) => n < at && at - n <= 80);
+        if (neg === undefined) continue;
+        const between = sentence.slice(neg, at);
+        if (NEGATION_BREAK_RE.test(between.replace(/^(?:no|not|never|without|don'?t|do not|doesn'?t|does not|skip|remove|exclude|omit|leave out)\b/, ""))) continue;
+        refused.add(term.kind);
+      }
+    }
+  }
+  if (refused.has("booking")) refused.add("form");
+  if (refused.has("form")) refused.add("booking");
+  return refused;
+}
+
+/** True when the brief refuses publishing/deploying. */
+export function briefRefusesPublish(text: string): boolean {
+  if (!text) return false;
+  return /\b(?:do not|don'?t|never|no)\s+(?:publish|deploy|go live|put (?:it|this) live)\b/i.test(text) ||
+    /\bwithout publishing\b/i.test(text);
+}
+
+/**
+ * The user's own constraints, in plain words, for the approval
+ * card's constraint ledger: refused sections plus do-not-publish.
+ * Empty when the brief states none — the ledger then shows only
+ * the generic gate rows, never invented constraints.
+ */
+export function userConstraintsFromBrief(text: string): string[] {
+  if (!text) return [];
+  const refused = refusedSectionsFromBrief(text);
+  const out: string[] = [];
+  for (const term of REFUSAL_TERMS) {
+    if (term.kind === "form" && refused.has("booking")) continue;
+    if (refused.has(term.kind)) out.push(term.label);
+  }
+  if (briefRefusesPublish(text)) out.push("Do not publish");
+  return out;
+}
+
+/**
+ * Does one plan section fall under a refused kind — by its kind OR
+ * by a synonym heading? The pack renames refused sections ("Happy
+ * guests" is the gallery, "Book a visit" is booking), so kind-only
+ * matching is exactly how the refusal was bypassed.
+ */
+export function sectionMatchesRefused(
+  section: { kind?: unknown; heading?: unknown; title?: unknown },
+  refused: ReadonlySet<string>,
+): boolean {
+  if (refused.size === 0) return false;
+  const kind = String(section.kind ?? "").trim().toLowerCase();
+  if (kind && refused.has(kind)) return true;
+  const heading = String(section.heading ?? section.title ?? "").trim().toLowerCase();
+  if (!heading) return false;
+  for (const term of REFUSAL_TERMS) {
+    if (!refused.has(term.kind)) continue;
+    term.re.lastIndex = 0;
+    const hit = term.re.test(heading);
+    term.re.lastIndex = 0;
+    if (hit) return true;
+  }
+  return false;
+}
+
+/**
+ * Does a copy string promote a refused surface ("book ahead",
+ * "easy booking", "see our gallery")? Pack must-mention facts and
+ * template descriptions use this so refused copy is never forced
+ * back onto the page by a completeness rule.
+ */
+export function copyMentionsRefused(text: string, refused: ReadonlySet<string>): boolean {
+  if (!text || refused.size === 0) return false;
+  const t = text.toLowerCase();
+  if ((refused.has("booking") || refused.has("form")) &&
+      /\b(book|booking|appointment|reservation|reserve)\b/.test(t)) return true;
+  for (const term of REFUSAL_TERMS) {
+    if (!refused.has(term.kind)) continue;
+    term.re.lastIndex = 0;
+    const hit = term.re.test(t);
+    term.re.lastIndex = 0;
+    if (hit) return true;
+  }
+  return false;
+}
+
+/**
+ * Refused-section evidence in GENERATED html: a section whose
+ * id/class/heading names a refused kind. The finale judge uses
+ * this on the persisted page so a refused section that reached
+ * the output by any path (model files.write included) cannot
+ * settle as a verified completion.
+ */
+export function refusedSectionsInHtml(html: string, refused: ReadonlySet<string>): string[] {
+  if (!html || refused.size === 0) return [];
+  const found = new Set<string>();
+  const sectionRe = /<section\b([^>]*)>([\s\S]*?)<\/section>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = sectionRe.exec(html)) !== null) {
+    const attrs = m[1].toLowerCase();
+    const head = m[2].match(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/i);
+    const heading = head
+      ? head[1].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().toLowerCase()
+      : "";
+    for (const kind of refused) {
+      if (new RegExp(`(?:^|[\\s"=_-])${kind}(?:[\\s"=_-]|$)`).test(attrs)) found.add(kind);
+    }
+    if (heading) {
+      for (const term of REFUSAL_TERMS) {
+        if (!refused.has(term.kind)) continue;
+        term.re.lastIndex = 0;
+        const hit = term.re.test(heading);
+        term.re.lastIndex = 0;
+        if (hit) found.add(term.kind);
+      }
+    }
+    // A form inside a section is the booking/form surface whatever
+    // the section calls itself.
+    if ((refused.has("booking") || refused.has("form")) && /<form\b/i.test(m[2])) {
+      found.add("booking");
+    }
+  }
+  return [...found];
+}
+
 // ─── Finale judge: the brief's gallery vs the persisted page ────
 //
 // Run 9 (2026-12-20, live 8e37ee0b): the brief explicitly asked

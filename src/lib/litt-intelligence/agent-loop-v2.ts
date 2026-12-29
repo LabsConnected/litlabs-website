@@ -63,7 +63,10 @@ import { checkSiteCompleteness, siteCompletenessNote } from "./site-completeness
 import {
   briefGalleryNote,
   inspectBriefGallery,
+  refusedSectionsFromBrief,
+  refusedSectionsInHtml,
   sectionsFromBrief,
+  userConstraintsFromBrief,
 } from "./brief-sections";
 import {
   applyServiceDescriptionRepairs,
@@ -570,6 +573,14 @@ export interface PendingApproval {
    * founder's approval-card standard. Absent for every other gate.
    */
   destructiveAction?: DestructiveActionAssessment;
+  /**
+   * The user's own constraints from the brief, plain words
+   * ("No gallery section", "No booking section", "Do not
+   * publish"), for the approval card's constraint ledger. The
+   * ledger must show the constraints actually holding this gate,
+   * not only generic mode/approval rows (2026-12-29).
+   */
+  userConstraints?: string[];
 }
 
 /**
@@ -1606,6 +1617,59 @@ function unverifiedBuildMessage(change: WorkspaceChangeEvidence | undefined): st
   return change?.status === "unchanged"
     ? "The build is not complete: no files were changed."
     : "The build is not complete: file changes could not be verified.";
+}
+
+/**
+ * Verified-output check (2026-12-29): a build run completes only
+ * when the preview artifact — the persisted index.html — re-reads
+ * from the workspace as a real page carrying none of the brief's
+ * refused sections. Tool success flags alone never prove a
+ * preview exists (the Paws Up Austin run sat "Running" with no
+ * preview iframe and no bound project). Bounded: each read races
+ * an 8s cap so verification itself can never stall settlement.
+ */
+export async function verifyBuildOutputArtifact(
+  transport: WorkspaceTransport,
+  toolCallLog: ReadonlyArray<AgentToolCallLogEntry>,
+  briefText: string | undefined,
+): Promise<{ verified: boolean; failure?: string }> {
+  const mutatedHtml = successfulMutationPaths(toolCallLog)
+    .filter((path) => /\.html?$/i.test(path));
+  const candidates = [...new Set([...mutatedHtml, "index.html", "public/index.html"])];
+  const refused = briefText ? refusedSectionsFromBrief(briefText) : new Set<string>();
+  let sawPage = false;
+  for (const path of candidates) {
+    let content: string | undefined;
+    try {
+      const read = await Promise.race([
+        transport.readFile(path),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("read timed out")), 8000),
+        ),
+      ]);
+      content = read.content;
+    } catch {
+      continue;
+    }
+    if (!content || content.trim().length < 200 || !/<html[\s>]/i.test(content)) continue;
+    sawPage = true;
+    const violations = refusedSectionsInHtml(content, refused);
+    if (violations.length > 0) {
+      return {
+        verified: false,
+        failure:
+          `The saved page still contains a section your brief refused (${violations.join(", ")}), ` +
+          `so the build is not complete.`,
+      };
+    }
+    return { verified: true };
+  }
+  return {
+    verified: false,
+    failure: sawPage
+      ? "The saved page could not be verified as a complete preview, so the build is not complete."
+      : "The build did not produce a saved page to preview, so it is not complete.",
+  };
 }
 
 async function shellWriteLanded(
@@ -5010,7 +5074,10 @@ async function runPreApprovalWriteValidation(
         toolCall.inputs = { ...toolCall.inputs, ...(planInput as Record<string, unknown>) };
       }
     }
-    const v = validateSitePlan(planInput, composePack ? { pack: composePack } : undefined);
+    const v = validateSitePlan(planInput, {
+      ...(composePack ? { pack: composePack } : {}),
+      userBrief: lastUserRequestText(llmMessages),
+    });
     if (!v.ok) {
       const isPackFailure =
         !!composePack && v.errors.some((e) => e.startsWith(`${composePack.id} pack:`));
@@ -6837,6 +6904,7 @@ async function runAgentLoopV2Inner(
                 permResult.reason ?? "Approval required",
               )),
           cfg.projectName,
+          typeof toolCall.inputs.title === "string" ? toolCall.inputs.title : undefined,
         );
         localProgress.emit({
           type: "approval_required",
@@ -6908,6 +6976,7 @@ async function runAgentLoopV2Inner(
               priorToolCalls: [...toolCallLog],
               grantsBuildScope,
               buildScopeApproved: buildScopeAuthorized,
+              userConstraints: userConstraintsFromBrief(lastUserRequestText(llmMessages) ?? ""),
               // P0 R6: the destructive-action card data rides the pause.
               destructiveAction: destructivePrep.assessment,
             },
@@ -8103,6 +8172,14 @@ async function runAgentLoopV2Inner(
     deployOnlyRun ||
     instructionRequestsDeploy(userMessage) ||
     toolCallLog.some((call) => DEPLOY_TOOL_IDS.has(call.toolId));
+  // Verified-output settlement (2026-12-29): a static build run
+  // completes only on a re-read persisted preview artifact that
+  // honours the brief's refused sections.
+  const buildOutputRequired =
+    Boolean(cfg.buildCapabilityGuard) && cfg.isStaticWorkspace === true && !deployOnlyRun && !cancelled;
+  const buildOutput = buildOutputRequired
+    ? await verifyBuildOutputArtifact(transport, toolCallLog, userMessage)
+    : undefined;
   const settlement = settleRunOutcome({
     cancelled,
     modelFailed,
@@ -8115,6 +8192,9 @@ async function runAgentLoopV2Inner(
     missingAssetRefs,
     deploymentRequired,
     deploymentVerified: completedDeployment != null,
+    buildOutputRequired,
+    buildOutputVerified: buildOutput?.verified,
+    buildOutputFailure: buildOutput?.failure,
   });
   if (settlement.completedWithWarning) {
     localProgress.emit({ type: "status", summary: settlement.completedWithWarning });
@@ -8123,7 +8203,11 @@ async function runAgentLoopV2Inner(
   // text (live URL + what failed after it) — keep it over the generic
   // warning.
   const settledFinalText =
-    buildVerificationFailure ?? (settlement.completedWithWarning && !completedDeployment
+    buildVerificationFailure ??
+    (buildOutputRequired && buildOutput && !buildOutput.verified
+      ? buildOutput.failure
+      : undefined) ??
+    (settlement.completedWithWarning && !completedDeployment
       ? settlement.completedWithWarning
       : gatedFinalText);
   // Run 9 (edit prose vs scope check): when the scope evidence
@@ -9481,6 +9565,7 @@ export async function executeDeferredToolCalls(
               permResult.reason ?? "Approval required",
             )),
         ctx.projectName,
+        typeof toolCall.inputs.title === "string" ? toolCall.inputs.title : undefined,
       );
       ctx.localProgress.emit({
         type: "approval_required",
@@ -9506,6 +9591,7 @@ export async function executeDeferredToolCalls(
             priorToolCalls: [...ctx.toolCallLog],
             grantsBuildScope,
             buildScopeApproved: ctx.buildScopeApproved === true,
+            userConstraints: userConstraintsFromBrief(lastUserRequestText(ctx.llmMessages) ?? ""),
             // P0 R6: the destructive-action card data rides the pause.
             destructiveAction: destructivePrep.assessment,
           },
@@ -11457,6 +11543,7 @@ async function resumeAgentLoopV2Inner(
                 permResult.reason ?? "Approval required",
               )),
           cfg.projectName,
+          typeof toolCall.inputs.title === "string" ? toolCall.inputs.title : undefined,
         );
         localProgress.emit({ type: "approval_required", toolId: toolCall.toolId, reason: approvalReason });
 
@@ -11502,6 +11589,7 @@ async function resumeAgentLoopV2Inner(
             zeroWriteStepsAtPause: isFileWritingTool(toolCall.toolId) ? 0 : resumeZeroWriteSteps,
             grantsBuildScope,
             buildScopeApproved: buildScopeAuthorized,
+            userConstraints: userConstraintsFromBrief(resumeUserMessage ?? ""),
             // P0 R6: the destructive-action card data rides the pause.
             destructiveAction: destructivePrep.assessment,
           },
@@ -12525,6 +12613,11 @@ async function resumeAgentLoopV2Inner(
     resumeDeployOnlyRun ||
     instructionRequestsDeploy(resumeUserMessage) ||
     toolCallLog.some((call) => DEPLOY_TOOL_IDS.has(call.toolId));
+  const buildOutputRequired =
+    Boolean(cfg.buildCapabilityGuard) && cfg.isStaticWorkspace === true && !resumeDeployOnlyRun && !cancelled;
+  const buildOutput = buildOutputRequired
+    ? await verifyBuildOutputArtifact(transport, toolCallLog, resumeUserMessage)
+    : undefined;
   const settlement = settleRunOutcome({
     cancelled,
     modelFailed,
@@ -12537,6 +12630,9 @@ async function resumeAgentLoopV2Inner(
     missingAssetRefs,
     deploymentRequired,
     deploymentVerified: completedDeployment != null,
+    buildOutputRequired,
+    buildOutputVerified: buildOutput?.verified,
+    buildOutputFailure: buildOutput?.failure,
   });
   if (settlement.completedWithWarning) {
     localProgress.emit({ type: "status", summary: settlement.completedWithWarning });
@@ -12545,7 +12641,11 @@ async function resumeAgentLoopV2Inner(
   // text (live URL + what failed after it) — keep it over the generic
   // warning.
   const settledFinalText =
-    buildVerificationFailure ?? (settlement.completedWithWarning && !completedDeployment
+    buildVerificationFailure ??
+    (buildOutputRequired && buildOutput && !buildOutput.verified
+      ? buildOutput.failure
+      : undefined) ??
+    (settlement.completedWithWarning && !completedDeployment
       ? settlement.completedWithWarning
       : gatedFinalText);
   // Run 9 (edit prose vs scope check) — identical to the initial

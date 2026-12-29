@@ -967,14 +967,20 @@ function CommandStudioContent() {
   // ref when an event carries autoSend.
   const composerSendRef = useRef<((value: string) => Promise<unknown>) | null>(null);
   useEffect(() => {
-    if (!studioShellActive || !userId || !boardProjectId) return;
+    // No boardProjectId gate (staging 2026-12-29): ?tool=preview on
+    // a no-project load never summoned anything — Board tabs absent
+    // until a manual Workspace > Preview click — even though the
+    // Board mounts under the no-project scope with its "Select or
+    // start a project" empty state. summonBoardPanel already scopes
+    // to boardScopeProjectId, so the deep link works either way.
+    if (!studioShellActive || !userId) return;
     const tool = searchParams.get("tool");
     if (!tool) { handledToolLinkRef.current = null; return; }
     // ?tool=checks (Kimi wiring item 13): the Projects page's
     // failed-project deep link. Checks is a board panel, not a stage
     // surface, so it summons directly instead of using the station map.
     if (tool === "checks") {
-      const key = `${boardProjectId}::${tool}`;
+      const key = `${boardScopeProjectId}::${tool}`;
       if (handledToolLinkRef.current === key) return;
       handledToolLinkRef.current = key;
       if (initialToolLinkRef.current === null) initialToolLinkRef.current = tool;
@@ -989,7 +995,7 @@ function CommandStudioContent() {
     }
     const surface = toolParamToStation(tool);
     if (!surface) return;
-    const key = `${boardProjectId}::${tool}`;
+    const key = `${boardScopeProjectId}::${tool}`;
     if (handledToolLinkRef.current === key) return;
     handledToolLinkRef.current = key;
     if (initialToolLinkRef.current === null) initialToolLinkRef.current = tool;
@@ -1032,7 +1038,7 @@ function CommandStudioContent() {
       revealOnNarrow: tool !== "chat" && tool !== "home",
       revealBoard: tool !== "chat" && tool !== "home",
     });
-  }, [studioShellActive, userId, boardProjectId, searchParams, summonBoardPanel]);
+  }, [studioShellActive, userId, boardScopeProjectId, searchParams, summonBoardPanel]);
 
   // The shell's bottom panel (StudioDock) open state. Classic mode has
   // its own dockOpen state; the two layouts never render at once.
@@ -3924,6 +3930,11 @@ function CommandStudioContent() {
         // structural subject uses the run's own project name verbatim.
         projectName={displayProjectName || undefined}
         constraints={[
+          ...((visiblePendingApproval.userConstraints ?? []).map((c) => ({
+            label: c,
+            detail: "From your request — held in the plan and checked in the built page.",
+            state: "held" as const,
+          }))),
           ...(displayProjectName
             ? [{ label: "Project scope", detail: `Only ${displayProjectName} is touched by this gate.`, state: "held" as const }]
             : []),

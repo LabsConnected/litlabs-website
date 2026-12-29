@@ -563,7 +563,9 @@ function MessageHoverActions({
           data-testid={action.testId}
         >
           {action.icon}
-          <span className="hidden sm:inline">{action.label}</span>
+          {/* aria-label above already names the button; the visible
+              label is decorative for AT (else "Copy / Copy"). */}
+          <span aria-hidden className="hidden sm:inline">{action.label}</span>
         </button>
       ))}
     </div>

@@ -236,7 +236,10 @@ export default function StudioOperatorBar({
           <button
             type="button"
             onClick={onNewChat}
-            className="flex min-h-6 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-black transition hover:bg-white/10"
+            // One visible New Chat per breakpoint: the desktop rail
+            // (lg+, CommandStudioNav) carries it there; this utility
+            // button is the phone/tablet one, where the rail hides.
+            className="flex min-h-6 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-black transition hover:bg-white/10 lg:hidden"
             style={{ color: "#A855F7" }}
             aria-label="New Chat"
             title="New Chat — start a fresh conversation (history is kept)"

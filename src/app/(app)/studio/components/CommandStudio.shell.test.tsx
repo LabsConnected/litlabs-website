@@ -629,11 +629,13 @@ describe("Hybrid shell — chat column left, board right", () => {
     await renderStudioShell();
     const region = screen.getByTestId("studio-hybrid-board-region");
     expect(region.className).toContain("hidden");
-    // The sidebar's Workspace-section stage buttons (CommandStudioNav)
-    // previously only called setStudioMode — a no-op in the live
-    // hybrid shell, which renders from the Board summon store instead.
+    // The sidebar's Board-tools buttons (CommandStudioNav) summon
+    // through the Board store — the Workspace-section stage buttons
+    // that duplicated them are gone when Board tools render
+    // (duplicate controls, staging 2026-12-29).
     fireEvent.click(screen.getByTestId("studio-nav-workspace"));
-    fireEvent.click(screen.getByTestId("studio-nav-stage-preview"));
+    expect(screen.queryByTestId("studio-nav-stage-preview")).toBeNull();
+    fireEvent.click(screen.getByTestId("studio-nav-tool-preview"));
     expect(region.className).not.toContain("hidden");
   });
 
@@ -645,6 +647,24 @@ describe("Hybrid shell — chat column left, board right", () => {
         expect(screen.getByTestId("studio-hybrid-board-region").className).not.toContain("hidden"),
       );
       expect(screen.getByTestId("studio-hybrid-chat-column").style.width).toBe("568px");
+      expect(screen.getByTestId("studio-summon-preview").getAttribute("aria-selected")).toBe("true");
+      unmount();
+    } finally { stableSearchParams.set("tool", "chat"); }
+  });
+
+  it("explicit ?tool=preview opens the Board with NO project bound (staging 2026-12-29)", async () => {
+    // Evidence: ?tool=preview on a No-project load showed no Board
+    // tabs until a manual Workspace > Preview click — the deep-link
+    // effect was gated on boardProjectId even though the Board
+    // mounts under the no-project scope.
+    capState.projectId = null;
+    capState.projectName = null;
+    stableSearchParams.set("tool", "preview");
+    try {
+      const { unmount } = await renderStudioShell();
+      await waitFor(() =>
+        expect(screen.getByTestId("studio-hybrid-board-region").className).not.toContain("hidden"),
+      );
       expect(screen.getByTestId("studio-summon-preview").getAttribute("aria-selected")).toBe("true");
       unmount();
     } finally { stableSearchParams.set("tool", "chat"); }

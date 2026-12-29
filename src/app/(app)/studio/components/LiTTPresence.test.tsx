@@ -60,8 +60,6 @@ describe("LiTTPresence", () => {
 });
 
 describe("LiTTPresence — F1 brand consolidation (slice B)", () => {
-  const BRAND_ALT = "LiTT";
-
   it.each([
     ["chat-avatar", "thinking", "md"],
     ["terminal", "working", "sm"],
@@ -70,9 +68,13 @@ describe("LiTTPresence — F1 brand consolidation (slice B)", () => {
     const { container } = render(
       <LiTTPresence state={state} variant={variant} size={size} />,
     );
-    const logo = container.querySelector(`img[alt="${BRAND_ALT}"]`);
+    // Decorative mark (staging 2026-12-29 duplicate logo): the
+    // presence wrapper carries the aria-label, so the img is
+    // alt="" and NOT a second home link beside the header logo.
+    const logo = container.querySelector('img[src*="litt-robot"]');
     expect(logo).not.toBeNull();
-    expect(logo?.getAttribute("src")).toContain("litt-robot");
+    expect(logo?.getAttribute("alt")).toBe("");
+    expect(container.querySelector("a")).toBeNull();
   });
 
   it.each([

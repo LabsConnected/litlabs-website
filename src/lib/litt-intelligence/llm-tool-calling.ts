@@ -30,7 +30,12 @@ import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
 import { Agent, fetch as undiciFetch, type Dispatcher } from "undici";
 import { findToolCallMarkup, hasToolCallEnvelope, recoverTextToolCalls, stripEnvelopeMarkup, stripToolCallMarkupText } from "./tool-call-markup";
 import { designFromBrief } from "./brief-design";
-import { sectionsFromBrief } from "./brief-sections";
+import {
+  sectionsFromBrief,
+  refusedSectionsFromBrief,
+  userConstraintsFromBrief,
+  sectionMatchesRefused,
+} from "./brief-sections";
 import { formFieldsFromBrief } from "./brief-form-fields";
 import { packDemoServiceItem } from "./site-compose";
 import { extractBriefServices, genericServiceDescription, serviceTokens } from "./brief-services";
@@ -2470,32 +2475,19 @@ export function deterministicComposeResponse(
       text: "By appointment — book online for current availability.",
     });
   }
-  // Sections the brief explicitly refused never enter the plan, even
-  // though the template carries them by default ("no booking, no
-  // contact form" on a business brief, 2026-12-29 qualification).
-  const refusedKinds = new Set<string>();
-  const refusalPatterns: Array<[string, RegExp]> = [
-    ["services", /\bservices?\b/],
-    ["gallery", /\b(gallery|photos?|pictures?)\b/],
-    ["booking", /\b(booking|appointments?|reservations?)\b/],
-    ["contact", /\bcontact\b/],
-    ["faq", /\b(faqs?|questions?)\b/],
-    ["areas", /\b(service area|areas?)\b/],
-    ["pricing", /\b(prices?|pricing)\b/],
-    ["menu", /\bmenu\b/],
-    ["hours", /\bhours?\b/],
-    ["about", /\babout\b/],
-    ["reviews", /\b(reviews?|testimonials?)\b/],
-  ];
-  for (const clause of lastUser.toLowerCase().split(/[.!?;,]/)) {
-    if (!/\b(no|not|never|without|don'?t|do not)\b/.test(clause)) continue;
-    for (const [kind, re] of refusalPatterns) {
-      if (re.test(clause)) refusedKinds.add(kind);
-    }
-  }
+  // Sections the brief explicitly refused never enter the plan,
+  // even though the template carries them by default — and the
+  // refusal is stamped into the inputs so pack repair, execution
+  // validation and HTML assembly enforce the same constraint
+  // instead of topping the refused sections back up (2026-12-29,
+  // Paws Up Austin: repair re-added "Happy guests" + "Book a
+  // visit" after this filter had removed gallery + booking).
+  const refusedKinds = refusedSectionsFromBrief(lastUser);
+  const bookingRefused = refusedKinds.has("booking") || refusedKinds.has("form");
   const finalSections = planSections.filter(
-    (s) => !refusedKinds.has(String(s.kind)),
+    (sec) => !sectionMatchesRefused(sec, refusedKinds),
   );
+  const userConstraints = userConstraintsFromBrief(lastUser);
   return {
     text: "Here is the plan — tap Continue and I will build it.",
     toolCalls: [{
@@ -2505,18 +2497,24 @@ export function deterministicComposeResponse(
         title,
         allowOverwrite: true,
         seoTitle: dog && town ? `${title} - Pet Services in Spring Lake, Michigan` : undefined,
-        description: dog && town ? "Gentle grooming and spa care for Spring Lake dogs." : `${title} — quality service, clear communication, easy booking.`,
+        description: bookingRefused
+          ? `${title} — quality service, clear communication, and care you can count on.`
+          : dog && town ? "Gentle grooming and spa care for Spring Lake dogs." : `${title} — quality service, clear communication, easy booking.`,
         theme: briefDesign.theme ?? (/blue|ocean|dog|groom/i.test(lastUser) ? "ocean" : "light"),
         accentHue: briefDesign.accentHue ?? 210,
         hero: {
           variant: "split",
           heading: dog && town ? "Gentle Grooming & Spa for Spring Lake Dogs" : title,
-          subheading: dog ? "Baths, full grooms, puppy first visits, and nail care — book a visit today." : "Quality service, clear prices, easy booking.",
-          cta: "Book a visit",
-          href: "#booking",
+          subheading: bookingRefused
+            ? (dog ? "Baths, full grooms, puppy first visits, and nail care." : "Quality service and clear prices.")
+            : dog ? "Baths, full grooms, puppy first visits, and nail care — book a visit today." : "Quality service, clear prices, easy booking.",
+          cta: bookingRefused ? "Contact us" : "Book a visit",
+          href: bookingRefused ? "#contact" : "#booking",
           image: dog ? "dog grooming salon happy dog" : "small business team working",
         },
         sections: finalSections,
+        ...(refusedKinds.size > 0 ? { refusedSections: [...refusedKinds] } : {}),
+        ...(userConstraints.length > 0 ? { userConstraints } : {}),
       },
     }],
     finishReason: "tool_calls",

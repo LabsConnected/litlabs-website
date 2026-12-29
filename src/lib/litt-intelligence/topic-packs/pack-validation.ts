@@ -13,6 +13,7 @@
  */
 
 import type { SitePlan, SitePlanSection } from "../site-compose";
+import { copyMentionsRefused } from "../brief-sections";
 import type { BlockReq, PackSectionReq, TopicPack } from "./types";
 
 // ─── Text helpers ────────────────────────────────────────────────────
@@ -303,16 +304,39 @@ function checkBlock(plan: SitePlan, pack: TopicPack, block: BlockReq, errors: st
 
 // ─── The full bar (§1.2) ─────────────────────────────────────────────
 
-export function validatePlanAgainstPack(plan: SitePlan, pack: TopicPack): string[] {
+export function validatePlanAgainstPack(
+  plan: SitePlan,
+  pack: TopicPack,
+  opts?: { refusedKinds?: ReadonlySet<string> },
+): string[] {
   const errors: string[] = [];
   const copy = collectCopy(plan);
+  // User-refused sections (2026-12-29, Paws Up Austin: "no gallery
+  // section and no booking section") are exempt from every pack
+  // requirement that would force them back in — required sections,
+  // required blocks, image-subject coverage and completeness
+  // floors. The pack is a completeness bar, never a licence to
+  // override an explicit user constraint.
+  const refused = opts?.refusedKinds ?? new Set<string>();
+  const blockRefused = (block: string): boolean =>
+    refused.has(block) ||
+    (block === "booking" && refused.has("form")) ||
+    (block === "form" && refused.has("booking")) ||
+    (block === "reviews" && refused.has("testimonials")) ||
+    (block === "map" && refused.has("areas"));
 
   // 1. Required sections (distinct-section matching, in pack order).
   const used = new Set<SitePlanSection>();
-  for (const req of pack.requiredSections) checkSectionReq(plan, pack, req, errors, used);
+  for (const req of pack.requiredSections) {
+    if (refused.has(req.kind)) continue;
+    checkSectionReq(plan, pack, req, errors, used);
+  }
 
   // 2. Required blocks.
-  for (const block of pack.requiredBlocks) checkBlock(plan, pack, block, errors);
+  for (const block of pack.requiredBlocks) {
+    if (blockRefused(block.block)) continue;
+    checkBlock(plan, pack, block, errors);
+  }
 
   // 3. Hero: on-subject image + machine-checkable required elements.
   const heroImage = plan.hero?.image ? String(plan.hero.image) : "";
@@ -361,7 +385,7 @@ export function validatePlanAgainstPack(plan: SitePlan, pack: TopicPack): string
   }
   const onTopicCount = distinctOnTopic.size;
   const galleryFull = onTopicCount >= Math.max(pack.completeness.galleryMinImages, 4);
-  for (const subject of galleryFull ? [] : pack.images.required) {
+  for (const subject of galleryFull || refused.has("gallery") ? [] : pack.images.required) {
     // A dog-focused page must not be forced to carry a cat photo
     // (and vice versa) by a shared pets pack (2026-12-12).
     const dogFocused = /\bdog\b/.test(copy) && !/\bcat\b/.test(copy);
@@ -375,6 +399,7 @@ export function validatePlanAgainstPack(plan: SitePlan, pack: TopicPack): string
 
   // 5. Copy rules.
   for (const fact of pack.copy.mustMention) {
+    if (copyMentionsRefused(fact, refused)) continue;
     if (!copy.includes(normText(fact))) {
       errors.push(`${pack.id} pack: copy never mentions "${fact}"`);
     }
@@ -406,10 +431,12 @@ export function validatePlanAgainstPack(plan: SitePlan, pack: TopicPack): string
   }
 
   // 7. Completeness floors.
-  if (plan.sections.length < pack.completeness.minSections) {
-    errors.push(`${pack.id} pack: plan has ${plan.sections.length} sections, needs at least ${pack.completeness.minSections}`);
+  const refusedRequiredCount = pack.requiredSections.filter((r) => refused.has(r.kind)).length;
+  const minSections = Math.max(1, pack.completeness.minSections - refusedRequiredCount);
+  if (plan.sections.length < minSections) {
+    errors.push(`${pack.id} pack: plan has ${plan.sections.length} sections, needs at least ${minSections}`);
   }
-  if (pack.completeness.galleryMinImages > 0) {
+  if (pack.completeness.galleryMinImages > 0 && !refused.has("gallery")) {
     const total = sectionsOfKind(plan, ["gallery"]).reduce((n, s) => n + galleryImages(s).length, 0);
     if (total < pack.completeness.galleryMinImages) {
       errors.push(`${pack.id} pack: gallery has ${total} images, needs at least ${pack.completeness.galleryMinImages}`);

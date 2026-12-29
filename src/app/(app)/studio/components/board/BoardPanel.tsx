@@ -404,7 +404,10 @@ export default function BoardPanel({
         beginSession("move", event);
       }}
     >
-      <header
+      {/* Panel chrome, not a page <header>: with the Board mounted
+          hidden beside chat, a second header element (and banner
+          landmark) duplicated the Studio header in the DOM. */}
+      <div
         data-testid={`board-panel-header-${id}`}
         className="flex h-11 shrink-0 cursor-grab touch-none items-center gap-1 border-b px-2.5 active:cursor-grabbing md:h-9"
         style={{ borderColor: tokens.border }}
@@ -474,7 +477,7 @@ export default function BoardPanel({
         >
           <X size={13} />
         </button>
-      </header>
+      </div>
       <div className="relative min-h-0 flex-1 overflow-hidden">{children}</div>
       {!maximized && !stacked &&
         (

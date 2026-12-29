@@ -130,6 +130,8 @@ export interface PendingApproval {
    */
   conversationId?: string;
   inputs?: Record<string, unknown>;
+  /** Actual user constraints from the brief (e.g. 'No gallery section'), server-stamped. */
+  userConstraints?: string[];
 }
 
 /**

@@ -62,6 +62,7 @@ import { useWallet } from "@/context/WalletContext";
 import { getWalletDisplay } from "@/lib/wallet-display";
 import { isManagedSourceType } from "@/lib/projects/project-source";
 import { displayProjectName } from "./project-name-display";
+import { mergeCanonicalProjectList } from "@/lib/projects/canonical-project-list";
 import type {
   StudioDestination,
   MoreMode,
@@ -75,6 +76,28 @@ interface SidebarProject {
   sourceType?: string;
   legacy?: boolean;
   system?: boolean;
+  updatedAt?: string;
+}
+
+/** Placeholder names minted for clean-start chats before any brief
+ * names the project. Several can coexist as distinct real projects,
+ * so the list disambiguates them by date instead of hiding any. */
+const PLACEHOLDER_PROJECT_NAMES = new Set(["new project", "new website", "untitled", "untitled project"]);
+
+export function sidebarProjectLabel(
+  project: SidebarProject,
+  all: SidebarProject[],
+): string {
+  const name = displayProjectName(project.name);
+  if (!PLACEHOLDER_PROJECT_NAMES.has(name.trim().toLowerCase())) return name;
+  const duplicates = all.filter(
+    (p) => displayProjectName(p.name).trim().toLowerCase() === name.trim().toLowerCase(),
+  );
+  if (duplicates.length < 2 || !project.updatedAt) return name;
+  const when = new Date(project.updatedAt);
+  if (Number.isNaN(when.getTime())) return name;
+  const stamp = when.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return `${name} · ${stamp}`;
 }
 
 export default function CommandStudioNav({
@@ -190,10 +213,16 @@ export default function CommandStudioNav({
           | null;
         if (!response.ok) throw new Error("Failed to load projects");
         if (!cancelled) {
-          setProjects([
-            ...(payload?.projects ?? []).map((p) => ({ ...p, legacy: false })),
-            ...(payload?.legacyOnly ?? []).map((p) => ({ ...p, legacy: true })),
-          ]);
+          // Shared merge dedupes by id (a project present in both
+          // buckets rendered twice) and keeps system rows out of
+          // the selectable list; the legacy flag only gates Delete.
+          const legacyIds = new Set((payload?.legacyOnly ?? []).map((p) => p.id));
+          setProjects(
+            mergeCanonicalProjectList(payload).map((p) => ({
+              ...p,
+              legacy: legacyIds.has(p.id) && !(payload?.projects ?? []).some((c) => c.id === p.id),
+            })),
+          );
           setProjectsError(null);
         }
       } catch {
@@ -262,14 +291,12 @@ export default function CommandStudioNav({
         borderColor: opts?.active ? "var(--studio-border-strong)" : "var(--studio-border)",
       }}
     >
-      <Icon size={17} className="pointer-events-none" />
-      <span className="pointer-events-none text-[9px] font-bold leading-none">{label === "New Chat" ? "New" : label}</span>
-      <span
-        className="pointer-events-none absolute left-full ml-2 whitespace-nowrap rounded-lg border px-2 py-1 text-[12px] font-bold opacity-0 transition-opacity duration-200 group-hover:opacity-100 z-50"
-        style={{ backgroundColor: "var(--studio-elevated)", borderColor: "var(--studio-border-strong)", color: "var(--text-primary)" }}
-      >
-        {label}
-      </span>
+      <Icon size={17} className="pointer-events-none" aria-hidden />
+      {/* Visible short label only — the button's aria-label/title
+          carry the full name. A hover tooltip span repeating the
+          label rendered as a second copy of the text (staging
+          2026-12-29: "Search / Search", "Workspace / Workspace"). */}
+      <span aria-hidden className="pointer-events-none text-[9px] font-bold leading-none">{label === "New Chat" ? "New" : label}</span>
     </button>
   );
 
@@ -379,7 +406,7 @@ export default function CommandStudioNav({
                       style={{ color: project.id === projectId ? "var(--litt-primary)" : "var(--text-secondary)" }}
                     >
                       <FolderKanban size={14} className="shrink-0" />
-                      <span className="min-w-0 flex-1 truncate">{displayProjectName(project.name)}</span>
+                      <span className="min-w-0 flex-1 truncate">{sidebarProjectLabel(project, projects)}</span>
                       <span className="shrink-0 text-[10px] font-normal" style={{ color: "var(--text-muted)" }}>
                         {isManagedSourceType(project.sourceType ?? null) ? "LiTT" : "GitHub"}
                       </span>
@@ -449,6 +476,12 @@ export default function CommandStudioNav({
               </>
             )}
 
+            {/* Workspace stages repeat Board tools' Preview/Images/
+                Files/Code verbatim when both render (staging
+                2026-12-29 expanded nav listed every tool twice) —
+                the stage list is the fallback for mounts without
+                the Board-tools summon. */}
+            {!onSummonTool && (<>
             <div className="mt-3 px-1 pb-1 text-[10px] font-black uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Workspace</div>
             {([
               ["preview", Eye, "Preview"],
@@ -468,15 +501,21 @@ export default function CommandStudioNav({
                 {label}
               </button>
             ))}
+            </>)}
 
             <div className="mt-3 px-1 pb-1 text-[10px] font-black uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>More</div>
             {([
               ["assets", FolderOpen, "Assets", () => onSelect("assets")],
               ["agents", Bot, "Agents", () => onSelect("agents")],
               ["missions", Network, "Missions", () => onSelect("missions")],
-              ["browser", Globe, "Browser", () => onSummonBoardPanel?.("browser")],
-              ["terminal", Terminal, "Terminal", () => onSummonBoardPanel?.("terminal")],
-              ["deploy", Rocket, "Deploy", () => onSummonBoardPanel?.("deploy")],
+              // Browser/Terminal/Deploy already sit in Board tools
+              // above when that section renders — listing them again
+              // here was the second copy of each label.
+              ...(onSummonTool ? [] : [
+                ["browser", Globe, "Browser", () => onSummonBoardPanel?.("browser")],
+                ["terminal", Terminal, "Terminal", () => onSummonBoardPanel?.("terminal")],
+                ["deploy", Rocket, "Deploy", () => onSummonBoardPanel?.("deploy")],
+              ] as const),
             ] as const).map(([id, Icon, label, onClick]) => (
               <button
                 key={id}

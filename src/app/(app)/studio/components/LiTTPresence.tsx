@@ -135,7 +135,7 @@ export default function LiTTPresence({
         }}
         aria-label={`LiTT ${state}`}
       >
-        <BrandLogo showText={false} size={markSize} variant="mark" />
+        <BrandLogo showText={false} size={markSize} variant="mark" href={null} />
       </div>
     );
   }
@@ -155,7 +155,7 @@ export default function LiTTPresence({
         }}
         aria-label={`LiTT ${state}`}
       >
-        <BrandLogo showText={false} size={markSize} variant="mark" />
+        <BrandLogo showText={false} size={markSize} variant="mark" href={null} />
       </div>
     );
   }
@@ -225,7 +225,7 @@ export default function LiTTPresence({
             filter: `drop-shadow(0 20px 30px rgba(0,0,0,0.45)) drop-shadow(0 0 25px ${colors.glow})`,
           }}
         >
-          <BrandLogo showText={false} size={markSize} variant="mark" />
+          <BrandLogo showText={false} size={markSize} variant="mark" href={null} />
         </div>
         <span
           className="pointer-events-none absolute bottom-[12%] left-1/2 h-[8%] w-[46%] -translate-x-1/2 rounded-full"

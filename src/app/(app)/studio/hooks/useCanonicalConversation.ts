@@ -930,7 +930,99 @@ export function useCanonicalConversation({
       clearRunRepoll();
       setBusyState(false);
     }
+    // URL-conversation restore (staging 2026-12-29): a reload URL can
+    // name ?conversation=<id> with NO ?project= — the normal shape
+    // after a clean-start chat, where the server minted the bound
+    // project and the client never pinned it. The project-scoped
+    // list below can never contain that conversation (no project
+    // resolved, or capabilities resolved a different one), so the
+    // transcript was silently dropped and Studio landed on the
+    // fresh "What do you want to create?" / No project state. The
+    // unscoped list endpoint is owner-scoped, so resolve the named
+    // conversation from it, select + load it, and pin its own
+    // project into the URL (unless the URL explicitly names a
+    // project — that chosen cross-project state is the send guard's
+    // to own, so only the transcript restores there).
+    const restoreUrlConversation = async (
+      urlConversationId: string,
+      generation: number,
+    ): Promise<boolean> => {
+      try {
+        const res = await fetch("/api/studio/conversations", {
+          cache: "no-store",
+          credentials: "include",
+          headers: await authHeaders(),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!res.ok) return false;
+        const data = await res.json().catch(() => null);
+        if (projectGenerationRef.current !== generation) return false;
+        if (creatingNewChatRef.current) return false;
+        const all = ((data as { conversations?: Conversation[] } | null)
+          ?.conversations ?? []) as Conversation[];
+        const found = all.find((c) => c.id === urlConversationId);
+        if (!found) return false;
+        const { agentSlug } = parseConversationFromUrl(searchParamsRef.current);
+        const agentInstanceFromUrl =
+          searchParamsRef.current?.get("agentInstance") ?? null;
+        s.setConversations(all.filter((c) => c.projectId === found.projectId));
+        s.selectConversation(found.id);
+        if (agentInstanceFromUrl) {
+          useStudioAgentStore
+            .getState()
+            .setActiveAgentInstance(agentInstanceFromUrl, agentSlug ?? undefined);
+        } else if (agentSlug) {
+          s.setActiveAgent(agentSlug);
+          setActiveAgentId(agentSlug);
+        }
+        const explicitUrlProjectId = searchParamsRef.current?.get("project") ?? null;
+        if (found.projectId && !explicitUrlProjectId && found.projectId !== projectId) {
+          // Adopt the conversation's project BEFORE pinning it in
+          // the URL: the pin re-runs this loader with that project,
+          // and loadedProjectIdRef already naming it keeps the
+          // re-run from resetting the just-restored selection.
+          loadedProjectIdRef.current = found.projectId;
+          setActiveProjectId(found.projectId, userId);
+          const params = new URLSearchParams(
+            searchParamsRef.current?.toString() ?? "",
+          );
+          params.set("project", found.projectId);
+          params.set("conversation", found.id);
+          router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+        }
+        await loadMessages(found.id);
+        if (
+          projectGenerationRef.current === generation &&
+          getStore().selectedConversationId === found.id
+        ) {
+          await recoverInterruptedRuns(found.id);
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
     if (!projectId) {
+      const { conversationId: urlConversationId } = parseConversationFromUrl(
+        searchParamsRef.current,
+      );
+      const liveSelection = getStore().selectedConversationId;
+      if (
+        urlConversationId &&
+        !creatingNewChatRef.current &&
+        liveSelection !== urlConversationId
+      ) {
+        s.setLoading(true);
+        try {
+          await restoreUrlConversation(
+            urlConversationId,
+            projectGenerationRef.current,
+          );
+        } finally {
+          s.setLoading(false);
+        }
+      }
       conversationsHydratedRef.current = true;
       return;
     }
@@ -993,6 +1085,22 @@ export function useCanonicalConversation({
           conversationId && conversations.some((c) => c.id === conversationId)
             ? conversationId
             : null;
+        // Named in the URL but not in THIS project's list: when the
+        // URL names no project, the resolved project is only a
+        // capabilities fallback and the conversation's own project
+        // wins (restoreUrlConversation pins it). When the URL names
+        // a project explicitly, the transcript still restores and
+        // the cross-project send guard owns the mismatch. Only a
+        // conversation the owner-scoped list cannot find at all
+        // falls through to the project-open restore below.
+        if (conversationId && !urlConversationId) {
+          const restored = await restoreUrlConversation(conversationId, generation);
+          if (restored) {
+            conversationsHydratedRef.current = true;
+            getStore().setLoading(false);
+            return;
+          }
+        }
         if (urlConversationId) {
           s.selectConversation(urlConversationId);
           if (agentInstanceFromUrl) {
@@ -1075,7 +1183,7 @@ export function useCanonicalConversation({
     } finally {
       if (isCurrent()) getStore().setLoading(false);
     }
-  }, [getStore, setActiveAgentId, loadMessages, recoverInterruptedRuns, serverProjectId, userId, authHeaders, clearRunRepoll, setBusy, setSendError, setFallbackNotice]);
+  }, [getStore, setActiveAgentId, loadMessages, recoverInterruptedRuns, serverProjectId, userId, authHeaders, clearRunRepoll, setBusy, setSendError, setFallbackNotice, router, pathname]);
 
   // Create a new conversation
   const createConversation = useCallback(async (

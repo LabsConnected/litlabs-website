@@ -2338,6 +2338,55 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
   };
   const aggregatorHosts=["storeopeninghours","hours-locations","openinghours","storehours","hoursguide","storeopeningtimes","openingtimes","findopen","yelp.","tripadvisor.","mapquest.","chamberofcommerce."];
   const tierOf=(r:{title:string;url:string;description:string})=>isOfficial(r) ? 0 : aggregatorHosts.some(h=>hostOf(r.url).includes(h)) ? 2 : 1;
+  // An official page for the asked branch vetoes aggregator hours
+  // even when its snippet carries no parseable schedule for the
+  // asked day. Selection below only sees candidates, so an official
+  // result whose hours did not parse was invisible and the
+  // aggregator answered alone: staging cited storeopeninghours
+  // 11 AM-7 PM for Wednesday, December 30, 2026 while the official
+  // Muskegon store page rode first in the sources list. The veto is
+  // bounded to the asked entity at the asked branch: a department
+  // page (Geek Squad, pharmacy, ...) never vetoes main-store hours,
+  // the main store page never vetoes a department ask, and another
+  // branch's official page vetoes nothing here.
+  const officialBranchPresent=results.some(r=>{
+    if(!isOfficial(r)) return false;
+    const titleUrl=`${r.title} ${r.url.replace(/[-_]+/g," ")}`;
+    if(askedGeekSquad){
+      if(!/\bgeek\s*squad\b/i.test(titleUrl) && !/geeksquad/i.test(r.url)) return false;
+    } else if(askedDept){
+      const deptRe=/^auto (?:care )?center$/.test(askedDept)
+        ? /\bauto\s+(?:care\s+)?center\b/i
+        : new RegExp(`\\b${askedDept.replace(/\s+/g,"\\s+")}\\b`,"i");
+      if(!deptRe.test(titleUrl)) return false;
+    } else {
+      if(/\bgeek\s*squad\b/i.test(r.title) || /geek-?squad/i.test(r.url)) return false;
+      // A department word inside the asked brand ("Discount Tire")
+      // or the place city ("Garden Grove") is not a department
+      // page; strip those phrases before testing, mirroring
+      // evidenceText. A genuine department riding after the chain
+      // (".../pharmacy") survives the strip and still labels.
+      let stripped=titleUrl;
+      const phrases=[turn.business,turn.place.split(",")[0]];
+      if(brandKey==="cvs" || brandKey==="cvs pharmacy") phrases.unshift("cvs pharmacy");
+      for(const phrase of phrases){
+        const p=phrase.trim().toLowerCase();
+        if(p) stripped=stripped.replace(new RegExp(`\\b${p.replace(/[.*+?^${}()|[\]\\]/g,"\\$&").replace(/\s+/g,"[\\s/]+")}\\b`,"gi")," ");
+      }
+      stripped=stripped.replace(/\b(?:tire|garden|photo|bank|fuel|pharmacy|optical|vision|clinic|bakery|deli|salon)\s+(?:stores|locations|shops)\b/gi," ");
+      if(/\b(auto care center|auto center|tire center|garden center|photo center|vision center|optical center|health clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire)\b/i.test(stripped)) return false;
+    }
+    const text=`${r.title} ${r.description} ${r.url}`;
+    const n=` ${norm(text)} `;
+    if(!businessTokens.every(t=>n.includes(` ${t} `) || n.includes(t))) return false;
+    if(isAddress){
+      if(/^\d/.test(turn.place)) return norm(text).includes(norm(turn.place));
+      return true;
+    }
+    if(!norm(text).includes(norm(city))) return false;
+    if(stateRaw && !(norm(text).includes(norm(stateName)) || new RegExp(`\\b${stateAbbr}\\b`).test(text))) return false;
+    return true;
+  });
   const toMinutes=(t:string)=>{
     const m=t.toLowerCase().match(/(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?/);
     if(!m) return null;
@@ -2396,6 +2445,11 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     const list=candidates.get(day);
     if(!list?.length) continue;
     const tier=Math.min(...list.map(c=>c.tier));
+    // Aggregator-only evidence for this day, with the official
+    // branch page present but unparseable for it, verifies
+    // nothing: the honest couldn't-verify below beats citing
+    // hours the official source did not confirm.
+    if(officialBranchPresent && tier===2) continue;
     const inTier=list.filter(c=>c.tier===tier);
     const mode=Math.min(...inTier.map(c=>c.mode));
     const winners=inTier.filter(c=>c.mode===mode);

@@ -2,7 +2,13 @@ import "server-only";
 
 import { validatePlanAgainstPack, topicTokenSet, sharesTopicToken } from "./topic-packs/pack-validation";
 import { designFromBrief } from "./brief-design";
-import { sectionsFromBrief } from "./brief-sections";
+import {
+  sectionsFromBrief,
+  refusedSectionsFromBrief,
+  userConstraintsFromBrief,
+  sectionMatchesRefused,
+  copyMentionsRefused,
+} from "./brief-sections";
 import { formFieldsFromBrief } from "./brief-form-fields";
 import {
   parseImageBlueprintSlots,
@@ -80,6 +86,14 @@ export interface SitePlan {
    * slots fail the plan before anything is composed or placed.
    */
   imageBlueprint?: ImageBlueprintSlot[];
+  /** Section kinds the user's brief explicitly refused (2026-12-29).
+   *  Stamped by repair/composer from the brief so execution-time
+   *  validation and HTML assembly honour the same constraint the
+   *  approval card showed. */
+  refusedSections?: string[];
+  /** The user's own constraints in plain words, for the approval
+   *  card's constraint ledger (e.g. "No gallery section"). */
+  userConstraints?: string[];
 }
 
 export interface SitePlanValidation {
@@ -923,6 +937,40 @@ export interface ValidateSitePlanOptions {
   /** Owning project — a declared blueprint naming any other project
    *  is foreign and fails validation. */
   projectId?: string;
+  /** The user's brief: refused sections in it are stripped and
+   *  exempt from pack completeness (2026-12-29). */
+  userBrief?: string;
+}
+
+/** Template booking-promotion phrases that must not survive a
+ *  refused booking section in plan copy (description, hero, items). */
+const BOOKING_COPY_REPLACEMENTS: Array<[RegExp, string]> = [
+  [/\buse the booking form\b/gi, "get in touch"],
+  [/\bin the booking form below\b/gi, "in the contact section below"],
+  [/\bthe booking form below\b/gi, "the contact section below"],
+  [/\beasy booking\b/gi, "easy contact"],
+  [/\bbook a visit\b/gi, "get in touch"],
+  [/\bbook online\b/gi, "get in touch"],
+  [/\bbook now\b/gi, "get in touch"],
+  [/\bbook ahead\b/gi, "plan ahead"],
+  [/\bbooking form\b/gi, "contact details"],
+  [/\bbook a time\b/gi, "get in touch"],
+];
+
+export function scrubRefusedBookingCopy(value: unknown, refused: ReadonlySet<string>): unknown {
+  if (!refused.has("booking") && !refused.has("form")) return value;
+  if (typeof value === "string") {
+    let out = value;
+    for (const [re, replacement] of BOOKING_COPY_REPLACEMENTS) out = out.replace(re, replacement);
+    return out;
+  }
+  if (Array.isArray(value)) return value.map((v) => scrubRefusedBookingCopy(v, refused));
+  if (isObj(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) out[k] = scrubRefusedBookingCopy(v, refused);
+    return out;
+  }
+  return value;
 }
 
 function isObj(v: unknown): v is Record<string, unknown> {
@@ -1132,6 +1180,26 @@ export function repairSitePlan(
   // visible as what it is on the approval card. No brief supplied →
   // every behaviour below is unchanged.
   const briefSections = opts?.userBrief ? sectionsFromBrief(opts.userBrief) : undefined;
+  // Sections the brief explicitly REFUSED (2026-12-29, Paws Up
+  // Austin): repair must never top them back up from the pack, and
+  // any the plan already carries are stripped below. The refusal
+  // and the plain-words constraints are stamped onto the plan so
+  // the approval card, execution validation and HTML assembly all
+  // enforce the same constraint.
+  const refused = opts?.userBrief
+    ? refusedSectionsFromBrief(opts.userBrief)
+    : new Set<string>(
+        Array.isArray(raw.refusedSections)
+          ? raw.refusedSections.filter((k): k is string => typeof k === "string")
+          : [],
+      );
+  if (refused.size > 0) plan.refusedSections = [...refused];
+  const userConstraints = opts?.userBrief
+    ? userConstraintsFromBrief(opts.userBrief)
+    : Array.isArray(raw.userConstraints)
+      ? raw.userConstraints.filter((c): c is string => typeof c === "string")
+      : [];
+  if (userConstraints.length > 0) plan.userConstraints = userConstraints;
   // Fields the brief explicitly named for its form (2026-12-18):
   // authoritative the same way brief sections and design are — the
   // form merge below guarantees them under the brief's own labels.
@@ -1152,6 +1220,9 @@ export function repairSitePlan(
   }
   if (!str(plan.description, 200) || String(plan.description).trim().length < 30) {
     plan.description = fillPattern(pack.seo.descriptionPattern);
+  }
+  if (copyMentionsRefused(String(plan.description ?? ""), refused)) {
+    plan.description = `${title} — quality service, clear communication, and care you can count on.`;
   }
   // SEO title: regenerate when missing OR when a model-supplied title
   // lacks the pack pattern's topic literal -- validation bounces that
@@ -1235,6 +1306,11 @@ export function repairSitePlan(
       seenKind.set(kind, sections[i]);
     }
   }
+  // Refused sections leave here, by kind or synonym heading
+  // ("Happy guests" is the gallery the brief refused).
+  for (let i = sections.length - 1; i >= 0; i--) {
+    if (sectionMatchesRefused(sections[i], refused)) sections.splice(i, 1);
+  }
   plan.sections = sections;
   // Focus from headings/title only — image keywords themselves must
   // not defeat the check (a cat keyword in a dog gallery is the bug).
@@ -1258,18 +1334,30 @@ export function repairSitePlan(
   }
   if (!str(hero.heading, 140)) hero.heading = title;
   if (!str(hero.cta, 40) && !str(hero.button, 40)) hero.cta = pack.hero.cta;
+  if ((refused.has("booking") || refused.has("form")) &&
+      copyMentionsRefused(`${String(hero.cta ?? "")} ${String(hero.button ?? "")} ${String(hero.href ?? "")}`, refused)) {
+    hero.cta = "Contact us";
+    delete hero.button;
+    hero.href = "#contact";
+  }
 
   // Archetype polish (2026-12-12): starter wording never ships.
   // Pack demo content carries real topic copy; the generic fallback
   // is honest topic copy from the pack itself, never placeholder
   // instructions addressed to the owner.
   const demo = pack.demoContent;
-  const aboutText = demo?.about
+  const aboutTextRaw = demo?.about
     ? demo.about.replace(/\{Business\}/g, title)
     : `Welcome to ${title}. ${pack.summary}`;
-  const footerText = demo?.footer
+  const aboutText = copyMentionsRefused(aboutTextRaw, refused)
+    ? `Welcome to ${title}. Quality service, clear communication, and care you can count on.`
+    : aboutTextRaw;
+  const footerTextRaw = demo?.footer
     ? demo.footer.replace(/\{Business\}/g, title)
     : `${title} — ${pack.summary} Book online or get in touch to get started.`;
+  const footerText = copyMentionsRefused(footerTextRaw, refused)
+    ? `${title} — quality service and clear communication. Get in touch to get started.`
+    : footerTextRaw;
   const isStarterText = (v: unknown): boolean =>
     /starter wording|starter footer|tell your story here|good to know \d|sample (title|text|feature)/i.test(String(v ?? ""));
   const genericItems = (label: string, n: number, fields: string[]): Array<Record<string, unknown>> => {
@@ -1353,6 +1441,7 @@ export function repairSitePlan(
   // Top up / fix existing sections, then synthesize missing ones.
   const used = new Set<Record<string, unknown>>();
   for (const req of pack.requiredSections) {
+    if (refused.has(req.kind)) continue;
     let sec = sections.find((s) => String(s.kind).toLowerCase() === req.kind && !used.has(s));
     if (!sec && req.kind === "testimonials") {
       // Run 13 follow-up (2026-12-22): a missing testimonials
@@ -1605,13 +1694,18 @@ export function repairSitePlan(
   for (const sec of sections) {
     if (String(sec.kind).toLowerCase() === "contact" && Array.isArray(sec.items)) {
       for (const it of sec.items.filter(isObj)) {
-        if (!String(it.text ?? "").trim() || /add your (phone|address)/i.test(String(it.text))) it.text = "Book online using the form below.";
+        if (!String(it.text ?? "").trim() || /add your (phone|address)/i.test(String(it.text))) {
+        it.text = refused.has("booking") || refused.has("form")
+          ? "Get in touch and we will reply with next steps."
+          : "Book online using the form below.";
+      }
       }
     }
   }
   // Must-mention copy + banned phrases.
   let repairedCopy = JSON.stringify(plan).toLowerCase();
   for (const fact of pack.copy.mustMention) {
+    if (copyMentionsRefused(fact, refused)) continue;
     if (!repairedCopy.includes(fact.toLowerCase())) {
       const target = sections.find((s) => ["features", "about", "footer"].includes(String(s.kind).toLowerCase())) ?? sections[sections.length - 1];
       if (target) target.text = `${String(target.text ?? "")} Please note: ${fact}.`.trim();
@@ -1730,7 +1824,12 @@ export function repairSitePlan(
   // services 6+, gallery 4+, how, why, area, FAQ 5+, quote form, footer.
   const ensureKind = (kind: string, heading: string, make: () => Record<string, unknown>) => {
     let sec = sections.find((x) => String(x.kind).toLowerCase() === kind);
-    if (!sec) { sec = { kind, heading, ...make() }; sections.push(sec); }
+    if (!sec) {
+      sec = { kind, heading, ...make() };
+      // A refused kind is never ensured back in (2026-12-29): the
+      // caller tops up a detached dummy that never reaches the plan.
+      if (!refused.has(kind)) sections.push(sec);
+    }
     return sec;
   };
   const svc = ensureKind("services", "Services", () => ({ items: [] }));
@@ -1805,7 +1904,8 @@ export function repairSitePlan(
     const [question, answer] = faqSeed[(faq.items as unknown[]).length];
     (faq.items as unknown[]).push({ question, answer });
   }
-  if (!sections.some((x) => ["form", "booking"].includes(String(x.kind).toLowerCase()))) {
+  if (!refused.has("form") && !refused.has("booking") &&
+      !sections.some((x) => ["form", "booking"].includes(String(x.kind).toLowerCase()))) {
     sections.push(synthesize({ kind: "form", label: "Request a quote", headingHints: ["Request a quote"] } as never));
   }
   ensureKind("footer", "Footer", () => ({ text: footerText }));
@@ -1815,7 +1915,14 @@ export function repairSitePlan(
     const [footer] = sections.splice(footerIdx, 1);
     sections.push(footer);
   }
-  plan.sections = sections.slice(0, PACK_MAX_SECTIONS);
+  // Final refusal sweep: nothing above (top-up, merge, ensure) may
+  // leave a refused section or booking-promotion copy in the plan
+  // the approval card freezes.
+  const finalSections = sections.filter((sec) => !sectionMatchesRefused(sec, refused));
+  plan.sections = scrubRefusedBookingCopy(
+    finalSections.slice(0, PACK_MAX_SECTIONS), refused,
+  ) as Array<Record<string, unknown>>;
+  if (isObj(plan.hero)) plan.hero = scrubRefusedBookingCopy(plan.hero, refused);
   return plan;
 }
 
@@ -1838,7 +1945,19 @@ export function validateSitePlan(raw: unknown, opts?: ValidateSitePlanOptions): 
   }
   const title = str(raw.title, 80);
   if (!title) errors.push('title is required (the site name, e.g. "Ember Roast")');
-  const sections = Array.isArray(raw.sections) ? raw.sections.filter(isObj) : [];
+  // Refused sections (2026-12-29): from the brief when supplied,
+  // else the stamp repair/composer froze into the approved plan.
+  // They are stripped from the normalized plan and exempt from
+  // pack completeness — execution can never resurrect them.
+  const refused = opts?.userBrief
+    ? refusedSectionsFromBrief(opts.userBrief)
+    : new Set<string>(
+        Array.isArray(raw.refusedSections)
+          ? raw.refusedSections.filter((k): k is string => typeof k === "string")
+          : [],
+      );
+  const sections = (Array.isArray(raw.sections) ? raw.sections.filter(isObj) : [])
+    .filter((sec) => !sectionMatchesRefused(sec, refused));
   if (sections.length === 0) errors.push("sections must be a non-empty array — pick at least 2-3 section kinds");
   if (sections.length > maxSections) errors.push(`too many sections (${sections.length} > ${maxSections})`);
   for (const [i, s] of sections.entries()) {
@@ -1923,13 +2042,23 @@ export function validateSitePlan(raw: unknown, opts?: ValidateSitePlanOptions): 
   const nav = objArr(raw.nav, 8)?.map((l) => ({ label: String(l.label ?? l.text ?? "").slice(0, 30), target: str(l.target ?? l.href, 120) }));
   const plan: SitePlan = {
     title: title!,
-    description: str(raw.description, 200),
+    description: scrubRefusedBookingCopy(str(raw.description, 200), refused) as string | undefined,
     seoTitle: str(raw.seoTitle, 140),
     theme,
     accentHue,
     nav,
-    hero,
-    sections: sections.slice(0, maxSections) as unknown as SitePlanSection[],
+    hero: hero
+      ? (scrubRefusedBookingCopy(hero, refused) as SitePlanSection)
+      : hero,
+    sections: scrubRefusedBookingCopy(
+      sections.slice(0, maxSections), refused,
+    ) as SitePlanSection[],
+    ...(refused.size > 0 ? { refusedSections: [...refused] } : {}),
+    ...(Array.isArray(raw.userConstraints)
+      ? { userConstraints: raw.userConstraints.filter((c): c is string => typeof c === "string") }
+      : opts?.userBrief && userConstraintsFromBrief(opts.userBrief).length > 0
+        ? { userConstraints: userConstraintsFromBrief(opts.userBrief) }
+        : {}),
   };
   // Image blueprint (2026-12-16): a declared blueprint is judged
   // before composition — duplicate/foreign slots never reach
@@ -1957,7 +2086,7 @@ export function validateSitePlan(raw: unknown, opts?: ValidateSitePlanOptions): 
   // and reports in the same actionable format — the model repairs from
   // these strings exactly like structural errors.
   if (pack) {
-    const packErrors = validatePlanAgainstPack(plan, pack);
+    const packErrors = validatePlanAgainstPack(plan, pack, { refusedKinds: refused });
     if (packErrors.length) return { ok: false, errors: packErrors };
   }
   return { ok: true, errors: [], plan };
@@ -1973,10 +2102,20 @@ export function composeSiteHtml(
   const accentHue = plan.accentHue ?? theme.accentHue;
   const css = designSystemCss(theme, accentHue);
 
-  const rendered = plan.sections
+  // Generated output honours refusals too (2026-12-29): a refused
+  // section in the plan — by kind or synonym heading — never
+  // renders, whatever path produced the plan.
+  const refused = new Set<string>([
+    ...(plan.refusedSections ?? []),
+    ...(opts.briefText ? refusedSectionsFromBrief(opts.briefText) : []),
+  ]);
+  const visibleSections = plan.sections.filter(
+    (s) => !sectionMatchesRefused(s, refused),
+  );
+  const rendered = visibleSections
     .filter((s) => String(s.kind ?? "").toLowerCase() !== "footer")
     .map((s, i) => renderSection(s, i, { briefText: opts.briefText }));
-  const footerSec = plan.sections.find((s) => String(s.kind ?? "").toLowerCase() === "footer");
+  const footerSec = visibleSections.find((s) => String(s.kind ?? "").toLowerCase() === "footer");
 
   // Nav: model-supplied entries win; otherwise derive from section
   // headings (real anchors → functioning navigation by construction).
@@ -1992,12 +2131,25 @@ export function composeSiteHtml(
     footerSec ? renderFooter(footerSec, plan.title) : renderFooter({ kind: "footer" }, plan.title)
   }</div></footer>`;
 
-  const hasForm = plan.sections.some((s) => {
+  const hasForm = visibleSections.some((s) => {
     const k = String(s.kind ?? "").toLowerCase();
     return k === "form" || k === "booking";
   });
 
-  const hero = renderHero(plan.hero, plan.title, plan.description);
+  const heroPlan = plan.hero
+    ? (scrubRefusedBookingCopy({ ...plan.hero }, refused) as SitePlanSection)
+    : plan.hero;
+  if (heroPlan && (refused.has("booking") || refused.has("form")) &&
+      /book|booking|appointment|reserve/i.test(`${heroPlan.cta ?? ""} ${heroPlan.button ?? ""} ${heroPlan.href ?? ""}`)) {
+    heroPlan.cta = "Contact us";
+    delete heroPlan.button;
+    heroPlan.href = "#contact";
+  }
+  const hero = renderHero(
+    heroPlan,
+    plan.title,
+    scrubRefusedBookingCopy(plan.description, refused) as string | undefined,
+  );
   const bookingSec = rendered.find((r) => /booking|contact|form/.test(r.id));
   const navCtaHref = bookingSec ? `#${bookingSec.id}` : "#main";
   const body = [
@@ -2052,15 +2204,16 @@ export function composeSiteHtml(
   // Paws") produced a lone surrogate and encodeURIComponent threw.
   const faviconInitial = esc(([...plan.title.trim()][0] || "•").toUpperCase(), 4);
   const faviconSvg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='hsl(${accentHue} 70% 45%)'/><text x='32' y='44' font-family='Georgia,serif' font-size='36' fill='#ffffff' text-anchor='middle'>${faviconInitial}</text></svg>`;
+  const metaDescription = scrubRefusedBookingCopy(plan.description, refused) as string | undefined;
   const composed = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(plan.seoTitle ?? plan.title, 140)}</title>
-<meta name="description" content="${esc(plan.description ?? `${plan.title}`, 160)}">
+<meta name="description" content="${esc(metaDescription ?? `${plan.title}`, 160)}">
 <meta property="og:title" content="${esc(plan.seoTitle ?? plan.title, 140)}">
-<meta property="og:description" content="${esc(plan.description ?? `${plan.title}`, 160)}">
+<meta property="og:description" content="${esc(metaDescription ?? `${plan.title}`, 160)}">
 <meta property="og:type" content="website">${ogImage ? `\n<meta property="og:image" content="${esc(ogImage.trim(), 300)}">` : ""}
 <link rel="icon" href="data:image/svg+xml,${encodeURIComponent(faviconSvg)}">
 <style>${css}</style>

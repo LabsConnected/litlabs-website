@@ -1295,6 +1295,66 @@ describe("live-proof convergence Dec 26", () => {
     expect.soft(formatStoreHoursSearchResult(turn, [geekGeneric, thirdParty])).toContain("11:00 AM - 7:00 PM");
   });
 
+  it("official source selection: an aggregator never answers when the official branch page is present", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    // Exact staging sequence shape: asked Tuesday, December 29, 2026,
+    // "tomorrow" is Wednesday, December 30, and the bare-city reply
+    // pins the Muskegon branch. Staging cited the aggregator's
+    // 11:00 AM - 7:00 PM while the official store page rode first in
+    // the sources list.
+    const now = new Date("2026-12-29T08:02:00-05:00");
+    const history = [
+      { role: "user" as const, content: "when does Best Buy open tomorrow" },
+      { role: "assistant" as const, content: "Which city or branch of Best Buy should I check for Wednesday, December 30, 2026? Hours vary by location, so I won't guess from another store." },
+    ];
+    const turn = resolveStoreHoursTurn("Muskegon", history, now, "America/Detroit");
+    if (!turn || turn.kind !== "search") throw new Error("expected search");
+    expect.soft(turn.dateLabel).toContain("Wednesday, December 30, 2026");
+    const aggregator = { title: "Best Buy Muskegon Store Hours", url: "https://www.storeopeninghours.com/best-buy-muskegon", description: "Best Buy Muskegon, MI Wednesday: 11:00 AM - 7:00 PM" };
+    const officialUrl = "https://stores.bestbuy.com/mi/muskegon/5425-harvey-st-480.html";
+    const officialTitle = "Best Buy in Muskegon, MI - 5425 Harvey St";
+    // Official dated hours beat the aggregator's conflicting hours,
+    // wherever search ranked each result.
+    const officialDated = { title: officialTitle, url: officialUrl, description: "Geek Squad hours may vary from Store hours Best Buy Muskegon 5425 Harvey St Muskegon, MI 49444 Store Hours MondayDec. 288:00 AM - 10:00 PMTuesdayDec. 2910:00 AM - 9:00 PMWednesdayDec. 3010:00 AM - 9:00 PM" };
+    const datedOut = formatStoreHoursSearchResult(turn, [aggregator, officialDated]);
+    expect.soft(datedOut).toContain("10:00 AM - 9:00 PM");
+    expect.soft(datedOut).toContain("stores.bestbuy.com");
+    expect.soft(datedOut).not.toContain("11:00 AM - 7:00 PM");
+    expect.soft(datedOut).not.toContain("storeopeninghours");
+    // Official branch page present but its snippet carries no
+    // parseable Wednesday hours — disclaimer/marketing only, or a
+    // dated list that ends before Wednesday. The aggregator must not
+    // fill the gap: honest couldn't-verify instead.
+    for (const description of [
+      "Best Buy Muskegon, MI 49444. Shop TVs, computers, appliances and more. Geek Squad hours may vary from Store hours.",
+      "Best Buy Muskegon 5425 Harvey St Muskegon, MI 49444 Store Hours MondayDec. 288:00 AM - 10:00 PMTuesdayDec. 2910:00 AM - 9:00 PM",
+    ]) {
+      const out = formatStoreHoursSearchResult(turn, [{ title: officialTitle, url: officialUrl, description }, aggregator]);
+      expect.soft(out, description).toContain("couldn't verify");
+      expect.soft(out, description).not.toContain("11:00 AM - 7:00 PM");
+      expect.soft(out, description).not.toContain("storeopeninghours");
+    }
+    // An official page for a different branch does not block the
+    // aggregator for the asked branch.
+    const otherBranch = { title: "Best Buy in Grand Rapids, MI", url: "https://stores.bestbuy.com/mi/grand-rapids/store.html", description: "Best Buy Grand Rapids, Michigan Wednesday: 10:00 AM - 9:00 PM" };
+    expect.soft(formatStoreHoursSearchResult(turn, [otherBranch, aggregator])).toContain("11:00 AM - 7:00 PM");
+    // Same rule for a non-Best-Buy brand: official dated hours win,
+    // and an unparseable official snippet blocks the aggregator.
+    const targetTurn = resolveStoreHoursTurn("when does Target in Grand Rapids open tomorrow?", [], now, "America/Detroit");
+    if (!targetTurn || targetTurn.kind !== "search") throw new Error("expected search");
+    const targetAggregator = { title: "Target Grand Rapids Store Hours", url: "https://www.storeopeninghours.com/target-grand-rapids", description: "Target Grand Rapids, Michigan Wednesday: 9:00 AM - 9:00 PM" };
+    const targetOfficialDated = { title: "Target Grand Rapids, MI", url: "https://www.target.com/sl/grand-rapids/123", description: "Target Grand Rapids, Michigan Store Hours MondayDec. 288:00 AM - 10:00 PMTuesdayDec. 298:00 AM - 10:00 PMWednesdayDec. 308:00 AM - 10:00 PM" };
+    const targetOut = formatStoreHoursSearchResult(targetTurn, [targetAggregator, targetOfficialDated]);
+    expect.soft(targetOut).toContain("8:00 AM - 10:00 PM");
+    expect.soft(targetOut).toContain("target.com");
+    expect.soft(targetOut).not.toContain("storeopeninghours");
+    const targetOfficialUnparseable = { title: "Target Grand Rapids, MI", url: "https://www.target.com/sl/grand-rapids/123", description: "Target Grand Rapids, Michigan. Shop groceries, clothing, electronics and more at your Grand Rapids Target store." };
+    const targetBlocked = formatStoreHoursSearchResult(targetTurn, [targetOfficialUnparseable, targetAggregator]);
+    expect.soft(targetBlocked).toContain("couldn't verify");
+    expect.soft(targetBlocked).not.toContain("9:00 AM - 9:00 PM");
+    expect.soft(targetBlocked).not.toContain("storeopeninghours");
+  });
+
   it("Canada official domain without a province, and Geek Squad asked directly", async () => {
     const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
     const now = new Date("2026-12-28T08:02:00-05:00");

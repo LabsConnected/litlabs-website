@@ -1607,6 +1607,10 @@ export const handleSiteCompose: ToolHandler = async (inputs, transport, executio
   const validation = validateSitePlan(planInput, {
     ...(pack ? { pack } : {}),
     projectId: transport.projectId,
+    // Execution honours the brief's refused sections exactly as
+    // the approval plan did (2026-12-29) — pack completeness at
+    // execution must not resurrect a refused gallery/booking.
+    userBrief: executionContext?.userRequestText,
   });
   if (!validation.ok || !validation.plan) {
     return {
@@ -1689,7 +1693,7 @@ export const handleSiteCompose: ToolHandler = async (inputs, transport, executio
     if (planTitle) {
       const { getProject, renameProject } = await import("@/lib/projects/project-repository");
       const project = await getProject(transport.projectId, transport.userId);
-      if (project && project.name === "New Project") {
+      if (project && (project.name === "New Project" || project.name === "LiTT Chat")) {
         const renamed = await renameProject(transport.projectId, transport.userId, planTitle);
         if (renamed) composedProjectName = renamed.name;
       }

@@ -159,6 +159,51 @@ describe("CommandStudioNav — approved-prototype sidebar", () => {
     expect(onSelect).toHaveBeenCalledWith("agents");
   });
 
+  it("collapsed rail buttons carry each label once (no tooltip copy)", () => {
+    renderNav();
+    for (const label of ["Search", "Workspace"]) {
+      const button = screen.getByLabelText(label);
+      expect(button.textContent).toBe(label);
+    }
+    expect(screen.getByLabelText("New Chat").textContent).toBe("New");
+  });
+
+  it("expanded nav with Board tools lists each tool once (no Workspace/More repeats)", () => {
+    renderNav({ onSummonTool: vi.fn() });
+    fireEvent.click(screen.getByLabelText("Workspace"));
+    for (const label of ["Preview", "Images", "Files", "Code", "Browser", "Terminal", "Deploy"]) {
+      expect(screen.getAllByText(label)).toHaveLength(1);
+    }
+    expect(screen.queryByTestId("studio-nav-stage-preview")).toBeNull();
+    expect(screen.queryByTestId("studio-nav-more-terminal")).toBeNull();
+    // Non-tool destinations stay reachable.
+    expect(screen.getByTestId("studio-nav-more-agents")).toBeTruthy();
+  });
+
+  it("dedupes a project present in both buckets and disambiguates placeholder duplicates", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          projects: [
+            { id: "paws", name: "Paws Up Austin" },
+            { id: "np1", name: "New Project", updatedAt: "2026-12-28T12:00:00.000Z" },
+            { id: "np2", name: "New Project", updatedAt: "2026-12-29T12:00:00.000Z" },
+          ],
+          legacyOnly: [{ id: "paws", name: "Paws Up Austin" }],
+        }),
+      })),
+    );
+    renderNav();
+    fireEvent.click(screen.getByLabelText("Workspace"));
+    await waitFor(() => expect(screen.getByTestId("studio-nav-project-paws")).toBeTruthy());
+    expect(screen.getAllByTestId("studio-nav-project-paws")).toHaveLength(1);
+    expect(screen.getByText(/New Project · Dec 28/)).toBeTruthy();
+    expect(screen.getByText(/New Project · Dec 29/)).toBeTruthy();
+    expect(screen.getByText(/Projects · 3/)).toBeTruthy();
+  });
+
   it("expanded width uses the shared expanded token, matching the collapse toggle", () => {
     renderNav();
     const nav = screen.getByRole("navigation", { name: "Studio navigation" });
