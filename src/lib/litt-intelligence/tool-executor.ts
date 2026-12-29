@@ -1566,6 +1566,33 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
       // department label.
       || /^\s*(?:the\s+)?store(?!\s+hours\b)\b/i.test(seg)
       || /\bstore\s+(?:is|was|will|remains?|opens?|closes?|closed)\b/i.test(seg));
+  // A department schedule heading ("Pharmacy counter hours:",
+  // "Garden Center Hours:") heads that department's list, never
+  // the main store's — wherever it rides in the snippet. A
+  // department word completing the asked brand ("CVS Pharmacy
+  // Hours:", "Olive Garden Hours:", "Discount Tire Hours:") heads
+  // the store itself, so the brand phrase is blanked before the
+  // heading test.
+  const deptHeadingRe=/\b(?:auto\s+care\s+center|auto\s+center|tire\s+center|garden\s+center|photo\s+center|vision\s+center|optical\s+center|health\s+clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto)(?:\s+(?:counter|department|center))?\s+hours?\b/i;
+  const blankBrand=(seg:string)=>{
+    const brand=turn.business.trim();
+    if(!brand) return seg;
+    return seg.replace(new RegExp(`\\b${brand.replace(/[.*+?^${}()|[\]\\]/g,"\\$&").replace(/\s+/g,"\\s+")}\\b`,"gi"),m=>" ".repeat(m.length));
+  };
+  const deptHeadingIndex=(seg:string)=>blankBrand(seg).search(deptHeadingRe);
+  const storeHeadingIndex=(seg:string)=>seg.search(/\b(?:main\s+)?store\s+hours?\b/i);
+  const isDeptScheduleSegment=(seg:string)=>
+    segmentHasSchedule(seg) && deptHeadingIndex(seg)>=0 && storeHeadingIndex(seg)<0;
+  // Main-store evidence from a segment carrying both schedules:
+  // keep only the store-headed part, drop a department-only part.
+  const storeEvidenceSegment=(seg:string)=>{
+    const deptIdx=deptHeadingIndex(seg);
+    if(deptIdx<0) return seg;
+    const storeIdx=storeHeadingIndex(seg);
+    if(storeIdx>deptIdx) return seg.slice(storeIdx);
+    if(storeIdx>=0) return seg.slice(0,deptIdx);
+    return "";
+  };
   const evidenceText=(r:{title:string;url:string;description:string}):string|null=>{
     const titleGeek=/\bgeek\s*squad\b/i.test(r.title);
     const urlGeek=/geek-?squad/i.test(r.url);
@@ -1615,11 +1642,18 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     // services mention during store hours labels what follows as
     // the store's. An explicit label always overrides inheritance;
     // a non-schedule segment resets it.
-    const labeledSegments: Array<{ seg: string; label: "geek" | "store" | null }> = [];
-    let currentLabel: "geek" | "store" | null = null;
+    const labeledSegments: Array<{ seg: string; label: "geek" | "store" | "dept" | null }> = [];
+    let currentLabel: "geek" | "store" | "dept" | null = null;
     for(const seg of segments){
-      let label: "geek" | "store" | null;
+      let label: "geek" | "store" | "dept" | null;
       if(isGeekScheduleSegment(seg)) label="geek";
+      // A department-headed schedule ("Pharmacy counter hours:
+      // Tuesday: 9-7; Wednesday: 9-7") labels its continuation
+      // segments as the department's. A segment carrying both
+      // headings reads as the store's; storeEvidenceSegment keeps
+      // only the store-headed part.
+      else if(deptHeadingIndex(seg)>=0 && storeHeadingIndex(seg)>=0) label="store";
+      else if(isDeptScheduleSegment(seg)) label="dept";
       // A bare "Store Hours" heading is not store evidence by
       // itself: on the department page it heads the department's
       // own dated list. Explicit store subjects and services
@@ -1627,10 +1661,10 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
       else if(isStoreScheduleSegment(seg)
         || /\bgeek\s*squad\b[^.!?]*\bduring store hours\b/i.test(seg)
         // A "Store Hours:" heading after an explicit Geek Squad
-        // schedule switches back to the store's list; as the
-        // opening heading it stays unlabeled and the page title
-        // decides whose schedule it heads.
-        || (currentLabel==="geek" && new RegExp(`^\\s*store hours(?:\\s*:|\\s+(?:${geekWeekday})\\b)`,"i").test(seg))) label="store";
+        // or department schedule switches back to the store's
+        // list; as the opening heading it stays unlabeled and the
+        // page title decides whose schedule it heads.
+        || ((currentLabel==="geek" || currentLabel==="dept") && new RegExp(`^\\s*store hours(?:\\s*:|\\s+(?:${geekWeekday})\\b)`,"i").test(seg))) label="store";
       else if(segmentHasSchedule(seg)) label=currentLabel;
       else label=null;
       labeledSegments.push({ seg, label });
@@ -1726,16 +1760,26 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
       return out;
     };
     if(deptPageRe.test(stripBrandPlace(r.title)) || deptPageRe.test(stripBrandPlace(r.url))){
-      const mainStoreSegments=labeledSegments.filter(x=>x.label==="store").map(x=>x.seg);
+      const mainStoreSegments=labeledSegments.filter(x=>x.label==="store").map(x=>storeEvidenceSegment(x.seg)).filter(Boolean);
       return mainStoreSegments.length ? `${r.title} ${mainStoreSegments.join(". ")}` : null;
     }
-    const storeSegments=labeledSegments.filter(x=>x.label!=="geek").map(x=>x.seg);
+    const storeSegments=labeledSegments.filter(x=>x.label!=="geek" && x.label!=="dept").map(x=>storeEvidenceSegment(x.seg)).filter(Boolean);
     return storeSegments.length ? `${r.title} ${storeSegments.join(". ")}` : null;
   };
   const matching=results.filter(r=>{
     const text=`${r.title} ${r.description} ${r.url}`;
     const n=` ${norm(text)} `;
     if(!businessTokens.every(t=>n.includes(` ${t} `) || n.includes(t))) return false;
+    // A different chain whose name contains the asked brand is
+    // never evidence for it: "Mavis Discount Tire" and "Tire
+    // Discounters" are not Discount Tire, however the tokens line
+    // up.
+    const competingChains:Record<string,{phrases:string[];hosts:string[]}>={
+      "discount tire":{phrases:["mavis discount tire","tire discounters"],hosts:["mavistire.","tirediscounters."]},
+    };
+    const competing=competingChains[norm(turn.business)];
+    if(competing && (competing.phrases.some(p=>n.includes(` ${p} `))
+      || competing.hosts.some(h=>r.url.toLowerCase().includes(h)))) return false;
     if(!evidenceText(r)) return false;
     if(isAddress) {
       // A street address or ZIP pins one branch: the result must carry that

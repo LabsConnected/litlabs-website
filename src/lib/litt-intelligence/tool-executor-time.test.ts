@@ -2465,4 +2465,50 @@ describe("live-proof convergence Dec 26", () => {
     expect.soft(ask("when does Olive Garden in Muskegon open tomorrow?").business.toLowerCase()).toContain("olive garden");
     expect.soft(ask("when does CVS Pharmacy in Muskegon open tomorrow?").business.toLowerCase()).toContain("cvs pharmacy");
   });
+
+  it("review matrix: wrong tire chain and CVS pharmacy counter", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const ask = (q: string) => { const t = resolveStoreHoursTurn(q, [], now, "America/Detroit"); if (!t || t.kind !== "search") throw new Error(q); return t; };
+    const cases: Array<[string, Array<{title:string;url:string;description:string}>, string]> = [
+      // A different chain whose name contains the asked brand is
+      // never evidence for it.
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        [{ title: "Mavis Discount Tire Muskegon, MI", url: "https://www.mavistire.com/store/muskegon-mi", description: "Mavis Discount Tire Muskegon, Michigan Tuesday: 8:00 AM - 6:00 PM" }],
+        "couldn't verify"],
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        [{ title: "Tire Discounters Muskegon, MI", url: "https://www.tirediscounters.com/locations/muskegon-mi", description: "Tire Discounters Muskegon, Michigan Tuesday: 8:00 AM - 6:00 PM" }],
+        "couldn't verify"],
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        [{ title: "Mavis Discount Tire Muskegon, MI", url: "https://www.mavistire.com/store/muskegon-mi", description: "Mavis Discount Tire Muskegon, Michigan Tuesday: 7:00 AM - 8:00 PM" },
+         { title: "Discount Tire Muskegon, MI", url: "https://www.discounttire.com/store/mi/muskegon/s/123", description: "Discount Tire Muskegon, Michigan Tuesday: 8:00 AM - 6:00 PM" }],
+        "8:00 AM - 6:00 PM"],
+      // The pharmacy counter schedule is not the CVS store schedule,
+      // wherever it rides in the snippet.
+      ["when does CVS Pharmacy in Muskegon open tomorrow?",
+        [{ title: "CVS Pharmacy Muskegon, MI", url: "https://www.cvs.com/store-locator/muskegon-mi", description: "CVS Pharmacy Muskegon, Michigan Pharmacy counter hours: Tuesday: 9:00 AM - 7:00 PM. Store Hours: Tuesday: 8:00 AM - 10:00 PM" }],
+        "8:00 AM - 10:00 PM"],
+      ["when does CVS Pharmacy in Muskegon open tomorrow?",
+        [{ title: "CVS Pharmacy Muskegon, MI", url: "https://www.cvs.com/store-locator/muskegon-mi", description: "CVS Pharmacy Muskegon, Michigan Pharmacy Hours: Tuesday: 9:00 AM - 7:00 PM Store Hours: Tuesday: 8:00 AM - 10:00 PM" }],
+        "8:00 AM - 10:00 PM"],
+      ["when does CVS Pharmacy in Muskegon open tomorrow?",
+        [{ title: "CVS Pharmacy Muskegon, MI", url: "https://www.cvs.com/store-locator/muskegon-mi", description: "CVS Pharmacy Muskegon, Michigan Pharmacy counter hours: Tuesday: 9:00 AM - 7:00 PM; Wednesday: 9:00 AM - 7:00 PM" }],
+        "couldn't verify"],
+      // A department schedule first does not become the main store's.
+      ["when does Walmart in Muskegon open tomorrow?",
+        [{ title: "Walmart Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi", description: "Walmart Muskegon, Michigan Garden Center Hours: Tuesday: 7:00 AM - 8:00 PM Store Hours: Tuesday: 6:00 AM - 11:00 PM" }],
+        "6:00 AM - 11:00 PM"],
+      // Brand-name headings still head the store's own schedule.
+      ["when does CVS Pharmacy in Muskegon open tomorrow?",
+        [{ title: "CVS Pharmacy Muskegon, MI", url: "https://www.cvs.com/store-locator/muskegon-mi", description: "CVS Pharmacy Muskegon, Michigan CVS Pharmacy Hours: Tuesday: 8:00 AM - 10:00 PM" }],
+        "8:00 AM - 10:00 PM"],
+      ["when does Olive Garden in Muskegon open tomorrow?",
+        [{ title: "Olive Garden Muskegon, MI", url: "https://www.olivegarden.com/locations/mi/muskegon/123", description: "Olive Garden Muskegon, Michigan Olive Garden Hours: Tuesday: 11:00 AM - 10:00 PM" }],
+        "11:00 AM - 10:00 PM"],
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        [{ title: "Discount Tire Muskegon, MI", url: "https://www.discounttire.com/store/mi/muskegon/s/123", description: "Discount Tire Muskegon, Michigan Discount Tire Hours: Tuesday: 8:00 AM - 6:00 PM" }],
+        "8:00 AM - 6:00 PM"],
+    ];
+    for (const [q, rs, expected] of cases) expect.soft(formatStoreHoursSearchResult(ask(q), rs), q).toContain(expected);
+  });
 });
