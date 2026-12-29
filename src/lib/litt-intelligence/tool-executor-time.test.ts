@@ -2708,4 +2708,81 @@ describe("live-proof convergence Dec 26", () => {
     ];
     for (const [q, r, expected] of cases) expect.soft(formatStoreHoursSearchResult(ask(q), [r]), `${q} :: ${r.description}`).toContain(expected);
   });
+
+  it("review round: chain continuations, pharmacy page heading, named pharmacy heading", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const ask = (q: string) => { const t = resolveStoreHoursTurn(q, [], now, "America/Detroit"); if (!t || t.kind !== "search") throw new Error(q); return t; };
+    const wm = { title: "Walmart Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi" };
+    const wmPharmPage = { title: "Walmart Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi/pharmacy" };
+    const tireList = { title: "Tire stores Muskegon, MI", url: "https://www.example.com/tire-stores-muskegon" };
+    const cases: Array<[string, {title:string;url:string;description:string}, string]> = [
+      // An unlabeled schedule after a competing-chain segment is
+      // that chain's continuation, never the asked chain's.
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { ...tireList, description: "Discount Tire Muskegon, Michigan; Mavis Discount Tire Muskegon, Michigan; Tuesday: 7:00 AM - 8:00 PM" },
+        "couldn't verify"],
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { ...tireList, description: "Mavis Discount Tire Muskegon, Michigan; Tuesday: 7:00 AM - 8:00 PM; Discount Tire Muskegon, Michigan; Tuesday: 8:00 AM - 6:00 PM" },
+        "8:00 AM - 6:00 PM"],
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { ...tireList, description: "Discount Tire Muskegon, Michigan; Tuesday: 8:00 AM - 6:00 PM; Mavis Discount Tire Muskegon, Michigan; Wednesday: 7:00 AM - 8:00 PM" },
+        "8:00 AM - 6:00 PM"],
+      ["when does Mavis Discount Tire in Muskegon open tomorrow?",
+        { ...tireList, description: "Mavis Discount Tire Muskegon, Michigan; Discount Tire Muskegon, Michigan; Tuesday: 8:00 AM - 6:00 PM" },
+        "couldn't verify"],
+      ["when does Mavis Discount Tire in Muskegon open tomorrow?",
+        { ...tireList, description: "Discount Tire Muskegon, Michigan; Tuesday: 8:00 AM - 6:00 PM; Mavis Discount Tire Muskegon, Michigan; Tuesday: 7:00 AM - 8:00 PM" },
+        "7:00 AM - 8:00 PM"],
+      // Both chains named as subjects before one schedule is
+      // ambiguous; a passing mention is not ownership.
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { ...tireList, description: "Discount Tire and Mavis Discount Tire Muskegon, Michigan; Tuesday: 7:00 AM - 8:00 PM" },
+        "couldn't verify"],
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { title: "Discount Tire Muskegon, MI", url: "https://www.discounttire.com/store/mi/muskegon/s/123", description: "Discount Tire Muskegon, Michigan near Mavis Discount Tire; Tuesday: 8:00 AM - 6:00 PM" },
+        "8:00 AM - 6:00 PM"],
+      ["when does Discount Tire in Muskegon open tomorrow?",
+        { ...tireList, description: "Mavis Discount Tire Muskegon, Michigan near Discount Tire; Tuesday: 7:00 AM - 8:00 PM" },
+        "couldn't verify"],
+      // On the pharmacy page a bare Store Hours heading heads
+      // the pharmacy's list, continuations included; it never
+      // verifies the main store.
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wmPharmPage, description: "Walmart Muskegon, Michigan Store Hours: Tuesday: 9:00 AM - 7:00 PM" },
+        "9:00 AM - 7:00 PM"],
+      ["when does Walmart pharmacy in Muskegon open Wednesday?",
+        { ...wmPharmPage, description: "Walmart Muskegon, Michigan Store Hours: Tuesday: 9:00 AM - 7:00 PM; Wednesday: 9:00 AM - 7:00 PM" },
+        "9:00 AM - 7:00 PM"],
+      ["when does Walmart in Muskegon open tomorrow?",
+        { ...wmPharmPage, description: "Walmart Muskegon, Michigan Store Hours: Tuesday: 9:00 AM - 7:00 PM" },
+        "couldn't verify"],
+      // An explicit main-store schedule on the pharmacy page
+      // still does not verify the pharmacy.
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wmPharmPage, description: "Walmart Muskegon, Michigan Main Store Hours: Tuesday: 6:00 AM - 11:00 PM" },
+        "couldn't verify"],
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wmPharmPage, description: "Walmart Muskegon, Michigan The store opens Tuesday at 6:00 AM and closes at 11:00 PM" },
+        "couldn't verify"],
+      // A named department heading after the store heading is
+      // the department's schedule, in either order.
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Store Hours: Tuesday: 6:00 AM - 11:00 PM Walmart Pharmacy Hours: Tuesday: 9:00 AM - 7:00 PM" },
+        "9:00 AM - 7:00 PM"],
+      ["when does Walmart in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Store Hours: Tuesday: 6:00 AM - 11:00 PM Walmart Pharmacy Hours: Tuesday: 9:00 AM - 7:00 PM" },
+        "6:00 AM - 11:00 PM"],
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Walmart Pharmacy Hours: Tuesday: 9:00 AM - 7:00 PM Store Hours: Tuesday: 6:00 AM - 11:00 PM" },
+        "9:00 AM - 7:00 PM"],
+      ["when does Walmart auto center in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Store Hours: Tuesday: 6:00 AM - 11:00 PM Walmart Auto Center Hours: Tuesday: 7:00 AM - 7:00 PM" },
+        "7:00 AM - 7:00 PM"],
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        { ...wm, description: "Walmart Muskegon, Michigan Store Hours: Tuesday: 6:00 AM - 11:00 PM" },
+        "couldn't verify"],
+    ];
+    for (const [q, r, expected] of cases) expect.soft(formatStoreHoursSearchResult(ask(q), [r]), `${q} :: ${r.description}`).toContain(expected);
+  });
 });
