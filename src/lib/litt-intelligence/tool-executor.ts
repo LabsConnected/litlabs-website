@@ -1307,7 +1307,7 @@ const STORE_CITY_REPLY_NON_CITY_PHRASES = new Set([
 // with no place yet, never a city ("Target", "Walmart").
 const STORE_KNOWN_BUSINESS_NAMES = new Set([
   "best buy","geek squad","target","walmart","costco","kroger","meijer","home depot","lowe's","lowes",
-  "amazon","google","apple","microsoft","walgreens","cvs","cvs pharmacy","discount tire","olive garden","rite aid","dollar general",
+  "amazon","google","apple","microsoft","walgreens","cvs","cvs pharmacy","discount tire","mavis discount tire","belle tire","america's tire","tire discounters","bank of america","olive garden","rite aid","dollar general",
   "family dollar","dollar tree","aldi","trader joe's","whole foods","safeway","publix",
   "mcdonald's","mcdonalds","starbucks","subway","domino's","pizza hut","taco bell","wendy's","burger king",
   "jack in the box",
@@ -1574,15 +1574,52 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
   // the store itself, so the brand phrase is blanked before the
   // heading test.
   const deptHeadingRe=/\b(?:auto\s+care\s+center|auto\s+center|tire\s+center|garden\s+center|photo\s+center|vision\s+center|optical\s+center|health\s+clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto)(?:\s+(?:counter|department|center))?\s+hours?\b/i;
+  // A department word completing a brand name is the store
+  // itself, not a department inside another store: "Discount
+  // Tire", "Olive Garden", and "CVS Pharmacy" ask for the
+  // store's schedule (CVS store hours, not the pharmacy
+  // counter's), exactly like "NAPA Auto Parts". The shorthand
+  // "CVS" asks for the same store.
+  const brandDeptNames=new Set(["discount tire","olive garden","cvs pharmacy","cvs","belle tire","america's tire","tire discounters","bank of america"]);
+  const brandKey=turn.business.trim().toLowerCase().replace(/’/g,"'");
+  const askedDept=brandDeptNames.has(brandKey) ? undefined
+    : brandKey
+    .match(/\b(auto care center|auto center|tire center|garden center|photo center|vision center|optical center|health clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto)(?:\s+department)?$/)?.[1];
   const blankBrand=(seg:string)=>{
     const brand=turn.business.trim();
     if(!brand) return seg;
-    return seg.replace(new RegExp(`\\b${brand.replace(/[.*+?^${}()|[\]\\]/g,"\\$&").replace(/\s+/g,"\\s+")}\\b`,"gi"),m=>" ".repeat(m.length));
+    const blank=(m:string)=>" ".repeat(m.length);
+    // Brand words join with a slash as often as a space
+    // ("CVS/pharmacy Hours:"); the shorthand "CVS" still heads
+    // the full "CVS Pharmacy Hours:" store schedule, while a
+    // bare "Pharmacy Hours:" stays the counter's.
+    let out=seg;
+    if(brandKey==="cvs" || brandKey==="cvs pharmacy")
+      out=out.replace(/\bcvs[\s/]+pharmacy\b/gi,blank);
+    out=out.replace(new RegExp(`\\b${brand.replace(/[.*+?^${}()|[\]\\]/g,"\\$&").replace(/\s+/g,"[\\s/]+")}\\b`,"gi"),blank);
+    // "Tire Hours:" at Tire Discounters and "Bank Hours:" at
+    // Bank of America head the store itself; the department
+    // word is part of the brand, not a department inside it.
+    if(brandDeptNames.has(brandKey)){
+      for(const token of ["tire","bank"])
+        if(new RegExp(`\\b${token}\\b`).test(brandKey))
+          out=out.replace(new RegExp(`\\b${token}\\s+hours?\\b`,"gi"),blank);
+    }
+    return out;
   };
   const deptHeadingIndex=(seg:string)=>blankBrand(seg).search(deptHeadingRe);
   const storeHeadingIndex=(seg:string)=>seg.search(/\b(?:main\s+)?store\s+hours?\b/i);
   const isDeptScheduleSegment=(seg:string)=>
     segmentHasSchedule(seg) && deptHeadingIndex(seg)>=0 && storeHeadingIndex(seg)<0;
+  // A schedule riding before the department heading is the
+  // store's even without the literal "Store Hours" label:
+  // "Tuesday: 6:00 AM - 11:00 PM Pharmacy Hours: ..." and "The
+  // store is open Tuesday: 6:00 AM - 11:00 PM and pharmacy
+  // hours: ..." carry both schedules in one segment.
+  const scheduleBeforeDept=(seg:string)=>{
+    const deptIdx=deptHeadingIndex(seg);
+    return deptIdx>0 && /\d{1,2}:\d{2}\s*(?:a\.?m\.?|p\.?m\.?)?\s*[-–]/i.test(seg.slice(0,deptIdx));
+  };
   // Main-store evidence from a segment carrying both schedules:
   // keep only the store-headed part, drop a department-only part.
   const storeEvidenceSegment=(seg:string)=>{
@@ -1590,7 +1627,7 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     if(deptIdx<0) return seg;
     const storeIdx=storeHeadingIndex(seg);
     if(storeIdx>deptIdx) return seg.slice(storeIdx);
-    if(storeIdx>=0) return seg.slice(0,deptIdx);
+    if(storeIdx>=0 || scheduleBeforeDept(seg)) return seg.slice(0,deptIdx);
     return "";
   };
   const evidenceText=(r:{title:string;url:string;description:string}):string|null=>{
@@ -1652,7 +1689,7 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
       // segments as the department's. A segment carrying both
       // headings reads as the store's; storeEvidenceSegment keeps
       // only the store-headed part.
-      else if(deptHeadingIndex(seg)>=0 && storeHeadingIndex(seg)>=0) label="store";
+      else if(deptHeadingIndex(seg)>=0 && (storeHeadingIndex(seg)>=0 || scheduleBeforeDept(seg))) label="store";
       else if(isDeptScheduleSegment(seg)) label="dept";
       // A bare "Store Hours" heading is not store evidence by
       // itself: on the department page it heads the department's
@@ -1679,15 +1716,6 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     // the store itself ("NAPA Auto Parts", "Advance Auto Parts"),
     // and treating it as a department discarded the store's own
     // opening schedule.
-    // A department word completing a brand name is the store
-    // itself, not a department inside another store: "Discount
-    // Tire", "Olive Garden", and "CVS Pharmacy" ask for the
-    // store's schedule (CVS store hours, not the pharmacy
-    // counter's), exactly like "NAPA Auto Parts".
-    const brandDeptNames=new Set(["discount tire","olive garden","cvs pharmacy"]);
-    const askedDept=brandDeptNames.has(turn.business.trim().toLowerCase()) ? undefined
-      : turn.business.trim().toLowerCase()
-      .match(/\b(auto care center|auto center|tire center|garden center|photo center|vision center|optical center|health clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto)(?:\s+department)?$/)?.[1];
     if(askedDept && !askedGeekSquad){
       // Walmart names the department both ways: an "auto care
       // center" ask reads an "Auto Center Hours" heading and the
@@ -1700,7 +1728,13 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
       // Center Hours: Tuesday: 7-7") reads from the department
       // heading on, or the store range wins by position.
       const deptSlice=(seg:string)=>{
-        const idx=seg.search(deptRe);
+        // Slice at the department's schedule heading, not the
+        // first department word: "Walmart Pharmacy Muskegon
+        // Store Hours: ... Pharmacy Hours: ..." names the
+        // department in the prefix before either schedule.
+        const headingRe=new RegExp(`\\b${/^auto (?:care )?center$/.test(askedDept) ? "auto\\s+(?:care\\s+)?center" : askedDept.replace(/\s+/g,"\\s+")}(?:\\s+(?:counter|department|center))?\\s+hours?\\b`,"i");
+        const headingIdx=seg.search(headingRe);
+        const idx=headingIdx>=0 ? headingIdx : seg.search(deptRe);
         if(idx<=0) return seg;
         const before=seg.slice(0,idx);
         return /\b(?:main\s+)?store\s+hours?\b/i.test(before)
@@ -1712,7 +1746,10 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
       // title leaves the department's own page unrecognized and
       // its schedule discarded.
       if(deptRe.test(r.title) || deptRe.test(r.url.replace(/[-_]+/g," "))){
-        const own=labeledSegments.filter(x=>x.label!=="store").map(x=>deptSlice(x.seg));
+        // A mixed segment labeled for the store still carries
+        // the department schedule after its heading; slicing
+        // keeps only the department part.
+        const own=labeledSegments.filter(x=>x.label!=="store" || deptHeadingIndex(x.seg)>=0).map(x=>deptSlice(x.seg));
         return own.length ? `${r.title} ${own.join(". ")}` : null;
       }
       const deptSegments=segments.filter(seg=>deptRe.test(seg) && segmentHasSchedule(seg)).map(deptSlice);
@@ -1753,9 +1790,14 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     // ".../garden-center") survives the strip and still labels.
     const stripBrandPlace=(s:string)=>{
       let out=s.replace(/[-_]+/g," ");
-      for(const phrase of [turn.business, turn.place.split(",")[0]]){
+      // The shorthand "CVS" ask still names the "CVS Pharmacy"
+      // storefront, slash form included; stripping only "CVS"
+      // would leave "Pharmacy" labeling a department page.
+      const phrases=[turn.business, turn.place.split(",")[0]];
+      if(brandKey==="cvs" || brandKey==="cvs pharmacy") phrases.unshift("cvs pharmacy");
+      for(const phrase of phrases){
         const p=phrase.trim().toLowerCase();
-        if(p) out=out.replace(new RegExp(`\\b${p.replace(/[.*+?^${}()|[\]\\]/g,"\\$&").replace(/\s+/g,"\\s+")}\\b`,"gi")," ");
+        if(p) out=out.replace(new RegExp(`\\b${p.replace(/[.*+?^${}()|[\]\\]/g,"\\$&").replace(/\s+/g,"[\\s/]+")}\\b`,"gi")," ");
       }
       return out;
     };

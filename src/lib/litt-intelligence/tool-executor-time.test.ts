@@ -2511,4 +2511,63 @@ describe("live-proof convergence Dec 26", () => {
     ];
     for (const [q, rs, expected] of cases) expect.soft(formatStoreHoursSearchResult(ask(q), rs), q).toContain(expected);
   });
+
+  it("review matrix: mixed pharmacy snippets and CVS shorthand", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
+    const now = new Date("2026-12-28T08:02:00-05:00");
+    const ask = (q: string) => { const t = resolveStoreHoursTurn(q, [], now, "America/Detroit"); if (!t || t.kind !== "search") throw new Error(q); return t; };
+    const walmart = { title: "Walmart Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi" };
+    const cases: Array<[string, Array<{title:string;url:string;description:string}>, string]> = [
+      // Mixed snippet, department ask: pharmacy schedule wins.
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        [{ ...walmart, description: "Walmart Muskegon, Michigan Store Hours: Tuesday: 6:00 AM - 11:00 PM Pharmacy Hours: Tuesday: 9:00 AM - 7:00 PM" }],
+        "9:00 AM - 7:00 PM"],
+      ["when does Walmart pharmacy in Muskegon open tomorrow?",
+        [{ title: "Walmart Pharmacy Muskegon, MI", url: "https://www.walmart.com/store/2865-muskegon-mi/pharmacy", description: "Walmart Pharmacy Muskegon, Michigan Store Hours: Tuesday: 6:00 AM - 11:00 PM Pharmacy Hours: Tuesday: 9:00 AM - 7:00 PM" }],
+        "9:00 AM - 7:00 PM"],
+      // Mixed snippet, main-store ask: store schedule wins, with
+      // and without the literal "Store Hours" heading.
+      ["when does Walmart in Muskegon open tomorrow?",
+        [{ ...walmart, description: "Walmart Muskegon, Michigan Tuesday: 6:00 AM - 11:00 PM Pharmacy Hours: Tuesday: 9:00 AM - 7:00 PM" }],
+        "6:00 AM - 11:00 PM"],
+      ["when does Walmart in Muskegon open tomorrow?",
+        [{ ...walmart, description: "Walmart Muskegon, Michigan The store is open Tuesday: 6:00 AM - 11:00 PM and pharmacy hours: Tuesday: 9:00 AM - 7:00 PM" }],
+        "6:00 AM - 11:00 PM"],
+      // Pharmacy-only evidence never verifies the main store.
+      ["when does Walmart in Muskegon open tomorrow?",
+        [{ ...walmart, description: "Walmart Muskegon, Michigan Pharmacy Hours: Tuesday: 9:00 AM - 7:00 PM" }],
+        "couldn't verify"],
+      // CVS shorthand ask reads the full brand heading.
+      ["when does CVS in Muskegon open tomorrow?",
+        [{ title: "CVS Pharmacy Muskegon, MI", url: "https://www.cvs.com/store-locator/muskegon-mi", description: "CVS Pharmacy Muskegon, Michigan CVS Pharmacy Hours: Tuesday: 8:00 AM - 10:00 PM" }],
+        "8:00 AM - 10:00 PM"],
+      // Slash brand heading heads the store's own schedule.
+      ["when does CVS Pharmacy in Muskegon open tomorrow?",
+        [{ title: "CVS/pharmacy Muskegon, MI", url: "https://www.cvs.com/store-locator/muskegon-mi", description: "CVS/pharmacy Muskegon, Michigan CVS/pharmacy Hours: Tuesday: 8:00 AM - 10:00 PM" }],
+        "8:00 AM - 10:00 PM"],
+      // Department word completing other brands heads the store.
+      ["when does Tire Discounters in Muskegon open tomorrow?",
+        [{ title: "Tire Discounters Muskegon, MI", url: "https://www.tirediscounters.com/locations/muskegon-mi", description: "Tire Discounters Muskegon, Michigan Tire Hours: Tuesday: 8:00 AM - 6:00 PM" }],
+        "8:00 AM - 6:00 PM"],
+      ["when does Bank of America in Muskegon open tomorrow?",
+        [{ title: "Bank of America Muskegon, MI", url: "https://locators.bankofamerica.com/mi/muskegon/123", description: "Bank of America Muskegon, Michigan Bank Hours: Tuesday: 9:00 AM - 5:00 PM" }],
+        "9:00 AM - 5:00 PM"],
+    ];
+    for (const [q, rs, expected] of cases) expect.soft(formatStoreHoursSearchResult(ask(q), rs), q).toContain(expected);
+    // Older unresolved claims, executed: brand department words
+    // and the Mavis/Discount Tire chain boundary.
+    const brandCases: Array<[string, {title:string;url:string;description:string}, string]> = [
+      ["when does Belle Tire in Muskegon open tomorrow?",
+        { title: "Belle Tire Muskegon, MI", url: "https://www.belletire.com/locations/mi/muskegon/123", description: "Belle Tire Muskegon, Michigan Main Store Hours: Tuesday: 8:00 AM - 6:00 PM" },
+        "8:00 AM - 6:00 PM"],
+      ["when does America's Tire in Muskegon open tomorrow?",
+        { title: "America's Tire Muskegon, MI", url: "https://www.americastire.com/store/mi/muskegon/s/123", description: "America's Tire Muskegon, Michigan The store opens Tuesday at 8:00 AM and closes at 6:00 PM" },
+        "8:00 AM - 6:00 PM"],
+      ["when does Mavis Discount Tire in Albany open tomorrow?",
+        { title: "Discount Tire Albany, NY", url: "https://www.discounttire.com/store/ny/albany/s/123", description: "Discount Tire Albany, New York Tuesday: 8:00 AM - 6:00 PM" },
+        "couldn't verify"],
+    ];
+    for (const [q, r, expected] of brandCases) expect.soft(formatStoreHoursSearchResult(ask(q), [r]), q).toContain(expected);
+    expect.soft(ask("when does Mavis Discount Tire in Albany open tomorrow?").business.toLowerCase()).toContain("mavis");
+  });
 });
