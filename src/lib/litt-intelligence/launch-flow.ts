@@ -30,6 +30,7 @@ import {
 } from "@/lib/action-runtime";
 import { ProgressEmitter } from "./progress-events";
 import { buildPreviewProxyUrl } from "@/lib/terminal-internal-client";
+import { userConstraintsFromBrief } from "./brief-sections";
 import {
   buildRedesignPrompt,
   finalizeQualityLoop,
@@ -1544,6 +1545,9 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
       // continuation knows what it was doing when it reports the live URL.
       pausedMessages: [{ role: "user", content: options.userMessage }],
       qualityLoopState: agentResult.qualityLoopState,
+      // The synthesized publish gate carries the brief's own
+      // constraints into the card's ledger, same as a loop pause.
+      userConstraints: userConstraintsFromBrief(options.userMessage),
     };
     // The messages route persists the paused run off agentLoopResult —
     // the synthesized pause must be visible there or the approval card

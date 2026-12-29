@@ -12,7 +12,7 @@
  * - Client-side PTY connection state from useTerminalStore (status feed only)
  *
  * Separated concepts — do not conflate:
- * - executionAvailable = workspace ready AND terminal server reachable.
+ * - executionAvailable = workspace ready AND terminal server reachable AND execution enabled.
  *   Agent command execution goes through transport.exec → terminal-server
  *   HTTP (server-side, PTY-independent), so a browser/agent job must NEVER
  *   wait on an interactive PTY being attached.
@@ -57,10 +57,13 @@ export interface TerminalRuntimeInfo {
   sessionId: string | null;
   /**
    * Visible-PTY drawer state: "available" only when the store says connected
-   * AND a verified cwd exists; "idle" when the server is reachable but no PTY
-   * is attached (normal idle); "unavailable" when the server is unreachable.
+   * AND a verified cwd exists; "idle" only when the server is reachable AND
+   * execution is enabled but no PTY is attached; "unavailable" when the
+   * server is unreachable or execution is disabled fail-closed.
    */
   execution: TerminalExecutionState;
+  /** Execution verdict from the probe — false is stable fail-closed. */
+  executionEnabled: boolean;
   /** Verified cwd from the PTY session — only set when the PTY is truly ready. */
   cwd: string | null;
   /** Last terminal error from the store, or null. */
@@ -99,6 +102,7 @@ function deriveTerminalExecution(
   sessionId: string | null,
   cwd: string | null,
   serverReachable: boolean,
+  executionEnabled: boolean,
 ): TerminalExecutionState {
   // PTY is only "available" when the store says connected AND a verified
   // cwd exists (set by session:ready, not by socket connect).
@@ -108,20 +112,39 @@ function deriveTerminalExecution(
   if (
     status === "error" ||
     status === "auth_failed" ||
-    status === "pty_failed" ||
-    status === "unavailable" ||
-    status === "project_context_missing"
+    status === "pty_failed"
   ) {
     return "error";
   }
-  // Client says disconnected — "idle" = server reachable, no PTY session
-  // (normal idle state); "unavailable" = server unreachable (real error).
-  return serverReachable ? "idle" : "unavailable";
+  // Policy/context verdicts are unavailable, never an error and never
+  // idle — however reachable the server is.
+  if (status === "unavailable" || status === "project_context_missing") {
+    return "unavailable";
+  }
+  // Client says disconnected — "idle" only when execution is actually
+  // enabled and the server is reachable. Reachable-but-disabled is
+  // the staging flap: probe answers read "idle", probe timeouts read
+  // "unavailable", while execution was off the whole time.
+  return serverReachable && executionEnabled ? "idle" : "unavailable";
 }
 
-async function probeTerminalServerReachable(
+interface TerminalProbeVerdict {
+  serverReachable: boolean;
+  executionEnabled: boolean;
+  error: string | null;
+}
+
+/**
+ * Probe the terminal capability route. Returns the explicit verdict
+ * (reachable + executionEnabled), or null when the probe itself did
+ * not settle (transport failure, non-ok, malformed payload) — the
+ * caller applies anti-flap hysteresis to unsettled probes instead of
+ * flipping the label on one timeout. Fail-closed: executionEnabled
+ * is true only on an explicit true from the route.
+ */
+async function probeTerminalServer(
   headers: Record<string, string>,
-): Promise<boolean> {
+): Promise<TerminalProbeVerdict | null> {
   try {
     const response = await fetch("/api/capabilities/project-terminal", {
       cache: "no-store",
@@ -129,11 +152,20 @@ async function probeTerminalServerReachable(
       headers,
       signal: AbortSignal.timeout(8000),
     });
-    if (!response.ok) return false;
-    const data = (await response.json()) as { serverReachable?: unknown };
-    return data.serverReachable === true;
+    if (!response.ok) return null;
+    const data = (await response.json()) as {
+      serverReachable?: unknown;
+      executionEnabled?: unknown;
+      error?: unknown;
+    };
+    if (typeof data.serverReachable !== "boolean") return null;
+    return {
+      serverReachable: data.serverReachable,
+      executionEnabled: data.executionEnabled === true,
+      error: typeof data.error === "string" ? data.error : null,
+    };
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -159,6 +191,12 @@ export function useProjectRuntime(options?: { disabled?: boolean }): UseProjectR
 
   const refreshTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const mountedRef = useRef(true);
+  // Anti-flap hysteresis: one unsettled probe (timeout/transport)
+  // keeps the last explicit verdict; two in a row fail closed to
+  // unavailable. A settled verdict always replaces it immediately,
+  // so a real disable/enable is never masked.
+  const probeVerdictRef = useRef<TerminalProbeVerdict | null>(null);
+  const probeFailuresRef = useRef(0);
 
   const refresh = useCallback(async () => {
     if (!authLoaded) return;
@@ -180,15 +218,29 @@ export function useProjectRuntime(options?: { disabled?: boolean }): UseProjectR
       const url = `/api/project-runtime${
         explicitProjectId ? `?projectId=${encodeURIComponent(explicitProjectId)}` : ""
       }`;
-      const [runtimeResponse, serverReachable] = await Promise.all([
+      const [runtimeResponse, probe] = await Promise.all([
         fetch(url, {
           cache: "no-store",
           credentials: "include",
           headers,
           signal: AbortSignal.timeout(8000),
         }),
-        probeTerminalServerReachable(headers),
+        probeTerminalServer(headers),
       ]);
+      let verdict: TerminalProbeVerdict;
+      if (probe) {
+        probeVerdictRef.current = probe;
+        probeFailuresRef.current = 0;
+        verdict = probe;
+      } else {
+        probeFailuresRef.current += 1;
+        verdict =
+          probeVerdictRef.current && probeFailuresRef.current < 2
+            ? probeVerdictRef.current
+            : { serverReachable: false, executionEnabled: false, error: null };
+      }
+      const serverReachable = verdict.serverReachable;
+      const executionEnabled = verdict.executionEnabled;
       if (!runtimeResponse.ok) {
         throw new Error(`Runtime resolve failed (${runtimeResponse.status})`);
       }
@@ -203,7 +255,8 @@ export function useProjectRuntime(options?: { disabled?: boolean }): UseProjectR
         terminalStatus === "connected" && Boolean(terminalSessionId) && Boolean(terminalCwd);
 
       // Separated concepts:
-      // - executionAvailable = workspace ready AND terminal SERVER reachable.
+      // - executionAvailable = workspace ready AND terminal SERVER reachable
+      //   AND execution enabled (reachable-but-disabled is unavailable).
       //   Agent execution goes through transport.exec → terminal-server HTTP
       //   (server-side, PTY-independent) — never gated on PTY attachment.
       // - "ready" = workspace ready + server reachable (provably executable
@@ -212,8 +265,13 @@ export function useProjectRuntime(options?: { disabled?: boolean }): UseProjectR
       //   down (replaces the dead "terminal_disconnected" phase, which was
       //   produced from PTY state and never matched the real blocker).
       let phase: RuntimePhase = serverState.phase;
-      if (workspaceReady && serverReachable) {
+      if (workspaceReady && serverReachable && executionEnabled) {
         phase = "ready";
+      } else if (workspaceReady && serverReachable && !executionEnabled) {
+        // Reachable but execution disabled fail-closed: a stable
+        // unavailable verdict, never ready and never flapping with
+        // probe timeouts.
+        phase = "terminal_unavailable";
       } else if (workspaceReady && !serverReachable) {
         phase = "terminal_unreachable";
       }
@@ -229,6 +287,7 @@ export function useProjectRuntime(options?: { disabled?: boolean }): UseProjectR
         terminalSessionId: terminalSessionId ?? serverState.terminalSessionId,
         // Real probe — replaces the old hardcoded `false`.
         terminalServerReachable: serverReachable,
+        terminalExecutionEnabled: executionEnabled,
         // A server-reported execution gate (repo-backed project on the
         // hosted service) overrides the reachability math: the server
         // is reachable and the workspace row reads ready, yet execution
@@ -236,6 +295,7 @@ export function useProjectRuntime(options?: { disabled?: boolean }): UseProjectR
         executionAvailable:
           workspaceReady &&
           serverReachable &&
+          executionEnabled &&
           serverState.error?.code !== HOST_EXECUTION_DISABLED_CODE,
         readAccess: workspaceReady, // reads work even if terminal is down (via API)
         writeSurfaceAvailable,
@@ -328,12 +388,22 @@ export function useProjectRuntime(options?: { disabled?: boolean }): UseProjectR
   // derived. Consumers map these fields; they never re-derive.
   const terminal = useMemo<TerminalRuntimeInfo>(() => {
     const serverReachable = state.terminalServerReachable;
+    const executionEnabled = state.terminalExecutionEnabled === true;
     return {
       status: terminalStatus,
       sessionId: terminalSessionId,
-      execution: deriveTerminalExecution(terminalStatus, terminalSessionId, terminalCwd, serverReachable),
+      execution: deriveTerminalExecution(
+        terminalStatus,
+        terminalSessionId,
+        terminalCwd,
+        serverReachable,
+        executionEnabled,
+      ),
+      executionEnabled,
       cwd: terminalCwd,
-      error: terminalError,
+      // The probe's disabled reason explains an unavailable terminal
+      // when the PTY store itself has no error to report.
+      error: terminalError ?? probeVerdictRef.current?.error ?? null,
       failureStage: terminalFailureStage,
       serverReachable,
       usable: terminalUsable,
@@ -346,6 +416,7 @@ export function useProjectRuntime(options?: { disabled?: boolean }): UseProjectR
     terminalFailureStage,
     terminalUsable,
     state.terminalServerReachable,
+    state.terminalExecutionEnabled,
   ]);
 
   return { state, terminal, loading, error, refresh };

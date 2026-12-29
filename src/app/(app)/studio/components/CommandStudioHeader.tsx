@@ -232,7 +232,7 @@ export default function CommandStudioHeader({
     ? "Runtime status checking"
     : runtime.phase === "idle" || !runtime.projectId
       ? "No project selected"
-      : runtime.phase === "terminal_unreachable"
+      : runtime.phase === "terminal_unreachable" || runtime.phase === "terminal_unavailable"
         // Canonical terminal wording — same label the operator bar and
         // Mission hints render (lib/studio/terminal-health.ts).
         ? terminalHealthOf(capabilities).label
@@ -256,7 +256,7 @@ export default function CommandStudioHeader({
       ? "#e3b341"
       : runtime.phase === "error" || runtime.phase === "unauthenticated" || modelHealth === "unavailable"
         ? "#ef4444"
-        : runtime.phase === "terminal_unreachable"
+        : runtime.phase === "terminal_unreachable" || runtime.phase === "terminal_unavailable"
           ? HEALTH_LEVEL_COLOR[terminalHealthOf(capabilities).level]
           : "#e3b341";
 

@@ -231,8 +231,11 @@ function IdentityDock({ T: TProp }: { T?: ResolvedColors }) {
         aria-expanded={open}
         title={displayName}
       >
+        {/* Avatar alt="" — the button aria-label names the account; a
+            named avatar img read as a second LiTT logo beside the
+            header mark (visibleLogoCount 2, staging 2026-12-29). */}
         {avatarUrl ? (
-          <Image src={avatarUrl} alt={displayName} fill sizes="36px" className="object-cover" />
+          <Image src={avatarUrl} alt="" fill sizes="36px" className="object-cover" />
         ) : (
           <div className="grid h-full w-full place-items-center text-xs font-bold" style={{ background: `${T.accentColor}20`, color: T.accentColor }}>
             {displayName.charAt(0).toUpperCase()}

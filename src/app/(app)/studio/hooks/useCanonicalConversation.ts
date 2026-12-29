@@ -473,6 +473,7 @@ export function useCanonicalConversation({
       pausedRunId: gate.pausedRunId,
       conversationId,
       inputs: gate.inputs,
+      userConstraints: gate.userConstraints,
     });
   }, [canonicalMessages, selectedConversationId]);
 
@@ -558,6 +559,7 @@ export function useCanonicalConversation({
           // at click time.
           conversationId,
           inputs: lastAssistant.pendingApproval.inputs,
+          userConstraints: lastAssistant.pendingApproval.userConstraints,
         });
       }
       // Verdict persistence (Runs 15/16): a hard reload starts the
@@ -2317,7 +2319,7 @@ export function useCanonicalConversation({
         let buffer = "";
         let donePayload: Record<string, unknown> | null = null;
         let errorPayload: { message?: string; code?: string; revision?: number; partialText?: string; turnKind?: string } | null = null;
-        let pendingApprovalState: { toolId: string; reason: string; pausedRunId?: string; inputs?: Record<string, unknown>; conversationId?: string } | null = null;
+        let pendingApprovalState: { toolId: string; reason: string; pausedRunId?: string; inputs?: Record<string, unknown>; conversationId?: string; userConstraints?: string[] } | null = null;
         const toolActivity: Array<{ toolId: string; success?: boolean; summary: string }> = [];
 
         const flushUpdate = () => {
@@ -2363,6 +2365,7 @@ export function useCanonicalConversation({
                 reason?: string;
                 pausedRunId?: string;
                 inputs?: Record<string, unknown>;
+                userConstraints?: string[];
                 label?: string;
                 gitSha?: string;
                 check?: string;
@@ -2389,6 +2392,7 @@ export function useCanonicalConversation({
                   pausedRunId: evt.pausedRunId,
                   inputs: evt.inputs,
                   conversationId: activeConversationId,
+                  userConstraints: evt.userConstraints,
                 };
               } else if (evt.type === "checkpoint" && evt.label) {
                 toolActivity.push({

@@ -63,6 +63,8 @@ describe("LiTTLiveActivity", () => {
 
     render(<LiTTLiveActivity />);
     expect(screen.getByText("Approval Required")).toBeTruthy();
+    expect(screen.getByText(/Waiting in chat/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^approve$/i })).toBeNull();
     expect(screen.getByText("Editing file")).toBeTruthy();
   });
 
@@ -86,8 +88,7 @@ describe("LiTTLiveActivity", () => {
     expect(screen.getByText(/people enjoying food in a food court/)).toBeTruthy();
   });
 
-  it("locks the Activity card once a decision is in flight from the chat card", () => {
-    const onResolveApproval = vi.fn();
+  it("Activity card is read-only — no second Approve; decision lives on the chat card", () => {
     act(() => {
       useExecutionStore.getState().startRun();
       useExecutionStore.getState().setPendingApproval({
@@ -100,9 +101,9 @@ describe("LiTTLiveActivity", () => {
       useExecutionStore.getState().approvalAccepted();
     });
 
-    render(<LiTTLiveActivity onResolveApproval={onResolveApproval} />);
-    const approve = screen.getByRole("button", { name: /^approve$/i }) as HTMLButtonElement;
-    expect(approve.disabled).toBe(true);
+    render(<LiTTLiveActivity />);
+    expect(screen.queryByRole("button", { name: /^approve$/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^reject$/i })).toBeNull();
     expect(screen.getByText(/Approved — running/)).toBeTruthy();
   });
 

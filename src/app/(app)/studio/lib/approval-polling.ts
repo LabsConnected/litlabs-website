@@ -26,6 +26,7 @@ export interface ApprovalRunResult {
     toolId: string;
     pausedRunId?: string;
     reason: string;
+    userConstraints?: string[];
   };
 }
 

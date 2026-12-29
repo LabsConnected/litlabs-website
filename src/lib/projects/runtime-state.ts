@@ -19,6 +19,7 @@ export type RuntimePhase =
   | "workspace_not_provisioned" // project exists but no workspaceId
   | "workspace_not_ready" // workspaceId exists but workspaceStatus !== "ready"
   | "terminal_unreachable" // workspace ready but terminal server unreachable
+  | "terminal_unavailable" // workspace ready, server reachable, execution disabled fail-closed
   | "terminal_reconnecting" // attempting to reconnect terminal
   | "error" // unrecoverable error
   | "unauthenticated"; // no user
@@ -45,6 +46,13 @@ export interface ProjectRuntimeState {
   terminalConnected: boolean;
   /** True when terminal server is reachable (server-side health check) */
   terminalServerReachable: boolean;
+  /**
+   * True only when terminal execution is enabled (host or verified
+   * sandbox). Reachable-but-disabled is terminal_unavailable, never
+   * ready/idle. Optional for server payloads that predate the field;
+   * the client hook always sets it from the probe verdict.
+   */
+  terminalExecutionEnabled?: boolean;
 
   /** Project identity */
   projectId: string | null;
@@ -120,6 +128,7 @@ export const INITIAL_RUNTIME_STATE: ProjectRuntimeState = {
   workspaceProvisioned: false,
   terminalConnected: false,
   terminalServerReachable: false,
+  terminalExecutionEnabled: false,
   projectId: null,
   projectName: null,
   repository: null,
@@ -179,6 +188,8 @@ export function runtimePhaseLabel(
       // real label for this phase. Until then, surface the raw phase key
       // honestly — never "idle", never undefined.
       return phase;
+    case "terminal_unavailable":
+      return "Terminal unavailable";
     case "terminal_reconnecting":
       return "Reconnecting terminal…";
     case "error":
@@ -255,7 +266,8 @@ export function deriveExecutionHint(
   const workspaceReady =
     runtime.workspaceProvisioned ||
     runtime.phase === "ready" ||
-    runtime.phase === "terminal_unreachable";
+    runtime.phase === "terminal_unreachable" ||
+    runtime.phase === "terminal_unavailable";
   if (!workspaceReady) return null;
   return "Live status feed is down — LiTT can still chat and run builds through the server.";
 }
@@ -279,6 +291,10 @@ export function runtimeRecoveryActions(
         { label: "Retry workspace", action: "retry_workspace" },
         { label: "Re-clone repository", action: "reclone_repo" },
         { label: "Select another branch", action: "select_branch" },
+      ];
+    case "terminal_unavailable":
+      return [
+        { label: "Open connection settings", action: "open_settings", href: "/settings" },
       ];
     case "terminal_unreachable":
       // No "reconnect" action: the socket.io transport in TerminalPanel

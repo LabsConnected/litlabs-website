@@ -98,7 +98,7 @@ export interface ConversationMessage {
    */
   sources?: MessageSource[] | null;
   /** V2: Pending approval state when LiTT pauses for ACT-mode approval */
-  pendingApproval?: { toolId: string; reason: string; pausedRunId?: string; inputs?: Record<string, unknown> } | null;
+  pendingApproval?: { toolId: string; reason: string; pausedRunId?: string; inputs?: Record<string, unknown>; userConstraints?: string[] } | null;
   /**
    * Tool activity log for progress display. Stored jsonb column when
    * present (sanitized in conversation-service mapMessage); otherwise

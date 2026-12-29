@@ -1157,6 +1157,7 @@ export function feedSSEEventToExecutionStore(
     reason?: string;
     pausedRunId?: string;
     inputs?: Record<string, unknown>;
+    userConstraints?: string[];
     /** Conversation the SSE stream belongs to — gates bind to it. */
     conversationId?: string;
     label?: string;
@@ -1342,6 +1343,7 @@ export function feedSSEEventToExecutionStore(
         // mismatched pair with "Conversation mismatch").
         conversationId: conversationId ?? evt.conversationId,
         inputs: evt.inputs,
+        userConstraints: evt.userConstraints,
       });
       break;
 

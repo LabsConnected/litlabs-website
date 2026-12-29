@@ -180,15 +180,30 @@ describe("verified-output settlement", () => {
       "<!doctype html><html><head><title>Paws Up Austin</title></head><body>" +
       "<section class=\"services\"><h2>Services</h2><p>" + "Gentle grooming. ".repeat(20) +
       "</p></section></body></html>";
+    const landed = [
+      { toolId: "site.compose", success: true, summary: "composed", mutating: true, persisted: true, paths: ["index.html"] },
+    ] as never[];
     const transport = {
       readFile: async (path: string) => {
         if (path === "index.html") return { content: page };
         throw new Error("missing");
       },
     } as never;
-    await expect(verifyBuildOutputArtifact(transport, [], BRIEF)).resolves.toEqual({
+    await expect(verifyBuildOutputArtifact(transport, landed, BRIEF)).resolves.toEqual({
       verified: true,
     });
+
+    // A clean PRE-EXISTING page never verifies a run that landed no
+    // build write — that was the false-success path.
+    const stale = await verifyBuildOutputArtifact(transport, [], BRIEF);
+    expect(stale.verified).toBe(false);
+    expect(stale.failure).toMatch(/did not produce a saved page/);
+    const unpersisted = await verifyBuildOutputArtifact(
+      transport,
+      [{ toolId: "site.compose", success: true, summary: "x", mutating: true, persisted: false }] as never[],
+      BRIEF,
+    );
+    expect(unpersisted.verified).toBe(false);
 
     const withGallery = page.replace(
       "</body>",
@@ -197,16 +212,33 @@ describe("verified-output settlement", () => {
     const dirty = {
       readFile: async () => ({ content: withGallery }),
     } as never;
-    const verdict = await verifyBuildOutputArtifact(dirty, [], BRIEF);
+    const verdict = await verifyBuildOutputArtifact(dirty, landed, BRIEF);
     expect(verdict.verified).toBe(false);
     expect(verdict.failure).toMatch(/refused \(gallery\)/);
+
+    // The preview index.html is judged first: a clean mutated page
+    // cannot hide a refused section in the actual preview.
+    const dirtyPreviewCleanMutated = {
+      readFile: async (path: string) => {
+        if (path === "index.html") return { content: withGallery };
+        if (path === "draft.html") return { content: page };
+        throw new Error("missing");
+      },
+    } as never;
+    const previewVerdict = await verifyBuildOutputArtifact(
+      dirtyPreviewCleanMutated,
+      [{ toolId: "files.write", success: true, summary: "wrote", mutating: true, persisted: true, paths: ["draft.html"] }] as never[],
+      BRIEF,
+    );
+    expect(previewVerdict.verified).toBe(false);
+    expect(previewVerdict.failure).toMatch(/refused \(gallery\)/);
 
     const empty = {
       readFile: async () => {
         throw new Error("missing");
       },
     } as never;
-    const missing = await verifyBuildOutputArtifact(empty, [], BRIEF);
+    const missing = await verifyBuildOutputArtifact(empty, landed, BRIEF);
     expect(missing.verified).toBe(false);
     expect(missing.failure).toMatch(/did not produce a saved page/);
   });

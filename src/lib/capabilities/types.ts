@@ -107,6 +107,13 @@ export interface TerminalCapability {
   error: string | null;
   /** True when the terminal server /health endpoint responded OK (server is alive). */
   serverReachable?: boolean;
+  /**
+   * True only when terminal execution is actually enabled (host
+   * enabled, or sandbox enabled-and-fresh). A reachable server with
+   * execution disabled fail-closed is NOT idle/ready — consumers
+   * must read this verdict, never reachability alone.
+   */
+  executionEnabled?: boolean;
 }
 
 export const HEARTBEAT_TIMEOUT_MS = 15_000;

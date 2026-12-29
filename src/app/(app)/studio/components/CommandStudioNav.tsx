@@ -56,6 +56,7 @@ import {
   BarChart3,
   FileText,
   MessageSquare,
+  Home,
 } from "lucide-react";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { useWallet } from "@/context/WalletContext";
@@ -566,6 +567,7 @@ export default function CommandStudioNav({
                 still work" — nothing was dropped, only moved. */}
             <div className="mt-3 px-1 pb-1 text-[10px] font-black uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Site</div>
             {([
+              ["/", Home, "Home"],
               ["/discover", Compass, "Discover"],
               ["/projects", FolderKanban, "Projects"],
               ["/marketplace", ShoppingBag, "Marketplace"],
@@ -577,7 +579,8 @@ export default function CommandStudioNav({
               <Link
                 key={href}
                 href={href}
-                data-testid={`studio-nav-site-${href.slice(1)}`}
+                data-testid={`studio-nav-site-${href === "/" ? "home" : href.slice(1)}`}
+                onClick={() => { if (isDrawer) onCloseDrawer?.(); }}
                 className="flex h-10 w-full items-center gap-2.5 rounded-xl px-2 text-left text-[13px] font-bold hover:bg-black/5"
                 style={{ color: "var(--text-secondary)" }}
               >

@@ -1633,9 +1633,22 @@ export async function verifyBuildOutputArtifact(
   toolCallLog: ReadonlyArray<AgentToolCallLogEntry>,
   briefText: string | undefined,
 ): Promise<{ verified: boolean; failure?: string }> {
+  // A pre-existing page is not this run's output: without a landed
+  // build write in THIS run's log, a clean stale index.html would
+  // verify a build that never wrote anything (false success).
+  if (!hasLandedBuildWrite(toolCallLog as AgentToolCallLogEntry[])) {
+    return {
+      verified: false,
+      failure:
+        "The build did not produce a saved page to preview, so it is not complete.",
+    };
+  }
   const mutatedHtml = successfulMutationPaths(toolCallLog)
     .filter((path) => /\.html?$/i.test(path));
-  const candidates = [...new Set([...mutatedHtml, "index.html", "public/index.html"])];
+  // The preview artifact is judged FIRST: a clean mutated page must
+  // never hide a refused section sitting in the actual preview
+  // index.html the user is shown.
+  const candidates = [...new Set(["index.html", "public/index.html", ...mutatedHtml])];
   const refused = briefText ? refusedSectionsFromBrief(briefText) : new Set<string>();
   let sawPage = false;
   for (const path of candidates) {
@@ -8180,6 +8193,19 @@ async function runAgentLoopV2Inner(
   const buildOutput = buildOutputRequired
     ? await verifyBuildOutputArtifact(transport, toolCallLog, userMessage)
     : undefined;
+  // The unverified-output failure must ride failedHonestly, not only
+  // settlement: launch-flow, the messages route and the approvals
+  // boundary all key their terminal status off failedHonestly, and
+  // without the stamp they overwrote this failure into
+  // preview_ready/completed beside the honest chat text (the
+  // "Site ready" contradiction). A model outage that explains the
+  // missing build keeps its own verdict (P0 truthfulness above).
+  if (
+    buildOutputRequired && buildOutput && !buildOutput.verified &&
+    !failedHonestly && !modelFailureExplainsNoBuild
+  ) {
+    failedHonestly = buildOutput.failure;
+  }
   const settlement = settleRunOutcome({
     cancelled,
     modelFailed,
@@ -12618,6 +12644,15 @@ async function resumeAgentLoopV2Inner(
   const buildOutput = buildOutputRequired
     ? await verifyBuildOutputArtifact(transport, toolCallLog, resumeUserMessage)
     : undefined;
+  // Same failedHonestly stamp as the initial loop's tail: without
+  // it the approvals boundary settled this segment completed beside
+  // the honest failure text.
+  if (
+    buildOutputRequired && buildOutput && !buildOutput.verified &&
+    !failedHonestly && !modelFailureExplainsNoBuild
+  ) {
+    failedHonestly = buildOutput.failure;
+  }
   const settlement = settleRunOutcome({
     cancelled,
     modelFailed,

@@ -1537,6 +1537,7 @@ export async function POST(
               // persisted — never write the key as undefined (the event
               // sanitizer must not turn it into the string "undefined").
               reason: result.pendingApproval.reason,
+              userConstraints: result.pendingApproval.userConstraints,
             }
           : undefined,
         // Persist the quality-loop finale on the run record: the durable,
@@ -1689,6 +1690,7 @@ export async function POST(
           toolId: result.pendingApproval.toolId,
           pausedRunId: nestedPausedRunId,
           reason: result.pendingApproval.reason,
+          userConstraints: result.pendingApproval.userConstraints,
         };
         await settleResumedRunOutcome({
           record: resolved,

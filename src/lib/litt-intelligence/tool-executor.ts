@@ -23,9 +23,11 @@ import {
 import {
   executeWebSearch,
   executeWebFetch,
+  executeWebFetchContent,
   type WebSearchToolResponse,
   type WebFetchToolResponse,
 } from "./web-search-tool";
+import { extractOfficialStoreHoursEvidence } from "./store-hours-official-page";
 import {
   runOneShotScreenshot,
   detectScreenshotIntent,
@@ -1511,7 +1513,13 @@ export function resolveStoreHoursTurn(message: string, history: ConversationTurn
   return {kind:"search",business,place,dateLabel:date.label,ask,weekday:date.weekday,query:`${business} ${place.replace(/,/g,"")} store hours ${date.queryDate.replace(/,/g,"")} opening closing time`};
 }
 
-export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:"search"}>, results: Array<{title:string;url:string;description:string}>): string {
+export type StoreHoursSearchResult = { title: string; url: string; description: string };
+
+export function formatStoreHoursSearchResult(
+  turn: Extract<StoreHoursTurn,{kind:"search"}>,
+  results: StoreHoursSearchResult[],
+  probe?: { officialBranchUrls: string[] },
+): string {
   const norm=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g," ").trim().split(" ").map(w=>({avenue:"ave",street:"st",road:"rd",boulevard:"blvd",drive:"dr",lane:"ln",court:"ct",parkway:"pkwy"} as Record<string,string>)[w] ?? w).join(" ");
   // "Auto care center" evidence may name the department "Auto
   // Center": the care token must not filter that result out.
@@ -2338,18 +2346,21 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
   };
   const aggregatorHosts=["storeopeninghours","hours-locations","openinghours","storehours","hoursguide","storeopeningtimes","openingtimes","findopen","yelp.","tripadvisor.","mapquest.","chamberofcommerce."];
   const tierOf=(r:{title:string;url:string;description:string})=>isOfficial(r) ? 0 : aggregatorHosts.some(h=>hostOf(r.url).includes(h)) ? 2 : 1;
-  // An official page for the asked branch vetoes aggregator hours
+  // An official page for the asked branch vetoes third-party hours
   // even when its snippet carries no parseable schedule for the
   // asked day. Selection below only sees candidates, so an official
-  // result whose hours did not parse was invisible and the
-  // aggregator answered alone: staging cited storeopeninghours
-  // 11 AM-7 PM for Wednesday, December 30, 2026 while the official
-  // Muskegon store page rode first in the sources list. The veto is
-  // bounded to the asked entity at the asked branch: a department
-  // page (Geek Squad, pharmacy, ...) never vetoes main-store hours,
-  // the main store page never vetoes a department ask, and another
-  // branch's official page vetoes nothing here.
-  const officialBranchPresent=results.some(r=>{
+  // result whose hours did not parse was invisible and an aggregator
+  // answered alone: staging cited storeopeninghours 11 AM-7 PM for
+  // Wednesday, December 30, 2026 while the official Muskegon store
+  // page rode first in the sources list, and a tier-1 listing could
+  // still fill the same gap. Official wins or the answer is an
+  // honest couldn't-verify (the resolver fetches the official page
+  // itself before settling for that). The veto is bounded to the
+  // asked entity at the asked branch: a department page (Geek Squad,
+  // pharmacy, ...) never vetoes main-store hours, the main store
+  // page never vetoes a department ask, and another branch's
+  // official page vetoes nothing here.
+  const officialBranchResults=results.filter(r=>{
     if(!isOfficial(r)) return false;
     const titleUrl=`${r.title} ${r.url.replace(/[-_]+/g," ")}`;
     if(askedGeekSquad){
@@ -2387,6 +2398,10 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     if(stateRaw && !(norm(text).includes(norm(stateName)) || new RegExp(`\\b${stateAbbr}\\b`).test(text))) return false;
     return true;
   });
+  const officialBranchPresent=officialBranchResults.length>0;
+  if(probe){
+    probe.officialBranchUrls=[...new Set(officialBranchResults.map(r=>r.url).filter(Boolean))];
+  }
   const toMinutes=(t:string)=>{
     const m=t.toLowerCase().match(/(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?/);
     if(!m) return null;
@@ -2445,11 +2460,11 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     const list=candidates.get(day);
     if(!list?.length) continue;
     const tier=Math.min(...list.map(c=>c.tier));
-    // Aggregator-only evidence for this day, with the official
+    // Third-party-only evidence for this day, with the official
     // branch page present but unparseable for it, verifies
     // nothing: the honest couldn't-verify below beats citing
     // hours the official source did not confirm.
-    if(officialBranchPresent && tier===2) continue;
+    if(officialBranchPresent && tier>0) continue;
     const inTier=list.filter(c=>c.tier===tier);
     const mode=Math.min(...inTier.map(c=>c.mode));
     const winners=inTier.filter(c=>c.mode===mode);
@@ -2468,6 +2483,142 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
   }
   const wanted=turn.ask==="close" ? "closing time" : "exact hours";
   return `I searched for ${turn.business} in ${turn.place} for ${turn.dateLabel}, but I couldn't verify that branch's ${wanted} from the results, so I won't guess. Try the branch ZIP or street name and I will check again.`;
+}
+
+/**
+ * Store-hours answer with official-page extraction.
+ *
+ * Snippets alone left the exact Muskegon sequence at couldn't-verify
+ * even though the official branch page publishes its schedule: the
+ * snippet carried a disclaimer / a dated list ending before the
+ * asked day. When snippet formatting verifies nothing and an
+ * official page for the asked branch is among the results, fetch
+ * that page (SSRF-safe, bounded to two candidates) and extract its
+ * structured/dated schedule, then re-run the same formatter so every
+ * ownership, conflict, and official-wins rule still decides. Any
+ * failure — fetch error, redirect to a different branch, ambiguous
+ * page, stale weekly schema for a far-off date — keeps the honest
+ * couldn't-verify. Third-party pages are never fetched for this:
+ * official wins or unavailable, never an aggregator fill-in.
+ */
+export type OfficialPageFetch = (
+  url: string,
+) => Promise<{ url: string; content: string } | null>;
+
+function storeHoursTargetDates(
+  turn: Extract<StoreHoursTurn, { kind: "search" }>,
+): Array<{ month: number; day: number; year: number }> {
+  const dates: Array<{ month: number; day: number; year: number }> = [];
+  for (const match of turn.dateLabel.matchAll(
+    /(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday),\s+([A-Za-z]+)\s+(\d{1,2}),\s+(\d{4})/g,
+  )) {
+    const month = STORE_MONTHS[match[1].toLowerCase()];
+    if (month !== undefined) {
+      dates.push({ month, day: Number(match[2]), year: Number(match[3]) });
+    }
+  }
+  return dates;
+}
+
+/**
+ * Same branch page after redirects: host may gain/lose a locale or
+ * www label and the path a locale prefix or trailing slash, but the
+ * branch-identifying path segments must survive. A redirect to a
+ * city listing, homepage, or another branch rejects the fetch.
+ */
+function sameBranchPage(requested: string, finalUrl: string): boolean {
+  try {
+    const a = new URL(requested);
+    const b = new URL(finalUrl);
+    const registrable = (host: string) =>
+      host.toLowerCase().replace(/^www\./, "").split(".").slice(-2).join(".");
+    if (registrable(a.hostname) !== registrable(b.hostname)) return false;
+    const segments = (url: URL) =>
+      url.pathname
+        .toLowerCase()
+        .split("/")
+        .filter(Boolean)
+        .filter((segment) => !/^[a-z]{2}(?:-[a-z]{2})?$/.test(segment));
+    const aSegments = segments(a);
+    const bSegments = segments(b);
+    if (!aSegments.length) return false;
+    // The requested branch slug must still be the final page's slug.
+    return aSegments[aSegments.length - 1] === bSegments[bSegments.length - 1];
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveStoreHoursSearchResult(
+  turn: Extract<StoreHoursTurn, { kind: "search" }>,
+  results: StoreHoursSearchResult[],
+  fetchOfficialPage: OfficialPageFetch,
+  now: Date = new Date(),
+): Promise<string> {
+  const probe = { officialBranchUrls: [] as string[] };
+  const snippetAnswer = formatStoreHoursSearchResult(turn, results, probe);
+  if (!snippetAnswer.includes("couldn't verify")) return snippetAnswer;
+  if (!probe.officialBranchUrls.length) return snippetAnswer;
+
+  const targetDates = storeHoursTargetDates(turn);
+  // Branch-specific pages (deeper path, street slug) before city
+  // listings; bounded to two fetches per turn.
+  const candidates = [...probe.officialBranchUrls]
+    .sort((a, b) => {
+      const depth = (url: string) => {
+        try {
+          return new URL(url).pathname.split("/").filter(Boolean).length;
+        } catch {
+          return 0;
+        }
+      };
+      return depth(b) - depth(a);
+    })
+    .slice(0, 2);
+
+  for (const url of candidates) {
+    let fetched: { url: string; content: string } | null = null;
+    try {
+      fetched = await fetchOfficialPage(url);
+    } catch {
+      fetched = null;
+    }
+    if (!fetched?.content || !sameBranchPage(url, fetched.url)) continue;
+
+    const extracted = extractOfficialStoreHoursEvidence(fetched.content, {
+      business: turn.business,
+      place: turn.place,
+      targetDates,
+    });
+    if (!extracted) continue;
+
+    // Weekly compact schema describes the current week. It verifies
+    // a near date (the exact tomorrow sequence) but never a far-off
+    // or long-past one, where a holiday schedule could differ and
+    // only exact dated evidence may answer.
+    if (extracted.compact && !extracted.exactDated && targetDates.length) {
+      const nowDay = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+      const near = targetDates.every((target) => {
+        const diffDays =
+          (Date.UTC(target.year, target.month, target.day) - nowDay) / 86_400_000;
+        return diffDays >= -1 && diffDays <= 8;
+      });
+      if (!near) continue;
+    }
+
+    const augmented = results.map((result) =>
+      result.url === url
+        ? {
+            ...result,
+            url: fetched.url,
+            description: `${result.description}. ${extracted.evidence}`,
+          }
+        : result,
+    );
+    const answer = formatStoreHoursSearchResult(turn, augmented);
+    if (!answer.includes("couldn't verify")) return answer;
+  }
+  return snippetAnswer;
 }
 
 export function planningEstimateAnswer(message: string): string | null {
@@ -3259,7 +3410,7 @@ async function executeWebSearchTool(
   clientTimeZone?: string,
 ): Promise<ToolExecutionResult> {
   const ctx = await getUserContext(userId, {
-    capabilities: ["web.search"],
+    capabilities: ["web.search", "web.fetch"],
     headers,
   });
   const storeTurn = resolveStoreHoursTurn(message, history ?? [], now ?? new Date(), clientTimeZone && isValidTimeZone(clientTimeZone) ? clientTimeZone : (ctx.timezone && isValidTimeZone(ctx.timezone) ? ctx.timezone : "America/New_York"));
@@ -3282,7 +3433,19 @@ async function executeWebSearchTool(
     return {
       executed: true,
       toolId: "web_search",
-      text: storeTurn?.kind === "search" ? formatStoreHoursSearchResult(storeTurn, result.data.results) : result.formatted,
+      text: storeTurn?.kind === "search"
+        ? await resolveStoreHoursSearchResult(
+            storeTurn,
+            result.data.results,
+            async (url) => {
+              const fetched = await executeWebFetchContent(ctx, url);
+              return fetched.success
+                ? { url: fetched.url, content: fetched.content }
+                : null;
+            },
+            now ?? new Date(),
+          )
+        : result.formatted,
       metadata,
       raw: result,
     };

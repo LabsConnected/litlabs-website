@@ -105,6 +105,22 @@ describe("StudioTranscript — Phase 1.1 functional tests", () => {
     expect(screen.getByText("I'm ready to help.")).toBeTruthy();
   });
 
+  it("one Copy per settled answer — no hover-toolbar duplicate", () => {
+    render(
+      <StudioTranscript
+        messages={[{ id: "m1", role: "assistant", content: "Settled answer.", createdAt: Date.now() } as ChatMessage]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("button", { name: "Copy answer" })).toHaveLength(1);
+    expect(screen.queryByTestId("hover-copy-m1")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+    // Markdown copy is a different action and says so.
+    expect(screen.getByRole("button", { name: "Copy MD" })).toBeTruthy();
+  });
+
   it("does not render internal reasoning stored on a legacy assistant message", () => {
     const reasoningSentinel = "INTERNAL_REASONING_SENTINEL_7c91";
     render(

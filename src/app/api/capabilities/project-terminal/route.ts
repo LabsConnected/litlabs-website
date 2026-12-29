@@ -28,6 +28,11 @@ async function handler(req: NextRequest) {
     // PTY attached) vs "unavailable" (server down) from this field. It was
     // previously never set, so a healthy server always read as unavailable.
     serverReachable: false,
+    // Fail-closed execution verdict, explicit on every response. The
+    // server can be reachable while execution is disabled by isolation
+    // policy; reachability alone must never read as idle/ready, and a
+    // flaky probe must never flap the label between the two.
+    executionEnabled: false,
   };
 
   // There is no implicit production fallback: `endpoint` is "" when nothing is
@@ -117,8 +122,16 @@ async function handler(req: NextRequest) {
     return NextResponse.json({
       ...baseCapability,
       status: executionEnabled ? "available" : "unavailable",
-      terminalStatus: "disconnected",
+      // Execution not enabled is a stable unavailable verdict, not a
+      // merely-disconnected terminal waiting to attach.
+      terminalStatus: executionEnabled ? "disconnected" : "unavailable",
       serverReachable: true,
+      executionEnabled,
+      error: executionEnabled
+        ? null
+        : (typeof health?.terminal?.reason === "string"
+            ? health.terminal.reason.slice(0, 300)
+            : "Terminal execution is disabled on this server."),
       lastVerifiedAt: new Date().toISOString(),
     });
   } catch {

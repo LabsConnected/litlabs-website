@@ -5,7 +5,7 @@ import { getVisibleMainNav } from "@/lib/navigation";
 import { useCallback, useEffect, useMemo, useRef, useReducer, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { ChevronLeft, ChevronUp, Code2, Expand, Eye, FolderOpen, Globe, PanelRightClose, PanelRightOpen, Rocket, Terminal, Image as ImageIcon, LoaderCircle, MessageSquare, Minimize2, Music, RefreshCw, Trash2, Video, X } from "lucide-react";
+import { ChevronLeft, Menu, ChevronUp, Code2, Expand, Eye, FolderOpen, Globe, PanelRightClose, PanelRightOpen, Rocket, Terminal, Image as ImageIcon, LoaderCircle, MessageSquare, Minimize2, Music, RefreshCw, Trash2, Video, X } from "lucide-react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { useTheme } from "@/context/ThemeContext";
 import { useProfile } from "@/context/ProfileContext";
@@ -2802,6 +2802,7 @@ function CommandStudioContent() {
         // Bind to the gate's own conversation — the resumed run that
         // produced this gate — not whatever happens to be selected now.
         conversationId: opts.conversationId,
+        userConstraints: opts.runResult.pendingApproval.userConstraints,
       });
       // The fresh gate's card lives in the chat transcript — land the
       // user there, wherever the decision was made from (approve-in-chat
@@ -2946,6 +2947,7 @@ function CommandStudioContent() {
         pausedRunId: data.pausedRunId,
         inputs: pending.inputs,
         conversationId: pending.conversationId ?? conversation.selectedConversationId ?? undefined,
+        userConstraints: pending.userConstraints,
       });
     } catch (err) {
       exec.failApproval(
@@ -4330,7 +4332,6 @@ function CommandStudioContent() {
         useExecutionStore.getState().endRun("cancelled");
       }}
       onRollback={handleRollback}
-      onResolveApproval={handleResolveApproval}
       // ACC-06a item 4: the Activity card scopes its gate to this
       // conversation — another project's gate never renders there.
       conversationId={conversation.selectedConversationId}
@@ -4353,10 +4354,6 @@ function CommandStudioContent() {
         conversation.cancel("operator_stop");
         useExecutionStore.getState().endRun("cancelled");
       }}
-      // ACC-06a item 4: the operator bar reads the store gate itself;
-      // withholding the resolve handler for another conversation's
-      // gate keeps its Approve/Reject actions from mounting here.
-      onResolveApproval={visiblePendingApproval ? handleResolveApproval : undefined}
       // Option A utility bar (Larry, 2026-12-18): New Chat lives in
       // the bar now (the button above the conversation is removed);
       // its three-dot menu carries Chat History (the same select +
@@ -5645,6 +5642,23 @@ function CommandStudioContent() {
                         setBoardSheetDragY(null);
                       }}
                     >
+                      {/* Drawer opener stays reachable while the
+                          Board sheet owns the phone (the top bar
+                          steps aside here): without it the mobile
+                          home drawer had no way in from tool=preview
+                          (staging 2026-12-29 opened: none). */}
+                      <button
+                        type="button"
+                        data-testid="mobile-board-drawer-open"
+                        aria-label="Open navigation"
+                        aria-haspopup="dialog"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={() => setMobileDrawerOpen(true)}
+                        className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-lg"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        <Menu size={20} className="pointer-events-none" aria-hidden />
+                      </button>
                       <button
                         type="button"
                         data-testid="studio-hybrid-board-back-to-chat"

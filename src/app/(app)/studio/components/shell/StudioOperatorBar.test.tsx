@@ -52,6 +52,15 @@ describe("StudioOperatorBar — no live status line (C+, Larry 2026-12-19)", () 
     expect(screen.queryByLabelText("Run in progress")).toBeNull();
   });
 
+  it("renders NO Approve/Reject even with a pending gate — the chat card decides once", () => {
+    useExecutionStore.setState({
+      pendingApproval: { toolId: "files.write", reason: "Approve this build" },
+    } as never);
+    render(<StudioOperatorBar />);
+    expect(screen.queryByRole("button", { name: /^approve$/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^reject$/i })).toBeNull();
+  });
+
   it("a failed phase in the store still produces no status text in the bar", () => {
     useExecutionStore.setState({ isRunning: false, phase: "failed" });
     render(<StudioOperatorBar terminalStatus="Terminal ready" modelLabel="LiTT Auto" />);

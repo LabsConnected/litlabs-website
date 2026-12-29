@@ -1245,6 +1245,14 @@ describe("Hybrid shell — phone width (390px)", () => {
     expect(screen.queryByTestId("mobile-studio-topbar")).toBeNull();
     expect(screen.queryByTestId("mobile-back-to-chat")).toBeNull();
     expect(screen.getAllByText("Back to chat")).toHaveLength(1);
+    // Mobile home drawer proof (staging 2026-12-29, tool=preview):
+    // with the sheet up and the top bar aside, the sheet handle's
+    // hamburger still opens the drawer, Home included.
+    await user.click(screen.getByTestId("mobile-board-drawer-open"));
+    const drawer = screen.getByTestId("studio-mobile-drawer");
+    expect(within(drawer).getByTestId("studio-nav-site-home").getAttribute("href")).toBe("/");
+    await user.click(screen.getByTestId("studio-drawer-close"));
+    await waitFor(() => expect(screen.queryByTestId("studio-mobile-drawer")).toBeNull());
 
     // Back to chat (the sheet handle's control) puts the sheet down,
     // and the top bar returns with the chat.

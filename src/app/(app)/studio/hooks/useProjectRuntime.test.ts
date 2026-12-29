@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -62,13 +62,17 @@ const WORKSPACE_READY = {
 };
 
 /** Stub fetch, routing /api/project-runtime and the terminal probe by URL. */
-function mockRuntimeFetch(serverReachable: boolean) {
+function mockRuntimeFetch(serverReachable: boolean, executionEnabled = serverReachable) {
   const fn = vi.fn(async (url: string) => {
     if (typeof url === "string" && url.startsWith("/api/capabilities/project-terminal")) {
       return {
         ok: true,
         status: 200,
-        json: async () => ({ serverReachable }),
+        json: async () => ({
+          serverReachable,
+          executionEnabled,
+          error: executionEnabled ? null : "Terminal execution is disabled.",
+        }),
       } as Response;
     }
     return {
@@ -123,6 +127,54 @@ describe("useProjectRuntime — single terminal/runtime truth", () => {
     expect(result.current.state.executionAvailable).toBe(false);
     expect(result.current.state.terminalServerReachable).toBe(false);
     expect(result.current.terminal.serverReachable).toBe(false);
+    expect(result.current.terminal.execution).toBe("unavailable");
+  });
+
+  it("reachable but execution disabled is stably unavailable, never idle or ready", async () => {
+    // Staging flap: the terminal server answered /health while
+    // execution was disabled fail-closed, so the label read "idle"
+    // on probe success and "unavailable" on probe timeout.
+    mockRuntimeFetch(true, false);
+
+    const { result } = renderHook(() => useProjectRuntime());
+
+    await waitFor(() => expect(result.current.state.phase).toBe("terminal_unavailable"));
+    expect(result.current.state.terminalServerReachable).toBe(true);
+    expect(result.current.state.terminalExecutionEnabled).toBe(false);
+    expect(result.current.state.executionAvailable).toBe(false);
+    expect(result.current.terminal.execution).toBe("unavailable");
+    expect(result.current.terminal.executionEnabled).toBe(false);
+  });
+
+  it("one unsettled probe keeps the last verdict; two fail closed", async () => {
+    let probeFails = false;
+    const fn = vi.fn(async (url: string) => {
+      if (typeof url === "string" && url.startsWith("/api/capabilities/project-terminal")) {
+        if (probeFails) throw new Error("probe timeout");
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ serverReachable: true, executionEnabled: true, error: null }),
+        } as Response;
+      }
+      return { ok: true, status: 200, json: async () => WORKSPACE_READY } as Response;
+    });
+    vi.stubGlobal("fetch", fn);
+
+    const { result } = renderHook(() => useProjectRuntime());
+    await waitFor(() => expect(result.current.state.phase).toBe("ready"));
+    expect(result.current.terminal.execution).toBe("idle");
+
+    // Single timeout: no flap.
+    probeFails = true;
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.state.phase).toBe("ready");
+    expect(result.current.terminal.execution).toBe("idle");
+
+    // Second consecutive failure: fail closed.
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.state.phase).toBe("terminal_unreachable");
+    expect(result.current.state.executionAvailable).toBe(false);
     expect(result.current.terminal.execution).toBe("unavailable");
   });
 

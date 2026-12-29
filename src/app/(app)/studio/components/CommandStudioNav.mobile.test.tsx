@@ -70,6 +70,13 @@ describe("CommandStudioNav mobile left drawer (prototype, 2026-12-29)", () => {
     }
     fireEvent.click(screen.getByTestId("studio-nav-tool-preview"));
     expect(onSummonTool).toHaveBeenCalledWith("preview");
+    // Home is in the drawer Site list, points at /, and closes it.
+    const home = screen.getByTestId("studio-nav-site-home");
+    expect(home.getAttribute("href")).toBe("/");
+    expect(home.textContent).toContain("Home");
+    fireEvent.click(home);
+    expect(onClose).toHaveBeenCalled();
+    onClose.mockClear();
     // Scrim tap and Escape both close.
     fireEvent.click(screen.getByTestId("studio-drawer-scrim"));
     expect(onClose).toHaveBeenCalled();

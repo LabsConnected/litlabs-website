@@ -1355,6 +1355,98 @@ describe("live-proof convergence Dec 26", () => {
     expect.soft(targetBlocked).not.toContain("storeopeninghours");
   });
 
+  it("official page extraction: exact Muskegon sequence answers from the fetched official page", async () => {
+    const { resolveStoreHoursTurn, formatStoreHoursSearchResult, resolveStoreHoursSearchResult } =
+      await import("@/lib/litt-intelligence/tool-executor");
+    // Staging 2026-12-29 (9c7a49b): "when does Best Buy open
+    // tomorrow" -> clarify -> "Muskegon". Official branch + city
+    // pages rode first, third-party listings followed, and the
+    // snippet carried no parseable Wednesday hours, so the answer
+    // was couldn't-verify. The official page itself publishes the
+    // schedule as schema openingHours; extraction must answer from
+    // it — never from localmint/hoursguide/storeopeninghours.
+    const now = new Date("2026-12-29T18:16:00-05:00");
+    const history = [
+      { role: "user" as const, content: "when does Best Buy open tomorrow" },
+      { role: "assistant" as const, content: "Which city or branch of Best Buy should I check for Wednesday, December 30, 2026? Hours vary by location, so I won't guess from another store." },
+    ];
+    const turn = resolveStoreHoursTurn("Muskegon", history, now, "America/Detroit");
+    if (!turn || turn.kind !== "search") throw new Error("expected search");
+    const officialUrl = "https://stores.bestbuy.com/mi/muskegon/5425-harvey-st-480.html";
+    const results = [
+      { title: "Best Buy in Muskegon, MI - 5425 Harvey St - Electronics, Appliances & More", url: officialUrl, description: "Best Buy Muskegon 5425 Harvey St Muskegon, MI 49444 Store Hours MondayDec. 288:00 AM - 10:00 PMTuesdayDec. 2910:00 AM - 9:00 PM Geek Squad hours may vary from Store hours" },
+      { title: "Best Buy Stores in Muskegon, Michigan | Shop Electronics & More", url: "https://stores.bestbuy.com/mi/muskegon.html", description: "Best Buy stores in Muskegon, Michigan" },
+      { title: "Best Buy in Muskegon, MI, Store Hours", url: "https://www.localmint.com/us/best-buy-muskegon-hours-224969", description: "Best Buy Muskegon, Michigan Wednesday: 11:00 AM - 7:00 PM" },
+      { title: "Best Buy in Muskegon, MI 49444 - Hours Guide", url: "https://www.hoursguide.com/best-buy/muskegon/2689/", description: "Best Buy Muskegon, MI Wednesday: 11:00 AM - 7:00 PM" },
+      { title: "Best Buy - Muskegon, MI - Hours & Weekly Ad", url: "https://www.storeopeninghours.com/best-buy-muskegon-mi", description: "Best Buy Muskegon, MI Wednesday: 11:00 AM - 7:00 PM" },
+    ];
+    // Snippets alone: official present, so no third-party tier may
+    // answer — honest couldn't-verify.
+    const snippetOnly = formatStoreHoursSearchResult(turn, results);
+    expect.soft(snippetOnly).toContain("couldn't verify");
+    expect.soft(snippetOnly).not.toContain("11:00 AM - 7:00 PM");
+
+    const officialPage = `<html><head><script type="application/ld+json">${JSON.stringify({
+      "@type": "Store",
+      name: "Best Buy Muskegon",
+      address: { addressLocality: "Muskegon", addressRegion: "MI" },
+      openingHours: ["Mo,Tu,We,Sa 10:00-21:00", "Th 10:00-19:00", "Fr,Su 10:00-20:00"],
+    })}</script></head><body>Store Hours Curbside Hours Geek Squad hours may vary from Store hours.</body></html>`;
+    const fetchedUrls: string[] = [];
+    const answer = await resolveStoreHoursSearchResult(turn, results, async (url) => {
+      fetchedUrls.push(url);
+      return { url, content: officialPage };
+    }, now);
+    expect.soft(answer).toContain("Best Buy in Muskegon is open 10:00 AM - 9:00 PM on Wednesday, December 30, 2026");
+    expect.soft(answer).toContain("stores.bestbuy.com");
+    expect.soft(answer).not.toContain("11:00 AM - 7:00 PM");
+    expect.soft(answer).not.toContain("localmint");
+    expect.soft(answer).not.toContain("storeopeninghours");
+    // Only the official branch page is fetched — never a third party.
+    expect.soft(fetchedUrls).toEqual([officialUrl]);
+
+    // Fetch failure keeps the honest couldn't-verify; the
+    // aggregator/tier-1 hours still never fill in.
+    const fetchFailed = await resolveStoreHoursSearchResult(turn, results, async () => null, now);
+    expect.soft(fetchFailed).toContain("couldn't verify");
+    expect.soft(fetchFailed).not.toContain("11:00 AM - 7:00 PM");
+
+    // A redirect to another branch rejects the fetched schedule.
+    const redirected = await resolveStoreHoursSearchResult(turn, results, async (url) =>
+      url === officialUrl
+        ? { url: "https://stores.bestbuy.com/mi/grand-rapids/7000-28th-st-100.html", content: officialPage }
+        : null, now);
+    expect.soft(redirected).toContain("couldn't verify");
+
+    // Weekly schema never verifies a far-off date: only exact dated
+    // evidence may answer there.
+    const farTurn = resolveStoreHoursTurn("when does Best Buy in Muskegon open on January 20, 2027?", [], now, "America/Detroit");
+    if (!farTurn || farTurn.kind !== "search") throw new Error("expected search");
+    const farAnswer = await resolveStoreHoursSearchResult(farTurn, results, async (url) =>
+      url === officialUrl ? { url, content: officialPage } : null, now);
+    expect.soft(farAnswer).toContain("couldn't verify");
+
+    // Same extraction for a non-Best-Buy brand via
+    // openingHoursSpecification — nothing is hardcoded.
+    const targetTurn = resolveStoreHoursTurn("when does Target in Grand Rapids open tomorrow?", [], now, "America/Detroit");
+    if (!targetTurn || targetTurn.kind !== "search") throw new Error("expected search");
+    const targetPage = `<html><head><script type="application/ld+json">${JSON.stringify({
+      "@type": "Store",
+      name: "Target Grand Rapids",
+      address: { addressLocality: "Grand Rapids" },
+      openingHoursSpecification: [
+        { dayOfWeek: ["Monday", "Tuesday", "Wednesday"], opens: "08:00", closes: "22:00" },
+      ],
+    })}</script></head><body></body></html>`;
+    const targetAnswer = await resolveStoreHoursSearchResult(targetTurn, [
+      { title: "Target Grand Rapids, MI", url: "https://www.target.com/sl/grand-rapids/123", description: "Target Grand Rapids, Michigan. Shop groceries and clothing." },
+      { title: "Target Grand Rapids Store Hours", url: "https://www.storeopeninghours.com/target-grand-rapids", description: "Target Grand Rapids, Michigan Wednesday: 9:00 AM - 9:00 PM" },
+    ], async (url) => ({ url, content: targetPage }), now);
+    expect.soft(targetAnswer).toContain("8:00 AM - 10:00 PM");
+    expect.soft(targetAnswer).toContain("target.com");
+    expect.soft(targetAnswer).not.toContain("storeopeninghours");
+  });
+
   it("Canada official domain without a province, and Geek Squad asked directly", async () => {
     const { resolveStoreHoursTurn, formatStoreHoursSearchResult } = await import("@/lib/litt-intelligence/tool-executor");
     const now = new Date("2026-12-28T08:02:00-05:00");

@@ -197,12 +197,14 @@ export function collectFailureContributors(
     });
   }
   if (input.buildOutputRequired && !input.buildOutputVerified) {
-    contributors.push({
-      kind: "build_output_missing",
-      detail:
-        input.buildOutputFailure ??
-        "The build did not produce a verified saved page, so there is no preview to show.",
-    });
+    const detail =
+      input.buildOutputFailure ??
+      "The build did not produce a verified saved page, so there is no preview to show.";
+    // The loop stamps this same failure into failedHonestly so every
+    // settlement surface fails; do not record it twice.
+    if (detail !== input.failedHonestly) {
+      contributors.push({ kind: "build_output_missing", detail });
+    }
   }
   if (input.deploymentRequired && !input.deploymentVerified) {
     contributors.push({

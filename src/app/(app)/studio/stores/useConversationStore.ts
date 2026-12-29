@@ -24,7 +24,7 @@ export interface ChatMessage {
   /** Provider reasoning/thinking trace (client-side only, not persisted). */
   reasoning?: string;
   /** V2: Pending approval state when LiTT pauses for ACT-mode approval */
-  pendingApproval?: { toolId: string; reason: string; pausedRunId?: string; inputs?: Record<string, unknown> } | null;
+  pendingApproval?: { toolId: string; reason: string; pausedRunId?: string; inputs?: Record<string, unknown>; userConstraints?: string[] } | null;
   /** V2: Tool activity log for progress display */
   toolActivity?: Array<{ toolId: string; success?: boolean; summary: string }> | null;
   /**
@@ -238,6 +238,10 @@ export function toChatMessage(msg: ConversationMessage): ChatMessage {
     regenerationOfMessageId: msg.regenerationOfMessageId,
     clientRequestId: msg.clientRequestId ?? null,
     sources: msg.sources ?? undefined,
+    // The paused gate (with the brief's explicit constraints) must
+    // survive into the canonical store — the approval-card derivation
+    // reads it from here after reload.
+    pendingApproval: msg.pendingApproval ?? undefined,
     // PR #1114 Greptile thread 2: the server re-attaches the failed
     // run's reason on GET — carry it into the execution record the
     // work log reads, so the reason survives reloads and

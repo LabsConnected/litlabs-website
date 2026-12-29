@@ -62,6 +62,8 @@ export interface ConnectionCapabilities {
   terminalCwd: string | null;
   /** True when the terminal server /health endpoint responded OK (server is alive). */
   terminalServerReachable: boolean;
+  /** True only when terminal execution is enabled; reachable-but-disabled is unavailable, never idle. */
+  terminalExecutionEnabled?: boolean;
   /** Voice transport connected (TTS-ready). Client-derived from VoiceSessionContext. */
   voiceTransportConnected: boolean;
   /** Microphone currently capturing audio. Client-derived from VoiceSessionContext. */
@@ -102,6 +104,7 @@ const DEFAULT_CAPABILITIES: ConnectionCapabilities = {
   terminalFailureStage: null,
   terminalCwd: null,
   terminalServerReachable: false,
+  terminalExecutionEnabled: false,
   voiceTransportConnected: false,
   voiceMicrophoneOn: false,
   voiceHealth: {
@@ -314,6 +317,7 @@ export function useConnectionSummary(options?: { disabled?: boolean }) {
       next.terminalFailureStage = runtimeTerminal.failureStage;
       next.terminalCwd = runtimeTerminal.cwd;
       next.terminalServerReachable = runtimeTerminal.serverReachable;
+      next.terminalExecutionEnabled = runtimeTerminal.executionEnabled;
       next.terminalExecution = runtimeTerminal.execution;
 
       // Allow writes when the terminal is connected (local dev) even if
@@ -328,6 +332,7 @@ export function useConnectionSummary(options?: { disabled?: boolean }) {
         // the single prober now — its serverReachable is false until the
         // first successful probe, so a stale "reachable" can never leak in.
         serverReachable: next.terminalServerReachable,
+        executionEnabled: next.terminalExecutionEnabled ?? false,
         error: next.terminalError,
       });
 
