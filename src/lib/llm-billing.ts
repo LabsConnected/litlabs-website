@@ -13,6 +13,7 @@
 // Usage records are persisted for platform cost analysis and margin verification.
 
 import "server-only";
+import { createHash } from "node:crypto";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { calculateLlmCost, isShadowMode, type CostCalculation } from "@/lib/llm-cost-engine";
 import { buildChargeRating, recordChargeEvidence } from "@/lib/billing/canonical-pricing";
@@ -236,10 +237,9 @@ export async function chargeLlmUsage(
 
   const row = Array.isArray(data) ? data[0] : data;
   const balance = Number(row?.remaining ?? row?.total_after ?? 0);
-  const replayed = row?.success === false && balance > 0;
 
-  // Insufficient balance
-  if (row?.success === false && balance < cost.retailLiTTBits) {
+  // debit_credits returns success=false only when the balance is too low.
+  if (row?.success === false) {
     await recordUsage(input, cost, balance, false);
     return {
       calculated: true,
@@ -251,7 +251,7 @@ export async function chargeLlmUsage(
     };
   }
 
-  await recordUsage(input, cost, balance, true);
+  const replayed = (await recordUsage(input, cost, balance, true)) === "duplicate";
 
   // Canonical pricing evidence — stamps the ledger row with the pricing
   // version + provider cost and writes the usage/rating evidence chain.
@@ -289,22 +289,36 @@ export async function chargeLlmUsage(
 }
 
 /**
+ * Stable primary key for one charge attempt's usage row. debit_credits reports
+ * success for a replay, so the RPC cannot say "already charged"; a repeated
+ * insert colliding on this key can, and it also holds under concurrent retries.
+ * was_debited is part of the key so a failed attempt never hides a later charge.
+ */
+function usageRecordId(clerkId: string, callId: string, wasDebited: boolean): string {
+  const hex = createHash("sha256").update(JSON.stringify([clerkId, callId, wasDebited])).digest("hex");
+  // Version 8 (custom) UUID layout.
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
  * Persist a usage record for platform cost analysis and margin verification.
  * This is best-effort — failures here must never block the billing flow.
+ * Returns "duplicate" when this charge attempt was already recorded.
  */
 async function recordUsage(
   input: LlmBillingInput,
   cost: CostCalculation,
   balanceAfter: number | null,
   wasDebited: boolean,
-): Promise<void> {
+): Promise<"recorded" | "duplicate" | "failed"> {
   try {
     const admin = getSupabaseAdmin();
-    if (!admin) return;
+    if (!admin) return "failed";
 
     const exempt = isBillingExempt(input.clerkId, input.simulation);
 
-    await admin.from("llm_usage_records").insert({
+    const { error } = await admin.from("llm_usage_records").insert({
+      id: usageRecordId(input.clerkId, input.callId, wasDebited),
       clerk_id: input.clerkId,
       provider: input.provider,
       model: input.model,
@@ -323,7 +337,10 @@ async function recordUsage(
       billing_exempt: exempt,
       created_at: new Date().toISOString(),
     });
+    if (!error) return "recorded";
+    return error.code === "23505" ? "duplicate" : "failed";
   } catch {
     // Best-effort: usage recording must never break billing
+    return "failed";
   }
 }

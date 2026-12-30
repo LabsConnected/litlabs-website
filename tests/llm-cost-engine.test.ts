@@ -227,8 +227,15 @@ describe("LLM Billing — chargeLlmUsage", () => {
   });
 
   it("Retry with same callId → one debit only (idempotent)", async () => {
+    // debit_credits answers a replay exactly like a first debit; the usage
+    // row's primary key collision is what identifies it.
+    const base = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) =>
+      table === "llm_usage_records"
+        ? { insert: vi.fn(() => ({ error: { code: "23505", message: "duplicate key" } })) }
+        : base(table));
     mockRpc.mockResolvedValue({
-      data: { success: false, remaining: 495 }, // replayed
+      data: { success: true, remaining: 495 },
       error: null,
     });
 
@@ -245,6 +252,7 @@ describe("LLM Billing — chargeLlmUsage", () => {
     const debitCall = mockRpc.mock.calls.find((c: unknown[]) => c[0] === "debit_credits");
     expect(debitCall).toBeDefined();
     expect((debitCall![1] as Record<string, unknown>).p_idempotency_key).toBe("llm:call-retry-1");
+    expect(result.replayed).toBe(true);
   });
 
   it("Insufficient BITS → correctly blocked", async () => {

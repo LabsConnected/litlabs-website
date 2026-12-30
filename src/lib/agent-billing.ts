@@ -108,6 +108,21 @@ function unwrapRpcRow<T extends Record<string, unknown>>(data: unknown): T | nul
 
 type BillingStatus = SettleResult["billingStatus"];
 
+/**
+ * Settle and release are idempotent in SQL, so a transport failure is retried
+ * once: if the first attempt committed, the second reports already_settled /
+ * already_released and the caller verifies it against the stored rows.
+ */
+async function rpcWithOneRetry(name: "settle_bits" | "release_bits", args: Record<string, unknown>) {
+  try {
+    const first = await supabaseAdmin!.rpc(name, args);
+    if (!first.error) return first;
+  } catch {
+    // Outcome unknown — fall through to the retry.
+  }
+  return supabaseAdmin!.rpc(name, args);
+}
+
 type ReservationRow = {
   id: string;
   status: string;
@@ -412,7 +427,9 @@ export async function reserveCredits(
  * Flow:
  *   1. If status='completed': call settle_bits with actual cost.
  *      - If actual < reserved: settle_bits releases the difference automatically.
- *      - If actual > reserved: settle_bits with overage_policy='reject' (default).
+ *      - If actual > reserved: charge the held amount and absorb the rest. The
+ *        hold is the most the customer agreed to, and asking for more makes
+ *        settle_bits reject the whole charge, leaving finished work unbilled.
  *   2. If status='failed' or 'cancelled': call release_bits to return all reserved BITS.
  *   3. Update the agent_runs row with final status and output.
  *
@@ -439,6 +456,8 @@ export async function settleRun(
   let billingStatus: BillingStatus = "confirmed";
   let billingReason = "";
   let billingDetail = "";
+  const chargeCredits = Math.min(result.actualCredits, reservedCredits);
+  const uncollectedCredits = result.status === "completed" && reservationId ? result.actualCredits - chargeCredits : 0;
 
   if (!confirmedAmount(result.actualCredits) || !confirmedAmount(reservedCredits)) {
     billingStatus = "failed";
@@ -450,9 +469,9 @@ export async function settleRun(
     // The RPC commits the debit and reservation transition in one transaction.
     // A success row is confirmation; a transport failure has an unknown outcome.
     try {
-      const { data, error } = await supabaseAdmin.rpc("settle_bits", {
+      const { data, error } = await rpcWithOneRetry("settle_bits", {
         p_reservation_id: reservationId,
-        p_actual_amount: result.actualCredits,
+        p_actual_amount: chargeCredits,
         p_idempotency_key: runId,
         p_overage_policy: "reject",
         p_description: `Agent run settled: ${runId}`,
@@ -471,16 +490,16 @@ export async function settleRun(
           billingStatus = "pending_reconciliation";
           billingReason = "settle_missing_result";
         } else if (row.reason === "already_settled") {
-          billingStatus = await verifyPriorSettlement(runId, reservationId, result.actualCredits, reservedCredits);
+          billingStatus = await verifyPriorSettlement(runId, reservationId, chargeCredits, reservedCredits);
           if (billingStatus === "confirmed") {
-            creditsCharged = result.actualCredits;
-            creditsRefunded = reservedCredits - result.actualCredits;
+            creditsCharged = chargeCredits;
+            creditsRefunded = reservedCredits - chargeCredits;
           } else {
             billingReason = "prior_settlement_unverified";
             billingDetail = "Existing settlement does not match this run or could not be read";
           }
         } else if (row.reason === "settled" && confirmedAmount(row.settled_amount) && confirmedAmount(row.released_amount)
-          && row.settled_amount === result.actualCredits && row.settled_amount + row.released_amount === reservedCredits) {
+          && row.settled_amount === chargeCredits && row.settled_amount + row.released_amount === reservedCredits) {
           creditsCharged = row.settled_amount;
           creditsRefunded = row.released_amount;
         } else {
@@ -498,7 +517,7 @@ export async function settleRun(
     // Failed/cancelled and zero-cost runs release the hold. A repeated release
     // changes no balance, but the reservation row can confirm the original amount.
     try {
-      const { data, error } = await supabaseAdmin.rpc("release_bits", {
+      const { data, error } = await rpcWithOneRetry("release_bits", {
         p_reservation_id: reservationId,
         p_idempotency_key: `${runId}:${result.status === "completed" ? "release-free" : "release"}`,
       });
@@ -595,6 +614,8 @@ export async function settleRun(
           output_tokens: result.outputTokens,
           credits_charged: creditsCharged,
           credits_refunded: creditsRefunded,
+          // Measured cost above the hold that was not charged.
+          ...(uncollectedCredits > 0 ? { credits_uncollected: uncollectedCredits } : {}),
           reservation_id: reservationId,
           billing_status: billingStatus,
           billing_reason: billingReason || null,
