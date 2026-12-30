@@ -9,6 +9,7 @@ import {
   sectionMatchesRefused,
   copyMentionsRefused,
   scrubRefusedBookingCopy,
+  requestedGalleryPhotoCount,
 } from "./brief-sections";
 import { formFieldsFromBrief } from "./brief-form-fields";
 import {
@@ -92,6 +93,12 @@ export interface SitePlan {
    *  validation and HTML assembly honour the same constraint the
    *  approval card showed. */
   refusedSections?: string[];
+  /** Gallery photo count the brief explicitly requested (2026-12-30).
+   *  Stamped into the approved plan like refusedSections: on the
+   *  approval-resume segment the enrich pass may only see a bare
+   *  approve, and without the stamp it bought to the 3-photo floor
+   *  while the finale judge held the brief's four. */
+  galleryMinPhotos?: number;
   /** The user's own constraints in plain words, for the approval
    *  card's constraint ledger (e.g. "No gallery section"). */
   userConstraints?: string[];
@@ -1166,6 +1173,12 @@ export function repairSitePlan(
           : [],
       );
   if (refused.size > 0) plan.refusedSections = [...refused];
+  const galleryMin = opts?.userBrief
+    ? requestedGalleryPhotoCount(opts.userBrief)
+    : typeof raw.galleryMinPhotos === "number" && raw.galleryMinPhotos > 0
+      ? Math.min(12, Math.floor(raw.galleryMinPhotos))
+      : null;
+  if (galleryMin && !refused.has("gallery")) plan.galleryMinPhotos = galleryMin;
   const userConstraints = opts?.userBrief
     ? userConstraintsFromBrief(opts.userBrief)
     : Array.isArray(raw.userConstraints)
@@ -2012,6 +2025,11 @@ export function validateSitePlan(raw: unknown, opts?: ValidateSitePlanOptions): 
   }
   if (errors.length) return { ok: false, errors };
   const nav = objArr(raw.nav, 8)?.map((l) => ({ label: String(l.label ?? l.text ?? "").slice(0, 30), target: str(l.target ?? l.href, 120) }));
+  const galleryMin = opts?.userBrief
+    ? requestedGalleryPhotoCount(opts.userBrief)
+    : typeof raw.galleryMinPhotos === "number" && raw.galleryMinPhotos > 0
+      ? Math.min(12, Math.floor(raw.galleryMinPhotos))
+      : null;
   const plan: SitePlan = {
     title: title!,
     description: scrubRefusedBookingCopy(str(raw.description, 200), refused) as string | undefined,
@@ -2026,6 +2044,7 @@ export function validateSitePlan(raw: unknown, opts?: ValidateSitePlanOptions): 
       sections.slice(0, maxSections), refused,
     ) as SitePlanSection[],
     ...(refused.size > 0 ? { refusedSections: [...refused] } : {}),
+    ...(galleryMin && !refused.has("gallery") ? { galleryMinPhotos: galleryMin } : {}),
     ...(Array.isArray(raw.userConstraints)
       ? { userConstraints: raw.userConstraints.filter((c): c is string => typeof c === "string") }
       : opts?.userBrief && userConstraintsFromBrief(opts.userBrief).length > 0

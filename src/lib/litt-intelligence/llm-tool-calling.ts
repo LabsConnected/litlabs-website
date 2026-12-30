@@ -35,6 +35,7 @@ import {
   refusedSectionsFromBrief,
   userConstraintsFromBrief,
   sectionMatchesRefused,
+  requestedGalleryPhotoCount,
 } from "./brief-sections";
 import { formFieldsFromBrief } from "./brief-form-fields";
 import { packDemoServiceItem } from "./site-compose";
@@ -2516,6 +2517,9 @@ export function deterministicComposeResponse(
         },
         sections: finalSections,
         ...(refusedKinds.size > 0 ? { refusedSections: [...refusedKinds] } : {}),
+        ...(requestedGalleryPhotoCount(lastUser)
+          ? { galleryMinPhotos: requestedGalleryPhotoCount(lastUser) }
+          : {}),
         ...(userConstraints.length > 0 ? { userConstraints } : {}),
       },
     }],

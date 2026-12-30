@@ -3929,6 +3929,14 @@ async function maybeEnrichStaticSiteVisuals(
     const stampedRefused = [callInputs.refusedSections, planInputs.refusedSections]
       .flatMap((v) => (Array.isArray(v) ? v : []))
       .filter((k): k is string => typeof k === "string");
+    // Requested gallery count, same stamp route (2026-12-30): the
+    // resume segment's request may be a bare approve, so the brief
+    // parse alone loses the customer's number and enrichment buys
+    // to the 3-photo floor the finale judge then fails.
+    const stampedGalleryMin = [callInputs.galleryMinPhotos, planInputs.galleryMinPhotos]
+      .filter((v): v is number => typeof v === "number" && v > 0)
+      .map((v) => Math.min(12, Math.floor(v)))
+      .sort((a, b) => b - a)[0];
     const report = await enrichStaticSiteVisuals(transport, {
       topicKeywords: qualitySession?.userRequest,
       refusedSections: [
@@ -3940,9 +3948,13 @@ async function maybeEnrichStaticSiteVisuals(
       // The brief's requested gallery count rides into
       // enrichment so fill/top-up/floor buy to the customer's
       // number, not only the 3-photo floor (2026-12-30).
-      galleryMinPhotos: qualitySession?.userRequest
-        ? (requestedGalleryPhotoCount(qualitySession.userRequest) ?? undefined)
-        : undefined,
+      galleryMinPhotos:
+        Math.max(
+          qualitySession?.userRequest
+            ? (requestedGalleryPhotoCount(qualitySession.userRequest) ?? 0)
+            : 0,
+          stampedGalleryMin ?? 0,
+        ) || undefined,
       // Media Tranche 1: materialized images register as project assets.
       projectId: transport.projectId,
       userId: transport.userId,
@@ -3950,7 +3962,13 @@ async function maybeEnrichStaticSiteVisuals(
       // Run 8 repeat: an edit run that does not ask for image
       // changes gets authored scope — enrichment cannot invent
       // placements behind a text-only edit (see the helper above).
-      placementScope: enrichPlacementScopeForRequest(qualitySession?.userRequest, {
+      // A stamped requested gallery count means this call executes
+      // the approved build plan — the top-up that honours the count
+      // is part of that execution, not an invented placement behind
+      // a text edit, so authored scope must not suppress it.
+      placementScope: stampedGalleryMin
+        ? "full"
+        : enrichPlacementScopeForRequest(qualitySession?.userRequest, {
         projectState:
           qualitySession?.hadBuiltPageAtStart === undefined
             ? undefined

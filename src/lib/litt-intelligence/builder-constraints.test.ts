@@ -248,3 +248,30 @@ describe("verified-output settlement", () => {
     expect(missing.failure).toMatch(/did not produce a saved page/);
   });
 });
+
+describe("requested gallery count stamp (2026-12-30)", () => {
+  const GALLERY_BRIEF =
+    'Build a one-page website for a dog grooming business in Austin called "Paws Gallery Austin". ' +
+    "Include a photo gallery section with at least four photos, plus services, hours, and contact. " +
+    "No booking section. Do not publish.";
+
+  it("deterministic plan stamps galleryMinPhotos for the resume segment", () => {
+    const res = deterministicComposeResponse(
+      [{ role: "user", content: GALLERY_BRIEF }] as never[],
+      tools,
+    );
+    const inputs = res!.toolCalls![0].inputs as Record<string, unknown>;
+    expect(inputs.galleryMinPhotos).toBe(4);
+  });
+
+  it("validateSitePlan carries the stamp without the brief", () => {
+    const res = deterministicComposeResponse(
+      [{ role: "user", content: GALLERY_BRIEF }] as never[],
+      tools,
+    );
+    const inputs = res!.toolCalls![0].inputs as Record<string, unknown>;
+    const v = validateSitePlan(inputs);
+    expect(v.ok).toBe(true);
+    expect(v.plan?.galleryMinPhotos).toBe(4);
+  });
+});
