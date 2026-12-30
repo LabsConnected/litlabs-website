@@ -434,6 +434,54 @@ export function stripRefusedSectionsFromHtml(html: string, refused: ReadonlySet<
  *  for sat below the minimum. */
 export const BRIEF_GALLERY_MIN_PHOTOS = 3;
 
+const GALLERY_COUNT_WORDS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6,
+  seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
+};
+
+/**
+ * The gallery photo count the brief explicitly asks for
+ * (2026-12-30 staging: "a photo gallery section with at least
+ * four photos" shipped a 3-photo gallery and an unqualified
+ * "Done" — nothing in generation, enrichment, or the finale
+ * judge read the requested count, so the 3-photo floor minimum
+ * silently overruled the customer's own number). A count counts
+ * only when it is tied to the gallery/photos in the same
+ * sentence ("gallery with at least four photos", "four photos
+ * in the gallery", "a 6-photo gallery"). Delta phrasing ("add
+ * two more photos to the gallery") is an edit increment, not a
+ * gallery total, and a refused gallery asks for no photos at
+ * all. Null when the brief names no count — every caller then
+ * keeps the BRIEF_GALLERY_MIN_PHOTOS floor exactly as before.
+ */
+export function requestedGalleryPhotoCount(text: string): number | null {
+  if (!text) return null;
+  if (refusedSectionsFromBrief(text).has("gallery")) return null;
+  const num = String.raw`(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)`;
+  const patterns = [
+    // "gallery ... (at least) four photos" / "gallery of 6"
+    new RegExp(String.raw`\bgallery\b[^.!?;]{0,60}?\b(?:at least\s+|minimum(?:\s+of)?\s+|min\.?\s+)?${num}\s*(?:photos?|pictures?|images?)\b`, "i"),
+    new RegExp(String.raw`\bgallery\s+(?:of|with|containing|holding|showing)\s+(?:at least\s+)?${num}\b`, "i"),
+    // "four photos in/for the gallery"
+    new RegExp(String.raw`\b(?:at least\s+|minimum(?:\s+of)?\s+|min\.?\s+)?${num}\s+(?:photos?|pictures?|images?)\b[^.!?;]{0,40}?\bgallery\b`, "i"),
+    // "a 6-photo gallery" / "six picture gallery"
+    new RegExp(String.raw`\b${num}[-\s](?:photos?|pictures?|images?)[-\s]gallery\b`, "i"),
+  ];
+  let best: number | null = null;
+  for (const sentence of text.toLowerCase().split(/[.!?\n]/)) {
+    // Delta edits name an increment, never the gallery's total.
+    if (/\b(?:more|additional|extra)\s+(?:photos?|pictures?|images?)\b/.test(sentence)) continue;
+    for (const re of patterns) {
+      const m = sentence.match(re);
+      if (!m) continue;
+      const raw = m[1];
+      const n = /^\d+$/.test(raw) ? Number(raw) : GALLERY_COUNT_WORDS[raw];
+      if (n >= 1 && n <= 12 && (best === null || n > best)) best = n;
+    }
+  }
+  return best;
+}
+
 export interface BriefGalleryInspection {
   /** A gallery section exists on the page (class/id naming it, or
    *  a gallery heading — the enrichment pass's own test). */
@@ -445,6 +493,10 @@ export interface BriefGalleryInspection {
    *  10's page-wide count let a hero photo carry a short gallery
    *  to a pass. */
   distinctPhotos: number;
+  /** The photo minimum this inspection judged against — the
+   *  floor minimum, or the brief's own requested count when the
+   *  brief asked for more (requestedGalleryPhotoCount). */
+  minimum: number;
   /** The brief's gallery is on the page at the photo minimum. */
   passed: boolean;
 }
@@ -503,7 +555,9 @@ export function inspectBriefGallery(
   html: string,
   fileSet: ReadonlySet<string>,
   pageDir = "",
+  minPhotos: number = BRIEF_GALLERY_MIN_PHOTOS,
 ): BriefGalleryInspection {
+  const minimum = Math.max(BRIEF_GALLERY_MIN_PHOTOS, Math.floor(minPhotos) || 0);
   const inners = gallerySectionInners(html);
   const seen = new Set<string>();
   // Run 10 correction: the count is taken over the gallery
@@ -528,7 +582,8 @@ export function inspectBriefGallery(
   return {
     hasGallerySection,
     distinctPhotos: seen.size,
-    passed: hasGallerySection && seen.size >= BRIEF_GALLERY_MIN_PHOTOS,
+    minimum,
+    passed: hasGallerySection && seen.size >= minimum,
   };
 }
 
@@ -546,11 +601,11 @@ export function briefGalleryNote(inspection: BriefGalleryInspection): string {
       `that part of the brief did not make it onto the page, and it is named here rather than passed over.`
     );
   }
-  if (inspection.distinctPhotos < BRIEF_GALLERY_MIN_PHOTOS) {
+  if (inspection.distinctPhotos < inspection.minimum) {
     return (
       `Gallery check: your brief asked for a gallery, and one is on the saved page — but only ` +
       `${inspection.distinctPhotos} verified photo(s) could be placed on it, short of the ` +
-      `${BRIEF_GALLERY_MIN_PHOTOS} photos it should carry. The gap is stated, not passed over.`
+      `${inspection.minimum} photos it should carry. The gap is stated, not passed over.`
     );
   }
   return (

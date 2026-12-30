@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { sectionsFromBrief, briefRequestsAnySection } from "./brief-sections";
+import {
+  sectionsFromBrief,
+  briefRequestsAnySection,
+  requestedGalleryPhotoCount,
+  inspectBriefGallery,
+  briefGalleryNote,
+} from "./brief-sections";
 
 // 2026-12-18 defect, second half: the plan path never read the
 // brief's section words, so the Dec 18 live plan missed the asked-for
@@ -59,5 +65,60 @@ describe("sectionsFromBrief — 2026-12-29 qualification negations", () => {
   it("a topic is not an About section; a named About section still counts", () => {
     expect(sectionsFromBrief("Build a website about backyard astronomy").about).toBe(false);
     expect(sectionsFromBrief("Build a website with an about section").about).toBe(true);
+  });
+});
+
+// 2026-12-30 staging defect: the brief asked for "a photo gallery
+// section with at least four photos", the built page shipped a
+// 3-photo gallery, and the run closed unqualified — no layer read
+// the requested count. These pin the parser and the judge minimum.
+describe("requestedGalleryPhotoCount", () => {
+  it("reads the exact staging brief's count", () => {
+    expect(
+      requestedGalleryPhotoCount(
+        'Build a one-page website for a dog grooming business in Austin called "Happy Paws Austin". ' +
+          "Include a photo gallery section with at least four photos, plus services, hours, and contact. " +
+          "No booking section. Do not publish.",
+      ),
+    ).toBe(4);
+  });
+
+  it("reads digit and reordered forms", () => {
+    expect(requestedGalleryPhotoCount("a gallery with 6 photos")).toBe(6);
+    expect(requestedGalleryPhotoCount("include at least 5 pictures in the gallery")).toBe(5);
+    expect(requestedGalleryPhotoCount("a 6-photo gallery of our work")).toBe(6);
+    expect(requestedGalleryPhotoCount("gallery of eight")).toBe(8);
+  });
+
+  it("a delta edit is not a gallery total", () => {
+    expect(requestedGalleryPhotoCount("Add two more photos to the gallery section.")).toBeNull();
+    expect(requestedGalleryPhotoCount("add 3 additional photos to the gallery")).toBeNull();
+  });
+
+  it("a refused gallery asks for no photos; no count named is null", () => {
+    expect(requestedGalleryPhotoCount("No gallery section and no booking section.")).toBeNull();
+    expect(requestedGalleryPhotoCount("Include a photo gallery, services, and hours.")).toBeNull();
+    expect(requestedGalleryPhotoCount("")).toBeNull();
+  });
+});
+
+describe("inspectBriefGallery requested minimum", () => {
+  const page = (n: number) =>
+    `<section id="gallery-2"><h2>Gallery</h2>${Array.from(
+      { length: n },
+      (_, i) => `<img src="assets/images/p${i + 1}.jpg" alt="dog ${i + 1}">`,
+    ).join("")}</section>`;
+  const files = new Set([1, 2, 3, 4].map((i) => `assets/images/p${i}.jpg`));
+
+  it("3 photos pass the floor minimum but fail a requested four", () => {
+    expect(inspectBriefGallery(page(3), files).passed).toBe(true);
+    const asked = inspectBriefGallery(page(3), files, "", 4);
+    expect(asked.passed).toBe(false);
+    expect(asked.minimum).toBe(4);
+    expect(briefGalleryNote(asked)).toContain("short of the 4 photos");
+  });
+
+  it("4 photos pass a requested four", () => {
+    expect(inspectBriefGallery(page(4), files, "", 4).passed).toBe(true);
   });
 });
