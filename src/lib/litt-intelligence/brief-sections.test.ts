@@ -5,6 +5,9 @@ import {
   requestedGalleryPhotoCount,
   inspectBriefGallery,
   briefGalleryNote,
+  refusedSectionsFromBrief,
+  refusedSectionsInHtml,
+  stripRefusedSectionsFromHtml,
 } from "./brief-sections";
 
 // 2026-12-18 defect, second half: the plan path never read the
@@ -120,5 +123,37 @@ describe("inspectBriefGallery requested minimum", () => {
 
   it("4 photos pass a requested four", () => {
     expect(inspectBriefGallery(page(4), files, "", 4).passed).toBe(true);
+  });
+});
+
+// 2026-12-30 staging defect: "Paws No Gallery Austin" + "No gallery
+// section" — the hero h1 is the business name, which contains the
+// refused word, so the stripper removed the whole hero (and the
+// judge would have flagged it). The page shipped zero photos and
+// failed thin coverage. An h1 labels the page, not a section.
+describe("refused sections vs business-name h1", () => {
+  const brief =
+    'Build a one-page website for a dog grooming business in Austin called "Paws No Gallery Austin". ' +
+    "Include services, hours, and contact. No gallery section. No booking section. Do not publish.";
+  const refused = refusedSectionsFromBrief(brief);
+  const page =
+    `<section class="hero hero-split no-image"><div class="container"><div>` +
+    `<h1>Paws No Gallery Austin</h1><p class="lead">Gentle grooming.</p></div>` +
+    `<div class="hero-media"><img data-litt-image="dog grooming" alt="Paws No Gallery Austin"></div></div></section>` +
+    `<section id="services-1"><h2>Services</h2><p>Baths and cuts.</p></section>` +
+    `<section id="gallery-2"><h2>Gallery</h2><img src="assets/images/p1.jpg" alt="dog"></section>`;
+
+  it("keeps the hero whose h1 name contains the refused word", () => {
+    const stripped = stripRefusedSectionsFromHtml(page, refused);
+    expect(stripped).toContain("<h1>Paws No Gallery Austin</h1>");
+    expect(stripped).toContain("hero-media");
+    expect(stripped).toContain('id="services-1"');
+  });
+
+  it("still strips and judges a real h2-labelled gallery section", () => {
+    const stripped = stripRefusedSectionsFromHtml(page, refused);
+    expect(stripped).not.toContain('id="gallery-2"');
+    expect(refusedSectionsInHtml(page, refused)).toEqual(["gallery"]);
+    expect(refusedSectionsInHtml(stripped, refused)).toEqual([]);
   });
 });
