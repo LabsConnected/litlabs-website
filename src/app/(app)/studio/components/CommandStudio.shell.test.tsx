@@ -666,6 +666,28 @@ describe("Hybrid shell — chat column left, board right", () => {
     } finally { stableSearchParams.set("tool", "chat"); }
   });
 
+  it("reload with persisted ?tool=preview lands plain chat, Board hidden (2026-12-30)", async () => {
+    // A reload replaying a persisted tool=preview URL is a returning
+    // load, not an explicit request: chat-first, panel readied only.
+    // Explicit navigation to the same URL still opens (test above).
+    const original = performance.getEntriesByType.bind(performance);
+    performance.getEntriesByType = ((type: string) =>
+      type === "navigation"
+        ? [{ type: "reload" } as PerformanceNavigationTiming]
+        : original(type)) as typeof performance.getEntriesByType;
+    stableSearchParams.set("tool", "preview");
+    try {
+      const { unmount } = await renderStudioShell();
+      await waitFor(() =>
+        expect(screen.getByTestId("studio-hybrid-board-region").className).toContain("hidden"),
+      );
+      unmount();
+    } finally {
+      performance.getEntriesByType = original;
+      stableSearchParams.set("tool", "chat");
+    }
+  });
+
   it("explicit ?tool=preview opens the Board with NO project bound (staging 2026-12-29)", async () => {
     // Evidence: ?tool=preview on a No-project load showed no Board
     // tabs until a manual Workspace > Preview click — the deep-link

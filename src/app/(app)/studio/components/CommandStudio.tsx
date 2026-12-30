@@ -962,6 +962,25 @@ function CommandStudioContent() {
   // reveal as before. Desktop never consults this (no sheet there).
   const initialToolLinkRef = useRef<string | null>(null);
   const initialToolConsumedRef = useRef(false);
+  // Reload vs explicit navigation (Larry, 2026-12-30): a RELOAD whose
+  // URL still carries a persisted ?tool=preview is a returning load,
+  // not a request — it lands plain chat (mobile home on the phone
+  // stack) with the panel readied, and canonicalization rewrites the
+  // URL to tool=chat. An explicit navigation to ?tool=preview (link,
+  // typed URL, in-session change) still opens the Board. Captured
+  // once at mount; absent timing data counts as explicit so deep
+  // links never lose their surface.
+  const [entryNavigationType] = useState<string>(() => {
+    if (typeof window === "undefined" || typeof performance === "undefined") return "navigate";
+    try {
+      const nav = performance.getEntriesByType("navigation")[0] as
+        | PerformanceNavigationTiming
+        | undefined;
+      return nav?.type ?? "navigate";
+    } catch {
+      return "navigate";
+    }
+  });
   // ACC-05 item 4: the ask-litt listener (registered before
   // handleComposerSend exists in this component) sends through this
   // ref when an event carries autoSend.
@@ -990,7 +1009,8 @@ function CommandStudioContent() {
       // lands chat-only whatever ?tool= says — panel readied, Board
       // opens only on Larry's explicit summon. A later in-session
       // change to a different tool still reveals.
-      summonBoardPanel("health", { revealOnNarrow: true, revealBoard: true });
+      const returningReload = isInitialToolLink && entryNavigationType === "reload";
+      summonBoardPanel("health", { revealOnNarrow: !returningReload, revealBoard: !returningReload });
       return;
     }
     const surface = toolParamToStation(tool);
@@ -1034,11 +1054,17 @@ function CommandStudioContent() {
     // Only chat-equivalent entries (?tool=chat / ?tool=home) land
     // chat-only. A plain returning load carries no tool surface
     // after canonicalization to chat, so chat-first entry holds.
+    // Reload exception (2026-12-30): the FIRST ?tool= application on
+    // a reload is the persisted URL replaying itself — plain chat /
+    // mobile home, panel readied only. Explicit navigation and any
+    // later in-session tool change reveal as before.
+    const returningReload = isInitialToolLink && entryNavigationType === "reload";
+    const reveal = !returningReload && tool !== "chat" && tool !== "home";
     summonBoardPanel(panelBySurface[surface], {
-      revealOnNarrow: tool !== "chat" && tool !== "home",
-      revealBoard: tool !== "chat" && tool !== "home",
+      revealOnNarrow: reveal,
+      revealBoard: reveal,
     });
-  }, [studioShellActive, userId, boardScopeProjectId, searchParams, summonBoardPanel]);
+  }, [studioShellActive, userId, boardScopeProjectId, searchParams, summonBoardPanel, entryNavigationType]);
 
   // The shell's bottom panel (StudioDock) open state. Classic mode has
   // its own dockOpen state; the two layouts never render at once.
@@ -2383,6 +2409,15 @@ function CommandStudioContent() {
   // own ?tool= value for deep-linking. Any stray ?mode= is dropped:
   // there is no user-facing mode choice.
   useEffect(() => {
+    // Viewport-tier race (2026-12-30 reload kink): before the tier
+    // resolves, studioShellActive is false, so this effect fell into
+    // the legacy branch and wrote tool=preview (the default studio
+    // mode) into a tool=chat URL; when the shell then activated, the
+    // deep-link effect read our own write as an explicit preview
+    // request and summoned the Board over casual chat on reload.
+    // Write nothing until the tier settles — the next pass
+    // canonicalizes with the shell state known.
+    if (destination === "studio" && viewportTier === null) return;
     const activeMode =
       destination === "studio" ? studioMode :
       destination === "create" ? createMode :
@@ -2466,7 +2501,7 @@ function CommandStudioContent() {
     // into the URL as soon as resolution completes, not only on the next
     // destination change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [destination, studioMode, createMode, moreMode, workSurface, pathname, router, studioShellActive, stageSurface, boardCollapsed, capabilities.projectId, conversationAttachProjectId, searchParams]);
+  }, [destination, studioMode, createMode, moreMode, workSurface, pathname, router, studioShellActive, stageSurface, boardCollapsed, capabilities.projectId, conversationAttachProjectId, searchParams, viewportTier]);
 
   // Handle legacy "studio:switch-tool" events emitted from inside tools.
   useEffect(() => {

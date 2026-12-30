@@ -1437,7 +1437,12 @@ export function useCanonicalConversation({
         );
         params.set("project", restore.projectId);
         params.set("conversation", restore.conversationId);
-        if (restore.workspaceTool) params.set("tool", restore.workspaceTool);
+        // Persisted workspaceTool is context, not a request (Larry,
+        // 2026-12-30): writing tool=preview here replayed as an
+        // explicit deep link and summoned the Board over plain chat
+        // on reload. Restore lands chat-first; the panel is one tap
+        // away and an explicit tool link still opens it.
+        params.set("tool", "chat");
         router.replace(`${pathname}?${params.toString()}`, { scroll: false });
       } catch {
         // Restore is best-effort — a failure leaves the clean entry.

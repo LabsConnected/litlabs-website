@@ -155,7 +155,10 @@ describe("remembered conversation restore on reload", () => {
     );
     expect(restoreWrite).toBeDefined();
     expect(restoreWrite).toContain("project=proj-built");
-    expect(restoreWrite).toContain("tool=code");
+    // Persisted workspaceTool ("code") is context, not a request: restore
+    // lands chat-first so reload never summons the Board (2026-12-30).
+    expect(restoreWrite).toContain("tool=chat");
+    expect(restoreWrite).not.toContain("tool=code");
   });
 
   it("never restores when the URL already names a conversation", async () => {
