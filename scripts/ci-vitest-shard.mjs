@@ -148,13 +148,20 @@ function runAgentCoreSuite() {
       const secs = Math.round((Date.now() - started) / 1000);
       console.log(`[ci-shard] @litt/agent-core suite exit=${code} signal=${signal ?? "none"} duration=${secs}s`);
       if (code !== 0) {
+        // Reporter shape depends on Node/TTY: spec (✖ name) locally,
+        // TAP (not ok N - name) in the runner. Parse both.
         const names = [...new Set(
           outputTail.split("\n")
             .map((l) => l.trim())
-            .filter((l) => l.startsWith("✖ ") && l !== "✖ failing tests:")
-            .map((l) => l.replace(/\s*\(\d+(\.\d+)?ms\)\s*$/, "")),
+            .flatMap((l) => {
+              if (l.startsWith("✖ ") && l !== "✖ failing tests:") {
+                return [l.replace(/\s*\(\d+(\.\d+)?ms\)\s*$/, "")];
+              }
+              const tap = /^not ok \d+ - (.+)$/.exec(l);
+              return tap ? [`✖ ${tap[1]}`] : [];
+            }),
         )].slice(0, 20);
-        const counts = outputTail.split("\n").filter((l) => /^ℹ (tests|pass|fail|skipped|cancelled)\b/.test(l.trim())).join(" ");
+        const counts = outputTail.split("\n").filter((l) => /^(ℹ|#) (tests|pass|fail|skipped|cancelled)\b/.test(l.trim())).join(" ");
         console.log(`::error title=@litt/agent-core tests::suite failed (exit ${code}) ${clean(counts, 300)}`);
         for (const name of names) {
           console.log(`::error title=@litt/agent-core test failed::${clean(name, 400)}`);
