@@ -2435,8 +2435,14 @@ function CommandStudioContent() {
       params.delete("tool");
       params.set("creator", createMode);
     } else if (destination === "studio" && studioShellActive && workSurface !== "builder") {
-      // Shell: the URL names the station the center actually renders.
-      params.set("tool", stationToToolParam(stageSurface));
+      // Shell: the URL names the station the center actually renders —
+      // but chat-only entry is tool=chat, never the default preview
+      // station. Writing tool=preview here made the deep-link effect
+      // treat our own canonicalization as an explicit preview request
+      // and summon the Board (with its failed-preview empty state)
+      // over plain casual chat (Larry, 2026-12-30: "what's up"
+      // started going to Preview and failed).
+      params.set("tool", boardCollapsed ? "chat" : stationToToolParam(stageSurface));
       params.delete("creator");
     } else {
       params.set("tool", legacyTool);
@@ -2460,7 +2466,7 @@ function CommandStudioContent() {
     // into the URL as soon as resolution completes, not only on the next
     // destination change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [destination, studioMode, createMode, moreMode, workSurface, pathname, router, studioShellActive, stageSurface, capabilities.projectId, conversationAttachProjectId, searchParams]);
+  }, [destination, studioMode, createMode, moreMode, workSurface, pathname, router, studioShellActive, stageSurface, boardCollapsed, capabilities.projectId, conversationAttachProjectId, searchParams]);
 
   // Handle legacy "studio:switch-tool" events emitted from inside tools.
   useEffect(() => {
