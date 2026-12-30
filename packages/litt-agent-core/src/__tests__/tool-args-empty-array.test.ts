@@ -36,6 +36,25 @@ test("a single wrapped argument object is unwrapped", () => {
   assert.equal(validateToolCallArgs("system.services.list", normalized.inputs, defs), null);
 });
 
+test("schema-free array shapes recover even when the tool is absent from the registry", () => {
+  // system.services.list is Windows-only in createDefaultRegistry, so on
+  // Linux the two tests above already exercise the no-definition path;
+  // pin it explicitly so it is covered on Windows too. Positional
+  // scalars have no schema to map against and stay untouched.
+  assert.deepEqual(
+    normalizeToolCallArgs("no.such.tool", [] as unknown as Record<string, unknown>, defs).inputs,
+    {},
+  );
+  assert.deepEqual(
+    normalizeToolCallArgs("no.such.tool", [{ filter: "sshd" }] as unknown as Record<string, unknown>, defs).inputs,
+    { filter: "sshd" },
+  );
+  assert.deepEqual(
+    normalizeToolCallArgs("no.such.tool", ["x"] as unknown as Record<string, unknown>, defs).inputs,
+    ["x"],
+  );
+});
+
 test("a non-empty positional array still maps in schema order", () => {
   const normalized = normalizeToolCallArgs(
     "project.write_file",
