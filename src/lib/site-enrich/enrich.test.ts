@@ -8,7 +8,12 @@ vi.mock("@/lib/litt-intelligence/tool-handlers-v2", () => ({
 }));
 
 import { auditStaticSiteHtml } from "./audit";
-import { applyResponsiveFloor, enrichStaticSiteVisuals } from "./enrich";
+import {
+  applyResponsiveFloor,
+  distilledPhotoSubject,
+  enrichStaticSiteVisuals,
+  galleryPhotoSubjects,
+} from "./enrich";
 import { resolveSlotCandidates, resolveSlotImage } from "./resolver";
 import { selectVerifiedCandidate, verifyImageForSubject } from "./gallery-verification";
 
@@ -664,6 +669,85 @@ describe("enrichStaticSiteVisuals", () => {
 
     const report = await enrichStaticSiteVisuals(transport as never, {
       topicKeywords: "dog grooming Austin",
+      galleryMinPhotos: 4,
+    });
+    const html = transport.files.get("index.html")!;
+    const gallery = html.match(/<section id="gallery-2">[\s\S]*?<\/section>/)?.[0] ?? "";
+    expect((gallery.match(/<img\b/g) ?? []).length).toBe(4);
+    expect(report.floorShortfall?.gallery).toBeUndefined();
+  });
+
+  it("distills the photo subject from authored slot vocabulary, not the repeated brand (2026-12-30 staging)", () => {
+    // Live shape: "Paws Gallery Austin" repeats in title/nav/hero/
+    // footer until body-frequency distillation returned "paw austin"
+    // — a label no provider description covers — while three
+    // gallery photos had already landed under authored subjects.
+    const html =
+      `<html><head><title>Paws Gallery Austin — Pet Services in Austin, TX</title></head><body>` +
+      `<nav>Paws Gallery Austin</nav><section class="hero"><h1>Paws Gallery Austin</h1>` +
+      `<p>Baths, full grooms, puppy first visits, and nail care.</p>` +
+      `<img src="assets/images/hero.jpg" data-litt-blueprint-query="happy dog playing in yard" alt="dog sitting grass"></section>` +
+      `<section id="services"><h2>Services</h2><p>Bath and brush. Full groom. Nail trim and grind. Teeth brushing.</p></section>` +
+      `<section id="gallery-2"><h2>Gallery</h2>` +
+      `<img src="assets/images/g1.jpg" data-litt-blueprint-query="dog grooming bath" alt="dog grooming bath">` +
+      `<img src="assets/images/g2.jpg" data-litt-blueprint-query="happy groomed dog" alt="happy paws dog grooming">` +
+      `<img src="assets/images/g3.jpg" data-litt-blueprint-query="puppy grooming" alt="dog grooming service">` +
+      `</section><footer>Paws Gallery Austin Paws Gallery Austin</footer></body></html>`;
+    expect(distilledPhotoSubject(html, "Paws Gallery Austin")).toBe("dog groom");
+    expect(galleryPhotoSubjects(html, "Paws Gallery Austin")).toEqual([
+      "dog groom",
+      "dog groom bath",
+      "happy groomed dog",
+      "puppy groom",
+    ]);
+  });
+
+  it("tops up to the requested four on a brand-flooded page when providers only verify dog-grooming photos", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
+    const transport = makeTransport({
+      "index.html":
+        `<html><head><title>Paws Gallery Austin — Pet Services in Austin, TX</title></head><body>` +
+        `<nav>Paws Gallery Austin</nav><section class="hero"><h1>Paws Gallery Austin</h1>` +
+        `<p>Baths, full grooms, puppy first visits, and nail care.</p>` +
+        `<img src="assets/images/hero.jpg" data-litt-blueprint-query="happy dog playing in yard" alt="dog sitting grass"></section>` +
+        `<section id="services"><h2>Services</h2><p>Bath and brush. Full groom. Nail trim and grind. Teeth brushing.</p></section>` +
+        `<section id="gallery-2"><h2>Gallery</h2>` +
+        `<img src="assets/images/g1.jpg" data-litt-blueprint-query="dog grooming bath" alt="dog grooming bath">` +
+        `<img src="assets/images/g2.jpg" data-litt-blueprint-query="happy groomed dog" alt="happy paws dog grooming">` +
+        `<img src="assets/images/g3.jpg" data-litt-blueprint-query="puppy grooming" alt="dog grooming service">` +
+        `</section><footer>Paws Gallery Austin Paws Gallery Austin</footer></body></html>`,
+      "assets/images/hero.jpg": "x".repeat(6000),
+      "assets/images/g1.jpg": "x".repeat(6000),
+      "assets/images/g2.jpg": "x".repeat(6000),
+      "assets/images/g3.jpg": "x".repeat(6000),
+    });
+    let insertN = 0;
+    mockInsertAssetFromUrl.mockImplementation(async () => {
+      insertN += 1;
+      const p = `assets/images/brand-topup-${insertN}.jpg`;
+      return { success: true, path: p, sitePath: p };
+    });
+    // Provider pool describes only dog-grooming photos, whatever the
+    // query: a "paw austin" label can never verify against it.
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => {
+      const url = String(u);
+      if (!isPexels(url)) return fakeImageResponse(url);
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([["content-type", "application/json"]]),
+        json: async () => ({
+          photos: [0, 1, 2, 3].map((i) => ({
+            src: { large2x: `https://images.pexels.com/dog-grooming-${i}.jpg` },
+            photographer: "Test",
+            alt: "dog grooming bath",
+          })),
+        }),
+      };
+    }));
+
+    const report = await enrichStaticSiteVisuals(transport as never, {
+      topicKeywords: "Build a dog grooming website called Paws Gallery Austin with a gallery of at least four photos",
       galleryMinPhotos: 4,
     });
     const html = transport.files.get("index.html")!;
