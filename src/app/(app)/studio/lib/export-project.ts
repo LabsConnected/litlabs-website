@@ -14,17 +14,30 @@ export type ExportProjectResult =
 
 type GetToken = (() => Promise<string | null>) | undefined;
 
+async function readBlobSlice(blob: Blob, start: number, end: number): Promise<ArrayBuffer> {
+  const slice = blob.slice(start, end);
+  if (typeof slice.arrayBuffer === "function") return slice.arrayBuffer();
+  // Older engines (and jsdom) lack Blob.arrayBuffer; FileReader is the
+  // universally supported path.
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () => reject(reader.error ?? new Error("Blob read failed"));
+    reader.readAsArrayBuffer(slice);
+  });
+}
+
 async function hasCompleteZipStructure(blob: Blob, expectedCount: number | null): Promise<boolean> {
   if (blob.size < 52) return false;
-  const first = new DataView(await blob.slice(0, 4).arrayBuffer());
-  const end = new DataView(await blob.slice(blob.size - 22).arrayBuffer());
+  const first = new DataView(await readBlobSlice(blob, 0, 4));
+  const end = new DataView(await readBlobSlice(blob, blob.size - 22, blob.size));
   if (first.getUint32(0, true) !== 0x04034b50 || end.getUint32(0, true) !== 0x06054b50) return false;
   const count = end.getUint16(10, true);
   const centralSize = end.getUint32(12, true);
   const centralOffset = end.getUint32(16, true);
   if (count === 0 || (expectedCount !== null && count !== expectedCount)) return false;
   if (centralOffset + centralSize !== blob.size - 22 || centralSize < 46) return false;
-  const central = new DataView(await blob.slice(centralOffset, centralOffset + 4).arrayBuffer());
+  const central = new DataView(await readBlobSlice(blob, centralOffset, centralOffset + 4));
   return central.getUint32(0, true) === 0x02014b50;
 }
 
