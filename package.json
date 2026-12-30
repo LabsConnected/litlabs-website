@@ -137,7 +137,7 @@
     "tailwindcss": "^4",
     "tsx": "^4.23.0",
     "typescript": "^5",
-    "vitest": "^2.1.8"
+    "vitest": "^3.2.7"
   },
   "optionalDependencies": {
     "@img/sharp-wasm32": "0.35.6",
