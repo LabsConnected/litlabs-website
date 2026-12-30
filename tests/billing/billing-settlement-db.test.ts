@@ -8,13 +8,17 @@
  *      wrote a second llm_usage_records row (and a second cost evidence row).
  *
  * Needs a disposable LOCAL Postgres with supabase/migrations applied. Skipped
- * otherwise, and refuses any host that is not loopback because it writes rows:
+ * otherwise, and refuses any host that is not loopback because it writes rows.
+ * CI sets BILLING_DB_TESTS_REQUIRED=1 (see the billing-db-tests job in
+ * .github/workflows/build.yml): there a missing or non-local database is a
+ * failure, never a silent skip, so a green job proves these tests ran.
  *   DATABASE_URL=postgresql://postgres@127.0.0.1:5544/litt \
  *     pnpm exec vitest run tests/billing/billing-settlement-db.test.ts
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 const databaseUrl = process.env.SUPABASE_DB_URL || process.env.DATABASE_URL;
+const dbTestsRequired = process.env.BILLING_DB_TESTS_REQUIRED === "1";
 const isLocal = (() => {
   try {
     return !!databaseUrl && ["127.0.0.1", "localhost", "[::1]"].includes(new URL(databaseUrl).hostname);
@@ -135,6 +139,13 @@ async function hold(clerkId: string, promptTokens = 500) {
   );
   expect(reserved).toMatchObject({ ok: true });
   return reserved;
+}
+
+if (dbTestsRequired && !isLocal) {
+  throw new Error(
+    "BILLING_DB_TESTS_REQUIRED=1 but no loopback DATABASE_URL/SUPABASE_DB_URL is set; " +
+      "the billing database tests must run, not skip",
+  );
 }
 
 describe.skipIf(!isLocal)("billing settlement against the real SQL functions", () => {
