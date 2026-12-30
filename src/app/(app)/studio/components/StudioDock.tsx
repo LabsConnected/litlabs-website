@@ -1,4 +1,5 @@
 "use client";
+import StudioRegionBoundary from "./StudioRegionBoundary";
 
 /**
  * StudioDock — intelligent bottom dock for the Studio workspace.
@@ -138,7 +139,7 @@ const DOCK_LAUNCHERS: {
   { target: "approvals", label: "Approvals", icon: ShieldCheck, callback: "onOpenApprovals" },
 ];
 
-export default function StudioDock({
+function StudioDockInner({
   open,
   activeTab,
   onTabChange,
@@ -536,5 +537,18 @@ export default function StudioDock({
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * Crash isolation: a render crash in this region fails alone with a
+ * Retry state instead of taking the whole Studio (chat included) to
+ * the route error page. See StudioRegionBoundary.
+ */
+export default function StudioDock(props: Parameters<typeof StudioDockInner>[0]) {
+  return (
+    <StudioRegionBoundary label="Dock">
+      <StudioDockInner {...props} />
+    </StudioRegionBoundary>
   );
 }

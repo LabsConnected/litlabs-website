@@ -172,6 +172,11 @@ describe("approval-resume publish — golden 41861258628 replay", () => {
     expect(snapshot.observations.length).toBeGreaterThan(0);
   });
 
+  // Explicit timeouts on the three full-resume tests below (targeted,
+  // NOT global): each runs the whole approval-resume + deploy +
+  // quality-finalize path, which crosses the 5s default under full-suite
+  // CI load (observed 5359ms) while passing in ~1.3s alone — the same
+  // bounded allowance gate-b-static-template-flow already carries.
   it("approved project.deploy publishes: deploy+verify evidence files and the verdict passes", async () => {
     deployUserProjectMock.mockResolvedValue({
       ok: true,
@@ -201,7 +206,7 @@ describe("approval-resume publish — golden 41861258628 replay", () => {
     expect(stageStatus("understand")).toBe("passed");
     expect(stageStatus("build")).toBe("passed");
     expect(result.qualityLoopState).toBeDefined();
-  });
+  }, 15_000);
 
   it("the route boundary re-finalization keeps the passing verdict", async () => {
     deployUserProjectMock.mockResolvedValue({
@@ -229,7 +234,7 @@ describe("approval-resume publish — golden 41861258628 replay", () => {
     const finale = finalizeQualityLoop(session, { deployRequested: true });
 
     expect(finale.verdict.ok).toBe(true);
-  });
+  }, 15_000);
 
   it("a genuinely failed deploy still refuses the verdict (golden failure honesty)", async () => {
     // The dead RAILWAY_API_TOKEN case: hosting cannot resolve a base URL,
@@ -254,5 +259,5 @@ describe("approval-resume publish — golden 41861258628 replay", () => {
     // The fallback still files the cognitive stages — the refusal is the
     // missing machine evidence, not bookkeeping.
     expect(stageStatus("understand")).toBe("passed");
-  });
+  }, 15_000);
 });

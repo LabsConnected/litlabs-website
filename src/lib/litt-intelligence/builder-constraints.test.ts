@@ -118,6 +118,11 @@ describe("refused sections + user constraints (Paws Up Austin)", () => {
     expect(html).not.toContain("Book a visit");
     expect(html).not.toMatch(/<form\b/i);
     expect(html).not.toMatch(/easy booking/i);
+    // 2026-12-29 staging preview: title scrubbed to "easy contact"
+    // while the card text still promoted booking under a synonym.
+    expect(html).not.toMatch(/request a time online/i);
+    expect(html).not.toMatch(/request form|booking form/i);
+    expect(html).not.toMatch(/by appointment/i);
     expect(refusedSectionsInHtml(html, refusedSectionsFromBrief(BRIEF))).toEqual([]);
   });
 

@@ -61,7 +61,7 @@ vi.mock("@/lib/litt-intelligence/workspace-transport", () => ({
       workspaceRoot: "/tmp/test",
       projectId: "proj-123",
       writeFile: vi.fn(async () => ({ saved: true })),
-      readFile: vi.fn(async () => ({ content: "<html><body>Built site</body></html>", size: 40 })),
+      readFile: vi.fn(async () => ({ content: "<!doctype html><html><head><title>Roofing</title><style>body{font-family:sans-serif;margin:2rem}h1{color:#123}</style></head><body><h1>Built site</h1><p>Complete roofing page with real sections, services, contact details and a clear call to action for visitors.</p></body></html>", size: 40 })),
       mkdir: vi.fn(async (path: string) => {
         mkdirCalls.push(path);
         return { created: true };
@@ -181,6 +181,9 @@ async function waitFor(cond: () => boolean, timeoutMs = 10_000): Promise<void> {
   }
 }
 
+// Full-resume tests run the real agent loop end to end; under CI shard
+// load they cross the 5s default (shard 5/8 timeout, PR #1390). Targeted
+// 15s timeouts, matching approval-resume-publish — no global change.
 describe("POST approval → real resume executes the approved mutation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -202,10 +205,10 @@ describe("POST approval → real resume executes the approved mutation", () => {
     vi.mocked(getProject).mockResolvedValue({ framework: "static" } as never);
     const run = {
       ...pendingRun(), toolId: "files.write", toolCallId: "tc-write-1",
-      inputs: { projectId: "proj-123", path: "index.html", content: "<html><body>Built site</body></html>" },
+      inputs: { projectId: "proj-123", path: "index.html", content: "<!doctype html><html><head><title>Roofing</title><style>body{font-family:sans-serif;margin:2rem}h1{color:#123}</style></head><body><h1>Built site</h1><p>Complete roofing page with real sections, services, contact details and a clear call to action for visitors.</p></body></html>" },
       pausedMessages: [
         { role: "user" as const, content: "Build a roofing site" },
-        buildAssistantToolCallMessage([{ toolId: "files.write", toolCallId: "tc-write-1", inputs: { projectId: "proj-123", path: "index.html", content: "<html><body>Built site</body></html>" } }], "Writing the site.", undefined),
+        buildAssistantToolCallMessage([{ toolId: "files.write", toolCallId: "tc-write-1", inputs: { projectId: "proj-123", path: "index.html", content: "<!doctype html><html><head><title>Roofing</title><style>body{font-family:sans-serif;margin:2rem}h1{color:#123}</style></head><body><h1>Built site</h1><p>Complete roofing page with real sections, services, contact details and a clear call to action for visitors.</p></body></html>" } }], "Writing the site.", undefined),
       ],
     };
     vi.mocked(getPausedRun).mockResolvedValue(run as never);
@@ -213,13 +216,16 @@ describe("POST approval → real resume executes the approved mutation", () => {
     expect((await POST(makeRequest("approved"), routeParams)).status).toBe(202);
     await waitFor(() => vi.mocked(transitionActionRunEventActivity).mock.calls.some((c) => c[0].status === "completed"));
     const transport = await vi.mocked(createWorkspaceTransport).mock.results[0].value;
-    expect(transport.writeFile).toHaveBeenCalledTimes(1);
-    expect(transport.writeFile).toHaveBeenCalledWith("index.html", run.inputs.content);
+    // The approved write executes first, exactly as approved. Site
+    // enrichment may then rewrite the same index.html (photo floor);
+    // no other file may be written.
+    expect(transport.writeFile.mock.calls[0]).toEqual(["index.html", run.inputs.content]);
+    expect(transport.writeFile.mock.calls.every((c: unknown[]) => c[0] === "index.html")).toBe(true);
     expect(transport.discoverPackageInfo).not.toHaveBeenCalled();
     expect(transport.startPreview).not.toHaveBeenCalled();
     expect(transport.getPreviewStatus).not.toHaveBeenCalled();
     expect(vi.mocked(transitionActionRunEventActivity).mock.calls.some((c) => c[0].status === "failed")).toBe(false);
-  });
+  }, 15_000);
 
   it("returns 202 and the detached resume executes files.mkdir, then settles the canonical run", async () => {
     const resp = await POST(makeRequest("approved"), routeParams);
@@ -249,7 +255,7 @@ describe("POST approval → real resume executes the approved mutation", () => {
     // The claim was verified and released around the canonical write.
     expect(verifyRunClaim).toHaveBeenCalled();
     expect(releaseRunClaim).toHaveBeenCalledWith(PAUSED_ID, "user_123", expect.any(String), "completed");
-  });
+  }, 15_000);
 });
 
 describe("nested approval preserves first-gate evidence", () => {
@@ -308,7 +314,7 @@ describe("nested approval preserves first-gate evidence", () => {
     expect(nestedInput.priorToolCalls!.length).toBeGreaterThanOrEqual(2);
     // The deferred mkdir paused instead of executing unapproved.
     expect(mkdirCalls).not.toContain("nested-dir");
-  });
+  }, 15_000);
 });
 
 describe("POST approval → resumed run keeps execution intent", () => {
@@ -331,11 +337,11 @@ describe("POST approval → resumed run keeps execution intent", () => {
       ...pendingRun(),
       toolId: "files.write",
       toolCallId: "tc-write-1",
-      inputs: { projectId: "proj-123", path: "index.html", content: "<html><body>Built site</body></html>" },
+      inputs: { projectId: "proj-123", path: "index.html", content: "<!doctype html><html><head><title>Roofing</title><style>body{font-family:sans-serif;margin:2rem}h1{color:#123}</style></head><body><h1>Built site</h1><p>Complete roofing page with real sections, services, contact details and a clear call to action for visitors.</p></body></html>" },
       pausedMessages: [
         { role: "user" as const, content: "Build a roofing site" },
         buildAssistantToolCallMessage(
-          [{ toolId: "files.write", toolCallId: "tc-write-1", inputs: { projectId: "proj-123", path: "index.html", content: "<html><body>Built site</body></html>" } }],
+          [{ toolId: "files.write", toolCallId: "tc-write-1", inputs: { projectId: "proj-123", path: "index.html", content: "<!doctype html><html><head><title>Roofing</title><style>body{font-family:sans-serif;margin:2rem}h1{color:#123}</style></head><body><h1>Built site</h1><p>Complete roofing page with real sections, services, contact details and a clear call to action for visitors.</p></body></html>" } }],
           "Writing the site.",
           undefined,
         ),
@@ -368,7 +374,7 @@ describe("POST approval → resumed run keeps execution intent", () => {
     // The approved write DID execute before the model stalled.
     const transport = await vi.mocked(createWorkspaceTransport).mock.results[0].value;
     expect(transport.writeFile).toHaveBeenCalledWith("index.html", expect.any(String));
-  });
+  }, 15_000);
 
   it("turns a post-approval prose ask into a real nested approval card", async () => {
     // Model asks in prose → nudge → emits the gated files.write → the
@@ -399,5 +405,5 @@ describe("POST approval → resumed run keeps execution intent", () => {
     // The nudge produced a real gated call — the prose ask itself was
     // never accepted as a final answer.
     expect(vi.mocked(callLLMWithTools).mock.calls.length).toBeGreaterThanOrEqual(2);
-  });
+  }, 15_000);
 });

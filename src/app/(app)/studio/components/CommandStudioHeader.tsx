@@ -1,4 +1,5 @@
 "use client";
+import StudioRegionBoundary from "./StudioRegionBoundary";
 
 import { HEALTH_LEVEL_COLOR, terminalHealthOf } from "@/lib/studio/terminal-health";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -81,7 +82,7 @@ const MODE_META: { id: StudioTopBarMode; label: string; desc: string; color: str
  *
  * No fake readiness or health is ever displayed.
  */
-export default function CommandStudioHeader({
+function CommandStudioHeaderInner({
   onPreviewAction,
   onToggleDockAction,
   onOpenDockTabAction,
@@ -1104,5 +1105,18 @@ function OverflowMenu({
       {/* No Settings item here (Larry, board-only cleanup 2026-11-14):
           Settings is a primary-nav destination, not a menu duplicate. */}
     </div>
+  );
+}
+
+/**
+ * Crash isolation: a render crash in this region fails alone with a
+ * Retry state instead of taking the whole Studio (chat included) to
+ * the route error page. See StudioRegionBoundary.
+ */
+export default function CommandStudioHeader(props: Parameters<typeof CommandStudioHeaderInner>[0]) {
+  return (
+    <StudioRegionBoundary label="Studio header">
+      <CommandStudioHeaderInner {...props} />
+    </StudioRegionBoundary>
   );
 }

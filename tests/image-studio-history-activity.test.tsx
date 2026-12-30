@@ -26,6 +26,9 @@ import "@testing-library/jest-dom";
 
 vi.mock("@/context/ThemeContext", () => ({
   useTheme: () => ({
+    // StudioHeaderCluster (inside CommandStudioHeader) reads theme.mode
+    // to compute the effective mode; omitting theme crashes the header.
+    theme: { mode: "dark" },
     resolvedColors: {
       bgColor: "#0a0a12",
       textColor: "#e0e0ff",

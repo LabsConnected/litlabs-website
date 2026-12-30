@@ -350,11 +350,11 @@ describe("StudioTranscript — Phase 1.1 functional tests", () => {
         onRegenerateAction={onRegenerate}
       />,
     );
-    // Two Retry affordances exist (persistent mobile button + hover
-    // toolbar); both must target the failed turn.
-    for (const btn of screen.getAllByRole("button", { name: /retry/i })) {
-      fireEvent.click(btn);
-    }
+    // Exactly ONE Retry (2026-12-29 duplicate): the persistent
+    // always-visible button. The hover toolbar no longer repeats it.
+    const retries = screen.getAllByRole("button", { name: /^retry$/i });
+    expect(retries).toHaveLength(1);
+    fireEvent.click(retries[0]);
     expect(onRegenerate).toHaveBeenCalledWith("assistant-failed");
   });
 

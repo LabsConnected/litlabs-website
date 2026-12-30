@@ -194,37 +194,26 @@ describe("AppShell top bar", () => {
     expect(getHeader().querySelector('[data-testid="nav-more"]')).toBeNull();
   });
 
-  it("keeps a single-row bar on Studio (its own mobile chrome, no strip)", () => {
+  it("renders no global bar on Studio (merged single Studio header)", () => {
     mockPathname = "/studio";
     render(
       <AppShell>
         <div>content</div>
       </AppShell>,
     );
-    // Studio fail #3 (2026-12-27): the desktop inline nav is hidden on
-    // Studio too — CommandStudioNav's sidebar is the real nav there and
-    // its Site section carries every destination. The mobile strip is
-    // likewise skipped, so no Primary nav renders in the bar at all.
+    // Merged single header (prototype alignment, 2026-12-29):
+    // CommandStudioHeader / MobileStudioTopBar carry logo, project,
+    // status and account. The app bar steps aside entirely instead
+    // of stacking a second bar above Studio — no header, no Primary
+    // nav from AppShell on Studio routes.
+    expect(document.querySelector("header")).toBeNull();
     expect(
-      getHeader().querySelectorAll('nav[aria-label="Primary"]').length,
+      document.querySelectorAll('nav[aria-label="Primary"]').length,
     ).toBe(0);
-    // Studio fills exactly the space below the bar
+    // Studio fills the full shell height (no bar above it).
     const main = document.getElementById("main-content");
     expect(main).not.toBeNull();
     expect(main!.className).toContain("flex-1");
-  });
-
-  it("keeps the Studio global bar in normal flow so its top edge cannot clip", () => {
-    mockPathname = "/studio";
-    render(
-      <AppShell>
-        <div>content</div>
-      </AppShell>,
-    );
-    const header = getHeader();
-    expect(header.className).toContain("relative");
-    expect(header.className).not.toContain("sticky");
-    expect(header.className).toContain("shrink-0");
   });
 
   it("keeps layout overflow guards in place (min-w-0 main, no sideways scroll)", () => {

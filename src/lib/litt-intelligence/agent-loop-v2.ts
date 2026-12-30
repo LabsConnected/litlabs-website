@@ -3913,8 +3913,22 @@ async function maybeEnrichStaticSiteVisuals(
     // the same edit, before enrichment reads the page.
     await maybeSyncHeadlineAltAfterPatch(transport, call, localProgress, writtenHashes);
     const { enrichStaticSiteVisuals } = await import("@/lib/site-enrich/enrich");
+    // Refused sections ride into enrichment from BOTH sources:
+    // the brief itself and the frozen approved plan's stamp
+    // (resume segments may carry a bare "approve" as the request).
+    const callInputs = (call.inputs ?? {}) as Record<string, unknown>;
+    const planInputs = (callInputs.plan ?? {}) as Record<string, unknown>;
+    const stampedRefused = [callInputs.refusedSections, planInputs.refusedSections]
+      .flatMap((v) => (Array.isArray(v) ? v : []))
+      .filter((k): k is string => typeof k === "string");
     const report = await enrichStaticSiteVisuals(transport, {
       topicKeywords: qualitySession?.userRequest,
+      refusedSections: [
+        ...(qualitySession?.userRequest
+          ? refusedSectionsFromBrief(qualitySession.userRequest)
+          : []),
+        ...stampedRefused,
+      ],
       // Media Tranche 1: materialized images register as project assets.
       projectId: transport.projectId,
       userId: transport.userId,
@@ -8199,12 +8213,17 @@ async function runAgentLoopV2Inner(
   // without the stamp they overwrote this failure into
   // preview_ready/completed beside the honest chat text (the
   // "Site ready" contradiction). A model outage that explains the
-  // missing build keeps its own verdict (P0 truthfulness above).
-  if (
+  // missing build keeps its own verdict (P0 truthfulness above), and
+  // an earlier honest failure keeps its own verdict too: the missing
+  // preview is then a secondary consequence, never the headline that
+  // replaces the original failedHonestly in the closing text.
+  const buildOutputFailure =
     buildOutputRequired && buildOutput && !buildOutput.verified &&
     !failedHonestly && !modelFailureExplainsNoBuild
-  ) {
-    failedHonestly = buildOutput.failure;
+      ? buildOutput.failure
+      : undefined;
+  if (buildOutputFailure) {
+    failedHonestly = buildOutputFailure;
   }
   const settlement = settleRunOutcome({
     cancelled,
@@ -8230,9 +8249,7 @@ async function runAgentLoopV2Inner(
   // warning.
   const settledFinalText =
     buildVerificationFailure ??
-    (buildOutputRequired && buildOutput && !buildOutput.verified
-      ? buildOutput.failure
-      : undefined) ??
+    buildOutputFailure ??
     (settlement.completedWithWarning && !completedDeployment
       ? settlement.completedWithWarning
       : gatedFinalText);
@@ -12646,12 +12663,17 @@ async function resumeAgentLoopV2Inner(
     : undefined;
   // Same failedHonestly stamp as the initial loop's tail: without
   // it the approvals boundary settled this segment completed beside
-  // the honest failure text.
-  if (
+  // the honest failure text. Same precedence too: an earlier honest
+  // failure (or a model outage explaining the missing build) keeps
+  // its own verdict — the missing preview never replaces it as the
+  // closing text.
+  const buildOutputFailure =
     buildOutputRequired && buildOutput && !buildOutput.verified &&
     !failedHonestly && !modelFailureExplainsNoBuild
-  ) {
-    failedHonestly = buildOutput.failure;
+      ? buildOutput.failure
+      : undefined;
+  if (buildOutputFailure) {
+    failedHonestly = buildOutputFailure;
   }
   const settlement = settleRunOutcome({
     cancelled,
@@ -12677,9 +12699,7 @@ async function resumeAgentLoopV2Inner(
   // warning.
   const settledFinalText =
     buildVerificationFailure ??
-    (buildOutputRequired && buildOutput && !buildOutput.verified
-      ? buildOutput.failure
-      : undefined) ??
+    buildOutputFailure ??
     (settlement.completedWithWarning && !completedDeployment
       ? settlement.completedWithWarning
       : gatedFinalText);

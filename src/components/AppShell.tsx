@@ -14,7 +14,6 @@
  * Public pages and Studio keep their own layouts (handled by LayoutShell).
  */
 
-import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
@@ -235,7 +234,15 @@ function IdentityDock({ T: TProp }: { T?: ResolvedColors }) {
             named avatar img read as a second LiTT logo beside the
             header mark (visibleLogoCount 2, staging 2026-12-29). */}
         {avatarUrl ? (
-          <Image src={avatarUrl} alt="" fill sizes="36px" className="object-cover" />
+          // Background div, not an <img>: an avatar image whose URL
+          // carries "litt" read as a second logo beside the header
+          // mark (visibleLogoCount 2-4, staging 2026-12-29). The
+          // button aria-label names the account.
+          <span
+            aria-hidden
+            className="absolute inset-0 bg-cover bg-center"
+            style={{ backgroundImage: `url(${JSON.stringify(avatarUrl)})` }}
+          />
         ) : (
           <div className="grid h-full w-full place-items-center text-xs font-bold" style={{ background: `${T.accentColor}20`, color: T.accentColor }}>
             {displayName.charAt(0).toUpperCase()}
