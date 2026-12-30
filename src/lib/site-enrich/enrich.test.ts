@@ -14,8 +14,12 @@ import {
   enrichStaticSiteVisuals,
   galleryPhotoSubjects,
 } from "./enrich";
-import { resolveSlotCandidates, resolveSlotImage } from "./resolver";
+import { resolveSlotCandidates, resolveSlotImage, __resetResolverCachesForTests } from "./resolver";
 import { selectVerifiedCandidate, verifyImageForSubject } from "./gallery-verification";
+
+// Provider caches/cooldown are process state (2026-12-30 Commons +
+// Openverse quota lane) — each test starts from a clean lane.
+beforeEach(() => __resetResolverCachesForTests());
 
 // Openverse is a JSON API, not an image URL — default it to an empty
 // result set so provider-order tests exercise the image lanes only.
@@ -29,6 +33,17 @@ function openverseEmpty() {
 }
 function isOpenverse(url: string) {
   return url.includes("api.openverse.org");
+}
+function isCommons(url: string) {
+  return url.includes("commons.wikimedia.org");
+}
+function commonsEmpty() {
+  return {
+    ok: true,
+    status: 200,
+    headers: new Map([["content-type", "application/json"]]),
+    json: async () => ({ query: { pages: {} } }),
+  };
 }
 
 // A tiny valid JPEG header so nothing downstream complains about content.
@@ -308,6 +323,7 @@ describe("resolveSlotImage", () => {
         fetches += 1;
         return openverseEmpty();
       }
+      if (isCommons(u)) return commonsEmpty();
       fetches += 1;
       if (fetches === 2) return { ok: false, status: 503, headers: new Map() };
       return fakeImageResponse(u);

@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({ resolveCounter: 0 }));
 
 vi.mock("./resolver", () => ({
+  __resetResolverCachesForTests: () => {},
   // Run-6: enrich also asks for the candidate list; these fixtures
   // exercise the single-pick path, so the list is empty.
   resolveSlotCandidates: async () => [],
@@ -85,6 +86,7 @@ vi.mock("@/lib/litt-intelligence/design-spec-flow", () => ({
 }));
 
 import { enrichStaticSiteVisuals } from "./enrich";
+import { __resetResolverCachesForTests } from "./resolver";
 import {
   composeSiteHtml,
   validateSitePlan,
@@ -96,6 +98,10 @@ import {
   stampRenderedScreenshotChecks,
   type RenderedScreenshotCheck,
 } from "@/lib/studio/image-blueprint";
+
+// Provider caches/cooldown are process state (2026-12-30 Commons +
+// Openverse quota lane) — each test starts from a clean lane.
+beforeEach(() => __resetResolverCachesForTests());
 
 function makeTransport(files: Record<string, string>) {
   const map = new Map(Object.entries(files));

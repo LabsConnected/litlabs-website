@@ -8,6 +8,11 @@ vi.mock("@/lib/litt-intelligence/tool-handlers-v2", () => ({
 }));
 
 import { enrichStaticSiteVisuals } from "./enrich";
+import { __resetResolverCachesForTests } from "./resolver";
+
+// Provider caches/cooldown are process state (2026-12-30 Commons +
+// Openverse quota lane) — each test starts from a clean lane.
+beforeEach(() => __resetResolverCachesForTests());
 
 /**
  * Run 10 diagnosis, Q3 (2026-12-21, live 903f6b5c): did the
