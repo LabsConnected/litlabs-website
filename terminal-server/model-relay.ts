@@ -15,6 +15,7 @@
  * model execution exists on this server.
  */
 
+import { randomUUID } from "node:crypto";
 import type { ChatMessage } from "@litt/agent-core";
 import { streamModelForRemoteClient, type LiTTEvent, type RemoteToolSchema } from "./litt-code.js";
 import { getBillingClient } from "./billing.js";
@@ -125,7 +126,9 @@ export async function handleModelRequest(
     if (streamProvider === "openrouter" || streamProvider === "openai") {
       await getBillingClient().recordUsage({
         identity,
-        runId: requestId,
+        // requestId is the client's transport correlation ID. The billing key
+        // is issued here so every completed provider call is its own charge.
+        runId: `relay:${randomUUID()}`,
         provider: streamProvider,
         model: streamModel ?? "unknown",
         promptTokens,
