@@ -197,6 +197,10 @@ export function useProjectRuntime(options?: { disabled?: boolean }): UseProjectR
   // so a real disable/enable is never masked.
   const probeVerdictRef = useRef<TerminalProbeVerdict | null>(null);
   const probeFailuresRef = useRef(0);
+  // Render-visible mirror of the verdict's error. The ref above is
+  // hysteresis bookkeeping for refresh() only; reading it during
+  // render is a react-hooks/refs lint error and can serve stale UI.
+  const [probeError, setProbeError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!authLoaded) return;
@@ -241,6 +245,7 @@ export function useProjectRuntime(options?: { disabled?: boolean }): UseProjectR
       }
       const serverReachable = verdict.serverReachable;
       const executionEnabled = verdict.executionEnabled;
+      if (mountedRef.current) setProbeError(verdict.error);
       if (!runtimeResponse.ok) {
         throw new Error(`Runtime resolve failed (${runtimeResponse.status})`);
       }
@@ -403,7 +408,7 @@ export function useProjectRuntime(options?: { disabled?: boolean }): UseProjectR
       cwd: terminalCwd,
       // The probe's disabled reason explains an unavailable terminal
       // when the PTY store itself has no error to report.
-      error: terminalError ?? probeVerdictRef.current?.error ?? null,
+      error: terminalError ?? probeError ?? null,
       failureStage: terminalFailureStage,
       serverReachable,
       usable: terminalUsable,
@@ -415,6 +420,7 @@ export function useProjectRuntime(options?: { disabled?: boolean }): UseProjectR
     terminalError,
     terminalFailureStage,
     terminalUsable,
+    probeError,
     state.terminalServerReachable,
     state.terminalExecutionEnabled,
   ]);
