@@ -1,4 +1,5 @@
 "use client";
+import StudioRegionBoundary from "./StudioRegionBoundary";
 
 /**
  * MobileStudioTopBar — the slim phone top bar (mobile layout card,
@@ -92,7 +93,7 @@ const BAR_STYLE = {
   borderColor: "var(--studio-border)",
 } as const;
 
-export default function MobileStudioTopBar({
+function MobileStudioTopBarInner({
   projectId,
   projectName,
   onProjectSelect,
@@ -248,5 +249,18 @@ export default function MobileStudioTopBar({
         />
       )}
     </header>
+  );
+}
+
+/**
+ * Crash isolation: a render crash in this region fails alone with a
+ * Retry state instead of taking the whole Studio (chat included) to
+ * the route error page. See StudioRegionBoundary.
+ */
+export default function MobileStudioTopBar(props: Parameters<typeof MobileStudioTopBarInner>[0]) {
+  return (
+    <StudioRegionBoundary label="Studio header">
+      <MobileStudioTopBarInner {...props} />
+    </StudioRegionBoundary>
   );
 }

@@ -609,6 +609,59 @@ describe("enrichStaticSiteVisuals", () => {
     expect(report.audit?.slotCount ?? 0).toBe(0);
   });
 
+  it("a refused gallery suppresses the floor: no litt-gallery appended, no shortfall (Paws 2026-12-29)", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
+    const transport = makeTransport({
+      "index.html": `<html><body><section class="hero"><h1>Paws Up Austin</h1><img data-litt-image="dog grooming bath" alt="Dog grooming"></section><section id="services"><h2>Services</h2><p>Baths and grooms. Request a time online in under a minute.</p></section></body></html>`,
+    });
+    let insertN = 0;
+    mockInsertAssetFromUrl.mockImplementation(async () => {
+      insertN += 1;
+      const p = `assets/images/photo-${insertN}.jpg`;
+      return { success: true, path: p, sitePath: p };
+    });
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
+
+    const report = await enrichStaticSiteVisuals(transport as never, {
+      topicKeywords: "dog grooming Austin",
+      refusedSections: ["gallery", "booking"],
+    });
+    const html = transport.files.get("index.html")!;
+    expect(html).not.toContain("litt-gallery");
+    expect(html).not.toMatch(/aria-label="Gallery"/i);
+    expect(html).not.toMatch(/request a time online/i);
+    expect(report.floorShortfall).toBeUndefined();
+    // The authored hero slot still materialized — refusal removes
+    // the gallery surface, not the page's own photography.
+    expect(html).toContain('src="assets/images/photo-1.jpg"');
+  });
+
+  it("strips authored refused gallery/booking sections as repair before slots buy photos", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
+    const transport = makeTransport({
+      "index.html": `<html><body><nav><a href="#gallery">Gallery</a><a href="#booking">Book</a></nav><section class="hero"><h1>Paws Up Austin</h1></section><section id="gallery"><h2>Happy guests</h2><img data-litt-image="happy dog" alt="Happy dog"></section><section id="booking"><h2>Book a visit</h2><form><input name="name"></form></section><section id="services"><h2>Services</h2></section></body></html>`,
+    });
+    mockInsertAssetFromUrl.mockResolvedValue({
+      success: true,
+      path: "assets/images/x.jpg",
+      sitePath: "assets/images/x.jpg",
+    });
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
+
+    await enrichStaticSiteVisuals(transport as never, {
+      topicKeywords: "dog grooming Austin",
+      refusedSections: ["gallery", "booking"],
+    });
+    const html = transport.files.get("index.html")!;
+    expect(html).not.toContain("Happy guests");
+    expect(html).not.toContain("Book a visit");
+    expect(html).not.toMatch(/<form\b/i);
+    expect(html).not.toContain('href="#gallery"');
+    expect(html).toContain("Services");
+  });
+
   it("injects a hero background for data-litt-bg", async () => {
     process.env.PEXELS_API_KEY = "test-key";
     const transport = makeTransport({

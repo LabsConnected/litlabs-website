@@ -280,7 +280,7 @@ describe("BoardChatPanel (Command Center)", () => {
     expect(screen.queryByTestId("board-chat-first-action")).toBeNull();
   });
 
-  it("the finished card offers Preview, Review changes and Undo (Finish Spec)", () => {
+  it("the finished card offers Open Preview, Review changes and Undo (Finish Spec)", () => {
     useExecutionStore.setState({
       phase: "done",
       isRunning: false,

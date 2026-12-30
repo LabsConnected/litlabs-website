@@ -1950,7 +1950,12 @@ describe("callLLMWithTools — exhaustion and privacy", () => {
     expect(result.toolCalls).toHaveLength(1);
     expect(result.toolCalls[0].toolId).toBe("site.compose");
     const inputs = result.toolCalls[0].inputs as { title: string; theme: string; sections: unknown[] };
-    expect(inputs.title).toBe("Spring Lake Dog Grooming");
+    // The brief names no town and no business, so the fallback must not
+    // invent one (2026-12-29: an Austin brief was titled "Spring Lake
+    // Dog Grooming"). A brief that says Spring Lake still gets that
+    // title — covered in deterministic-compose.test.ts.
+    expect(inputs.title).toBe("Dog Grooming");
+    expect(JSON.stringify(inputs)).not.toContain("Spring Lake");
     expect(inputs.theme).toBe("ocean");
     expect(inputs.sections.length).toBeGreaterThanOrEqual(5);
     expect(JSON.stringify(inputs)).not.toContain("placeholder.svg");

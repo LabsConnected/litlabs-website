@@ -8,6 +8,7 @@ import {
   userConstraintsFromBrief,
   sectionMatchesRefused,
   copyMentionsRefused,
+  scrubRefusedBookingCopy,
 } from "./brief-sections";
 import { formFieldsFromBrief } from "./brief-form-fields";
 import {
@@ -942,36 +943,7 @@ export interface ValidateSitePlanOptions {
   userBrief?: string;
 }
 
-/** Template booking-promotion phrases that must not survive a
- *  refused booking section in plan copy (description, hero, items). */
-const BOOKING_COPY_REPLACEMENTS: Array<[RegExp, string]> = [
-  [/\buse the booking form\b/gi, "get in touch"],
-  [/\bin the booking form below\b/gi, "in the contact section below"],
-  [/\bthe booking form below\b/gi, "the contact section below"],
-  [/\beasy booking\b/gi, "easy contact"],
-  [/\bbook a visit\b/gi, "get in touch"],
-  [/\bbook online\b/gi, "get in touch"],
-  [/\bbook now\b/gi, "get in touch"],
-  [/\bbook ahead\b/gi, "plan ahead"],
-  [/\bbooking form\b/gi, "contact details"],
-  [/\bbook a time\b/gi, "get in touch"],
-];
-
-export function scrubRefusedBookingCopy(value: unknown, refused: ReadonlySet<string>): unknown {
-  if (!refused.has("booking") && !refused.has("form")) return value;
-  if (typeof value === "string") {
-    let out = value;
-    for (const [re, replacement] of BOOKING_COPY_REPLACEMENTS) out = out.replace(re, replacement);
-    return out;
-  }
-  if (Array.isArray(value)) return value.map((v) => scrubRefusedBookingCopy(v, refused));
-  if (isObj(value)) {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) out[k] = scrubRefusedBookingCopy(v, refused);
-    return out;
-  }
-  return value;
-}
+export { scrubRefusedBookingCopy } from "./brief-sections";
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
@@ -2109,9 +2081,10 @@ export function composeSiteHtml(
     ...(plan.refusedSections ?? []),
     ...(opts.briefText ? refusedSectionsFromBrief(opts.briefText) : []),
   ]);
-  const visibleSections = plan.sections.filter(
-    (s) => !sectionMatchesRefused(s, refused),
-  );
+  const visibleSections = scrubRefusedBookingCopy(
+    plan.sections.filter((s) => !sectionMatchesRefused(s, refused)),
+    refused,
+  ) as SitePlanSection[];
   const rendered = visibleSections
     .filter((s) => String(s.kind ?? "").toLowerCase() !== "footer")
     .map((s, i) => renderSection(s, i, { briefText: opts.briefText }));

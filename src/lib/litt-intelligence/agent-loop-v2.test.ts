@@ -19,6 +19,24 @@ const fakeTransport = {
   createCheckpointBeforeMutation: vi.fn().mockResolvedValue(null),
 } as unknown as WorkspaceTransport;
 
+// A complete saved page, not a fragment: build-output verification
+// re-reads index.html and requires a real page (an <html> document of
+// at least 200 chars) before a static build may settle completed.
+// Fixtures that write bare fragments now settle failedHonestly —
+// correctly — so healthy-build fixtures write this instead.
+function completePage(heading: string): string {
+  return (
+    `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+    `<meta name="viewport" content="width=device-width, initial-scale=1">` +
+    `<title>${heading}</title>` +
+    `<style>body{font-family:system-ui,sans-serif;background:#ffffff;color:#111111;margin:2rem}` +
+    `h1{font-size:2rem}</style></head>` +
+    `<body><main><h1>${heading}</h1>` +
+    `<p>Welcome to ${heading}. This page is complete, styled, and ready to preview.</p>` +
+    `</main></body></html>`
+  );
+}
+
 describe("runAgentLoopV2 — provider exhaustion", () => {
   beforeEach(() => {
     vi.mocked(callLLMWithTools).mockRejectedValue(
@@ -1770,7 +1788,7 @@ describe("runAgentLoopV2 — build capability guard", () => {
         text: "",
         toolCalls: [{
           toolCallId: "tc-write", toolId: "files.write",
-          inputs: { projectId: "p-test", path: "index.html", content: "<h1>Updated</h1>" },
+          inputs: { projectId: "p-test", path: "index.html", content: completePage("Updated") },
         }],
         finishReason: "tool_calls",
         model: "@cf/mistralai/mistral-small-3.1-24b-instruct", provider: "cloudflare",
@@ -1787,7 +1805,7 @@ describe("runAgentLoopV2 — build capability guard", () => {
     });
 
     expect(vi.mocked(callLLMWithTools).mock.calls[1][3]).toMatchObject({ toolChoice: "required" });
-    expect(writeFile).toHaveBeenCalledWith("index.html", "<h1>Updated</h1>");
+    expect(writeFile).toHaveBeenCalledWith("index.html", completePage("Updated"));
     expect(result.failedHonestly).toBeUndefined();
   });
 
@@ -1837,16 +1855,20 @@ describe("runAgentLoopV2 — build capability guard", () => {
   });
 
   it("still requires a tool call after a failed build write", async () => {
+    // The recovery write must read back as the saved page: build-output
+    // verification re-reads index.html, so the transport stores the
+    // landed write instead of always answering the pre-write content.
+    let saved = "hello";
     const writeFile = vi.fn()
       .mockRejectedValueOnce(new Error("disk unavailable"))
-      .mockResolvedValueOnce(undefined);
-    const transport = { ...transportWithRead, writeFile } as unknown as WorkspaceTransport;
+      .mockImplementationOnce(async (_path: string, content: string) => { saved = content; });
+    const transport = verifiedWriteTransport(writeFile, () => saved);
     const writeCall = (id: string) => ({
       text: "",
       toolCalls: [{
         toolCallId: id,
         toolId: "files.write",
-        inputs: { projectId: "p-test", path: "index.html", content: "<h1>Recovered</h1>" },
+        inputs: { projectId: "p-test", path: "index.html", content: completePage("Recovered") },
       }],
       finishReason: "tool_calls",
       model: "gemini-2.5-flash",
@@ -2160,7 +2182,7 @@ describe("runAgentLoopV2 — build capability guard", () => {
           toolCalls: [{
             toolCallId: "tc-write-1",
             toolId: "files.write",
-            inputs: { projectId: "p-test", path: "index.html", content: "<h1>Rapid Flow Plumbing</h1>" },
+            inputs: { projectId: "p-test", path: "index.html", content: completePage("Rapid Flow Plumbing") },
           }],
           finishReason: "tool_calls",
           model: "gemini-2.5-flash",
@@ -2991,7 +3013,9 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
   const writeTransport = {
     ...fakeTransport,
     writeFile: vi.fn(async () => ({ saved: true })),
-    readFile: vi.fn(async () => ({ content: "<html/>", size: 7 })),
+    // The saved page reads back complete: build-output verification
+    // re-reads index.html after the resumed write lands.
+    readFile: vi.fn(async () => ({ content: completePage("Built"), size: completePage("Built").length })),
     listFiles: vi.fn(async () => ({ entries: [{ name: "index.html", type: "file" }] })),
   } as unknown as WorkspaceTransport;
 
@@ -2999,12 +3023,14 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
   // with the initial segment), so a follow-up write to a path the
   // transport reports as an existing page bounces at the overwrite
   // gate instead of reaching its approval pause — writeTransport
-  // reports "<html/>" for EVERY path. Tests whose scenario is a
+  // reports a complete page for EVERY path. Tests whose scenario is a
   // write to a NEW page use this variant: only index.html exists.
   const writeTransportNewPages = {
     ...writeTransport,
     readFile: vi.fn(async (path: string) =>
-      path === "index.html" ? { content: "<html/>", size: 7 } : { content: "", size: 0 },
+      path === "index.html"
+        ? { content: completePage("Built"), size: completePage("Built").length }
+        : { content: "", size: 0 },
     ),
   } as unknown as WorkspaceTransport;
 
@@ -3013,7 +3039,7 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
       pausedMessages: [{ role: "user", content: "Build a site" }],
       toolId: "files.write",
       toolCallId: "tc-w1",
-      inputs: { projectId: "p-test", path: "index.html", content: "<html/>" },
+      inputs: { projectId: "p-test", path: "index.html", content: completePage("Built") },
       decision: "approved",
       stepsUsedBeforePause: 1,
       hadInterveningMutation: false,

@@ -286,7 +286,7 @@ export default function BoardChatPanel({
                   onClick={onOpenPreview}
                 >
                   <Eye size={12} aria-hidden />
-                  Preview
+                  Open Preview
                 </button>
                 {onReviewChanges && (
                   <button

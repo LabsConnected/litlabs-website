@@ -114,12 +114,20 @@ describe("resumeAgentLoopV2 — approved mutation executes", () => {
   });
   it("credits an approved code.writeFile delegate as a real file write", async () => {
     const { transport } = makeTransport();
+    // A complete saved page: build-output verification re-reads
+    // index.html and requires a real <html> document, not a fragment.
+    const page =
+      "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
+      "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
+      "<title>Built</title>" +
+      "<style>body{font-family:system-ui,sans-serif;background:#ffffff;color:#111111;margin:2rem}</style></head>" +
+      "<body><main><h1>Built</h1><p>This page is complete, styled, and ready to preview.</p></main></body></html>";
     transport.writeFile = vi.fn(async () => ({ saved: true }));
-    transport.readFile = vi.fn(async () => ({ content: "<h1>Built</h1>", size: 14 }));
+    transport.readFile = vi.fn(async () => ({ content: page, size: page.length }));
     transport.gitStatus = vi.fn(async () => ({
       branch: "main", ahead: 0, behind: 0, staged: [], modified: [{ path: "index.html", status: "M" }], untracked: [], clean: false,
     }));
-    const result = await resumeAgentLoopV2(makePausedInput({ toolId: "code.writeFile", inputs: { path: "index.html", content: "<h1>Built</h1>" },
+    const result = await resumeAgentLoopV2(makePausedInput({ toolId: "code.writeFile", inputs: { path: "index.html", content: page },
       existingCheckpoint: { checkpointId: "cp-1", label: "Before approved write", gitSha: "a".repeat(40) },
       config: { systemPrompt: "Build the site", userId: "u-test", executionMode: "act", isStaticWorkspace: true, enableBuildFix: false, buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
         actionContext: { actionRunId: "run-test", userId: "u-test", projectId: "p-test" },
@@ -127,7 +135,7 @@ describe("resumeAgentLoopV2 — approved mutation executes", () => {
       },
     }), transport);
     expect(result.finalMessages?.filter((message) => message.role === "tool").map((message) => message.content).join("\n")).not.toContain("Error:");
-    expect(transport.writeFile).toHaveBeenCalledWith("index.html", "<h1>Built</h1>");
+    expect(transport.writeFile).toHaveBeenCalledWith("index.html", page);
     expect(result.failedHonestly).toBeUndefined();
     expect(result.qualityLoopState?.state.stages.test.evidence.some((evidence) => evidence.detail?.via === "static-readback")).toBe(true);
   });

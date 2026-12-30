@@ -258,6 +258,137 @@ export function refusedSectionsInHtml(html: string, refused: ReadonlySet<string>
   return [...found];
 }
 
+
+/** Template booking-promotion phrases that must not survive a
+ *  refused booking section in plan or generated HTML copy. The
+ *  2026-12-29 Paws staging page scrubbed the card TITLE ("Easy
+ *  booking" -> "easy contact") while its text still said "Request
+ *  a time online in under a minute" — promotion under a synonym. */
+const BOOKING_COPY_REPLACEMENTS: Array<[RegExp, string]> = [
+  [/\brequest a time online in under a minute\b/gi, "get in touch for current availability"],
+  [/\buse the (?:booking|request) form\b/gi, "get in touch"],
+  [/\bin the (?:booking|request) form below\b/gi, "in the contact section below"],
+  [/\bthe (?:booking|request) form below\b/gi, "the contact section below"],
+  [/\bshare the details in the (?:booking|request) form\b/gi, "share the details in the contact section"],
+  [/\beasy booking\b/gi, "easy contact"],
+  [/\bbook a visit\b/gi, "get in touch"],
+  [/\bbook online\b/gi, "get in touch"],
+  [/\bbook now\b/gi, "get in touch"],
+  [/\bbook ahead\b/gi, "plan ahead"],
+  [/\bbooking form\b/gi, "contact details"],
+  [/\brequest form\b/gi, "contact details"],
+  [/\bbook a time\b/gi, "get in touch"],
+  [/\brequest (?:a|this) time\b/gi, "get in touch"],
+  [/\bschedule (?:a|your) (?:visit|appointment)\b/gi, "get in touch"],
+  [/\bby appointment\s*[—–-]\s*get in touch for current availability\b/gi, "get in touch for current hours and availability"],
+  [/\bby appointment\b/gi, "contact for current hours"],
+  [/\bappointments?\b/gi, "visits"],
+  [/\breservations?\b/gi, "requests"],
+  [/\breserve\b/gi, "request"],
+];
+
+export function scrubRefusedBookingCopy(value: unknown, refused: ReadonlySet<string>): unknown {
+  if (!refused.has("booking") && !refused.has("form")) return value;
+  if (typeof value === "string") {
+    let out = value;
+    for (const [re, replacement] of BOOKING_COPY_REPLACEMENTS) out = out.replace(re, replacement);
+    return out;
+  }
+  if (Array.isArray(value)) return value.map((v) => scrubRefusedBookingCopy(v, refused));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = scrubRefusedBookingCopy(v, refused);
+    }
+    return out;
+  }
+  return value;
+}
+
+interface SectionSpan { start: number; innerStart: number; end: number; attrs: string; depth: number }
+
+function sectionSpans(html: string): SectionSpan[] {
+  const spans: SectionSpan[] = [];
+  const stack: Array<{ start: number; innerStart: number; attrs: string; depth: number }> = [];
+  for (const m of html.matchAll(/<section\b([^>]*)>|<\/section\s*>/gi)) {
+    const at = m.index ?? 0;
+    if (m[0].startsWith("</")) {
+      const open = stack.pop();
+      if (open) spans.push({ ...open, end: at + m[0].length });
+    } else if (!m[0].endsWith("/>")) {
+      stack.push({ start: at, innerStart: at + m[0].length, attrs: m[1] ?? "", depth: stack.length });
+    }
+  }
+  return spans.sort((a, b) => a.start - b.start || b.end - a.end);
+}
+
+function spanMatchesRefused(html: string, span: SectionSpan, refused: ReadonlySet<string>): boolean {
+  const attrs = span.attrs.toLowerCase();
+  for (const kind of refused) {
+    if (new RegExp(`(?:^|[\\s"=_-])${kind}(?:[\\s"=_-]|$)`).test(attrs)) return true;
+  }
+  const inner = html.slice(span.innerStart, span.end);
+  // Heading of THIS section: before any nested section starts.
+  const ownInner = inner.split(/<section\b/i)[0];
+  const head = ownInner.match(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/i);
+  const heading = head
+    ? head[1].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().toLowerCase()
+    : "";
+  if (heading) {
+    for (const term of REFUSAL_TERMS) {
+      if (!refused.has(term.kind)) continue;
+      term.re.lastIndex = 0;
+      const hit = term.re.test(heading);
+      term.re.lastIndex = 0;
+      if (hit) return true;
+    }
+  }
+  if ((refused.has("booking") || refused.has("form")) && /<form\b/i.test(inner)) return true;
+  if (refused.has("gallery") && /data-litt-slot\s*=\s*["']gallery["']/i.test(inner)) return true;
+  return false;
+}
+
+/**
+ * Generation repair for refused sections in HTML (2026-12-29 Paws
+ * staging): plan/repair/compose honoured "no gallery, no booking",
+ * then the enrichment real-photo floor appended its own
+ * `<section class="litt-gallery">` because the page was short of
+ * photos, and the verifier failed a page generation itself had
+ * dirtied. This strip is the repair every HTML-mutating layer
+ * runs: refused sections (by attrs, synonym heading, contained
+ * form, or gallery slots), standalone refused forms, and nav
+ * anchors to removed ids come out; booking-promotion copy is
+ * scrubbed. The verifier stays the judge behind it.
+ */
+export function stripRefusedSectionsFromHtml(html: string, refused: ReadonlySet<string>): string {
+  if (!html || refused.size === 0) return html;
+  const spans = sectionSpans(html).filter((span) => spanMatchesRefused(html, span, refused));
+  // Outermost refused spans only — removing a parent removes children.
+  const outermost = spans.filter(
+    (span) => !spans.some((other) => other !== span && other.start <= span.start && other.end >= span.end),
+  );
+  const removedIds = new Set<string>();
+  let out = html;
+  for (const span of [...outermost].reverse()) {
+    const id = span.attrs.match(/\bid\s*=\s*["']([^"']+)["']/i)?.[1];
+    if (id) removedIds.add(id);
+    out = out.slice(0, span.start) + out.slice(span.end);
+  }
+  if (refused.has("booking") || refused.has("form")) {
+    out = out.replace(/<form\b[\s\S]*?<\/form\s*>/gi, "");
+    out = out.replace(/(href\s*=\s*["'])#(?:booking|book|form)(["'])/gi, "$1#contact$2");
+  }
+  if (refused.has("gallery")) {
+    out = out.replace(/<img\b[^>]*data-litt-slot\s*=\s*["']gallery["'][^>]*>/gi, "");
+  }
+  for (const id of removedIds) {
+    const esc = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(`<li\\b[^>]*>\\s*<a\\b[^>]*href\\s*=\\s*["']#${esc}["'][^>]*>[\\s\\S]*?<\\/a>\\s*<\\/li>`, "gi"), "");
+    out = out.replace(new RegExp(`<a\\b[^>]*href\\s*=\\s*["']#${esc}["'][^>]*>[\\s\\S]*?<\\/a>`, "gi"), "");
+  }
+  return scrubRefusedBookingCopy(out, refused) as string;
+}
+
 // ─── Finale judge: the brief's gallery vs the persisted page ────
 //
 // Run 9 (2026-12-20, live 8e37ee0b): the brief explicitly asked

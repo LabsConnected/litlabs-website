@@ -33,6 +33,7 @@ import {
   BRIEF_GALLERY_MIN_PHOTOS,
   inspectBriefGallery,
   isGallerySection,
+  stripRefusedSectionsFromHtml,
 } from "@/lib/litt-intelligence/brief-sections";
 import type { WorkspaceTransport } from "@/lib/litt-intelligence/workspace-transport";
 import { inspectAssetBuffer } from "@/lib/visual-builds/security";
@@ -937,6 +938,16 @@ export async function enrichStaticSiteVisuals(
      * gallery up behind it.
      */
     placementScope?: "full" | "authored";
+    /**
+     * Section kinds the brief explicitly refused (2026-12-29 Paws
+     * staging): enrichment is generation too — its real-photo floor
+     * appended a litt-gallery section to a page whose brief said
+     * "no gallery section", and the verifier then failed the build
+     * generation itself had dirtied. Refused sections are stripped
+     * as repair and never re-invented by fill/top-up/floor; the
+     * photo floor yields to the user's constraint.
+     */
+    refusedSections?: Iterable<string>;
     /** Public origin of the site when known (e.g. https://example.com).
      *  og:image is stamped only as an absolute URL: a placed local
      *  photo joined to this origin, or an already-absolute ref.
@@ -984,6 +995,10 @@ export async function enrichStaticSiteVisuals(
   };
   const budget = opts.maxImages ?? MAX_IMAGES_PER_RUN;
   const topic = opts.topicKeywords ?? "professional photography";
+  const refusedSections = new Set(
+    [...(opts.refusedSections ?? [])].map((k) => String(k).trim().toLowerCase()).filter(Boolean),
+  );
+  const galleryRefused = refusedSections.has("gallery");
   // One overall deadline for every network call in this run. Enrichment
   // is additive — it must never stall the build, but the budget must
   // still fit the real-photo floor: each resolve is provider probes plus
@@ -1574,6 +1589,19 @@ export async function enrichStaticSiteVisuals(
         report.responsiveRepairs += floor.repairs.length;
       }
 
+      // Refused-section repair (2026-12-29): strip sections/forms
+      // the brief refused and scrub booking promotion BEFORE any
+      // slot materializes into them — a refused gallery's slots
+      // must not buy photos, and the floor below must not re-add
+      // what this removes.
+      if (refusedSections.size > 0) {
+        const stripped = stripRefusedSectionsFromHtml(html, refusedSections);
+        if (stripped !== html) {
+          html = stripped;
+          changed = true;
+        }
+      }
+
       // Image blueprint gate (placement): stamp any slot the builder
       // left unblueprinted, then judge the whole page. Duplicate or
       // foreign slots fail BEFORE any image is materialized into
@@ -1916,7 +1944,7 @@ export async function enrichStaticSiteVisuals(
         // as the edit left them. The phase-4 floor records the
         // shortfall as suppressed placements.
         const emptyGalleries = (
-          opts.placementScope === "authored"
+          galleryRefused || opts.placementScope === "authored"
             ? []
             : findGallerySections(html, (inner) =>
                 countLocalPhotos(inner, fileDir, false),
@@ -2000,7 +2028,7 @@ export async function enrichStaticSiteVisuals(
         // never removes anything, and the shortfall is recorded
         // on the report from the final page and named at the
         // finale by the brief-gallery judge.
-        if (opts.placementScope !== "authored") {
+        if (!galleryRefused && opts.placementScope !== "authored") {
           const topped = await topUpGalleryToMinimum(html, file, fileDir, overallSignal);
           if (topped.added > 0) {
             html = topped.html;
@@ -2078,7 +2106,11 @@ export async function enrichStaticSiteVisuals(
       if (opts.placementScope === "authored" && rawNeeded > 0) {
         report.suppressedPlacements += rawNeeded;
       }
-      const needed = opts.placementScope === "authored" ? 0 : rawNeeded;
+      // A refused gallery suppresses the floor entirely: its only
+      // vehicle is a gallery section, and the user's constraint
+      // outranks the photo minimum. No shortfall is recorded —
+      // the page is short by instruction, not by failure.
+      const needed = galleryRefused || opts.placementScope === "authored" ? 0 : rawNeeded;
       // Run 11 (2026-12-21): the floor's photos all land in a
       // gallery — the page's own, or the one this phase appends —
       // and since fix 1 the brief's gallery is judged on the photos
@@ -2408,7 +2440,7 @@ export async function enrichStaticSiteVisuals(
     // the report exactly as phase 3.5 used to, so the closing can
     // still name what was taken out. Full placement scope only —
     // an authored-scope edit run never has sections removed.
-    if (opts.placementScope !== "authored") {
+    if (!galleryRefused && opts.placementScope !== "authored") {
       const { content: sweepHtml } = await transport.readFile(entry);
       // The blueprint refusal binds the sweep too: a page whose
       // image blueprint failed validation (foreign/duplicate slots)
@@ -2535,7 +2567,7 @@ export async function enrichStaticSiteVisuals(
     // attaches the gallery component to it, or creates the
     // record to carry the component when the page-wide floor
     // owed nothing (run 10's shape exactly).
-    if (opts.placementScope !== "authored") {
+    if (!galleryRefused && opts.placementScope !== "authored") {
       const galleryFinal = inspectBriefGallery(finalHtml, postFiles, entryDir);
       if (galleryFinal.hasGallerySection && !galleryFinal.passed) {
         report.floorShortfall = {

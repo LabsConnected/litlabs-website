@@ -537,10 +537,9 @@ function MessageHoverActions({
   if (onBranch) {
     actions.push({ icon: <IconBranch />, label: "Branch", onClick: onBranch });
   }
-  if (isFailed && onRegenerate) {
-    // Retry re-runs THIS failed turn, not the last completed response.
-    actions.push({ icon: <IconRefresh />, label: "Retry", onClick: () => onRegenerate(message.id) });
-  }
+  // No hover Retry (2026-12-29 duplicate): the failed turn's
+  // persistent, always-visible Retry below the bubble is the ONE
+  // retry control — it re-runs THIS failed turn and works on touch.
   return (
     <div
       className="pointer-events-none absolute top-0 z-20 flex items-center gap-0.5 rounded-lg border p-0.5 opacity-0 shadow-xl transition-all duration-150 group-hover:opacity-100 group-hover:pointer-events-auto"

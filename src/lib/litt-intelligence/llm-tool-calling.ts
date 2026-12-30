@@ -2362,6 +2362,8 @@ export function deterministicComposeResponse(
   // including execution-time validation against the project's stored
   // pack, so it is not this composer's call to remove them.)
   const briefSections = sectionsFromBrief(lastUser);
+  const refusedKinds = refusedSectionsFromBrief(lastUser);
+  const bookingRefused = refusedKinds.has("booking") || refusedKinds.has("form");
   // Fields the brief itself named for the form (2026-12-18): they are
   // authoritative — planned first, under the brief's own labels —
   // with the standard fields the brief did not name after them. A
@@ -2408,7 +2410,7 @@ export function deterministicComposeResponse(
       ? ["dog grooming bath", "happy groomed dog", "dog haircut salon", "puppy grooming", "dog nail trim grooming", "dog brush grooming salon"]
       : ["small business team", "workshop tools", "finished project", "customer service", "local business interior", "craftsman working"] },
     { kind: "process", heading: "How it works", items: [
-      { title: "Tell us what you need", text: "Share the details in the booking form below." },
+      { title: "Tell us what you need", text: bookingRefused ? "Share the details in the contact section below." : "Share the details in the booking form below." },
       { title: "We confirm the plan", text: "We reply with timing and next steps to confirm." },
       { title: dog ? "Groom day" : "We get it done", text: dog ? "Gentle handling, quality products, checked before pickup." : "Quality work, checked before we call it finished." },
     ] },
@@ -2416,7 +2418,9 @@ export function deterministicComposeResponse(
       { title: "Local and accountable", text: town ? `Based in ${town} — you talk to the people doing the work.` : "You talk to the people doing the work." },
       { title: "Clear communication", text: "Straight answers before, during, and after." },
       { title: "Quality checked", text: "Finished work is checked before it is called done." },
-      { title: "Easy booking", text: "Request a time online in under a minute." },
+      bookingRefused
+        ? { title: "Clear next steps", text: "Get in touch and we will confirm timing and next steps." }
+        : { title: "Easy booking", text: "Request a time online in under a minute." },
     ] },
     // Service area names ONLY the town the brief named (Run 13
     // follow-up, 2026-12-22): the old list hardcoded three
@@ -2426,7 +2430,7 @@ export function deterministicComposeResponse(
     // composer's to add.
     { kind: "areas", heading: "Service area", towns: town ? [town] : ["Local area"] },
     { kind: "faq", heading: "Frequently asked questions", items: [
-      { question: "How do I get started?", answer: "Use the booking form and we will confirm the next step." },
+      { question: "How do I get started?", answer: bookingRefused ? "Get in touch and we will confirm the next step." : "Use the booking form and we will confirm the next step." },
       { question: "What does it cost?", answer: dog ? "Pricing depends on your dog's size and coat — ask for a quote; no price is promised here." : "Pricing depends on the job — ask for a quote; no price is promised here." },
       { question: "How soon can you help?", answer: "Timing depends on availability; we confirm it with you directly." },
       { question: "What areas do you serve?", answer: "See the service area section; ask if your town is not listed." },
@@ -2442,7 +2446,7 @@ export function deterministicComposeResponse(
     // keeps the items that trace to the brief.
     { kind: "booking", heading: "Book a visit", formKind: "reservation", button: "Request this time", fields: bookingFields },
     { kind: "contact", heading: "Contact", items: [
-      { label: "Hours", value: "By appointment" },
+      { label: "Hours", value: bookingRefused ? "Contact for current hours" : "By appointment" },
       { label: "Location", value: town ? `${town}, Michigan` : "Local service area" },
     ] },
     { kind: "footer", text: `${title}${town ? ` — ${town}, Michigan` : ""}` },
@@ -2482,8 +2486,6 @@ export function deterministicComposeResponse(
   // instead of topping the refused sections back up (2026-12-29,
   // Paws Up Austin: repair re-added "Happy guests" + "Book a
   // visit" after this filter had removed gallery + booking).
-  const refusedKinds = refusedSectionsFromBrief(lastUser);
-  const bookingRefused = refusedKinds.has("booking") || refusedKinds.has("form");
   const finalSections = planSections.filter(
     (sec) => !sectionMatchesRefused(sec, refusedKinds),
   );

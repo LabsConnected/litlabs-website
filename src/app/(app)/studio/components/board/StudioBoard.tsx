@@ -1,4 +1,5 @@
 "use client";
+import StudioRegionBoundary from "../StudioRegionBoundary";
 
 /**
  * StudioBoard — the board IS Studio (board-only rebuild, 2026-11-14,
@@ -192,7 +193,7 @@ export interface StudioBoardProps {
   externalTabs?: boolean;
 }
 
-export default function StudioBoard({
+function StudioBoardInner({
   userId,
   projectId,
   projectType = "website",
@@ -1487,5 +1488,18 @@ export default function StudioBoard({
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * Crash isolation: a render crash in this region fails alone with a
+ * Retry state instead of taking the whole Studio (chat included) to
+ * the route error page. See StudioRegionBoundary.
+ */
+export default function StudioBoard(props: Parameters<typeof StudioBoardInner>[0]) {
+  return (
+    <StudioRegionBoundary label="Board">
+      <StudioBoardInner {...props} />
+    </StudioRegionBoundary>
   );
 }
