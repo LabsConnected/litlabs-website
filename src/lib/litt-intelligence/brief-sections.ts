@@ -226,6 +226,22 @@ export function copyMentionsRefused(text: string, refused: ReadonlySet<string>):
  * the output by any path (model files.write included) cannot
  * settle as a verified completion.
  */
+/**
+ * A section's label heading. An h1 is the page/business title
+ * (the hero), never a section label: 2026-12-30 staging, a brief
+ * for "Paws No Gallery Austin" with "no gallery section" had its
+ * hero stripped — and would have been judged a refused gallery —
+ * because the business NAME contains the refused word. The page
+ * shipped zero photos and failed thin coverage. Only an h2/h3
+ * first heading labels a section; attrs/form/slot evidence still
+ * applies to h1 sections.
+ */
+function sectionLabelHeading(inner: string): string {
+  const head = inner.match(/<h([1-3])\b[^>]*>([\s\S]*?)<\/h\1>/i);
+  if (!head || head[1] === "1") return "";
+  return head[2].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
 export function refusedSectionsInHtml(html: string, refused: ReadonlySet<string>): string[] {
   if (!html || refused.size === 0) return [];
   const found = new Set<string>();
@@ -233,10 +249,7 @@ export function refusedSectionsInHtml(html: string, refused: ReadonlySet<string>
   let m: RegExpExecArray | null;
   while ((m = sectionRe.exec(html)) !== null) {
     const attrs = m[1].toLowerCase();
-    const head = m[2].match(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/i);
-    const heading = head
-      ? head[1].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().toLowerCase()
-      : "";
+    const heading = sectionLabelHeading(m[2]);
     for (const kind of refused) {
       if (new RegExp(`(?:^|[\\s"=_-])${kind}(?:[\\s"=_-]|$)`).test(attrs)) found.add(kind);
     }
@@ -330,10 +343,7 @@ function spanMatchesRefused(html: string, span: SectionSpan, refused: ReadonlySe
   const inner = html.slice(span.innerStart, span.end);
   // Heading of THIS section: before any nested section starts.
   const ownInner = inner.split(/<section\b/i)[0];
-  const head = ownInner.match(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/i);
-  const heading = head
-    ? head[1].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().toLowerCase()
-    : "";
+  const heading = sectionLabelHeading(ownInner);
   if (heading) {
     for (const term of REFUSAL_TERMS) {
       if (!refused.has(term.kind)) continue;
