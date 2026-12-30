@@ -7,8 +7,10 @@ describe("BrandLogo", () => {
     const source = readFileSync(join(process.cwd(), "src/components/branding/BrandLogo.tsx"), "utf8");
     expect(source).toContain("/brand/litt-robot-96.png");
     expect(source).toContain("/branding/littree-labstudios-logo.png");
-    expect(source).toContain('alt="LiTTree LabStudios"');
-    expect(source).toContain('alt="LiTT"');
+    // Decorative (href=null) marks carry empty alt so they never read
+    // as a second logo; linked marks keep their accessible names.
+    expect(source).toContain('alt={href === null ? "" : "LiTTree LabStudios"}');
+    expect(source).toContain('alt={href === null ? "" : "LiTT"}');
   });
 
   it("ships the current mark asset", () => {
