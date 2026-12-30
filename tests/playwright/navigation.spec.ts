@@ -62,14 +62,20 @@ test.describe("Navigation @public", () => {
       await page.goto(href);
       await page.waitForLoadState("domcontentloaded");
 
-      const bodyText = await page.locator("body").innerText();
       if (hash) {
         // Hash navigation stays on the homepage; validate the actual target
         // instead of treating the fragment URL as a separate page.
         expect(page.url(), `Nav link to ${href} should preserve the hash`).toContain(`#${hash}`);
         await expect(page.locator(`#${hash}`), `Nav target #${hash} should exist`).toBeVisible();
       } else {
-        expect(bodyText.length, `Nav link to ${href} should have content`).toBeGreaterThan(50);
+        // Client-hydrated pages (e.g. /chat) render a near-empty shell at
+        // domcontentloaded; poll for real content instead of snapshotting.
+        await expect
+          .poll(async () => (await page.locator("body").innerText()).length, {
+            message: `Nav link to ${href} should have content`,
+            timeout: 20_000,
+          })
+          .toBeGreaterThan(50);
       }
     }
   });
