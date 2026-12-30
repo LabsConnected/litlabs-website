@@ -948,6 +948,16 @@ export async function enrichStaticSiteVisuals(
      * photo floor yields to the user's constraint.
      */
     refusedSections?: Iterable<string>;
+    /**
+     * Gallery photo count the brief explicitly requested
+     * (2026-12-30 staging: "at least four photos" shipped 3 and
+     * closed unqualified). When set above the floor minimum, the
+     * gallery fill/top-up/floor buy to THIS count and the final
+     * shortfall record judges against it — the customer's number
+     * outranks the 3-photo floor. Absent: floor minimum, as
+     * before. A refused gallery still suppresses every phase.
+     */
+    galleryMinPhotos?: number;
     /** Public origin of the site when known (e.g. https://example.com).
      *  og:image is stamped only as an absolute URL: a placed local
      *  photo joined to this origin, or an already-absolute ref.
@@ -999,6 +1009,10 @@ export async function enrichStaticSiteVisuals(
     [...(opts.refusedSections ?? [])].map((k) => String(k).trim().toLowerCase()).filter(Boolean),
   );
   const galleryRefused = refusedSections.has("gallery");
+  const galleryMinPhotos = Math.max(
+    BRIEF_GALLERY_MIN_PHOTOS,
+    Math.floor(opts.galleryMinPhotos ?? 0) || 0,
+  );
   // One overall deadline for every network call in this run. Enrichment
   // is additive — it must never stall the build, but the budget must
   // still fit the real-photo floor: each resolve is provider probes plus
@@ -1508,7 +1522,7 @@ export async function enrichStaticSiteVisuals(
       if (sections.length === 0) return { html: pageHtml, added: 0 };
       const galleryInners = sections.map((s) => pageHtml.slice(s.start, s.end));
       const inGallery = countLocalPhotos(galleryInners.join("\n"), dir, false);
-      if (inGallery === 0 || inGallery >= MIN_REAL_PHOTOS) {
+      if (inGallery === 0 || inGallery >= galleryMinPhotos) {
         return { html: pageHtml, added: 0 };
       }
       const target = sections.reduce((a, b) => (b.photoCount > a.photoCount ? b : a));
@@ -1527,7 +1541,7 @@ export async function enrichStaticSiteVisuals(
         }
       }
       const subject = distilledPhotoSubject(pageHtml, topic);
-      const want = MIN_REAL_PHOTOS - inGallery;
+      const want = galleryMinPhotos - inGallery;
       const imgs: string[] = [];
       let attempts = 0;
       while (imgs.length < want && attempts < want + 3 && !signal.aborted) {
@@ -1958,6 +1972,9 @@ export async function enrichStaticSiteVisuals(
           const want = Math.max(
             2,
             MIN_REAL_PHOTOS - countLocalPhotos(html, fileDir, true),
+            // An explicitly requested gallery count fills the
+            // empty section to that count, not the floor's.
+            opts.galleryMinPhotos ? galleryMinPhotos : 0,
           );
           const fillImgs: string[] = [];
           for (let i = 0; i < want; i++) {
@@ -2110,7 +2127,7 @@ export async function enrichStaticSiteVisuals(
       // vehicle is a gallery section, and the user's constraint
       // outranks the photo minimum. No shortfall is recorded —
       // the page is short by instruction, not by failure.
-      const needed = galleryRefused || opts.placementScope === "authored" ? 0 : rawNeeded;
+      const pageNeeded = galleryRefused || opts.placementScope === "authored" ? 0 : rawNeeded;
       // Run 11 (2026-12-21): the floor's photos all land in a
       // gallery — the page's own, or the one this phase appends —
       // and since fix 1 the brief's gallery is judged on the photos
@@ -2131,7 +2148,16 @@ export async function enrichStaticSiteVisuals(
       // its inner HTML — the same count the insertion below acts
       // on (the floor fills the first gallery in document order).
       const galleryHave = authoredGalleryForGoal ? authoredGalleryForGoal.photoCount : 0;
-      const buyGoal = Math.max(needed, BRIEF_GALLERY_MIN_PHOTOS - galleryHave);
+      // An explicitly requested gallery count is owed even when
+      // the page-wide photo floor is already met (2026-12-30:
+      // hero + 3 gallery photos met every page-wide count while
+      // the brief's four-photo gallery sat short). Without an
+      // explicit count the floor's trigger is unchanged.
+      const needed =
+        pageNeeded > 0 || !opts.galleryMinPhotos || galleryRefused || opts.placementScope === "authored"
+          ? pageNeeded
+          : Math.max(0, galleryMinPhotos - galleryHave);
+      const buyGoal = Math.max(needed, galleryMinPhotos - galleryHave);
       if (needed > 0) {
         // The floor runs under its OWN fresh deadline, not whatever is
         // left of overallSignal: phases 1–3 share that clock, and on
@@ -2568,13 +2594,13 @@ export async function enrichStaticSiteVisuals(
     // record to carry the component when the page-wide floor
     // owed nothing (run 10's shape exactly).
     if (!galleryRefused && opts.placementScope !== "authored") {
-      const galleryFinal = inspectBriefGallery(finalHtml, postFiles, entryDir);
+      const galleryFinal = inspectBriefGallery(finalHtml, postFiles, entryDir, galleryMinPhotos);
       if (galleryFinal.hasGallerySection && !galleryFinal.passed) {
         report.floorShortfall = {
           needed: report.floorShortfall?.needed ?? 0,
           placed: report.floorShortfall?.placed ?? 0,
           gallery: {
-            minimum: BRIEF_GALLERY_MIN_PHOTOS,
+            minimum: galleryMinPhotos,
             photos: galleryFinal.distinctPhotos,
           },
         };

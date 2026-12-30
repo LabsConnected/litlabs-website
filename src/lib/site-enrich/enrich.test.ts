@@ -637,6 +637,41 @@ describe("enrichStaticSiteVisuals", () => {
     expect(html).toContain('src="assets/images/photo-1.jpg"');
   });
 
+  it("tops a 3-photo gallery up to the brief's requested four (2026-12-30 staging)", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
+    const transport = makeTransport({
+      "index.html":
+        `<html><head><title>Happy Paws Austin</title></head><body>` +
+        `<section class="hero"><h1>Happy Paws Austin</h1><img src="assets/images/hero.jpg" alt="dog grooming salon"></section>` +
+        `<section id="gallery-2"><h2>Gallery</h2>` +
+        `<img src="assets/images/g1.jpg" alt="dog grooming bath">` +
+        `<img src="assets/images/g2.jpg" alt="dog grooming haircut">` +
+        `<img src="assets/images/g3.jpg" alt="dog grooming brush">` +
+        `</section><section id="services"><h2>Services</h2><p>Dog grooming baths and grooms in Austin.</p></section></body></html>`,
+      "assets/images/hero.jpg": "x".repeat(6000),
+      "assets/images/g1.jpg": "x".repeat(6000),
+      "assets/images/g2.jpg": "x".repeat(6000),
+      "assets/images/g3.jpg": "x".repeat(6000),
+    });
+    let insertN = 0;
+    mockInsertAssetFromUrl.mockImplementation(async () => {
+      insertN += 1;
+      const p = `assets/images/topup-${insertN}.jpg`;
+      return { success: true, path: p, sitePath: p };
+    });
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
+
+    const report = await enrichStaticSiteVisuals(transport as never, {
+      topicKeywords: "dog grooming Austin",
+      galleryMinPhotos: 4,
+    });
+    const html = transport.files.get("index.html")!;
+    const gallery = html.match(/<section id="gallery-2">[\s\S]*?<\/section>/)?.[0] ?? "";
+    expect((gallery.match(/<img\b/g) ?? []).length).toBe(4);
+    expect(report.floorShortfall?.gallery).toBeUndefined();
+  });
+
   it("strips authored refused gallery/booking sections as repair before slots buy photos", async () => {
     process.env.PEXELS_API_KEY = "test-key";
     const transport = makeTransport({

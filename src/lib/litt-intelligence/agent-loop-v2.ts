@@ -64,6 +64,7 @@ import {
   briefGalleryNote,
   inspectBriefGallery,
   refusedSectionsFromBrief,
+  requestedGalleryPhotoCount,
   refusedSectionsInHtml,
   sectionsFromBrief,
   userConstraintsFromBrief,
@@ -2865,7 +2866,14 @@ export async function settleBriefSections(opts: {
     }
     if (!content) continue;
     const pageDir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-    const inspection = inspectBriefGallery(content, fileSet, pageDir);
+    // The brief's own gallery count outranks the floor minimum
+    // (2026-12-30: "at least four photos" shipped 3, unqualified).
+    const inspection = inspectBriefGallery(
+      content,
+      fileSet,
+      pageDir,
+      requestedGalleryPhotoCount(opts.userMessage) ?? undefined,
+    );
     return { note: briefGalleryNote(inspection), passed: inspection.passed };
   }
   return {};
@@ -3929,6 +3937,12 @@ async function maybeEnrichStaticSiteVisuals(
           : []),
         ...stampedRefused,
       ],
+      // The brief's requested gallery count rides into
+      // enrichment so fill/top-up/floor buy to the customer's
+      // number, not only the 3-photo floor (2026-12-30).
+      galleryMinPhotos: qualitySession?.userRequest
+        ? (requestedGalleryPhotoCount(qualitySession.userRequest) ?? undefined)
+        : undefined,
       // Media Tranche 1: materialized images register as project assets.
       projectId: transport.projectId,
       userId: transport.userId,
