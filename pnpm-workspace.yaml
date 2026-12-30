@@ -42,7 +42,7 @@ overrides:
   "es-toolkit@<1.54.0": "1.54.0"
   "browserslist@<4.30.0": "4.30.0"
 
-  # Remaining audit warnings, 2026-12-30. Each override was checked against
+  # Remaining audit warnings, 2026-12-30 (PR #1392, stacked on #1391). Each override was checked against
   # its consumer: metro calls image-size's CJS default export (unchanged in
   # v2), chromium-bidi/@expo/cli use basic zod APIs present in v4, and
   # vitest 3 runs on tinypool 2.1.2 (smoke-tested).
