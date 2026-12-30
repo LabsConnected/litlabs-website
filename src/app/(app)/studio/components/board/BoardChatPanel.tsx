@@ -192,7 +192,26 @@ export default function BoardChatPanel({
     )
     .map((e) => e.summary ?? "Check failed");
   const runFinished = (phase === "done" || phase === "failed") && !isRunning;
-  const showResultCard = runFinished && (planSteps.length > 0 || checkpoint !== null || failedChecks.length > 0);
+  // Build evidence gate (phone test 2026-12-30): a casual chat turn
+  // ("just chatting, don't build") surfaced a "Site ready" card —
+  // the rehydrated terminal phase plus the GLOBAL checkpoint (not
+  // scoped to this conversation) was enough. The card is a BUILD
+  // verdict: it shows only when this conversation's scoped events
+  // carry build evidence — a build_result check, a checkpoint
+  // event, or a file-mutation tool result. Plain chat steps and a
+  // stale global checkpoint never qualify.
+  const MUTATION_TOOL_IDS = new Set([
+    "files.create", "create_file", "files.delete", "delete_file",
+    "files.rename", "rename_file", "edit_file", "files.write",
+    "write_file", "workspace.write",
+  ]);
+  const hasBuildEvidence = events.some(
+    (e) =>
+      e.type === "build_result" ||
+      e.type === "checkpoint" ||
+      (e.type === "tool_result" && e.toolId != null && MUTATION_TOOL_IDS.has(e.toolId)),
+  );
+  const showResultCard = runFinished && hasBuildEvidence;
   const resultOk = phase === "done" && failedChecks.length === 0;
 
   return (

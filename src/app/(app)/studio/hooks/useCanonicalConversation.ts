@@ -585,9 +585,14 @@ export function useCanonicalConversation({
           }
           for (const activity of lastAssistant.toolActivity ?? []) {
             exec.addEvent({
-              type: activity.success === false ? "build_result" : "tool_result",
+              type: /: (passed|failed)$/.test(activity.summary ?? "") ? "build_result" : "tool_result",
               summary: activity.summary,
               success: activity.success,
+              // Preserve the tool identity: the result card gates on
+              // build evidence (mutation tool results), and dropping
+              // toolId made casual-chat steps indistinguishable from
+              // build steps after reload (phone test 2026-12-30).
+              toolId: activity.toolId,
               taskId,
             });
           }

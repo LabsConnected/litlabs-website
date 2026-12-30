@@ -639,6 +639,16 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(region.className).not.toContain("hidden");
   });
 
+  it("nav Images opens Images, not Preview (phone test 2026-12-30)", async () => {
+    await renderStudioShell();
+    fireEvent.click(screen.getByTestId("studio-nav-workspace"));
+    fireEvent.click(screen.getByTestId("studio-nav-tool-media"));
+    await waitFor(() =>
+      expect(screen.getByTestId("studio-summon-media").getAttribute("aria-selected")).toBe("true"),
+    );
+    expect(screen.getByTestId("studio-summon-preview").getAttribute("aria-selected")).toBe("false");
+  });
+
   it("plain entry with no ?tool= stays chat-only, Board hidden (casual chat, 2026-12-30)", async () => {
     // Larry: a simple "what's up" started going to Preview and
     // failed. Plain entry must land chat-first; only an explicit
@@ -681,6 +691,9 @@ describe("Hybrid shell — chat column left, board right", () => {
       await waitFor(() =>
         expect(screen.getByTestId("studio-hybrid-board-region").className).toContain("hidden"),
       );
+      // Board state survives the reload landing: Preview stays the
+      // readied front tab, one tap away (phone test 2026-12-30).
+      expect(screen.getByTestId("studio-summon-preview").getAttribute("aria-selected")).toBe("true");
       unmount();
     } finally {
       performance.getEntriesByType = original;

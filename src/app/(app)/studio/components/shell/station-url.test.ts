@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
+  boardPanelToStation,
+  boardPanelToToolParam,
   CENTER_STATIONS,
   centerStation,
   resolveInitialStation,
@@ -62,5 +64,21 @@ describe("Canvas & Design landing (Phase 2)", () => {
 
   it("?tool=media lands on the Media stage's images surface", () => {
     expect(toolParamToStation("media")).toBe("images");
+  });
+});
+
+describe("Board panel ⟷ URL (phone test 2026-12-30)", () => {
+  it("front panel names the tool: Images is tool=images, never preview", () => {
+    expect(boardPanelToToolParam("media")).toBe("images");
+    expect(boardPanelToToolParam("code")).toBe("code");
+    expect(boardPanelToToolParam("preview")).toBe("preview");
+    expect(boardPanelToToolParam("health")).toBe("checks");
+    expect(boardPanelToToolParam(null)).toBeNull();
+    expect(boardPanelToToolParam("world")).toBeNull();
+  });
+  it("summoned panel maps to its stage surface", () => {
+    expect(boardPanelToStation("media")).toBe("images");
+    expect(boardPanelToStation("code")).toBe("code");
+    expect(boardPanelToStation("chat")).toBeNull();
   });
 });
