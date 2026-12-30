@@ -376,10 +376,22 @@ describe("runAgentLoop — execution completion gate", () => {
 
   it("timeout terminates with an error, never a success", async () => {
     const registry = makeRegistry([makeTool("project.run", RUN_OK)]);
+    // Deterministic deadline: the model is slower than the total
+    // timeout. An instant mock with totalTimeoutMs: 1 raced the clock —
+    // on a fast runner the whole run finished inside 1ms and reported
+    // success, which is the opposite of what this test pins.
+    const slowModel: ModelProvider = {
+      async stream(_m, emit) {
+        await new Promise((r) => setTimeout(r, 200));
+        emit({ type: "delta", text: "v14.23.0" });
+        return { content: "v14.23.0", model: "mock", provider: "mock", usage: { total_tokens: 5 }, timing: { ttftMs: 1, generationMs: 1, totalMs: 1 }, profile: "fast" };
+      },
+      async health() { return 1; },
+    };
     const result = await runAgentLoop("Run `node --version`. ", {
-      model: mockModelMultiRound(["v14.23.0"]), tools: registry,
+      model: slowModel, tools: registry,
       shell: null as unknown as any, cwd: process.cwd(), maxRounds: 3,
-      totalTimeoutMs: 1,
+      totalTimeoutMs: 10,
     });
     assert.equal(result.termination, "error");
     assert.match(result.content, /timed out/i);

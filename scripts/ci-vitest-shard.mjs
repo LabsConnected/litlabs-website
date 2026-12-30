@@ -136,7 +136,9 @@ function runAgentCoreSuite() {
     // the failing test names — the step log alone is not reachable
     // through the check-runs API.
     let outputTail = "";
-    const capture = (d) => { outputTail = (outputTail + d.toString()).slice(-262144); };
+    // TAP output for the full suite is ~316KB; keep enough tail that
+    // early failures are not sliced away before annotation parsing.
+    const capture = (d) => { outputTail = (outputTail + d.toString()).slice(-4194304); };
     child.stdout.on("data", (d) => { process.stdout.write(d); capture(d); });
     child.stderr.on("data", (d) => { process.stderr.write(d); capture(d); });
     child.on("error", (e) => {
