@@ -132,8 +132,13 @@ function runAgentCoreSuite() {
       shell: process.platform === "win32",
       env: { ...process.env },
     });
-    child.stdout.on("data", (d) => process.stdout.write(d));
-    child.stderr.on("data", (d) => process.stderr.write(d));
+    // Buffer the tail so failures can be surfaced as annotations with
+    // the failing test names — the step log alone is not reachable
+    // through the check-runs API.
+    let outputTail = "";
+    const capture = (d) => { outputTail = (outputTail + d.toString()).slice(-262144); };
+    child.stdout.on("data", (d) => { process.stdout.write(d); capture(d); });
+    child.stderr.on("data", (d) => { process.stderr.write(d); capture(d); });
     child.on("error", (e) => {
       console.log(`::error title=@litt/agent-core tests::spawn error ${clean(e.message)}`);
       resolve(1);
@@ -143,7 +148,20 @@ function runAgentCoreSuite() {
       const secs = Math.round((Date.now() - started) / 1000);
       console.log(`[ci-shard] @litt/agent-core suite exit=${code} signal=${signal ?? "none"} duration=${secs}s`);
       if (code !== 0) {
-        console.log(`::error title=@litt/agent-core tests::suite failed (exit ${code}); see the @litt/agent-core output above in this step`);
+        const names = [...new Set(
+          outputTail.split("\n")
+            .map((l) => l.trim())
+            .filter((l) => l.startsWith("✖ ") && l !== "✖ failing tests:")
+            .map((l) => l.replace(/\s*\(\d+(\.\d+)?ms\)\s*$/, "")),
+        )].slice(0, 20);
+        const counts = outputTail.split("\n").filter((l) => /^ℹ (tests|pass|fail|skipped|cancelled)\b/.test(l.trim())).join(" ");
+        console.log(`::error title=@litt/agent-core tests::suite failed (exit ${code}) ${clean(counts, 300)}`);
+        for (const name of names) {
+          console.log(`::error title=@litt/agent-core test failed::${clean(name, 400)}`);
+        }
+        if (names.length === 0) {
+          console.log(`::error title=@litt/agent-core tests::no failing test names parsed; output tail: ${clean(outputTail.slice(-2000), 1500)}`);
+        }
       }
       resolve(code);
     });
