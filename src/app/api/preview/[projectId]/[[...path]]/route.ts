@@ -208,6 +208,27 @@ function documentMessageResponse(message: string, status: number): NextResponse 
   });
 }
 
+
+const PREVIEW_NOT_BUILT_MESSAGE =
+  "This project hasn't been built yet. Open it in Studio and ask LiTT to build your site — the preview will appear here.";
+
+/**
+ * Index-not-built negotiation (phone test 2026-12-30): the Projects
+ * page card iframes this route, and the raw JSON
+ * {"error":"File not found","code":"index-not-built"} rendered as
+ * the card's preview text. A document request gets plain words;
+ * programmatic callers keep the JSON code contract.
+ */
+function indexNotBuiltResponse(req: NextRequest, segments: string[], detail?: string): NextResponse {
+  if (wantsPlainWordsDocument(req, segments)) {
+    return documentMessageResponse(PREVIEW_NOT_BUILT_MESSAGE, 404);
+  }
+  return NextResponse.json(
+    { error: "File not found", code: "index-not-built", ...(detail ? { detail } : {}) },
+    { status: 404 },
+  );
+}
+
 const PREVIEW_NOT_READY_MESSAGE =
   "This project's preview isn't ready yet. Open the project in Studio to finish setting it up.";
 
@@ -410,13 +431,8 @@ export async function GET(
     // missing file, not a sleeping service — answer a plain 404.
     const stored = await wwwStoreResponse();
     if (!stored) {
-      return NextResponse.json(
-        {
-          error: "File not found",
-          ...(filePath === "index.html" ? { code: "index-not-built" } : {}),
-        },
-        { status: 404 },
-      );
+      if (filePath === "index.html") return indexNotBuiltResponse(req, segments);
+      return NextResponse.json({ error: "File not found" }, { status: 404 });
     }
     resp = stored;
   } else if (!terminalBase || !project.workspaceId) {
@@ -504,16 +520,10 @@ export async function GET(
           if (reread?.ok) {
             resp = reread;
           } else {
-            return NextResponse.json(
-              { error: "File not found", code: "index-not-built", ...(safeDetail ? { detail: safeDetail } : {}) },
-              { status: 404 },
-            );
+            return indexNotBuiltResponse(req, segments, safeDetail || undefined);
           }
         } else {
-          return NextResponse.json(
-            { error: "File not found", code: "index-not-built", ...(safeDetail ? { detail: safeDetail } : {}) },
-            { status: 404 },
-          );
+          return indexNotBuiltResponse(req, segments, safeDetail || undefined);
         }
       } else {
         return NextResponse.json(

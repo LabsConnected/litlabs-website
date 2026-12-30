@@ -132,7 +132,7 @@ import ElementInspectorPanel from "./shell/ElementInspectorPanel";
 import ImageStudio from "./shell/ImageStudio";
 import { canonicalSurfaceToPersist, directiveStageToSurface, modeToStageSurface, resolveStageSurface, surfaceToDirectiveStage, type StudioStageSurface } from "./shell/stage-surfaces";
 import { initialWorkspaceMode, workspaceReducer } from "./workspace-controller";
-import { centerStation, resolveInitialStation, stationToToolParam, toolParamToCanvasDesignMode, toolParamToStation } from "./shell/station-url";
+import { boardPanelToStation, boardPanelToToolParam, centerStation, resolveInitialStation, stationToToolParam, toolParamToCanvasDesignMode, toolParamToStation } from "./shell/station-url";
 import { useCanvasBuilderStore } from "./canvas/builder/store";
 import type { PreviewSelection } from "./StudioPreviewPanel";
 import StudioProjectFiles from "./StudioProjectFiles";
@@ -834,6 +834,15 @@ function CommandStudioContent() {
         return;
       }
       if (!userId) return;
+      // The summoned panel IS the visible surface (phone test
+      // 2026-12-30): stage state must follow it, or canonicalization
+      // writes the stale stage (preview) into ?tool= and the
+      // deep-link effect re-summons Preview over Images/Code.
+      const summonedStation = boardPanelToStation(id);
+      if (summonedStation) {
+        setStageSurface(summonedStation);
+        setMountedSurfaces((prev) => (prev.has(summonedStation) ? prev : new Set(prev).add(summonedStation)));
+      }
       // Chat-dominant shell (Larry, 2026-12-25): chat rules the
       // screen and tools open on demand — any summon (manual rail,
       // LiTT panel control, deep link) brings the Board in focused;
@@ -2477,7 +2486,21 @@ function CommandStudioContent() {
       // and summon the Board (with its failed-preview empty state)
       // over plain casual chat (Larry, 2026-12-30: "what's up"
       // started going to Preview and failed).
-      params.set("tool", boardCollapsed ? "chat" : stationToToolParam(stageSurface));
+      // The front Board panel names the tool (phone test
+      // 2026-12-30): Images/Code open must read tool=images/code,
+      // never the stale stage's tool=preview. On a reload landing
+      // chat-first, the readied panel's tool stays in the URL so
+      // the Board state/tab survives the reload and one tap
+      // reopens the same tab — chat still rules the landing.
+      const frontTool = boardPanelToToolParam(boardFrontPanelId);
+      params.set(
+        "tool",
+        !boardCollapsed
+          ? frontTool ?? stationToToolParam(stageSurface)
+          : entryNavigationType === "reload" && frontTool && frontTool !== "chat"
+            ? frontTool
+            : "chat",
+      );
       params.delete("creator");
     } else {
       params.set("tool", legacyTool);
@@ -2501,7 +2524,7 @@ function CommandStudioContent() {
     // into the URL as soon as resolution completes, not only on the next
     // destination change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [destination, studioMode, createMode, moreMode, workSurface, pathname, router, studioShellActive, stageSurface, boardCollapsed, capabilities.projectId, conversationAttachProjectId, searchParams, viewportTier]);
+  }, [destination, studioMode, createMode, moreMode, workSurface, pathname, router, studioShellActive, stageSurface, boardCollapsed, capabilities.projectId, conversationAttachProjectId, searchParams, viewportTier, boardFrontPanelId, entryNavigationType]);
 
   // Handle legacy "studio:switch-tool" events emitted from inside tools.
   useEffect(() => {
