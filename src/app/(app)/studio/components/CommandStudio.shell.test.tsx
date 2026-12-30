@@ -639,6 +639,20 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(region.className).not.toContain("hidden");
   });
 
+  it("plain entry with no ?tool= stays chat-only, Board hidden (casual chat, 2026-12-30)", async () => {
+    // Larry: a simple "what's up" started going to Preview and
+    // failed. Plain entry must land chat-first; only an explicit
+    // surface link or summon opens the Board.
+    stableSearchParams.delete("tool");
+    try {
+      const { unmount } = await renderStudioShell();
+      await waitFor(() =>
+        expect(screen.getByTestId("studio-hybrid-board-region").className).toContain("hidden"),
+      );
+      unmount();
+    } finally { stableSearchParams.set("tool", "chat"); }
+  });
+
   it("explicit ?tool=preview opens the Board split beside chat (prototype, 2026-12-29)", async () => {
     stableSearchParams.set("tool", "preview");
     try {
