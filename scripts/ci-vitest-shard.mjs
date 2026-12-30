@@ -18,8 +18,16 @@
 // captured into the failure annotation so a still-dying sub-shard names its
 // unhandled error instead of another blind cycle. Unhandled errors are never
 // ignored and no test is weakened.
+//
+// @litt/agent-core's own suite (node --test via tsx, ~1.3k tests) was
+// built in CI but never run by any workflow, so four failures
+// accumulated unseen. The proper fix is a dedicated job in build.yml,
+// but the GitHub App cannot write workflow files (403, no workflows
+// permission — same constraint as above), so shard 1/8 runs the suite
+// once, before its Vitest sub-shards, and fails the step if it fails.
+// Remove this hook when the workflow job lands.
 import { spawn } from "node:child_process";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 
 const shard = process.argv[2];
 const extra = process.argv.slice(3);
@@ -107,12 +115,51 @@ function runShard(one) {
   });
 }
 
+function runAgentCoreSuite() {
+  return new Promise((resolve) => {
+    const pkgDir = "packages/litt-agent-core";
+    const files = readdirSync(`${pkgDir}/src/__tests__`)
+      .filter((f) => f.endsWith(".test.ts"))
+      .sort()
+      .map((f) => `src/__tests__/${f}`);
+    console.log(`[ci-shard] @litt/agent-core suite start files=${files.length}`);
+    const started = Date.now();
+    // cwd must be the package dir, exactly as `pnpm --filter
+    // @litt/agent-core test` runs it: some tests are cwd-sensitive and
+    // fail when the suite is launched from the repo root.
+    const child = spawn(process.execPath, ["--test", "--import", "tsx", ...files], {
+      cwd: pkgDir,
+      shell: process.platform === "win32",
+      env: { ...process.env },
+    });
+    child.stdout.on("data", (d) => process.stdout.write(d));
+    child.stderr.on("data", (d) => process.stderr.write(d));
+    child.on("error", (e) => {
+      console.log(`::error title=@litt/agent-core tests::spawn error ${clean(e.message)}`);
+      resolve(1);
+    });
+    child.on("close", (status, signal) => {
+      const code = status ?? 1;
+      const secs = Math.round((Date.now() - started) / 1000);
+      console.log(`[ci-shard] @litt/agent-core suite exit=${code} signal=${signal ?? "none"} duration=${secs}s`);
+      if (code !== 0) {
+        console.log(`::error title=@litt/agent-core tests::suite failed (exit ${code}); see the @litt/agent-core output above in this step`);
+      }
+      resolve(code);
+    });
+  });
+}
+
 const plan = subShards(shard);
 if (process.env.CI_SHARD_DRY === "1") {
-  console.log(`shard ${shard} -> ${plan.join(", ")} heap=3072 workers=2`);
+  console.log(`shard ${shard} -> ${plan.join(", ")} heap=3072 workers=2${shard === "1/8" ? " + @litt/agent-core suite" : ""}`);
   process.exit(0);
 }
 let exitCode = 0;
+if (shard === "1/8") {
+  const code = await runAgentCoreSuite();
+  if (code !== 0) exitCode = code;
+}
 for (const one of plan) {
   const code = await runShard(one);
   if (code !== 0 && exitCode === 0) exitCode = code;
