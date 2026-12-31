@@ -48,8 +48,8 @@ describe("projectStatus — consolidated git state", () => {
   it("detects git repo and branch correctly", async () => {
     const result = await projectStatus(SHELL, REPO_ROOT);
     assert.equal(result.isGitRepo, true);
-    assert.ok(result.branch !== null, "should have a branch name");
-    // Branch should match `git branch --show-current`
+    // Branch should match `git branch --show-current` — which is empty
+    // on a detached HEAD (the CI PR checkout), where branch is null.
     const { execFileSync } = await import("node:child_process");
     const currentBranch = execFileSync("git", ["branch", "--show-current"], {
       cwd: REPO_ROOT, encoding: "utf8"

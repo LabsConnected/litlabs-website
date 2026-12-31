@@ -1188,6 +1188,21 @@ function normalizeToolPathArg(
   if (trimmed !== raw && trimmed === "") return ".";
   if (PROJECT_ROOT_PATH_ALIASES.has(trimmed.toLowerCase())) return ".";
   if (cwd && /^[a-z]:[\\/]|^\\\\|^\//i.test(trimmed)) {
+    // Windows-shaped cwd + path must be compared with win32 semantics
+    // even when this code runs on POSIX (the CLI's cwd is C:\... while
+    // CI and other hosts are Linux): POSIX path.resolve treats
+    // "C:\repo" as a relative directory name, so an in-root absolute
+    // never relativized. The result is re-joined with the host
+    // separator, matching what the tools expect on either platform.
+    const isWindowsPath = (p: string) => /^[a-z]:[\\/]|^\\\\/i.test(p);
+    if (isWindowsPath(cwd) && isWindowsPath(trimmed)) {
+      const rel = path.win32.relative(path.win32.resolve(cwd), path.win32.resolve(trimmed));
+      if (rel && !rel.startsWith("..") && !path.win32.isAbsolute(rel)) {
+        return rel.split(path.win32.sep).join(path.sep);
+      }
+      if (rel === "") return ".";
+      return null;
+    }
     const rel = path.relative(path.resolve(cwd), path.resolve(trimmed));
     if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) return rel;
     if (rel === "") return ".";
@@ -1342,7 +1357,28 @@ export function normalizeToolCallArgs(
     } catch { /* not JSON — leave the original input for validation to reject */ }
   }
   const unwrapped = unwrapNestedInputs(recovered as Record<string, unknown>);
-  if (!def) return { inputs: unwrapped, renames: [], changed: unwrapped !== inputs };
+  if (!def) {
+    // No schema to map positionals against (unknown tool, or a
+    // platform-gated tool absent from this registry — e.g. the Windows
+    // system.* tools on Linux). The two schema-free array shapes still
+    // recover exactly as coercePositionalArgs handles them below:
+    // `[]` is "no arguments" and `[{...}]` is one wrapped named-args
+    // object. Anything else passes through for validation/unknown-tool
+    // handling to reject as before.
+    if (Array.isArray(unwrapped) && unwrapped.length === 0) {
+      return { inputs: {}, renames: [], changed: true };
+    }
+    if (
+      Array.isArray(unwrapped) &&
+      unwrapped.length === 1 &&
+      typeof unwrapped[0] === "object" &&
+      unwrapped[0] !== null &&
+      !Array.isArray(unwrapped[0])
+    ) {
+      return { inputs: unwrapped[0] as Record<string, unknown>, renames: [], changed: true };
+    }
+    return { inputs: unwrapped, renames: [], changed: unwrapped !== inputs };
+  }
     const props = (def.inputSchema?.properties ?? {}) as Record<string, { type?: string }>;
   const required = (def.inputSchema?.required ?? []) as string[];
   // Positional array → named args, in schema declaration order.
