@@ -19,6 +19,12 @@ vi.mock("@/lib/terminal-config", () => ({
   requireTerminalBaseUrl: vi.fn(() => "https://terminal.test"),
   terminalNotConfiguredResponse: vi.fn(() => null),
 }));
+vi.mock("@/lib/studio/www-static-workspace", () => ({
+  isWwwStaticWorkspaceId: vi.fn((id: string | null | undefined) =>
+    typeof id === "string" && id.startsWith("www-static-")),
+  listWwwStaticFiles: vi.fn(),
+  readWwwStaticFile: vi.fn(),
+}));
 vi.mock("@/lib/studio/workspace-recovery", () => ({
   ensureWorkspaceAlive: vi.fn(),
   reprepareWorkspace: vi.fn(),
@@ -28,6 +34,7 @@ vi.mock("@/lib/studio/workspace-recovery", () => ({
 import { auth } from "@/lib/auth";
 import { verifyProjectWorkspace } from "@/lib/projects/project-repository";
 import { ensureWorkspaceAlive } from "@/lib/studio/workspace-recovery";
+import { listWwwStaticFiles, readWwwStaticFile } from "@/lib/studio/www-static-workspace";
 
 const authMock = vi.mocked(auth);
 const verifyMock = vi.mocked(verifyProjectWorkspace);
@@ -207,6 +214,42 @@ describe("studio-projects export route", () => {
     vi.stubGlobal("fetch", vi.fn(async () => listResponse([])));
     const res = await GET(new Request("http://x/export") as never, makeParams());
     expect(res.status).toBe(409);
+    vi.unstubAllGlobals();
+  });
+
+  it("pilot 2026-12-30: exports a www-static project from the project_files store, not the terminal", async () => {
+    verifyMock.mockResolvedValue({
+      project: { id: "proj-1", name: "Pilot Bakery" } as never,
+      workspaceId: "www-static-proj-1",
+      workspaceRoot: "www-static/proj-1",
+    });
+    vi.mocked(listWwwStaticFiles).mockImplementation(async (_id: string, dir: string) => ({
+      workspaceId: "www-static-proj-1",
+      entries: dir === "."
+        ? [{ name: "index.html", type: "file" }, { name: "images", type: "folder" }]
+        : [{ name: "hero.txt", type: "file" }],
+    }));
+    vi.mocked(readWwwStaticFile).mockImplementation(async (_id: string, path: string) => {
+      const content = path === "index.html"
+        ? "<h1>Edited pilot headline 20261231035054</h1>"
+        : "hero-bytes";
+      return {
+        content: Buffer.from(content).toString("base64"),
+        size: content.length,
+        encoding: "base64",
+        workspaceId: "www-static-proj-1",
+      };
+    });
+    const fetchMock = vi.fn(async () => new Response("workspace not found", { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await GET(new Request("http://x/export") as never, makeParams());
+    expect(res.status).toBe(200);
+    const entries = unzip(Buffer.from(await res.arrayBuffer()));
+    expect(entries.get("index.html")?.toString()).toContain("Edited pilot headline");
+    expect(entries.get("images/hero.txt")?.toString()).toBe("hero-bytes");
+    // The terminal never held this workspace — export must not ask it.
+    expect(fetchMock).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
 });

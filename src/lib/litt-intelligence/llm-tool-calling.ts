@@ -30,6 +30,7 @@ import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
 import { Agent, fetch as undiciFetch, type Dispatcher } from "undici";
 import { findToolCallMarkup, hasToolCallEnvelope, recoverTextToolCalls, stripEnvelopeMarkup, stripToolCallMarkupText } from "./tool-call-markup";
 import { designFromBrief } from "./brief-design";
+import { extractExactHeroHeadline } from "./headline-edit";
 import {
   sectionsFromBrief,
   refusedSectionsFromBrief,
@@ -2507,7 +2508,12 @@ export function deterministicComposeResponse(
         accentHue: briefDesign.accentHue ?? 210,
         hero: {
           variant: "split",
-          heading: dog && town ? "Gentle Grooming & Spa for Spring Lake Dogs" : title,
+          // Exact copy the brief demanded wins over every template
+          // heading (pilot 2026-12-30: "hero headline must be
+          // exactly: Fresh pilot bread …" shipped the generic
+          // template instead).
+          heading: extractExactHeroHeadline(lastUser) ??
+            (dog && town ? "Gentle Grooming & Spa for Spring Lake Dogs" : title),
           subheading: bookingRefused
             ? (dog ? "Baths, full grooms, puppy first visits, and nail care." : "Quality service and clear prices.")
             : dog ? "Baths, full grooms, puppy first visits, and nail care — book a visit today." : "Quality service, clear prices, easy booking.",

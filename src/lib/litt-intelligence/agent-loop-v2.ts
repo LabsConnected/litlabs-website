@@ -52,6 +52,7 @@ import { checkDesignContract, designContractDiagnostics, designContractFailureMe
 import { checkImageTopics, imageTopicDiagnostics, imageTopicFailureMessage } from "./image-topic-check";
 import {
   applyHeadlineCompletion,
+  extractExactHeroHeadline,
   extractHeadlineEditRequest,
   headlineEditFailureMessage,
   headlineVerifiedNote,
@@ -5102,6 +5103,33 @@ async function runPreApprovalWriteValidation(
         : Object.fromEntries(
             Object.entries(toolCall.inputs).filter(([k]) => k !== "path" && k !== "projectId" && k !== "allowOverwrite" && k !== "pack"),
           );
+    // Exact hero copy the brief demanded is stamped into the plan
+    // before repair/validation (pilot 2026-12-30): a model plan —
+    // like the deterministic template before it — could ship a
+    // generic heading while the brief said "hero headline must be
+    // exactly: …". The user's words are authoritative; repair only
+    // fills an empty heading, so the stamp survives it, and the
+    // approval card freezes exactly what will execute.
+    const exactHeroHeadline = extractExactHeroHeadline(
+      lastUserRequestText(llmMessages) ?? "",
+    );
+    if (
+      exactHeroHeadline &&
+      planInput && typeof planInput === "object" && !Array.isArray(planInput)
+    ) {
+      const plan = planInput as Record<string, unknown>;
+      const hero = plan.hero && typeof plan.hero === "object" && !Array.isArray(plan.hero)
+        ? plan.hero as Record<string, unknown>
+        : {};
+      if (hero.heading !== exactHeroHeadline) {
+        plan.hero = { ...hero, heading: exactHeroHeadline };
+        if (toolCall.inputs.plan !== undefined) {
+          toolCall.inputs = { ...toolCall.inputs, plan: planInput };
+        } else {
+          toolCall.inputs = { ...toolCall.inputs, ...plan };
+        }
+      }
+    }
     // Topic packs (§4.3.3): validate against the pack as well.
     // The explicit tool argument wins; otherwise the run's
     // selected pack applies. Checklist-only (Next.js) runs skip
@@ -5263,10 +5291,18 @@ async function runPreApprovalWriteValidation(
   // cancelReason — customer text carries no internal detail, R7).
   if (attemptExhausted || budgetExhausted) {
     if (toolCall.toolId === "apply_patch") {
+      // Settlement truth (pilot 2026-12-30): when an earlier write
+      // in this run already landed, a later bounced patch must not
+      // report "no mutation" over a page that visibly changed.
+      const landed = toolCallLog.some((t) => t.success && t.mutating);
       return {
         kind: "stop",
-        cancelReason: "The model repeated an unsafe patch after the file was re-read; no mutation was executed",
-        finalText: "I could not safely apply that change after re-reading the current file. No mutation was executed.",
+        cancelReason: landed
+          ? "The model repeated an unsafe patch after the file was re-read; an earlier mutation in this run already landed and is preserved"
+          : "The model repeated an unsafe patch after the file was re-read; no mutation was executed",
+        finalText: landed
+          ? "Your change already landed and is preserved in the preview — a follow-up patch step did not pass validation, so I stopped there rather than risk the page. Take a look, and ask me to continue from there."
+          : "I could not safely apply that change after re-reading the current file. No mutation was executed.",
       };
     }
     const recoveryPath = writeRecoveryPath(toolCall.inputs);
