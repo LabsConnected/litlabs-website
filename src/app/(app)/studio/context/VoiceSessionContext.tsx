@@ -1613,17 +1613,11 @@ export function VoiceSessionProvider({
         }
       };
 
-      // Spoken register, computed locally: short replies as-is, long
-      // replies speak their first sentences (no paid summary call).
       const agentId = useVoiceStore.getState().activeAgent;
       // Larry 2026-12-31: speak the FULL answer, then listen again.
-      // Chunking below handles long replies; no truncation sign-off.
+      // Chunking below handles long replies. No truncation, so no
+      // "The rest is on your screen." sign-off — it would be false.
       const spokenText = sanitized;
-      // When most of a long reply stays on screen, the spoken form
-      // ends with a spoken sign-off so the ending is unmistakably
-      // deliberate. Without it, the reply simply stopped after its
-      // first sentences and the mic reopened — which is exactly
-      // what "it's cutting off" sounded like (Larry, 2026-12-21).
       const chunks = chunkForSpeech(spokenText);
       if (chunks.length === 0) {
         finishSpeaking();
