@@ -25,11 +25,9 @@ import { persistVoicePresetSelection, storedVoicePreset, voicePresetById, VOICE_
 import { normalizeTranscriptForDedup } from "@/features/voice/lib/turn-detection";
 import { speakVoicePreset, stopEdgeVoice } from "@/features/voice/lib/edge-voice-client";
 import { VoiceSettingsPanel } from "@/features/voice/components/VoiceSettingsPanel";
-import { VoiceOrbPanel, VoiceMiniOrb } from "./VoiceOrbPanel";
+import { VoiceBar, RootsWaveform } from "./VoiceOrbPanel";
 import { useOrbSurface } from "@/features/voice/lib/orb-surface-store";
 import { useWelcomeOrbMounted } from "@/features/voice/lib/orb-element-claim";
-import { LittVoiceOrb } from "@/features/voice/components/LittVoiceOrb";
-import { useSpeakingAnalyser } from "@/features/voice/lib/use-speaking-analyser";
 import ComposerStatusHeader from "./ComposerStatusHeader";
 import { deriveComposerStatus } from "../lib/composer-status";
 import { useExecutionStore } from "../stores/useExecutionStore";
@@ -306,7 +304,6 @@ export default function CommandComposer({
   // mini orb while the session keeps running.
   const { surface: orbSurface, isOwner: isOrbOwner, setSurface: setOrbSurface } = useOrbSurface();
   const orbUiOpen = orbSurface !== "closed";
-  const orbHidden = orbSurface === "mini";
   // Voice Settings is one panel everywhere (approved architecture):
   // the chat header's More → Voice Settings dispatches
   // "studio:open-voice-settings"; any surface's preset change fires
@@ -1005,7 +1002,6 @@ export default function CommandComposer({
   // back to the glyph disc, so exactly ONE <litt-voice-orb> exists.
   const welcomeOrbMounted = useWelcomeOrbMounted();
   const showButtonOrb = isOrbOwner && orbSurface === "closed" && !welcomeOrbMounted;
-  const speakingAnalyser = useSpeakingAnalyser(voiceOutputState === "speaking");
   const buttonOrbState = isMuted
     ? "muted"
     : voiceState === "assistant_speaking" || voiceOutputState === "speaking"
@@ -1181,17 +1177,8 @@ export default function CommandComposer({
           the surface OWNER renders it (orb-surface store): with two
           composer instances mounted, the other renders no orb at
           all, so a second <litt-voice-orb> can never appear. */}
-      {isOrbOwner && orbUiOpen && !orbHidden && (
-        <VoiceOrbPanel
-          onHide={() => setOrbSurface("mini")}
-          onClose={() => setOrbSurface("closed")}
-        />
-      )}
-      {isOrbOwner && orbUiOpen && orbHidden && (
-        <VoiceMiniOrb
-          state={isMuted ? "muted" : voiceState === "assistant_speaking" ? "speaking" : voiceState === "processing" || voiceState === "sending" ? "thinking" : voiceState === "listening" || voiceState === "user_speaking" ? "listening" : "idle"}
-          onRestore={() => setOrbSurface("panel")}
-        />
+      {isOrbOwner && orbUiOpen && (
+        <VoiceBar onClose={() => setOrbSurface("closed")} />
       )}
 
       {/* Composer — Floating Glass A (Larry, 2026-12-18 pick;
@@ -1599,10 +1586,10 @@ export default function CommandComposer({
         <button
           type="button"
           onClick={() => {
-            if (orbUiOpen) setOrbSurface(orbHidden ? "panel" : "mini");
+            if (orbUiOpen) setOrbSurface("closed");
             else openOrb();
           }}
-          data-testid="composer-voice-orb"
+          data-testid="composer-voice-bar-button"
           className={`pointer-events-auto relative flex shrink-0 touch-manipulation items-center justify-center rounded-full transition-all ${
             showButtonOrb
               ? compact
@@ -1615,7 +1602,7 @@ export default function CommandComposer({
               ? "0 0 0 2px rgba(168,85,247,0.45)"
               : undefined,
           }}
-          aria-label={conversationMode ? "Voice conversation is on — show or hide the voice orb" : "Start voice conversation"}
+          aria-label={conversationMode ? "Voice conversation is on — show the voice bar" : "Start voice conversation"}
           title={
             voiceAvailable
               ? "Start voice conversation — talk, pause, LiTT answers aloud"
@@ -1623,12 +1610,8 @@ export default function CommandComposer({
           }
         >
           {showButtonOrb ? (
-            <span aria-hidden className="pointer-events-none block">
-              <LittVoiceOrb
-                state={buttonOrbState}
-                analyser={speakingAnalyser}
-                size={compact ? 56 : 60}
-              />
+            <span aria-hidden className="pointer-events-none block w-12">
+              <RootsWaveform state={buttonOrbState} level={micLevel} />
             </span>
           ) : (
             <span

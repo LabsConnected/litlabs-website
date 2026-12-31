@@ -24,7 +24,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useUser } from "@clerk/nextjs";
 import { ArrowRight, Globe, LayoutGrid, MessagesSquare, Video, AudioLines, ImageIcon } from "lucide-react";
-import { LittVoiceOrb } from "@/features/voice/components/LittVoiceOrb";
+import { RootsWaveform } from "./VoiceOrbPanel";
 import { setWelcomeOrbMounted } from "@/features/voice/lib/orb-element-claim";
 import type { FirstMissionActionId } from "../lib/first-mission-launchpad";
 
@@ -94,7 +94,7 @@ export default function StudioWelcome({ onQuickAction, onJustChat }: StudioWelco
       className="flex min-h-full flex-col items-center justify-center px-4 py-10 text-center"
       data-testid="studio-welcome"
     >
-      <LittVoiceOrb state="idle" size={140} />
+      <div className="w-56 max-w-full"><RootsWaveform state="idle" /></div>
       <h1
         className="mt-5 text-[22px] font-black leading-tight"
         style={{ color: "var(--text-main, var(--text-primary))" }}
