@@ -5,7 +5,8 @@
  * Pixel-7-class mobile context:
  *
  *   sign-in (Clerk sign_in_token redeemed on BASE's /sign-in page)
- *   → Studio → mobile LiTT sheet → real build request
+ *   → Studio → mobile chat (chat-first: plain entry is chat only,
+ *     Board/Preview opens on demand) → real build request
  *   → SSE stream capture (tool_execution, preview, deploy events)
  *   → live preview iframe verification (CSP frame-src / XFO proof)
  *   → keyboard-shrink composer survival
@@ -36,6 +37,7 @@ import { mkdirSync, writeFileSync, readFileSync, existsSync } from "fs";
 import path from "path";
 import { resolveAcceptanceUserId } from "./acceptance-user.mjs";
 import { exitCodeForVerdict } from "./verdict-exit.mjs";
+import { ensureMobileChatVisible, openMobileBoardPreview } from "./mobile-chat-surface.mjs";
 
 // ─── Config ────────────────────────────────────────────────────
 const BASE = (process.env.LITT_PROD_BASE_URL || "https://www.litlabs.net").replace(/\/$/, "");
@@ -139,33 +141,13 @@ async function dismissCookieConsent(page) {
   }
 }
 
-// Re-open the LiTT mobile sheet — it is a transient surface that does
-// not (and should not) persist across hard refreshes or history nav.
-async function openMobileSheet(page) {
-  const sheet = page.getByTestId("litt-mobile-sheet");
-  if (await sheet.isVisible().catch(() => false)) return;
-  // Full-screen tool surfaces (including Static View) hide the floating
-  // trigger by design. Return through the visible mobile navigation control.
-  const backToChat = page.getByTestId("mobile-back-to-chat");
-  if (await backToChat.isVisible().catch(() => false)) {
-    await backToChat.click();
-    await sheet.waitFor({ state: "visible", timeout: 15_000 });
-    return;
-  }
-  // The Developer Tools drawer intentionally owns the mobile surface while
-  // open. Close it through the same visible control a user would use before
-  // reopening LiTT; do not change product visibility rules for this harness.
-  const dockClose = page.getByTestId("dock-close");
-  if (await dockClose.isVisible().catch(() => false)) {
-    await dockClose.click();
-    await page.waitForTimeout(250);
-  }
-  // chat-first layout: whenever the sheet is closed the top bar renders
-  // Back to chat (handled above). If neither is visible the entry default
-  // may still be hydrating — wait for the sheet rather than clicking a
-  // control that no longer exists.
-  await sheet.waitFor({ state: "visible", timeout: 20_000 });
-}
+// Mobile chat surface: plain entry is chat only (hybrid shell chat
+// column + composer, Board pull-up tab standing by). The retired
+// classic-layout litt-mobile-sheet never mounts in the studio
+// destination, so this vehicle must not wait for it — that mismatch
+// was the 2026-12-30 golden 0/10. ensureMobileChatVisible /
+// openMobileBoardPreview (mobile-chat-surface.mjs) drive the current
+// surface and return through the Board's Back to chat when needed.
 
 // ─── Clerk sign-in token ───────────────────────────────────────
 // Returns the raw ticket token (not the magic-link URL). The magic link
@@ -433,31 +415,37 @@ async function main() {
     step("studio_load", studioResp?.status() === 200, `HTTP ${studioResp?.status()}`);
     await page.waitForTimeout(6000);
     const shellVisible = await page.locator(".studio-shell").isVisible().catch(() => false);
-    // The mobile nav affordance is the LiTT sheet itself OR the slim top
-    // bar's Back to chat (rendered whenever a tool surface owns the
-    // viewport). The retired litt-mobile-trigger FAB no longer exists —
-    // the 2026-11-19 chat-first layout auto-opens the sheet on fresh chat
-    // entries and routes closed states through mobile-back-to-chat.
-    // Both mount behind hydration — poll briefly rather than sampling once.
-    let sheetVisible = false;
-    let backToChatVisible = false;
+    // Plain mobile entry (chat-first ruling): chat column + composer +
+    // slim top bar + Board pull-up tab, Board region hidden, and NO
+    // classic litt-mobile-sheet (it only mounts when the hybrid shell
+    // is inactive, which never happens in the studio destination).
+    // All mount behind hydration — poll briefly rather than sampling once.
+    let chatColumnVisible = false;
+    let composerVisible = false;
     let topbarVisible = false;
-    for (let i = 0; i < 20 && !sheetVisible && !backToChatVisible; i++) {
-      sheetVisible = await page.getByTestId("litt-mobile-sheet").isVisible().catch(() => false);
-      backToChatVisible = await page.getByTestId("mobile-back-to-chat").isVisible().catch(() => false);
+    let boardPullupVisible = false;
+    let sheetVisible = false;
+    for (let i = 0; i < 20 && !(chatColumnVisible && composerVisible && topbarVisible); i++) {
+      chatColumnVisible = await page.getByTestId("studio-hybrid-chat-column").isVisible().catch(() => false);
+      composerVisible = await page.getByTestId("studio-command-input").isVisible().catch(() => false);
       topbarVisible = await page.getByTestId("mobile-studio-topbar").isVisible().catch(() => false);
-      if (!sheetVisible && !backToChatVisible) await page.waitForTimeout(2000);
+      boardPullupVisible = await page.getByTestId("studio-hybrid-board-pullup").isVisible().catch(() => false);
+      sheetVisible = await page.getByTestId("litt-mobile-sheet").isVisible().catch(() => false);
+      if (!(chatColumnVisible && composerVisible && topbarVisible)) await page.waitForTimeout(2000);
     }
-    step("studio_shell", shellVisible && (sheetVisible || backToChatVisible || topbarVisible),
-      `shell=${shellVisible} sheet=${sheetVisible} backToChat=${backToChatVisible} topbar=${topbarVisible}`);
+    step("studio_shell",
+      shellVisible && chatColumnVisible && composerVisible && topbarVisible && boardPullupVisible && !sheetVisible,
+      `shell=${shellVisible} chatColumn=${chatColumnVisible} composer=${composerVisible} topbar=${topbarVisible} boardPullup=${boardPullupVisible} legacySheet=${sheetVisible}`);
     await shot(page, "02-studio-mobile");
 
-    // ── Step 3: open LiTT mobile sheet, composer usable ──
+    // ── Step 3: mobile chat front, composer usable ──
+    // Plain entry already lands on chat; the helper only intervenes
+    // if a Board/tool surface is covering it.
     await dismissCookieConsent(page);
-    await openMobileSheet(page);
+    const chatSurface = await ensureMobileChatVisible(page);
     const composer = page.getByTestId("studio-command-input");
     await composer.waitFor({ state: "visible", timeout: 15_000 });
-    step("mobile_sheet_open", true);
+    step("mobile_sheet_open", true, `chat surface via ${chatSurface}`);
     await shot(page, "03-sheet-open");
 
     // ── Step 4: keyboard-open geometry (simulated shrink) ──
@@ -467,7 +455,8 @@ async function main() {
     await page.waitForTimeout(800);
     const kb = await page.evaluate(() => {
       const r = (el) => el ? el.getBoundingClientRect() : null;
-      const sheet = document.querySelector('[data-testid="litt-mobile-sheet"]');
+      const sheet = document.querySelector('[data-testid="studio-hybrid-chat-column"]')
+        ?? document.querySelector('[data-testid="litt-mobile-sheet"]');
       const comp = document.querySelector('[data-testid="studio-command-composer"]');
       const input = document.querySelector('[data-testid="studio-command-input"]');
       const send = document.querySelector('[data-testid="studio-send-button"]');
@@ -512,7 +501,7 @@ async function main() {
         }
       }
       // Surface live progress in the meantime
-      const sheetText = await page.getByTestId("litt-mobile-sheet").innerText().catch(() => "");
+      const sheetText = await page.getByTestId("studio-hybrid-chat-column").innerText({ timeout: 1000 }).catch(() => "");
       if (sheetText) process.stdout.write(".");
     }
     console.log("");
@@ -602,7 +591,12 @@ async function main() {
     await shot(page, "06-after-build");
 
     // ── Step 6: live preview verification ──
-    // The StudioPreviewPanel polls /preview independently; wait for iframe.
+    // Board opens on demand on the phone: pull the Board sheet up and
+    // select Preview the way a user does, then wait for the iframe.
+    // (The panel polls /preview independently once mounted.)
+    await dismissCookieConsent(page);
+    const previewSurface = await openMobileBoardPreview(page).catch(() => "unavailable");
+    verdict.notes.push(`preview surface via ${previewSurface}`);
     const iframe = page.getByTestId("preview-iframe");
     let iframeSrc = null;
     const iframeDeadline = Date.now() + 3 * 60 * 1000;
@@ -997,36 +991,36 @@ async function main() {
     // the surface never returns to Chat — rather than requiring the flip to
     // land before this script's own status poll.
     //
-    // After the refresh/goBack the transient LiTT sheet is closed (correct),
-    // and the cookie-consent dialog may have re-rendered over the trigger —
-    // both observed in the 2026-09-16 run. Dismiss + re-open, then assert.
+    // After the refresh/goBack a plain load lands back on chat (Board
+    // down), and the cookie-consent dialog may have re-rendered over
+    // the composer. Dismiss + ensure chat is front, then assert.
     await page.setViewportSize(KEYBOARD_VIEWPORT);
     await dismissCookieConsent(page);
     const commandInput = page.getByTestId("studio-command-input");
     let stillUsable = false;
-    let sheetUp = false;
+    let chatUp = false;
+    let chatReturn = null;
     const usableDeadline = Date.now() + 15_000;
     while (Date.now() < usableDeadline) {
-      sheetUp = await page.getByTestId("litt-mobile-sheet").isVisible().catch(() => false);
-      if (!sheetUp) {
-        await openMobileSheet(page).catch(() => {});
-        sheetUp = await page.getByTestId("litt-mobile-sheet").isVisible().catch(() => false);
-      }
+      // Board may still be up from the preview step — return through
+      // its Back to chat; plain chat needs no intervention.
+      chatReturn = await ensureMobileChatVisible(page, { timeout: 5_000 }).catch(() => null);
+      chatUp = chatReturn !== null;
       stillUsable = await commandInput.isVisible().catch(() => false);
-      if (stillUsable && sheetUp) break;
+      if (stillUsable && chatUp) break;
       await page.waitForTimeout(500);
     }
     if (stillUsable) {
       await commandInput.focus().catch(() => {});
     }
-    step("post_build_keyboard_usable", stillUsable && sheetUp, `input=${stillUsable} sheet=${sheetUp}`);
+    step("post_build_keyboard_usable", stillUsable && chatUp, `input=${stillUsable} chat=${chatUp} via=${chatReturn}`);
     await shot(page, "08-post-build-keyboard");
 
     // Finish the mobile acceptance contract with an actual follow-up sent
     // through the reopened composer. The follow-up must mutate the existing
     // project, so this gate proves the complete edit path rather than only
     // proving that the messages POST returned 200.
-    if (stillUsable && sheetUp) {
+    if (stillUsable && chatUp) {
       const followUpMarker = "Golden Acceptance follow-up verified";
       const followUp = `Update the existing Ember Roast site footer to include exactly: ${followUpMarker}. Keep the rest of the site unchanged and save the edit to index.html.`;
       await commandInput.fill(followUp);
