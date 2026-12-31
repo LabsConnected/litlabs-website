@@ -33,10 +33,12 @@ describe("final-acceptance-golden workflow secret wiring", () => {
       path.resolve(__dirname, "../scripts/final-acceptance/prod-mobile-golden.mjs"),
       "utf-8",
     );
-    // Whichever gated tool the run paused on (project.deploy, or a mutation
-    // gate like image.generate) is approved before the iframe wait so the
-    // resumed run progresses while preview recovery is exercised.
-    const approvalPost = script.indexOf("firstApprovalResponse = await page.request.post");
+    // Whichever gated tool the run paused on (site.compose, project.deploy,
+    // or a mutation gate like image.generate) is approved through the
+    // approval chain before the iframe wait so the resumed run progresses
+    // while preview recovery is exercised. The chain runs regardless of
+    // the deploy leg (2026-12-31 golden 0/10 regression).
+    const approvalPost = script.indexOf("approvalChain = await driveApprovalChain({");
     const previewPolling = script.indexOf("const iframe = page.getByTestId(\"preview-iframe\")");
     expect(approvalPost).toBeGreaterThan(-1);
     expect(previewPolling).toBeGreaterThan(-1);
@@ -108,3 +110,4 @@ describe("resolveAcceptanceUserId CI guard", () => {
     );
   });
 });
+
