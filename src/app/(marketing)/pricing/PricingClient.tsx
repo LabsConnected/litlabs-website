@@ -378,7 +378,7 @@ export default function PricingClient() {
             <h2>Simple plans. Real limits. No billing tricks.</h2>
           </div>
           <p>
-            Beta pricing stays lower during the beta period. Cancel anytime — your work and LiTTBits are always yours. Every plan gives you a live preview link. Creator Lite and up publish your site to a real address on litlabs.net. Custom domains are coming soon.
+            Beta pricing stays lower during the beta period. Cancel anytime — your work stays yours; monthly LiTTBits expire at the end of each billing cycle. Every plan gives you a live preview link. Creator Lite and up publish your site to a real address on litlabs.net. Custom domains are coming soon.
           </p>
         </div>
 
@@ -411,28 +411,22 @@ export default function PricingClient() {
         <div className={styles.trustGrid}>
           {[
             {
-              name: "Digital Starter — $50 one-time",
-              copy: "One-page site that says who you are, what you do, and how to reach you. Copy included.",
-              cta: "Get the Digital Starter",
-              href: "https://buy.stripe.com/6oU14obQqgDg4S31zLcIE01",
+              name: "Starter Site — $100 one-time",
+              copy: "One mobile-friendly page, business information, a contact button or form, and two rounds of changes.",
+              cta: "Ask about Starter Site",
+              href: "mailto:support@litlabs.net?subject=Starter%20Site",
             },
             {
-              name: "Website — $150",
-              copy: "Full small-business site with an estimate/contact form. $75 to start, $75 at launch — you see a live preview before the second half is due.",
-              cta: "Get the Website",
-              href: "https://buy.stripe.com/7sY14o5s21Imacn2DPcIE02",
+              name: "Business Website — $200 one-time",
+              copy: "Up to five pages, a contact or estimate form, photo gallery, basic SEO, and two rounds of changes. $100 to start, $100 before launch.",
+              cta: "Ask about Business Website",
+              href: "mailto:support@litlabs.net?subject=Business%20Website",
             },
             {
               name: "Website Care — $20/month, optional",
-              copy: "Edits, updates, and hosting handled. Email us what to change at support@litlabs.net. Cancel anytime.",
+              copy: "Hosting management and up to 30 minutes of small updates per month. Cancel anytime.",
               cta: "Add Website Care",
               href: "https://buy.stripe.com/bJe00kcUu4Uybgr1zLcIE03",
-            },
-            {
-              name: "Done-For-You — $400 one-time",
-              copy: "The full build, hands-off, launched for you — design, copy, build, and launch, live in 3 days.",
-              cta: "Book my build",
-              href: "https://buy.stripe.com/4gM14o3jUev8acn0vHcIE04",
             },
           ].map((item) => (
             <article key={item.name} className={styles.trustCard}>
