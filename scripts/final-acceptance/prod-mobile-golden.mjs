@@ -38,6 +38,7 @@ import path from "path";
 import { resolveAcceptanceUserId } from "./acceptance-user.mjs";
 import { exitCodeForVerdict } from "./verdict-exit.mjs";
 import { ensureMobileChatVisible, openMobileBoardPreview } from "./mobile-chat-surface.mjs";
+import { driveApprovalChain, DEPLOY_TOOL_IDS } from "./approval-chain.mjs";
 
 // ─── Config ────────────────────────────────────────────────────
 const BASE = (process.env.LITT_PROD_BASE_URL || "https://www.litlabs.net").replace(/\/$/, "");
@@ -535,29 +536,20 @@ async function main() {
         ? responseShapeEvents.map((e) => `${e.provider}/${e.model} toolCalls=${e.toolCalls.length}`).join("; ")
         : "no redacted provider response-shape event was streamed");
 
-    // Resolve the first paused run as soon as the event is available —
-    // whichever gated tool the run stopped on. Preview is independent from
-    // the approval chain, but waiting through its recovery budget before
-    // approving can consume the server approval TTL and turn a valid pause
-    // into a misleading expiry failure.
+    // The approval chain is driven below, immediately after the
+    // stream settles and BEFORE preview verification — whether or
+    // not the deploy leg is requested. A fresh build pauses on
+    // site.compose; files/preview only exist after that approval
+    // resumes. Gating the chain on DEPLOY_REQUESTED was the
+    // 2026-12-31 golden 0/10 (deploy leg off on staging): the
+    // vehicle never approved the build, then failed every
+    // downstream check. See approval-chain.mjs.
     const approvalEvents = events.filter((e) => e.type === "pending_approval");
     const firstPause = approvalEvents[0] ?? null;
     let deployResult = events.find((e) => e.type === "deploy_result");
     const deployVerify = events.find((e) => e.type === "deploy_verify");
     let productionUrl = deployResult?.productionUrl || deployVerify?.url || null;
     const convId = (messagesApiSeen?.url ?? "").match(/conversations\/([^/]+)\/messages/)?.[1];
-    let firstApprovalResponse = null;
-    let firstApprovalBody = null;
-    if (DEPLOY_REQUESTED && firstPause?.pausedRunId && convId) {
-      firstApprovalResponse = await page.request.post(
-        `${BASE}/api/studio/conversations/${convId}/approvals/${firstPause.pausedRunId}`,
-        { data: { decision: "approved" }, timeout: 30_000 },
-      ).catch(() => null);
-      firstApprovalBody = firstApprovalResponse
-        ? await firstApprovalResponse.json().catch(() => null)
-        : null;
-      writeFileSync(path.join(ARTIFACT_DIR, "first-approval-response.json"), JSON.stringify(firstApprovalBody, null, 2));
-    }
 
     const previewResult = events.find((e) => e.type === "preview_result");
     const previewStart = events.find((e) => e.type === "preview_start");
@@ -589,6 +581,67 @@ async function main() {
     step("no_tool_markup_in_transcript", markupHit === null,
       markupHit ? `leaked protocol token ${JSON.stringify(markupHit)}` : "no raw markup in streamed text");
     await shot(page, "06-after-build");
+
+    // ── Step 5.5: drive the approval chain like the user's taps ──
+    // Runs before preview verification so the resumed build has
+    // landed when the iframe/file checks judge it. Deploy tools are
+    // approved only when the deploy leg was requested; infra
+    // self-deploy tools are refused always (approval-chain.mjs).
+    let approvalChain = { pauseChain: [], hops: 0, chainError: null, deployApprovalMeta: null };
+    if (firstPause?.pausedRunId && convId) {
+      approvalChain = await driveApprovalChain({
+        firstPause,
+        deployRequested: DEPLOY_REQUESTED,
+        postApproval: async (pausedRunId) => {
+          const resp = await page.request.post(
+            `${BASE}/api/studio/conversations/${convId}/approvals/${pausedRunId}`,
+            { data: { decision: "approved" }, timeout: 30_000 },
+          ).catch(() => null);
+          if (!resp) return null;
+          return { status: resp.status(), body: await resp.json().catch(() => null) };
+        },
+        getApprovalStatus: async (pausedRunId) => {
+          const resp = await page.request.get(
+            `${BASE}/api/studio/conversations/${convId}/approvals/${pausedRunId}`,
+            { timeout: 15_000 },
+          ).catch(() => null);
+          if (!resp) return null;
+          return { ok: resp.ok(), body: await resp.json().catch(() => null) };
+        },
+        wait: (ms) => page.waitForTimeout(ms),
+        onNote: (message) => verdict.notes.push(message),
+        onHop: ({ pause, approvalBody, runResult }) => {
+          if (DEPLOY_TOOL_IDS.has(pause.toolId)) {
+            writeFileSync(path.join(ARTIFACT_DIR, "deploy-approval-response.json"), JSON.stringify(approvalBody, null, 2));
+          }
+          const deployCall = (runResult?.toolCalls ?? []).find((c) => DEPLOY_TOOL_IDS.has(c.toolId));
+          if (deployCall) {
+            // summarizeToolResult JSON-encodes object results; publicUrl may be
+            // truncated at 200 chars, so fall back to constructing the URL from
+            // the deploymentId (both fields sit early in the serialized object).
+            const summary = String(deployCall.summary ?? "");
+            productionUrl = productionUrl
+              ?? summary.match(/"publicUrl":"(https?:\/\/[^"]+)"/)?.[1]
+              ?? (() => { const id = summary.match(/"deploymentId":"([^"]+)"/)?.[1]; return id ? `${BASE}/sites/${id}/` : null; })()
+              ?? summary.match(/https?:\/\/[^\s"'\\]+\/sites\/[^\s"'\\]+/)?.[0]
+              ?? null;
+            deployResult = deployResult ?? {
+              success: deployCall.success === true && !!productionUrl && /"status":"ready"/.test(summary),
+              productionUrl,
+              error: String(summary).slice(0, 200),
+            };
+            if (deployCall.toolId !== "project.deploy") {
+              verdict.notes.push(`Deploy executed via station alias ${deployCall.toolId} — registered delegate of project.deploy (same canonical execution path).`);
+            }
+          }
+        },
+      });
+    }
+    step("build_approval_chain",
+      !firstPause || (approvalChain.chainError === null && approvalChain.hops > 0),
+      firstPause
+        ? approvalChain.chainError ?? `approved chain: ${approvalChain.pauseChain.join(" → ")}`
+        : "no approval pause in stream");
 
     // ── Step 6: live preview verification ──
     // Board opens on demand on the phone: pull the Board sheet up and
@@ -670,112 +723,13 @@ async function main() {
     // as interchangeable and auto-approved whichever one paused — on
     // 2026-12-01 the model picked deploy.execute and this harness's blanket
     // approval loop approved it, redeploying real production repeatedly.
-    const DEPLOY_TOOL_IDS = new Set(["project.deploy", "deploy.preview"]);
-    // Infrastructure self-deploy tools: never a legitimate outcome of this
-    // customer-facing journey. The approval loop below refuses to approve
-    // either, rather than silently approving whatever is paused.
-    const INFRA_DEPLOY_TOOL_IDS = new Set(["deploy.execute", "deploy.production"]);
-    // project.deploy is a sensitive action: the run MUST pause for explicit
-    // approval even in AUTO mode. A deployment that executed without a
-    // pending_approval pause would mean the gate was bypassed.
-    //
-    // The run may pause on ANY gated tool before it reaches project.deploy
-    // (e.g. image.generate fired before the first file write). Each resumed
-    // run can pause again — the server persists the follow-up gate as
-    // runResult.pendingApproval.pausedRunId — so the harness drives the
-    // whole chain exactly like a user clicking Approve on each card, then
-    // reads the deploy hop's toolCalls for the deployment outcome.
+    // The chain itself was driven in step 5.5 (before preview
+    // verification, deploy leg or not). This step only asserts the
+    // deploy-specific outcomes when the deploy leg was requested.
     if (DEPLOY_REQUESTED) {
-      const chainDeadline = Date.now() + 15 * 60 * 1000; // covers every hop
-      const pauseChain = approvalEvents.map((e) => e.toolId);
-      let currentPause = firstPause;
-      let pendingResponse = firstApprovalResponse;
-      let pendingBody = firstApprovalBody;
-      let deployApprovalMeta = null;
-      let chainError = null;
-      let hops = 0;
-
-      while (currentPause?.pausedRunId && convId && hops < 8 && Date.now() < chainDeadline) {
-        hops++;
-        if (INFRA_DEPLOY_TOOL_IDS.has(currentPause.toolId)) {
-          chainError = `refusing to approve infrastructure self-deploy tool "${currentPause.toolId}" — this harness must never authorize it (2026-12-01 incident)`;
-          verdict.notes.push(chainError);
-          break;
-        }
-        // Async approval contract: POST returns 202 immediately, then poll
-        // GET for the resumed execution result. This avoids the Cloudflare
-        // 524 timeout that occurred when the approval endpoint synchronously
-        // awaited the full resumed agent loop (deploy + model continuation).
-        const approval = pendingResponse ?? await page.request.post(
-          `${BASE}/api/studio/conversations/${convId}/approvals/${currentPause.pausedRunId}`,
-          { data: { decision: "approved" }, timeout: 30_000 },
-        ).catch(() => null);
-        const approvalBody = pendingBody ?? (approval ? await approval.json().catch(() => null) : null);
-        pendingResponse = null;
-        pendingBody = null;
-        if (DEPLOY_TOOL_IDS.has(currentPause.toolId)) {
-          deployApprovalMeta = { status: approval?.status() ?? null, body: approvalBody };
-          writeFileSync(path.join(ARTIFACT_DIR, "deploy-approval-response.json"), JSON.stringify(approvalBody, null, 2));
-        }
-
-        let runResult = approvalBody?.runResult ?? null;
-        let runError = approvalBody?.runError ?? null;
-        const seedStatus = approvalBody?.runStatus ?? approvalBody?.status ?? "processing";
-        if (!runResult && !runError && seedStatus === "processing") {
-          while (Date.now() < chainDeadline) {
-            await page.waitForTimeout(3000);
-            const statusResp = await page.request.get(
-              `${BASE}/api/studio/conversations/${convId}/approvals/${currentPause.pausedRunId}`,
-              { timeout: 15_000 },
-            ).catch(() => null);
-            if (!statusResp || !statusResp.ok()) continue;
-            const statusBody = await statusResp.json().catch(() => null);
-            if (!statusBody) continue;
-            if (statusBody.runStatus === "completed" && statusBody.runResult) {
-              runResult = statusBody.runResult;
-              break;
-            }
-            if (statusBody.runStatus === "failed") {
-              runError = statusBody.runError ?? "Execution failed";
-              break;
-            }
-            // Still processing — keep polling
-          }
-        }
-
-        const deployCall = (runResult?.toolCalls ?? []).find((c) => DEPLOY_TOOL_IDS.has(c.toolId));
-        if (deployCall) {
-          // summarizeToolResult JSON-encodes object results; publicUrl may be
-          // truncated at 200 chars, so fall back to constructing the URL from
-          // the deploymentId (both fields sit early in the serialized object).
-          const summary = String(deployCall.summary ?? "");
-          productionUrl = productionUrl
-            ?? summary.match(/"publicUrl":"(https?:\/\/[^"]+)"/)?.[1]
-            ?? (() => { const id = summary.match(/"deploymentId":"([^"]+)"/)?.[1]; return id ? `${BASE}/sites/${id}/` : null; })()
-            ?? summary.match(/https?:\/\/[^\s"'\\]+\/sites\/[^\s"'\\]+/)?.[0]
-            ?? null;
-          deployResult = deployResult ?? {
-            success: deployCall.success === true && !!productionUrl && /"status":"ready"/.test(summary),
-            productionUrl,
-            error: String(summary).slice(0, 200),
-          };
-          if (deployCall.toolId !== "project.deploy") {
-            verdict.notes.push(`Deploy executed via station alias ${deployCall.toolId} — registered delegate of project.deploy (same canonical execution path).`);
-          }
-        }
-
-        const nested = runResult?.pendingApproval ?? null;
-        if (nested?.pausedRunId) {
-          currentPause = { toolId: nested.toolId, pausedRunId: nested.pausedRunId, reason: nested.reason };
-          pauseChain.push(nested.toolId);
-          continue;
-        }
-        if (nested && !nested.pausedRunId) {
-          verdict.notes.push(`resumed run paused again on ${nested.toolId} but no pausedRunId was persisted — the gate is unresumable`);
-        }
-        if (runError) chainError = runError;
-        break;
-      }
+      const pauseChain = approvalChain.pauseChain;
+      const deployApprovalMeta = approvalChain.deployApprovalMeta;
+      const chainError = approvalChain.chainError;
 
       const deployGateSeen = pauseChain.some((t) => DEPLOY_TOOL_IDS.has(t));
       step("deploy_approval_gate", deployGateSeen, deployGateSeen
@@ -1129,16 +1083,22 @@ async function main() {
     // Verify the generated site from a real desktop viewport as well. This
     // is deliberately a separate browser page so the mobile composer proof
     // remains independent of responsive reflow.
-    if (verdict.liveDeploymentUrl) {
+    // With the deploy leg off there is no live URL by design — the
+    // desktop proof then judges the generated site at its preview
+    // URL (same authenticated context) instead of failing on the
+    // missing deployment the run never requested.
+    const desktopUrl = verdict.liveDeploymentUrl ||
+      (iframeSrc ? new URL(iframeSrc, BASE).toString() : null);
+    if (desktopUrl) {
       const desktopPage = await context.newPage();
       await desktopPage.setViewportSize({ width: 1440, height: 900 });
-      const desktopResp = await desktopPage.goto(verdict.liveDeploymentUrl, { waitUntil: "domcontentloaded", timeout: 60_000 }).catch(() => null);
+      const desktopResp = await desktopPage.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 60_000 }).catch(() => null);
       const desktopBody = await desktopPage.locator("body").innerText().catch(() => "");
       step("desktop_generated_site", desktopResp?.status() === 200 && /ember roast/i.test(desktopBody),
-        `HTTP ${desktopResp?.status() ?? "unreachable"} body=${desktopBody.length}b`);
+        `HTTP ${desktopResp?.status() ?? "unreachable"} body=${desktopBody.length}b via=${verdict.liveDeploymentUrl ? "live" : "preview"}`);
       await desktopPage.close().catch(() => {});
     } else {
-      step("desktop_generated_site", false, "no live deployment URL to verify");
+      step("desktop_generated_site", false, "no live deployment or preview URL to verify");
     }
 
   } catch (err) {
