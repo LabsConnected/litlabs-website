@@ -327,3 +327,24 @@ describe("2026-12-29 qualification — request fidelity", () => {
     expect(kinds).toContain("services");
   });
 });
+
+describe("pilot 2026-12-30: exact hero headline", () => {
+  it("honors 'hero headline must be exactly: X' instead of the generic template", () => {
+    const brief =
+      'Build a one-page website for a bakery called "Pilot Bakery 20261231035054". ' +
+      "The hero headline must be exactly: Fresh pilot bread 20261231035054. " +
+      "Include a menu section and a contact section. Do not publish.";
+    const res = deterministicComposeResponse([{ role: "user", content: brief }] as never[], tools);
+    const inputs = res?.toolCalls?.[0]?.inputs as { title?: string; hero?: { heading?: string } };
+    expect(inputs?.title).toBe("Pilot Bakery 20261231035054");
+    expect(inputs?.hero?.heading).toBe("Fresh pilot bread 20261231035054");
+  });
+
+  it("honors a quoted exact hero headline", () => {
+    const brief =
+      'Build a website for a bakery called "Crumb Co". The hero headline must be exactly "Warm bread daily". Include a menu.';
+    const res = deterministicComposeResponse([{ role: "user", content: brief }] as never[], tools);
+    const inputs = res?.toolCalls?.[0]?.inputs as { hero?: { heading?: string } };
+    expect(inputs?.hero?.heading).toBe("Warm bread daily");
+  });
+});

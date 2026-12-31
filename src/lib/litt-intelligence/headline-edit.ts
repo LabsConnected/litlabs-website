@@ -35,7 +35,7 @@
  * never asserted.
  */
 
-const HEADLINE_NOUN = "(?:main\\s+)?(?:headline|heading|h1)";
+const HEADLINE_NOUN = "(?:(?:hero|main)\\s+)?(?:headline|heading|h1)";
 
 /** Decode the entities generated pages actually carry. */
 export function decodeHtmlEntities(text: string): string {
@@ -74,6 +74,45 @@ function cleanRequestedText(raw: string): string | null {
 }
 
 /**
+ * Exact hero/headline copy stated in a brief or edit ask
+ * (pilot 2026-12-30): "The hero headline must be exactly: Fresh
+ * pilot bread …" / 'hero headline must be exactly "Warm bread
+ * daily"'. The deterministic composer ignored this and shipped the
+ * generic template heading, and the edit extractor below swallowed
+ * the following sentences into the requested text. Capture is
+ * sentence-bounded: an unquoted headline ends at the first period,
+ * so trailing instructions ("Keep everything else…") never become
+ * part of the headline. Returns null when no exact-copy ask exists.
+ */
+export function extractExactHeroHeadline(text: string): string | null {
+  const message = (text ?? "").replace(/\s+/g, " ").trim();
+  if (!message) return null;
+  if (
+    new RegExp(
+      `${HEADLINE_NOUN}\\s+(?:color|colour|size|font|style|weight|background|alignment)\\b`,
+      "i",
+    ).test(message)
+  ) {
+    return null;
+  }
+  const quoted = message.match(
+    new RegExp(
+      `${HEADLINE_NOUN}\\b[^"\u201c]{0,60}?\\bexactly\\b\\s*:?\\s*["\u201c]([^"\u201d]{3,160})["\u201d]`,
+      "i",
+    ),
+  );
+  if (quoted) return cleanRequestedText(quoted[1]);
+  const unquoted = message.match(
+    new RegExp(
+      `${HEADLINE_NOUN}\\b[^.]{0,60}?\\bexactly\\b\\s*:?\\s*([^."\u201c]{3,160})`,
+      "i",
+    ),
+  );
+  if (unquoted) return cleanRequestedText(unquoted[1]);
+  return null;
+}
+
+/**
  * The specific headline text the user asked for, or null when the
  * message is not plainly a headline edit with a specific target.
  * Quoted targets are preferred; an unquoted target is accepted only
@@ -98,6 +137,12 @@ export function extractHeadlineEditRequest(userMessage: string): string | null {
   ) {
     return null;
   }
+  // "to exactly: X. Keep everything else…" — the exact-copy form is
+  // sentence-bounded; the tailed form below would swallow the
+  // trailing instructions into the requested headline (pilot
+  // 2026-12-30), so the judge demanded text nobody asked for.
+  const exact = extractExactHeroHeadline(message);
+  if (exact) return exact;
   // Quoted target after the headline noun and a "to".
   const quoted = message.match(
     new RegExp(

@@ -678,3 +678,44 @@ describe("validateApplyPatchInputs — resulting-file Tailwind check (partial pa
     expect(err).toBeNull();
   });
 });
+
+describe("pilot 2026-12-30: already-applied / sequential patches validate", () => {
+  it("accepts a replayed patch whose replace already landed (edit landed, false failure)", async () => {
+    const err = await validateApplyPatchInputs(
+      {
+        path: "index.html",
+        patches: [{
+          search: "<h1>Pilot Bakery 20261231035054</h1>",
+          replace: "<h1>Edited pilot headline 20261231035054</h1>",
+        }],
+      },
+      fakeTransport("<h1>Edited pilot headline 20261231035054</h1>"),
+    );
+    expect(err).toBeNull();
+  });
+
+  it("accepts a second patch whose search was created by the first", async () => {
+    const err = await validateApplyPatchInputs(
+      {
+        path: "index.html",
+        patches: [
+          { search: "<h1>Old</h1>", replace: "<h1>New headline</h1>" },
+          { search: "<h1>New headline</h1>", replace: "<h1>Final headline</h1>" },
+        ],
+      },
+      fakeTransport("<h1>Old</h1>"),
+    );
+    expect(err).toBeNull();
+  });
+
+  it("still rejects a patch where neither search nor replace exists", async () => {
+    const err = await validateApplyPatchInputs(
+      {
+        path: "index.html",
+        patches: [{ search: "<h1>Missing headline</h1>", replace: "<h1>Also missing</h1>" }],
+      },
+      fakeTransport("<h1>Other</h1>"),
+    );
+    expect(err).toContain("does not appear");
+  });
+});

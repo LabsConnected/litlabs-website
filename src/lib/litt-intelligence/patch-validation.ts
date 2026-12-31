@@ -20,6 +20,7 @@
 
 import type { WorkspaceTransport } from "./workspace-transport";
 import { workspacePathError } from "./workspace-path";
+import { applyPatchToContent } from "./apply-patch-content";
 
 /** `{{anything}}` — moustache/handlebars-style unresolved slots. */
 const MOUSTACHE_TOKEN = /\{\{\s*[^}{]+\s*\}\}/;
@@ -261,13 +262,21 @@ export function simulatePatchResult(
   content: string,
   patches: Array<{ search?: unknown; replace?: unknown }>,
 ): string | null {
+  // Executor semantics exactly (sequential, whitespace-tolerant,
+  // already-applied replay = no-op) — a validator stricter than the
+  // executor bounces patches that would have landed, and one that
+  // checks every search against the ORIGINAL file bounces a second
+  // patch whose search the first patch created (pilot 2026-12-30).
   let updated = content;
   for (const patch of patches) {
     const search = patch?.search;
     const replace = patch?.replace;
     if (typeof search !== "string" || typeof replace !== "string") return null;
-    if (!updated.includes(search)) return null;
-    updated = updated.replace(search, replace);
+    try {
+      updated = applyPatchToContent("index.html", updated, { search, replace });
+    } catch {
+      return null;
+    }
   }
   return updated;
 }
@@ -432,12 +441,23 @@ export async function validateApplyPatchInputs(
     return `apply_patch rejected: could not read ${path} to validate the patch. Re-read the file with read_file, then generate a patch against its real content.`;
   }
 
+  // Sequential simulation with executor semantics: each patch is
+  // judged against the file as the previous patch left it, and a
+  // replayed patch whose replace already landed is a no-op success
+  // — not the false failure the pilot edit closed with.
+  let simulated = content;
   for (let i = 0; i < patches.length; i++) {
     const search = patches[i]?.search;
+    const replace = patches[i]?.replace;
     if (typeof search !== "string" || search.length === 0) {
       return `apply_patch rejected: patch ${i + 1} is missing a non-empty search string. Re-read ${path} and generate a concrete patch.`;
     }
-    if (!content.includes(search)) {
+    if (typeof replace !== "string") {
+      return `apply_patch rejected: patch ${i + 1} is missing a replace string. Re-read ${path} and generate a concrete patch.`;
+    }
+    try {
+      simulated = applyPatchToContent(path, simulated, { search, replace });
+    } catch {
       return (
         `apply_patch rejected: the search text in patch ${i + 1} does not appear in ${path} ` +
         `(starts with ${JSON.stringify(search.slice(0, 80))}). The patch cannot apply as written — ` +
@@ -452,7 +472,7 @@ export async function validateApplyPatchInputs(
   //    replacing `--color-primary: …` with `colors: { primary: … }`)
   //    would slip v3 config syntax into @theme and leave the page
   //    unstyled. Validate the file as it will exist after the patch.
-  const resulting = simulatePatchResult(content, patches);
+  const resulting = simulated;
   if (resulting !== null) {
     const tailwind = tailwindViolation(resulting, path);
     if (tailwind) {

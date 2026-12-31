@@ -106,3 +106,25 @@ describe("applyPatchesToContent", () => {
     ).toThrow("Patch search string not found");
   });
 });
+
+describe("pilot 2026-12-30: already-applied patch is a no-op success", () => {
+  it("replaying a landed headline patch does not throw", () => {
+    const content = "<h1>Edited pilot headline 20261231035054</h1>";
+    const out = applyPatchToContent("index.html", content, {
+      type: "search_replace",
+      search: "<h1>Pilot Bakery 20261231035054</h1>",
+      replace: "<h1>Edited pilot headline 20261231035054</h1>",
+    });
+    expect(out).toBe(content);
+  });
+
+  it("still throws when neither search nor replace is present", () => {
+    expect(() =>
+      applyPatchToContent("index.html", "<h1>Other</h1>", {
+        type: "search_replace",
+        search: "<h1>Missing headline</h1>",
+        replace: "<h1>Also missing headline</h1>",
+      }),
+    ).toThrow("Patch search string not found");
+  });
+});
