@@ -54,24 +54,13 @@ import "@/app/homepage-mockup.css";
      labeled as such wherever it is mentioned.
    - Prices: platform tiers live in src/config/plans.ts and
      /pricing; Business Services prices are Larry's locked
-     offers ($50 / $150 / $20-mo / $400).
+     offers ($100 / $200 / $20-mo optional Care).
    ============================================================ */
 
-/**
- * Done-for-you checkout target for the $400 package CTA — the
- * live Stripe payment link for the Done-For-You Website Build
- * offer (created 2026-12-05). Single source for every $400 CTA
- * on the page.
- */
-export const DONE_FOR_YOU_CHECKOUT_URL =
-  "https://buy.stripe.com/4gM14o3jUev8acn0vHcIE04";
-
-/** Live Stripe payment links for the Business Services packages. */
 const SERVICE_CHECKOUT_URLS = {
-  starter: "https://buy.stripe.com/6oU14obQqgDg4S31zLcIE01",
-  website: "https://buy.stripe.com/7sY14o5s21Imacn2DPcIE02",
+  starter: "mailto:support@litlabs.net?subject=Starter%20Site",
+  website: "mailto:support@litlabs.net?subject=Business%20Website",
   care: "https://buy.stripe.com/bJe00kcUu4Uybgr1zLcIE03",
-  doneForYou: DONE_FOR_YOU_CHECKOUT_URL,
 } as const;
 
 function MpPill({
@@ -239,7 +228,7 @@ const SERVICE_STEPS = [
   {
     icon: <Wand2 size={18} />,
     t: "We build it — you review the live preview",
-    d: "We build it and show you a live preview. Click around the real site. Change anything by just telling us.",
+    d: "We build it and show you a live preview. Click around the real site. Tell us what you want changed; two rounds of revisions are included.",
   },
   {
     icon: <Rocket size={18} />,
@@ -250,36 +239,28 @@ const SERVICE_STEPS = [
 
 const SERVICE_PACKAGES = [
   {
-    name: "Digital Starter",
-    price: "$50",
+    name: "Starter Site",
+    price: "$100",
     suffix: "one-time",
-    d: "One-page site that says who you are, what you do, and how to reach you. Copy included.",
-    cta: "Get the Digital Starter",
+    d: "One mobile-friendly page with your business information, a contact button or form, and two rounds of changes.",
+    cta: "Ask about Starter Site",
     href: SERVICE_CHECKOUT_URLS.starter,
   },
   {
-    name: "Website",
-    price: "$150",
-    suffix: "$75 to start, $75 at launch",
-    d: "Full small-business site with an estimate/contact form. You see a live preview before the second half is due.",
-    cta: "Get the Website",
+    name: "Business Website",
+    price: "$200",
+    suffix: "$100 to start, $100 before launch",
+    d: "Up to five pages, a contact or estimate form, photo gallery, basic SEO, and two rounds of changes.",
+    cta: "Ask about Business Website",
     href: SERVICE_CHECKOUT_URLS.website,
   },
   {
-    name: "Care",
+    name: "Website Care",
     price: "$20",
     suffix: "/month, optional",
-    d: "Edits, updates, and hosting handled. Email us what to change at support@litlabs.net — no mandatory subscription, cancel anytime.",
+    d: "Hosting management and up to 30 minutes of small updates per month. Cancel anytime.",
     cta: "Add Website Care",
     href: SERVICE_CHECKOUT_URLS.care,
-  },
-  {
-    name: "Done-For-You",
-    price: "$400",
-    suffix: "one-time",
-    d: "The full build, hands-off, launched for you — design, copy, build, and launch, live in 3 days.",
-    cta: "Book my build",
-    href: SERVICE_CHECKOUT_URLS.doneForYou,
   },
 ];
 
@@ -656,7 +637,7 @@ function PricingSection() {
         <MpSectionHead
           kicker="Business Services — for businesses"
           title="Or have it built for you."
-          copy="Separate from the platform plans: these are our team building your site, at flat prices — $50 Digital Starter, $150 Website ($75 to start, $75 at launch), $20/mo optional Care, $400 Done-For-You. No mandatory subscriptions, no hidden fees."
+          copy="Separate from the platform plans: these are our team building your site, at flat prices — $100 Starter Site, $200 Business Website ($100 to start, $100 before launch), and $20/mo optional Care. No mandatory subscriptions, no hidden fees."
         />
         <Link
           href="/pricing#business-services"
