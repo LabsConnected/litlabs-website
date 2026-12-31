@@ -42,6 +42,16 @@ overrides:
   "es-toolkit@<1.54.0": "1.54.0"
   "browserslist@<4.30.0": "4.30.0"
 
+  # Remaining audit warnings, 2026-12-30 (PR #1392, stacked on #1391).
+  # image-size 1.2.1 (2 high) came only from metro@0.84.4; metro 0.84.5
+  # dropped it, and @expo/metro 56.0.2 pins metro 0.84.5 consistently.
+  # (Overriding image-size to v2 breaks metro 0.84.4, which passes a file
+  # path; v2 only accepts buffers.) chromium-bidi/@expo/cli use basic zod
+  # APIs present in v4, and vitest 3 runs on tinypool 2.1.2 (smoke-tested).
+  "@expo/metro@56.0.0": "56.0.2"
+  "zod@^3.0.0": "4.6.7"
+  "tinypool@<2.1.2": "2.1.2"
+
 # Native dependency builds explicitly trusted by this workspace.
 allowBuilds:
   "node-pty@1.1.0": true
