@@ -5,13 +5,22 @@ import { createTerminalToken } from "@/lib/terminal-auth";
 import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
 import { ensureWorkspaceAlive, normalizeFileError, reprepareWorkspace } from "@/lib/studio/workspace-recovery";
 import { buildZip, type ZipEntryInput } from "@/lib/studio/zip";
+import {
+  isWwwStaticWorkspaceId,
+  listWwwStaticFiles,
+  readWwwStaticFile,
+} from "@/lib/studio/www-static-workspace";
 
 /**
  * GET /api/studio-projects/[projectId]/export
  *
  * Downloads the project workspace as a real ZIP archive. Walks the
- * terminal-server workspace recursively, reads every file, and packs a
- * deflate-compressed archive server-side.
+ * workspace recursively — the terminal server for terminal-hosted
+ * projects, the project_files store for www-static ones — reads
+ * every file, and packs a deflate-compressed archive server-side.
+ * (Pilot 2026-12-30: export walked only the terminal, so a built,
+ * preview-serving www-static project 404'd "Workspace is not
+ * available" — its files never lived on the terminal.)
  *
  * An unreadable file or a traversal/size limit fails the entire request.
  * A successful download therefore contains every listed project file.
@@ -109,9 +118,6 @@ export async function GET(
 ) {
   const { userId } = await auth(request);
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const terminalUnavailable = terminalNotConfiguredResponse();
-  if (terminalUnavailable) return terminalUnavailable;
-
   const { projectId } = await params;
 
   try {
@@ -141,7 +147,21 @@ export async function GET(
 
     const { project } = verified;
     let { workspaceId } = verified;
+    const wwwStatic = isWwwStaticWorkspaceId(workspaceId);
+    if (!wwwStatic) {
+      const terminalUnavailable = terminalNotConfiguredResponse();
+      if (terminalUnavailable) return terminalUnavailable;
+    }
     let { token } = createTerminalToken(userId);
+
+    const listEntries = async (dir: string): Promise<ListedEntry[]> =>
+      wwwStatic
+        ? (await listWwwStaticFiles(projectId, dir)).entries
+        : (await terminalList(dir, workspaceId, token)).entries;
+    const readEntry = async (rel: string): Promise<Buffer> =>
+      wwwStatic
+        ? Buffer.from((await readWwwStaticFile(projectId, rel, "base64")).content, "base64")
+        : terminalRead(rel, workspaceId, token);
 
     // Recursive walk — folders are descended, skipped-dir names excluded,
     // everything else is a file to pack.
@@ -152,7 +172,7 @@ export async function GET(
       if (depth > MAX_WALK_DEPTH) {
         throw new ExportError("Project files are nested too deeply to export safely.", 413);
       }
-      const { entries } = await terminalList(dir, workspaceId, token);
+      const entries = await listEntries(dir);
       for (const e of entries ?? []) {
         const rel = dir === "." ? e.name : `${dir}/${e.name}`;
         if (!isSafeRelativePath(rel)) continue;
@@ -174,7 +194,7 @@ export async function GET(
     } catch (err) {
       const status = (err as { status?: number }).status;
       // Stale-workspace recovery: re-prepare once and retry the walk.
-      if (status === 404) {
+      if (status === 404 && !wwwStatic) {
         const recovered = await ensureWorkspaceAlive(projectId, userId, workspaceId);
         if (recovered.reprepared) {
           workspaceId = recovered.workspaceId;
@@ -199,7 +219,7 @@ export async function GET(
     const zipEntries: ZipEntryInput[] = [];
     for (const rel of filePaths) {
       try {
-        const data = await terminalRead(rel, workspaceId, token);
+        const data = await readEntry(rel);
         totalBytes += data.length;
         if (totalBytes > MAX_TOTAL_BYTES) {
           throw new ExportError("Project exceeds the export size limit.", 413);

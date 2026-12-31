@@ -22,6 +22,29 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/**
+ * True when the patch's result is already in the file and its search
+ * text is gone — the edit landed and this call is a replay/re-emit
+ * (pilot 2026-12-30: the headline edit was in index.html and the
+ * preview, yet a re-emitted apply_patch bounced as "invalid" and
+ * the run closed as a false failure). A replay is a no-op success,
+ * never an error. Guarded so a coincidental short replace elsewhere
+ * in the file cannot mask a genuinely missing search: the replace
+ * must be substantive and distinct from the search.
+ */
+export function patchAlreadyApplied(
+  content: string,
+  search: string,
+  replace: string,
+): boolean {
+  return (
+    search !== replace &&
+    replace.trim().length >= 8 &&
+    !content.includes(search) &&
+    content.includes(replace)
+  );
+}
+
 export function applyPatchToContent(
   path: string,
   content: string,
@@ -29,6 +52,9 @@ export function applyPatchToContent(
 ): string {
   if (content.includes(patch.search)) {
     return content.replace(patch.search, patch.replace);
+  }
+  if (patchAlreadyApplied(content, patch.search, patch.replace)) {
+    return content;
   }
   if (WS_RUN_RE.test(patch.search)) {
     // Whitespace-tolerant match: models routinely re-type indentation.

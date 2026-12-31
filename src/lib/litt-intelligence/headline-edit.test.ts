@@ -238,3 +238,13 @@ describe("run11 defect 4 — syncImageAltWithHeadline", () => {
     expect(out).not.toContain(OLD);
   });
 });
+
+describe("pilot 2026-12-30: exact headline phrasing", () => {
+  it("extracts only the headline from 'to exactly: X. Keep everything else…'", () => {
+    expect(
+      extractHeadlineEditRequest(
+        "Change the hero headline to exactly: Edited pilot headline 20261231035054. Keep everything else the same. Do not publish.",
+      ),
+    ).toBe("Edited pilot headline 20261231035054");
+  });
+});
