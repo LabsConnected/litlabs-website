@@ -63,7 +63,11 @@ import { checkSiteCompleteness, siteCompletenessNote } from "./site-completeness
 import {
   briefGalleryNote,
   inspectBriefGallery,
+  refusedSectionsFromBrief,
+  requestedGalleryPhotoCount,
+  refusedSectionsInHtml,
   sectionsFromBrief,
+  userConstraintsFromBrief,
 } from "./brief-sections";
 import {
   applyServiceDescriptionRepairs,
@@ -570,6 +574,14 @@ export interface PendingApproval {
    * founder's approval-card standard. Absent for every other gate.
    */
   destructiveAction?: DestructiveActionAssessment;
+  /**
+   * The user's own constraints from the brief, plain words
+   * ("No gallery section", "No booking section", "Do not
+   * publish"), for the approval card's constraint ledger. The
+   * ledger must show the constraints actually holding this gate,
+   * not only generic mode/approval rows (2026-12-29).
+   */
+  userConstraints?: string[];
 }
 
 /**
@@ -1606,6 +1618,72 @@ function unverifiedBuildMessage(change: WorkspaceChangeEvidence | undefined): st
   return change?.status === "unchanged"
     ? "The build is not complete: no files were changed."
     : "The build is not complete: file changes could not be verified.";
+}
+
+/**
+ * Verified-output check (2026-12-29): a build run completes only
+ * when the preview artifact — the persisted index.html — re-reads
+ * from the workspace as a real page carrying none of the brief's
+ * refused sections. Tool success flags alone never prove a
+ * preview exists (the Paws Up Austin run sat "Running" with no
+ * preview iframe and no bound project). Bounded: each read races
+ * an 8s cap so verification itself can never stall settlement.
+ */
+export async function verifyBuildOutputArtifact(
+  transport: WorkspaceTransport,
+  toolCallLog: ReadonlyArray<AgentToolCallLogEntry>,
+  briefText: string | undefined,
+): Promise<{ verified: boolean; failure?: string }> {
+  // A pre-existing page is not this run's output: without a landed
+  // build write in THIS run's log, a clean stale index.html would
+  // verify a build that never wrote anything (false success).
+  if (!hasLandedBuildWrite(toolCallLog as AgentToolCallLogEntry[])) {
+    return {
+      verified: false,
+      failure:
+        "The build did not produce a saved page to preview, so it is not complete.",
+    };
+  }
+  const mutatedHtml = successfulMutationPaths(toolCallLog)
+    .filter((path) => /\.html?$/i.test(path));
+  // The preview artifact is judged FIRST: a clean mutated page must
+  // never hide a refused section sitting in the actual preview
+  // index.html the user is shown.
+  const candidates = [...new Set(["index.html", "public/index.html", ...mutatedHtml])];
+  const refused = briefText ? refusedSectionsFromBrief(briefText) : new Set<string>();
+  let sawPage = false;
+  for (const path of candidates) {
+    let content: string | undefined;
+    try {
+      const read = await Promise.race([
+        transport.readFile(path),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("read timed out")), 8000),
+        ),
+      ]);
+      content = read.content;
+    } catch {
+      continue;
+    }
+    if (!content || content.trim().length < 200 || !/<html[\s>]/i.test(content)) continue;
+    sawPage = true;
+    const violations = refusedSectionsInHtml(content, refused);
+    if (violations.length > 0) {
+      return {
+        verified: false,
+        failure:
+          `The saved page still contains a section your brief refused (${violations.join(", ")}), ` +
+          `so the build is not complete.`,
+      };
+    }
+    return { verified: true };
+  }
+  return {
+    verified: false,
+    failure: sawPage
+      ? "The saved page could not be verified as a complete preview, so the build is not complete."
+      : "The build did not produce a saved page to preview, so it is not complete.",
+  };
 }
 
 async function shellWriteLanded(
@@ -2788,7 +2866,14 @@ export async function settleBriefSections(opts: {
     }
     if (!content) continue;
     const pageDir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-    const inspection = inspectBriefGallery(content, fileSet, pageDir);
+    // The brief's own gallery count outranks the floor minimum
+    // (2026-12-30: "at least four photos" shipped 3, unqualified).
+    const inspection = inspectBriefGallery(
+      content,
+      fileSet,
+      pageDir,
+      requestedGalleryPhotoCount(opts.userMessage) ?? undefined,
+    );
     return { note: briefGalleryNote(inspection), passed: inspection.passed };
   }
   return {};
@@ -3836,8 +3921,40 @@ async function maybeEnrichStaticSiteVisuals(
     // the same edit, before enrichment reads the page.
     await maybeSyncHeadlineAltAfterPatch(transport, call, localProgress, writtenHashes);
     const { enrichStaticSiteVisuals } = await import("@/lib/site-enrich/enrich");
+    // Refused sections ride into enrichment from BOTH sources:
+    // the brief itself and the frozen approved plan's stamp
+    // (resume segments may carry a bare "approve" as the request).
+    const callInputs = (call.inputs ?? {}) as Record<string, unknown>;
+    const planInputs = (callInputs.plan ?? {}) as Record<string, unknown>;
+    const stampedRefused = [callInputs.refusedSections, planInputs.refusedSections]
+      .flatMap((v) => (Array.isArray(v) ? v : []))
+      .filter((k): k is string => typeof k === "string");
+    // Requested gallery count, same stamp route (2026-12-30): the
+    // resume segment's request may be a bare approve, so the brief
+    // parse alone loses the customer's number and enrichment buys
+    // to the 3-photo floor the finale judge then fails.
+    const stampedGalleryMin = [callInputs.galleryMinPhotos, planInputs.galleryMinPhotos]
+      .filter((v): v is number => typeof v === "number" && v > 0)
+      .map((v) => Math.min(12, Math.floor(v)))
+      .sort((a, b) => b - a)[0];
     const report = await enrichStaticSiteVisuals(transport, {
       topicKeywords: qualitySession?.userRequest,
+      refusedSections: [
+        ...(qualitySession?.userRequest
+          ? refusedSectionsFromBrief(qualitySession.userRequest)
+          : []),
+        ...stampedRefused,
+      ],
+      // The brief's requested gallery count rides into
+      // enrichment so fill/top-up/floor buy to the customer's
+      // number, not only the 3-photo floor (2026-12-30).
+      galleryMinPhotos:
+        Math.max(
+          qualitySession?.userRequest
+            ? (requestedGalleryPhotoCount(qualitySession.userRequest) ?? 0)
+            : 0,
+          stampedGalleryMin ?? 0,
+        ) || undefined,
       // Media Tranche 1: materialized images register as project assets.
       projectId: transport.projectId,
       userId: transport.userId,
@@ -3845,7 +3962,13 @@ async function maybeEnrichStaticSiteVisuals(
       // Run 8 repeat: an edit run that does not ask for image
       // changes gets authored scope — enrichment cannot invent
       // placements behind a text-only edit (see the helper above).
-      placementScope: enrichPlacementScopeForRequest(qualitySession?.userRequest, {
+      // A stamped requested gallery count means this call executes
+      // the approved build plan — the top-up that honours the count
+      // is part of that execution, not an invented placement behind
+      // a text edit, so authored scope must not suppress it.
+      placementScope: stampedGalleryMin
+        ? "full"
+        : enrichPlacementScopeForRequest(qualitySession?.userRequest, {
         projectState:
           qualitySession?.hadBuiltPageAtStart === undefined
             ? undefined
@@ -5010,7 +5133,10 @@ async function runPreApprovalWriteValidation(
         toolCall.inputs = { ...toolCall.inputs, ...(planInput as Record<string, unknown>) };
       }
     }
-    const v = validateSitePlan(planInput, composePack ? { pack: composePack } : undefined);
+    const v = validateSitePlan(planInput, {
+      ...(composePack ? { pack: composePack } : {}),
+      userBrief: lastUserRequestText(llmMessages),
+    });
     if (!v.ok) {
       const isPackFailure =
         !!composePack && v.errors.some((e) => e.startsWith(`${composePack.id} pack:`));
@@ -6837,6 +6963,7 @@ async function runAgentLoopV2Inner(
                 permResult.reason ?? "Approval required",
               )),
           cfg.projectName,
+          typeof toolCall.inputs.title === "string" ? toolCall.inputs.title : undefined,
         );
         localProgress.emit({
           type: "approval_required",
@@ -6908,6 +7035,7 @@ async function runAgentLoopV2Inner(
               priorToolCalls: [...toolCallLog],
               grantsBuildScope,
               buildScopeApproved: buildScopeAuthorized,
+              userConstraints: userConstraintsFromBrief(lastUserRequestText(llmMessages) ?? ""),
               // P0 R6: the destructive-action card data rides the pause.
               destructiveAction: destructivePrep.assessment,
             },
@@ -8103,6 +8231,32 @@ async function runAgentLoopV2Inner(
     deployOnlyRun ||
     instructionRequestsDeploy(userMessage) ||
     toolCallLog.some((call) => DEPLOY_TOOL_IDS.has(call.toolId));
+  // Verified-output settlement (2026-12-29): a static build run
+  // completes only on a re-read persisted preview artifact that
+  // honours the brief's refused sections.
+  const buildOutputRequired =
+    Boolean(cfg.buildCapabilityGuard) && cfg.isStaticWorkspace === true && !deployOnlyRun && !cancelled;
+  const buildOutput = buildOutputRequired
+    ? await verifyBuildOutputArtifact(transport, toolCallLog, userMessage)
+    : undefined;
+  // The unverified-output failure must ride failedHonestly, not only
+  // settlement: launch-flow, the messages route and the approvals
+  // boundary all key their terminal status off failedHonestly, and
+  // without the stamp they overwrote this failure into
+  // preview_ready/completed beside the honest chat text (the
+  // "Site ready" contradiction). A model outage that explains the
+  // missing build keeps its own verdict (P0 truthfulness above), and
+  // an earlier honest failure keeps its own verdict too: the missing
+  // preview is then a secondary consequence, never the headline that
+  // replaces the original failedHonestly in the closing text.
+  const buildOutputFailure =
+    buildOutputRequired && buildOutput && !buildOutput.verified &&
+    !failedHonestly && !modelFailureExplainsNoBuild
+      ? buildOutput.failure
+      : undefined;
+  if (buildOutputFailure) {
+    failedHonestly = buildOutputFailure;
+  }
   const settlement = settleRunOutcome({
     cancelled,
     modelFailed,
@@ -8115,6 +8269,9 @@ async function runAgentLoopV2Inner(
     missingAssetRefs,
     deploymentRequired,
     deploymentVerified: completedDeployment != null,
+    buildOutputRequired,
+    buildOutputVerified: buildOutput?.verified,
+    buildOutputFailure: buildOutput?.failure,
   });
   if (settlement.completedWithWarning) {
     localProgress.emit({ type: "status", summary: settlement.completedWithWarning });
@@ -8123,7 +8280,9 @@ async function runAgentLoopV2Inner(
   // text (live URL + what failed after it) — keep it over the generic
   // warning.
   const settledFinalText =
-    buildVerificationFailure ?? (settlement.completedWithWarning && !completedDeployment
+    buildVerificationFailure ??
+    buildOutputFailure ??
+    (settlement.completedWithWarning && !completedDeployment
       ? settlement.completedWithWarning
       : gatedFinalText);
   // Run 9 (edit prose vs scope check): when the scope evidence
@@ -9481,6 +9640,7 @@ export async function executeDeferredToolCalls(
               permResult.reason ?? "Approval required",
             )),
         ctx.projectName,
+        typeof toolCall.inputs.title === "string" ? toolCall.inputs.title : undefined,
       );
       ctx.localProgress.emit({
         type: "approval_required",
@@ -9506,6 +9666,7 @@ export async function executeDeferredToolCalls(
             priorToolCalls: [...ctx.toolCallLog],
             grantsBuildScope,
             buildScopeApproved: ctx.buildScopeApproved === true,
+            userConstraints: userConstraintsFromBrief(lastUserRequestText(ctx.llmMessages) ?? ""),
             // P0 R6: the destructive-action card data rides the pause.
             destructiveAction: destructivePrep.assessment,
           },
@@ -11457,6 +11618,7 @@ async function resumeAgentLoopV2Inner(
                 permResult.reason ?? "Approval required",
               )),
           cfg.projectName,
+          typeof toolCall.inputs.title === "string" ? toolCall.inputs.title : undefined,
         );
         localProgress.emit({ type: "approval_required", toolId: toolCall.toolId, reason: approvalReason });
 
@@ -11502,6 +11664,7 @@ async function resumeAgentLoopV2Inner(
             zeroWriteStepsAtPause: isFileWritingTool(toolCall.toolId) ? 0 : resumeZeroWriteSteps,
             grantsBuildScope,
             buildScopeApproved: buildScopeAuthorized,
+            userConstraints: userConstraintsFromBrief(resumeUserMessage ?? ""),
             // P0 R6: the destructive-action card data rides the pause.
             destructiveAction: destructivePrep.assessment,
           },
@@ -12525,6 +12688,25 @@ async function resumeAgentLoopV2Inner(
     resumeDeployOnlyRun ||
     instructionRequestsDeploy(resumeUserMessage) ||
     toolCallLog.some((call) => DEPLOY_TOOL_IDS.has(call.toolId));
+  const buildOutputRequired =
+    Boolean(cfg.buildCapabilityGuard) && cfg.isStaticWorkspace === true && !resumeDeployOnlyRun && !cancelled;
+  const buildOutput = buildOutputRequired
+    ? await verifyBuildOutputArtifact(transport, toolCallLog, resumeUserMessage)
+    : undefined;
+  // Same failedHonestly stamp as the initial loop's tail: without
+  // it the approvals boundary settled this segment completed beside
+  // the honest failure text. Same precedence too: an earlier honest
+  // failure (or a model outage explaining the missing build) keeps
+  // its own verdict — the missing preview never replaces it as the
+  // closing text.
+  const buildOutputFailure =
+    buildOutputRequired && buildOutput && !buildOutput.verified &&
+    !failedHonestly && !modelFailureExplainsNoBuild
+      ? buildOutput.failure
+      : undefined;
+  if (buildOutputFailure) {
+    failedHonestly = buildOutputFailure;
+  }
   const settlement = settleRunOutcome({
     cancelled,
     modelFailed,
@@ -12537,6 +12719,9 @@ async function resumeAgentLoopV2Inner(
     missingAssetRefs,
     deploymentRequired,
     deploymentVerified: completedDeployment != null,
+    buildOutputRequired,
+    buildOutputVerified: buildOutput?.verified,
+    buildOutputFailure: buildOutput?.failure,
   });
   if (settlement.completedWithWarning) {
     localProgress.emit({ type: "status", summary: settlement.completedWithWarning });
@@ -12545,7 +12730,9 @@ async function resumeAgentLoopV2Inner(
   // text (live URL + what failed after it) — keep it over the generic
   // warning.
   const settledFinalText =
-    buildVerificationFailure ?? (settlement.completedWithWarning && !completedDeployment
+    buildVerificationFailure ??
+    buildOutputFailure ??
+    (settlement.completedWithWarning && !completedDeployment
       ? settlement.completedWithWarning
       : gatedFinalText);
   // Run 9 (edit prose vs scope check) — identical to the initial

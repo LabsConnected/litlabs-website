@@ -49,7 +49,7 @@
 import type { WorkspaceChangeEvidence } from "@/lib/studio/completion-evidence";
 
 export interface RunFailureContributor {
-  kind: "model_routes" | "tool_failure" | "verification_unknown" | "honest_failure" | "missing_assets" | "deployment_missing";
+  kind: "model_routes" | "tool_failure" | "verification_unknown" | "honest_failure" | "missing_assets" | "deployment_missing" | "build_output_missing";
   /** Set for tool_failure contributors. */
   toolId?: string;
   /** Sanitized, user-record-safe detail (tool summaries and loop
@@ -85,6 +85,8 @@ export interface RunSettlementToolCall {
    * live publish).
    */
   bounced?: boolean;
+  /** Read-back evidence: false = the claimed write did not persist. */
+  persisted?: boolean;
 }
 
 export interface RunSettlementInput {
@@ -127,12 +129,28 @@ export interface RunSettlementInput {
    * tool success flag alone is not verification.
    */
   deploymentVerified?: boolean;
+  /**
+   * Verified-output settlement (2026-12-29): true when the run was
+   * asked to BUILD a page (build-capability guard lane). Such a run
+   * settles completed only on verified persisted output — the
+   * preview artifact (index.html) re-read from the workspace,
+   * carrying none of the brief's refused sections. A build run
+   * that merely talked, or whose writes never persisted, is an
+   * honest failure, never a completion.
+   */
+  buildOutputRequired?: boolean;
+  /** True only when the loop re-read the persisted preview
+   *  artifact and it satisfied the brief's constraints. */
+  buildOutputVerified?: boolean;
+  /** Why verification failed, when it did (missing artifact,
+   *  refused section present, unreadable workspace). */
+  buildOutputFailure?: string;
 }
 
 const MAX_TOOL_FAILURE_CONTRIBUTORS = 10;
 
 export function collectFailureContributors(
-  input: Pick<RunSettlementInput, "toolCalls" | "workspaceChange" | "failedHonestly" | "modelFailed" | "missingAssetRefs" | "deploymentRequired" | "deploymentVerified">,
+  input: Pick<RunSettlementInput, "toolCalls" | "workspaceChange" | "failedHonestly" | "modelFailed" | "missingAssetRefs" | "deploymentRequired" | "deploymentVerified" | "buildOutputRequired" | "buildOutputVerified" | "buildOutputFailure">,
 ): RunFailureContributor[] {
   const contributors: RunFailureContributor[] = [];
   for (const call of input.toolCalls) {
@@ -177,6 +195,16 @@ export function collectFailureContributors(
         `The built page references ${refs.length} local asset file(s) that do not exist ` +
         `in the project: ${refs.join(", ")}.`,
     });
+  }
+  if (input.buildOutputRequired && !input.buildOutputVerified) {
+    const detail =
+      input.buildOutputFailure ??
+      "The build did not produce a verified saved page, so there is no preview to show.";
+    // The loop stamps this same failure into failedHonestly so every
+    // settlement surface fails; do not record it twice.
+    if (detail !== input.failedHonestly) {
+      contributors.push({ kind: "build_output_missing", detail });
+    }
   }
   if (input.deploymentRequired && !input.deploymentVerified) {
     contributors.push({
@@ -237,7 +265,9 @@ export function primaryFailureReason(
 
 /** The run's requested work is done: a mutation landed and the gate passed. */
 export function deliverableSucceeded(input: RunSettlementInput): boolean {
-  const mutationLanded = input.toolCalls.some((c) => c.success && c.mutating);
+  const mutationLanded = input.toolCalls.some(
+    (c) => c.success && c.mutating && c.persisted !== false,
+  );
   if (!mutationLanded) return false;
   // A verified-unchanged workspace contradicts the success flags: the
   // claimed mutation never persisted, so "complete" would be a false claim.
@@ -285,6 +315,12 @@ export function settleRunOutcome(input: RunSettlementInput): RunSettlement {
   if (input.deploymentRequired && !input.deploymentVerified) {
     return { outcome: "failed", failureContributors };
   }
+  // Verified-output settlement: a build-scoped run without a
+  // re-read persisted preview artifact has not delivered, whatever
+  // the tool success flags say. Cancellation above still wins.
+  if (input.buildOutputRequired && !input.buildOutputVerified) {
+    return { outcome: "failed", failureContributors };
+  }
   // A failed quality verdict defeats completion (Run 13: settlement
   // completed over qualityVerdictOk:false while failed gallery /
   // completeness checks rode as notes — "Done / Site ready!" over a
@@ -301,6 +337,17 @@ export function settleRunOutcome(input: RunSettlementInput): RunSettlement {
     };
   }
   if (input.modelFailed || input.failedHonestly) {
+    return { outcome: "failed", failureContributors };
+  }
+  // A mutating call that failed (not bounced) with no landed mutation
+  // is work that did not happen; settling completed over it is the
+  // false-success report (2026-12-29 qualification). A later landed
+  // mutation recovers it; non-mutating failures stay contributors on
+  // an otherwise completed conversational run.
+  const mutatingFailure = input.toolCalls.some(
+    (c) => !c.success && c.mutating && c.bounced !== true,
+  );
+  if (mutatingFailure && !deliverableSucceeded(input)) {
     return { outcome: "failed", failureContributors };
   }
   return { outcome: "completed", failureContributors };

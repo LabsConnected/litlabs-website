@@ -166,7 +166,7 @@ describe("BoardChatPanel (Command Center)", () => {
     useExecutionStore.setState({
       phase: "done",
       isRunning: false,
-      events: [executionEvent("e1", "Design landing page"), executionEvent("e2", "Build hero section")],
+      events: [{ ...executionEvent("e1", "Writing index.html"), toolId: "write_file" }],
       checkpoint: { label: "Landing page build", gitSha: "abc123" },
     });
     wrap(<BoardChatPanel {...chatProps} />);
@@ -226,7 +226,7 @@ describe("BoardChatPanel (Command Center)", () => {
       isRunning: false,
       events: [
         { ...executionEvent("e1", "Design landing page"), taskId: "task-1" },
-        { ...executionEvent("e2", "Build hero section"), taskId: "task-1" },
+        { ...executionEvent("e2", "Writing index.html"), taskId: "task-1", toolId: "write_file" },
       ],
       checkpoint: { label: "Landing page build", gitSha: "abc123" },
       taskConversationIndex: { "conversation-1": "task-1" },
@@ -238,11 +238,25 @@ describe("BoardChatPanel (Command Center)", () => {
     useExecutionStore.setState({ taskConversationIndex: {}, taskPhases: {} });
   });
 
+  it("casual chat never surfaces Site ready from a stale global checkpoint (phone test 2026-12-30)", () => {
+    useExecutionStore.setState({
+      phase: "done",
+      isRunning: false,
+      events: [{ ...executionEvent("e1", "Just chatting"), taskId: "task-1", toolId: "web_search" }],
+      checkpoint: { label: "Earlier build", gitSha: "abc123" },
+      taskConversationIndex: { "conversation-1": "task-1" },
+      taskPhases: { "task-1": "done" },
+    });
+    wrap(<BoardChatPanel {...chatProps} conversationId="conversation-1" />);
+    expect(screen.queryByTestId("board-chat-result-card")).toBeNull();
+    useExecutionStore.setState({ taskConversationIndex: {}, taskPhases: {} });
+  });
+
   it("Try next rows prime the composer through studio:ask-litt — nothing sends itself", () => {
     useExecutionStore.setState({
       phase: "done",
       isRunning: false,
-      events: [executionEvent("e1", "Build hero section")],
+      events: [{ ...executionEvent("e1", "Writing index.html"), toolId: "write_file" }],
       checkpoint: null,
     });
     const seen: string[] = [];
@@ -280,11 +294,11 @@ describe("BoardChatPanel (Command Center)", () => {
     expect(screen.queryByTestId("board-chat-first-action")).toBeNull();
   });
 
-  it("the finished card offers Preview, Review changes and Undo (Finish Spec)", () => {
+  it("the finished card offers Open Preview, Review changes and Undo (Finish Spec)", () => {
     useExecutionStore.setState({
       phase: "done",
       isRunning: false,
-      events: [executionEvent("e1", "Build hero section")],
+      events: [{ ...executionEvent("e1", "Writing index.html"), toolId: "write_file" }],
       checkpoint: { label: "Landing page build", gitSha: "abc123" },
     });
     const onUndo = vi.fn();

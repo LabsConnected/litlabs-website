@@ -45,3 +45,26 @@ describe("toChatMessage — failure reason read-back", () => {
     expect(chat.execution).toBeUndefined();
   });
 });
+
+describe("toChatMessage — pending approval constraints read-back", () => {
+  it("carries the paused gate and its explicit constraints into the canonical store", () => {
+    const chat = toChatMessage(
+      serverMessage({
+        status: "awaiting_approval",
+        content: "Approval needed.",
+        pendingApproval: {
+          toolId: "site.compose",
+          reason: "Approve this build?",
+          pausedRunId: "gate-1",
+          userConstraints: ["No gallery section", "No booking section", "Do not publish"],
+        },
+      }),
+    );
+    expect(chat.pendingApproval?.pausedRunId).toBe("gate-1");
+    expect(chat.pendingApproval?.userConstraints).toEqual([
+      "No gallery section",
+      "No booking section",
+      "Do not publish",
+    ]);
+  });
+});

@@ -118,3 +118,52 @@ export function resolveInitialStation(
   if (remembered) return centerStation(remembered);
   return "preview";
 }
+
+/** Board panel ids that can front the Board (board-types.ts). */
+export type BoardPanelUrlId =
+  | "chat" | "preview" | "code" | "terminal" | "files" | "health"
+  | "deploy" | "media" | "browser" | "activity" | "jobs" | "world";
+
+/**
+ * The `?tool=` value naming a front Board panel (phone test
+ * 2026-12-30): the URL used to be written from the stage surface,
+ * which panel summons never updated — opening Images wrote
+ * tool=preview, and the deep-link effect then re-summoned Preview
+ * over it. The front panel is the visible truth; the URL names it.
+ * null = the panel makes no tool claim (world is parked).
+ */
+export function boardPanelToToolParam(panel: BoardPanelUrlId | null | undefined): string | null {
+  switch (panel) {
+    case "chat": return "chat";
+    case "preview": return "preview";
+    case "media": return "images";
+    case "files": return "files";
+    case "code": return "code";
+    case "browser": return "browser";
+    case "terminal": return "terminal";
+    case "deploy": return "deploy";
+    case "health": return "checks";
+    case "activity":
+    case "jobs": return "activity";
+    default: return null;
+  }
+}
+
+/** The stage surface a summoned Board panel corresponds to, so
+ *  stage-derived state (mounted surfaces, canonical URL) follows
+ *  the panel the user actually opened. */
+export function boardPanelToStation(panel: BoardPanelUrlId): StudioStageSurface | null {
+  switch (panel) {
+    case "preview": return "preview";
+    case "media": return "images";
+    case "files": return "files";
+    case "code": return "code";
+    case "browser": return "browser";
+    case "terminal": return "terminal";
+    case "deploy": return "deploy";
+    case "health":
+    case "activity":
+    case "jobs": return "activity";
+    default: return null;
+  }
+}

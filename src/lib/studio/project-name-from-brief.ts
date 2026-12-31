@@ -96,7 +96,12 @@ export function shouldAutoNameProjectFromBrief(args: {
   projectName: string | null | undefined;
   isEditTurn: boolean;
 }): boolean {
-  return args.projectName === "New Project" && !args.isEditTurn;
+  // "LiTT Chat" is the front-door mint placeholder (messages route);
+  // excluding it left those projects permanently unnamed (2026-12-29).
+  return (
+    (args.projectName === "New Project" || args.projectName === "LiTT Chat") &&
+    !args.isEditTurn
+  );
 }
 
 export function deriveProjectNameFromBrief(brief: string | null | undefined): string | null {

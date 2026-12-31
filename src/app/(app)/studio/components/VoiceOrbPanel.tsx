@@ -120,7 +120,7 @@ export function VoiceOrbPanel({ onHide, onClose }: VoiceOrbPanelProps) {
   // purple while thinking/connecting, quiet otherwise.
   const haloColor =
     orbState === "listening"
-      ? "rgba(34,197,94,0.55)"
+      ? "rgba(34,197,94,0.85)"
       : orbState === "speaking"
         ? "rgba(168,255,47,0.55)"
         : orbState === "thinking" || connecting
@@ -137,7 +137,7 @@ export function VoiceOrbPanel({ onHide, onClose }: VoiceOrbPanelProps) {
       style={{
         borderColor: "var(--studio-border-strong)",
         backgroundColor: "var(--studio-elevated)",
-        boxShadow: "0 18px 44px rgba(14,60,26,0.28)",
+        boxShadow: "0 18px 44px rgba(76,29,149,0.28)",
       }}
       data-testid="voice-orb-panel"
       role="group"

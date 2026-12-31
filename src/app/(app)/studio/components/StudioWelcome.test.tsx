@@ -35,8 +35,10 @@ describe("StudioWelcome — layout order §4 (Larry, 2026-12-18)", () => {
 
   it("greets by preferred name, asks the settled question, and carries ONE orb", () => {
     render(<StudioWelcome onQuickAction={vi.fn()} onJustChat={vi.fn()} />);
-    expect(screen.getByText("Hi, Larry")).toBeTruthy();
-    expect(screen.getByText("What are we working on today?")).toBeTruthy();
+    expect(screen.getByText("What do you want to create?")).toBeTruthy();
+    expect(screen.getByText(/Hi, Larry/)).toBeTruthy();
+    // Hero chips: two-column grid (prototype, 2026-12-29).
+    expect(screen.getByTestId("studio-welcome-hero-chips").className).toContain("grid-cols-2");
     expect(document.querySelectorAll("litt-voice-orb")).toHaveLength(1);
   });
 
@@ -65,6 +67,17 @@ describe("StudioWelcome — layout order §4 (Larry, 2026-12-18)", () => {
     expect(onQuickAction).toHaveBeenCalledWith("start_app");
     fireEvent.click(screen.getByTestId("studio-welcome-action-just-chat"));
     expect(onJustChat).toHaveBeenCalledTimes(1);
+  });
+
+  it("the approved-redesign hero (piece 5) adds Video/Audio/Image, wired to the real Create tools", () => {
+    const onQuickAction = vi.fn();
+    render(<StudioWelcome onQuickAction={onQuickAction} onJustChat={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("studio-welcome-action-video"));
+    expect(onQuickAction).toHaveBeenCalledWith("start_video");
+    fireEvent.click(screen.getByTestId("studio-welcome-action-audio"));
+    expect(onQuickAction).toHaveBeenCalledWith("start_audio");
+    fireEvent.click(screen.getByTestId("studio-welcome-action-image"));
+    expect(onQuickAction).toHaveBeenCalledWith("start_image");
   });
 
   it("Continue Last Project appears only when a last project exists, and links to it", async () => {

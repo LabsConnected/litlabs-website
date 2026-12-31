@@ -100,6 +100,24 @@ afterEach(() => {
 });
 
 describe("StudioDeploySurface — deploy request + stable URL", () => {
+  it("starts at the top when content overflows so the deploy heading is never clipped", async () => {
+    render(<StudioDeploySurface projectId="proj-1" onDeployRequest={vi.fn()} />);
+    const surface = screen.getByTestId("studio-deploy-surface");
+    expect(surface).toHaveClass("justify-start", "overflow-y-auto", "p-4", "md:p-8");
+    expect(surface).not.toHaveClass("justify-center");
+    expect(surface.firstElementChild).toHaveClass("my-auto");
+    await screen.findByTestId("deploy-surface-deploy");
+  });
+
+  it("stacks the publish target choices on phones and uses two columns from sm up", async () => {
+    render(<StudioDeploySurface projectId="proj-1" onDeployRequest={vi.fn()} />);
+    const group = screen.getByRole("radiogroup", { name: "Publish target" });
+    const grid = group.querySelector(".grid");
+    expect(grid).toHaveClass("grid-cols-1", "sm:grid-cols-2");
+    expect(grid).not.toHaveClass("grid-cols-2");
+    await screen.findByTestId("deploy-surface-deploy");
+  });
+
   it("presents the STABLE project URL as the live address, not the snapshot URL", async () => {
     render(<StudioDeploySurface projectId="proj-1" onDeployRequest={vi.fn()} />);
     const link = await screen.findByTestId("deploy-live-url");

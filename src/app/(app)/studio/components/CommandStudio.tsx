@@ -5,7 +5,7 @@ import { getVisibleMainNav } from "@/lib/navigation";
 import { useCallback, useEffect, useMemo, useRef, useReducer, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { ChevronLeft, ChevronUp, Code2, Expand, Eye, FolderOpen, Globe, PanelRightClose, PanelRightOpen, Rocket, Terminal, Image as ImageIcon, LoaderCircle, MessageSquare, Minimize2, Music, RefreshCw, Trash2, Video, X } from "lucide-react";
+import { ChevronLeft, Menu, ChevronUp, Code2, Expand, Eye, FolderOpen, Globe, PanelRightClose, PanelRightOpen, Rocket, Terminal, Image as ImageIcon, LoaderCircle, MessageSquare, Minimize2, Music, RefreshCw, Trash2, Video, X } from "lucide-react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { useTheme } from "@/context/ThemeContext";
 import { useProfile } from "@/context/ProfileContext";
@@ -58,8 +58,10 @@ import {
   takeFirstRunPrompt,
 } from "../lib/first-run-handoff";
 import { conversationBuildProjectId } from "../lib/conversation-project-attach";
+import { recordLastOpenedProject } from "@/lib/projects/project-state";
 
 import CommandStudioHeader from "./CommandStudioHeader";
+import CommandStudioNav from "./CommandStudioNav";
 import StudioDock, { type StudioDockTab } from "./StudioDock";
 import StudioHealthPanel from "./StudioHealthPanel";
 import StudioBrowserSideDock, {
@@ -130,7 +132,7 @@ import ElementInspectorPanel from "./shell/ElementInspectorPanel";
 import ImageStudio from "./shell/ImageStudio";
 import { canonicalSurfaceToPersist, directiveStageToSurface, modeToStageSurface, resolveStageSurface, surfaceToDirectiveStage, type StudioStageSurface } from "./shell/stage-surfaces";
 import { initialWorkspaceMode, workspaceReducer } from "./workspace-controller";
-import { centerStation, resolveInitialStation, stationToToolParam, toolParamToCanvasDesignMode, toolParamToStation } from "./shell/station-url";
+import { boardPanelToStation, boardPanelToToolParam, centerStation, resolveInitialStation, stationToToolParam, toolParamToCanvasDesignMode, toolParamToStation } from "./shell/station-url";
 import { useCanvasBuilderStore } from "./canvas/builder/store";
 import type { PreviewSelection } from "./StudioPreviewPanel";
 import StudioProjectFiles from "./StudioProjectFiles";
@@ -269,6 +271,26 @@ function AgentVoiceSync() {
  * (useStudioConversation) is the single source of truth — no invisible
  * ChatTool, no duplicate composer, no custom-event bridge.
  */
+// CommandStudioNav's collapsed rail width (slice-1 wiring, 2026-12-27).
+// Kept in sync with --studio-nav-w in globals.css; used only to keep
+// the window.innerWidth-based chat/board width caps correct against
+// the rail's now-permanent footprint.
+const RAIL_W = 64;
+
+// The Board's 7 real tools (approved-redesign piece 6, 2026-12-27) —
+// exactly Preview, Images, Files, Code, Browser, Terminal, Deploy.
+// Checks has no 8th slot here; it rides inside the Deploy tab's own
+// panel content instead (BoardPanelBindings.tsx).
+const BOARD_TOOLS = [
+  ["preview", Eye, "Preview"],
+  ["media", ImageIcon, "Images"],
+  ["files", FolderOpen, "Files"],
+  ["code", Code2, "Code"],
+  ["browser", Globe, "Browser"],
+  ["terminal", Terminal, "Terminal"],
+  ["deploy", Rocket, "Deploy"],
+] as const;
+
 export default function CommandStudio() {
   return (
     <LiTTRuntimeProvider>
@@ -692,10 +714,19 @@ function CommandStudioContent() {
   // default 420 so the Board keeps the larger share at 1366px too.
   // Default leaves the Board >=640px to tile Preview/Files at any
   // desktop width (PR #1374: flat 640 starved a 1100px viewport).
+  // RAIL_W: the CommandStudioNav rail's collapsed width (slice-1
+  // wiring, 2026-12-27) — subtracted from every window.innerWidth-based
+  // cap below so the chat/board split stays correct-by-construction
+  // against the rail's now-permanent footprint, not by incidental
+  // headroom. Kept in sync with --studio-nav-w in globals.css.
+  // Prototype split (2026-12-29): chat takes ~37% of the row, the
+  // Board the rest; chat never exceeds the 800px reading cap
+  // (--studio-composer-max-w) and never starves the Board below a
+  // usable panel at laptop widths. The divider still overrides.
   const [chatColumnWidth, setChatColumnWidth] = useState(() =>
     typeof window === "undefined"
-      ? 640
-      : Math.max(420, Math.min(640, window.innerWidth - 680)),
+      ? 520
+      : Math.max(360, Math.min(800, Math.round((window.innerWidth - RAIL_W) * 0.37))),
   );
   const preExpandChatWidthRef = useRef<number | null>(null);
   // Advanced workspace touches (Larry, 2026-12-25): the Board must
@@ -706,8 +737,21 @@ function CommandStudioContent() {
   // saved chat width are untouched, and each toggle restores exactly.
   const [studioLayoutMode, dispatchWorkspace] = useReducer(workspaceReducer, initialWorkspaceMode);
   const boardCollapsed = studioLayoutMode === "CHAT_ONLY";
+  // Front Board panel drives the pill tab strip's active tab.
+  const boardFrontPanelId = useBoardLayoutStore((s) => {
+    if (!userId) return null;
+    const scope = boardScopeKey(userId, boardScopeProjectId);
+    const panels = s.scopes[scope]?.panels;
+    if (!panels) return null;
+    const open = Object.values(panels).filter((p) => p.id !== "chat" && p.open && !p.minimized);
+    if (open.length === 0) return null;
+    return open.reduce((front, p) => (p.z > front.z ? p : front), open[0]).id;
+  });
   const previewFocus = studioLayoutMode === "TOOL_FOCUS";
   const [boardNarrowOpen, setBoardNarrowOpen] = useState(false);
+  // Mobile left drawer (prototype, 2026-12-29): projects / search /
+  // recent / Board tools over a scrim. Starts closed on every entry.
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   // Escape always gets Larry back to chat (2026-12-25: "I cant even
   // close or nothing"). Menus own Escape first; typing fields keep it.
   useEffect(() => {
@@ -790,6 +834,15 @@ function CommandStudioContent() {
         return;
       }
       if (!userId) return;
+      // The summoned panel IS the visible surface (phone test
+      // 2026-12-30): stage state must follow it, or canonicalization
+      // writes the stale stage (preview) into ?tool= and the
+      // deep-link effect re-summons Preview over Images/Code.
+      const summonedStation = boardPanelToStation(id);
+      if (summonedStation) {
+        setStageSurface(summonedStation);
+        setMountedSurfaces((prev) => (prev.has(summonedStation) ? prev : new Set(prev).add(summonedStation)));
+      }
       // Chat-dominant shell (Larry, 2026-12-25): chat rules the
       // screen and tools open on demand — any summon (manual rail,
       // LiTT panel control, deep link) brings the Board in focused;
@@ -918,19 +971,44 @@ function CommandStudioContent() {
   // reveal as before. Desktop never consults this (no sheet there).
   const initialToolLinkRef = useRef<string | null>(null);
   const initialToolConsumedRef = useRef(false);
+  // Reload vs explicit navigation (Larry, 2026-12-30): a RELOAD whose
+  // URL still carries a persisted ?tool=preview is a returning load,
+  // not a request — it lands plain chat (mobile home on the phone
+  // stack) with the panel readied, and canonicalization rewrites the
+  // URL to tool=chat. An explicit navigation to ?tool=preview (link,
+  // typed URL, in-session change) still opens the Board. Captured
+  // once at mount; absent timing data counts as explicit so deep
+  // links never lose their surface.
+  const [entryNavigationType] = useState<string>(() => {
+    if (typeof window === "undefined" || typeof performance === "undefined") return "navigate";
+    try {
+      const nav = performance.getEntriesByType("navigation")[0] as
+        | PerformanceNavigationTiming
+        | undefined;
+      return nav?.type ?? "navigate";
+    } catch {
+      return "navigate";
+    }
+  });
   // ACC-05 item 4: the ask-litt listener (registered before
   // handleComposerSend exists in this component) sends through this
   // ref when an event carries autoSend.
   const composerSendRef = useRef<((value: string) => Promise<unknown>) | null>(null);
   useEffect(() => {
-    if (!studioShellActive || !userId || !boardProjectId) return;
+    // No boardProjectId gate (staging 2026-12-29): ?tool=preview on
+    // a no-project load never summoned anything — Board tabs absent
+    // until a manual Workspace > Preview click — even though the
+    // Board mounts under the no-project scope with its "Select or
+    // start a project" empty state. summonBoardPanel already scopes
+    // to boardScopeProjectId, so the deep link works either way.
+    if (!studioShellActive || !userId) return;
     const tool = searchParams.get("tool");
     if (!tool) { handledToolLinkRef.current = null; return; }
     // ?tool=checks (Kimi wiring item 13): the Projects page's
     // failed-project deep link. Checks is a board panel, not a stage
     // surface, so it summons directly instead of using the station map.
     if (tool === "checks") {
-      const key = `${boardProjectId}::${tool}`;
+      const key = `${boardScopeProjectId}::${tool}`;
       if (handledToolLinkRef.current === key) return;
       handledToolLinkRef.current = key;
       if (initialToolLinkRef.current === null) initialToolLinkRef.current = tool;
@@ -940,12 +1018,13 @@ function CommandStudioContent() {
       // lands chat-only whatever ?tool= says — panel readied, Board
       // opens only on Larry's explicit summon. A later in-session
       // change to a different tool still reveals.
-      summonBoardPanel("health", { revealOnNarrow: true, revealBoard: true });
+      const returningReload = isInitialToolLink && entryNavigationType === "reload";
+      summonBoardPanel("health", { revealOnNarrow: !returningReload, revealBoard: !returningReload });
       return;
     }
     const surface = toolParamToStation(tool);
     if (!surface) return;
-    const key = `${boardProjectId}::${tool}`;
+    const key = `${boardScopeProjectId}::${tool}`;
     if (handledToolLinkRef.current === key) return;
     handledToolLinkRef.current = key;
     if (initialToolLinkRef.current === null) initialToolLinkRef.current = tool;
@@ -977,14 +1056,24 @@ function CommandStudioContent() {
     // pull the board sheet up over the chat the link named. A link
     // that names a real surface (?tool=preview, ?tool=code, …) pulls
     // the sheet up with that surface on it.
+    // Prototype discrepancy fix (2026-12-29): an explicit ?tool=
+    // link (tool=preview above all) OPENS that Board panel — the
+    // link named a surface, so the surface is what renders, split
+    // beside chat on desktop and as the full sheet on the phone.
+    // Only chat-equivalent entries (?tool=chat / ?tool=home) land
+    // chat-only. A plain returning load carries no tool surface
+    // after canonicalization to chat, so chat-first entry holds.
+    // Reload exception (2026-12-30): the FIRST ?tool= application on
+    // a reload is the persisted URL replaying itself — plain chat /
+    // mobile home, panel readied only. Explicit navigation and any
+    // later in-session tool change reveal as before.
+    const returningReload = isInitialToolLink && entryNavigationType === "reload";
+    const reveal = !returningReload && tool !== "chat" && tool !== "home";
     summonBoardPanel(panelBySurface[surface], {
-      revealOnNarrow:
-        !isInitialToolLink && tool !== "chat" && tool !== "home",
-      // Chat-dominant landing: a returning ?tool= link readies the
-      // panel but chat keeps the screen until Larry summons it.
-      revealBoard: !isInitialToolLink && tool !== "chat" && tool !== "home",
+      revealOnNarrow: reveal,
+      revealBoard: reveal,
     });
-  }, [studioShellActive, userId, boardProjectId, searchParams, summonBoardPanel]);
+  }, [studioShellActive, userId, boardScopeProjectId, searchParams, summonBoardPanel, entryNavigationType]);
 
   // The shell's bottom panel (StudioDock) open state. Classic mode has
   // its own dockOpen state; the two layouts never render at once.
@@ -2329,6 +2418,15 @@ function CommandStudioContent() {
   // own ?tool= value for deep-linking. Any stray ?mode= is dropped:
   // there is no user-facing mode choice.
   useEffect(() => {
+    // Viewport-tier race (2026-12-30 reload kink): before the tier
+    // resolves, studioShellActive is false, so this effect fell into
+    // the legacy branch and wrote tool=preview (the default studio
+    // mode) into a tool=chat URL; when the shell then activated, the
+    // deep-link effect read our own write as an explicit preview
+    // request and summoned the Board over casual chat on reload.
+    // Write nothing until the tier settles — the next pass
+    // canonicalizes with the shell state known.
+    if (destination === "studio" && viewportTier === null) return;
     const activeMode =
       destination === "studio" ? studioMode :
       destination === "create" ? createMode :
@@ -2381,8 +2479,28 @@ function CommandStudioContent() {
       params.delete("tool");
       params.set("creator", createMode);
     } else if (destination === "studio" && studioShellActive && workSurface !== "builder") {
-      // Shell: the URL names the station the center actually renders.
-      params.set("tool", stationToToolParam(stageSurface));
+      // Shell: the URL names the station the center actually renders —
+      // but chat-only entry is tool=chat, never the default preview
+      // station. Writing tool=preview here made the deep-link effect
+      // treat our own canonicalization as an explicit preview request
+      // and summon the Board (with its failed-preview empty state)
+      // over plain casual chat (Larry, 2026-12-30: "what's up"
+      // started going to Preview and failed).
+      // The front Board panel names the tool (phone test
+      // 2026-12-30): Images/Code open must read tool=images/code,
+      // never the stale stage's tool=preview. On a reload landing
+      // chat-first, the readied panel's tool stays in the URL so
+      // the Board state/tab survives the reload and one tap
+      // reopens the same tab — chat still rules the landing.
+      const frontTool = boardPanelToToolParam(boardFrontPanelId);
+      params.set(
+        "tool",
+        !boardCollapsed
+          ? frontTool ?? stationToToolParam(stageSurface)
+          : entryNavigationType === "reload" && frontTool && frontTool !== "chat"
+            ? frontTool
+            : "chat",
+      );
       params.delete("creator");
     } else {
       params.set("tool", legacyTool);
@@ -2406,7 +2524,7 @@ function CommandStudioContent() {
     // into the URL as soon as resolution completes, not only on the next
     // destination change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [destination, studioMode, createMode, moreMode, workSurface, pathname, router, studioShellActive, stageSurface, capabilities.projectId, conversationAttachProjectId, searchParams]);
+  }, [destination, studioMode, createMode, moreMode, workSurface, pathname, router, studioShellActive, stageSurface, boardCollapsed, capabilities.projectId, conversationAttachProjectId, searchParams, viewportTier, boardFrontPanelId, entryNavigationType]);
 
   // Handle legacy "studio:switch-tool" events emitted from inside tools.
   useEffect(() => {
@@ -2748,6 +2866,7 @@ function CommandStudioContent() {
         // Bind to the gate's own conversation — the resumed run that
         // produced this gate — not whatever happens to be selected now.
         conversationId: opts.conversationId,
+        userConstraints: opts.runResult.pendingApproval.userConstraints,
       });
       // The fresh gate's card lives in the chat transcript — land the
       // user there, wherever the decision was made from (approve-in-chat
@@ -2892,6 +3011,7 @@ function CommandStudioContent() {
         pausedRunId: data.pausedRunId,
         inputs: pending.inputs,
         conversationId: pending.conversationId ?? conversation.selectedConversationId ?? undefined,
+        userConstraints: pending.userConstraints,
       });
     } catch (err) {
       exec.failApproval(
@@ -2968,6 +3088,7 @@ function CommandStudioContent() {
           // ignore
         }
       }
+      recordLastOpenedProject(project.id);
       // Rebind the chat to the NEW project synchronously, before the router
       // settles: the old conversation stays selected otherwise and the first
       // message goes to a conversation that belongs to the previous project
@@ -3058,6 +3179,11 @@ function CommandStudioContent() {
     // before router state settles.
     pendingProjectNavigationRef.current = projectId;
     window.dispatchEvent(new CustomEvent("studio:project-switching"));
+    // Returning-owner landing (piece 4): the same key the /projects
+    // page's Resume affordance already reads/writes, so a bare
+    // /studio visit next time restores this project instead of
+    // showing the Select-project gate.
+    recordLastOpenedProject(projectId);
     const params = new URLSearchParams(searchParams.toString());
     params.set("project", projectId);
     params.delete("conversation");
@@ -3136,8 +3262,18 @@ function CommandStudioContent() {
         setExecutionMode("plan");
         setComposerValue(FIRST_INSPECTION_PROMPT);
         break;
+      case "start_video":
+        handleOpenVideoStudio("");
+        break;
+      case "start_audio":
+        setCreateMode("audio");
+        setDestination("create");
+        break;
+      case "start_image":
+        handleOpenImageStudio("");
+        break;
     }
-  }, [handleOpenTerminal, handlePrepareWorkspace, openProjectNameDialog, router, setExecutionMode]);
+  }, [handleOpenTerminal, handleOpenImageStudio, handleOpenVideoStudio, handlePrepareWorkspace, openProjectNameDialog, router, setExecutionMode]);
 
   // Real rollback: call restore_checkpoint via the Studio API (git reset --hard <sha>).
   // Falls back to opening Terminal if no checkpoint or API call fails.
@@ -3859,6 +3995,39 @@ function CommandStudioContent() {
         // Names the target of zero-arg gates (project.deploy): the card's
         // structural subject uses the run's own project name verbatim.
         projectName={displayProjectName || undefined}
+        constraints={[
+          ...((visiblePendingApproval.userConstraints ?? []).map((c) => ({
+            label: c,
+            detail: "From your request — held in the plan and checked in the built page.",
+            state: "held" as const,
+          }))),
+          ...(displayProjectName
+            ? [{ label: "Project scope", detail: `Only ${displayProjectName} is touched by this gate.`, state: "held" as const }]
+            : []),
+          {
+            label: "Mode",
+            detail:
+              executionMode === "plan"
+                ? "PLAN mode: inspect and explain, no file changes."
+                : executionMode === "act"
+                  ? "ACT mode: writes require your approval."
+                  : "AUTO mode: LiTT chooses when to plan and when to act; deploy still requires you.",
+            state: "held" as const,
+          },
+          {
+            label: visiblePendingApproval.toolId === "project.deploy" ? "Publish gate" : "Approval gate",
+            detail:
+              visiblePendingApproval.toolId === "project.deploy"
+                ? "Nothing goes live until you approve this exact deploy."
+                : "This action does not run until you approve it.",
+            state: "waiting" as const,
+          },
+          {
+            label: "Conversation scope",
+            detail: "This gate belongs to this conversation only; other projects cannot approve it.",
+            state: "held" as const,
+          },
+        ]}
       />
     </div>
   ) : null;
@@ -4227,7 +4396,6 @@ function CommandStudioContent() {
         useExecutionStore.getState().endRun("cancelled");
       }}
       onRollback={handleRollback}
-      onResolveApproval={handleResolveApproval}
       // ACC-06a item 4: the Activity card scopes its gate to this
       // conversation — another project's gate never renders there.
       conversationId={conversation.selectedConversationId}
@@ -4250,10 +4418,6 @@ function CommandStudioContent() {
         conversation.cancel("operator_stop");
         useExecutionStore.getState().endRun("cancelled");
       }}
-      // ACC-06a item 4: the operator bar reads the store gate itself;
-      // withholding the resolve handler for another conversation's
-      // gate keeps its Approve/Reject actions from mounting here.
-      onResolveApproval={visiblePendingApproval ? handleResolveApproval : undefined}
       // Option A utility bar (Larry, 2026-12-18): New Chat lives in
       // the bar now (the button above the conversation is removed);
       // its three-dot menu carries Chat History (the same select +
@@ -4991,6 +5155,7 @@ function CommandStudioContent() {
               surfaceLabel={boardNarrowOpen ? "Board" : undefined}
               onBackToChat={() => setBoardNarrowOpen(false)}
               onOpenMenu={() => setBoardNarrowOpen(true)}
+              onOpenDrawer={() => setMobileDrawerOpen(true)}
               panelTab={phonePanelTab}
               onPanelTabChange={setPhonePanelTab}
               navItems={phoneNavItems}
@@ -5018,6 +5183,7 @@ function CommandStudioContent() {
             surfaceLabel={mobileSurfaceLabel}
             onBackToChat={openMobileChat}
             onOpenMenu={() => setMobileToolsOpen(true)}
+            onOpenDrawer={() => setMobileDrawerOpen(true)}
             busy={conversation.busy}
           />
           )
@@ -5122,6 +5288,67 @@ function CommandStudioContent() {
             Mobile behavior is unchanged: ContextDrawer is a right-side fixed
             overlay, LiTTPanel is a mobile sheet, Preview is a workspace tab. */}
         <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden" data-studio-body>
+        {/* Persistent destination rail (slice-1 wiring, 2026-12-27):
+            a sibling of the skeleton/hybrid-shell/classic-body
+            branches below, not nested inside any one of them, so it
+            stays mounted across a destination switch — switching
+            away from "studio" flips `studioShellActive` off and
+            swaps the branch beneath, but the rail itself never
+            unmounts. Desktop only (hidden below 1024px); mobile
+            keeps its own top bar + menu sheet for the same switch. */}
+        <CommandStudioNav
+          active={destination}
+          onSelect={setDestination}
+          onSelectMoreMode={setMoreMode}
+          onSelectStage={(stage) => {
+            setDestination("studio");
+            setStudioMode(stage);
+            // Staging fail #1 (2026-12-27): the sidebar is a manual
+            // summon like any other (rail, LiTT panel control, deep
+            // link) — it must bring the Board in focused, the same
+            // as Browser/Terminal/Deploy already do via
+            // onSummonBoardPanel. Setting studioMode alone only
+            // drives the retired classic layout; the live hybrid
+            // shell renders nothing without this.
+            summonBoardPanel(stage);
+          }}
+          projectId={boardProjectId}
+          projectName={displayProjectName}
+          onSelectProject={handleSelectProject}
+          onCreateProject={openProjectNameDialog}
+          onDeleteProject={handleDeleteProject}
+          onNewChat={() => { void conversation.createConversation({ forceNew: true }); }}
+          onSummonBoardPanel={summonBoardPanel}
+          recentConversations={conversation.conversations}
+          selectedConversationId={conversation.selectedConversationId}
+          onSelectConversation={handleSelectConversation}
+          onSummonTool={summonBoardPanel}
+        />
+        {/* Mobile left drawer — same nav IA over a scrim. */}
+        <CommandStudioNav
+          variant="drawer"
+          drawerOpen={mobileDrawerOpen}
+          onCloseDrawer={() => setMobileDrawerOpen(false)}
+          active={destination}
+          onSelect={setDestination}
+          onSelectMoreMode={setMoreMode}
+          onSelectStage={(stage) => {
+            setDestination("studio");
+            setStudioMode(stage);
+            summonBoardPanel(stage);
+          }}
+          projectId={boardProjectId}
+          projectName={displayProjectName}
+          onSelectProject={handleSelectProject}
+          onCreateProject={openProjectNameDialog}
+          onDeleteProject={handleDeleteProject}
+          onNewChat={() => { void conversation.createConversation({ forceNew: true }); }}
+          onSummonBoardPanel={summonBoardPanel}
+          recentConversations={conversation.conversations}
+          selectedConversationId={conversation.selectedConversationId}
+          onSelectConversation={handleSelectConversation}
+          onSummonTool={summonBoardPanel}
+        />
         {viewportTier === null && destination === "studio" ? (
           // First paint before the viewport tier resolves (Studio
           // entry fix, Larry 2026-11-18): render the CHOSEN layout's
@@ -5137,8 +5364,10 @@ function CommandStudioContent() {
           )
         ) : studioShellActive ? (
           // Hybrid shell (Larry, 2026-12-17): no stage rail, no
-          // second nav rail, no bottom Developer bar — and no third
-          // mode. The body is a plain flex row: the chat column is
+          // bottom Developer bar — and no third mode. (The
+          // destination nav rail returned 2026-12-27, slice-1 — it
+          // sits above this branch, a sibling, not inside it.) The
+          // body is a plain flex row: the chat column is
           // fixed on the left (the ONE chat surface — the same
           // transcript + composer the board chat panel carried),
           // and the Board canvas fills ALL the remaining space to
@@ -5256,7 +5485,7 @@ function CommandStudioContent() {
                     aria-orientation="vertical"
                     aria-label="Resize chat column"
                     aria-valuemin={320}
-                    aria-valuemax={900}
+                    aria-valuemax={800}
                     aria-valuenow={Math.round(chatColumnWidth)}
                     aria-valuetext={`${Math.round(chatColumnWidth)} pixels`}
                     tabIndex={boardCollapsed || previewFocus ? -1 : 0}
@@ -5272,7 +5501,7 @@ function CommandStudioContent() {
                       // effect and the divider feels dead (PR #1373).
                       const maxWidth = Math.max(
                         320,
-                        Math.min(900, Math.floor(window.innerWidth * 0.75)),
+                        Math.min(800, Math.floor((window.innerWidth - RAIL_W) * 0.75)),
                       );
                       const clampWidth = (w: number) =>
                         Math.min(maxWidth, Math.max(320, w));
@@ -5308,7 +5537,7 @@ function CommandStudioContent() {
                       if (boardCollapsed || previewFocus) return;
                       const maxWidth = Math.max(
                         320,
-                        Math.min(900, Math.floor(window.innerWidth * 0.75)),
+                        Math.min(800, Math.floor((window.innerWidth - RAIL_W) * 0.75)),
                       );
                       if (event.key === "ArrowLeft") {
                         event.preventDefault();
@@ -5327,27 +5556,6 @@ function CommandStudioContent() {
                       }
                     }}
                   />
-                  </div>
-                )}
-                {!boardNarrow && (
-                  <div data-testid="studio-board-rail" aria-label="Board tools" className="relative z-40 flex shrink-0 flex-col items-stretch justify-center gap-1.5 px-1.5">
-                    {([
-                      ["preview", Eye, "Open Preview"],
-                      ["files", FolderOpen, "Open Files"],
-                      ["code", Code2, "Open Code"],
-                      ["media", ImageIcon, "Open Media"],
-                      ["browser", Globe, "Open Browser"],
-                      ["terminal", Terminal, "Open Terminal"],
-                      ["deploy", Rocket, "Open Deploy"],
-                    ] as const).map(([id, Icon, label]) => (
-                      <button key={id} type="button" data-testid={`studio-summon-${id}`} aria-label={label} title={label} className="flex h-9 w-full items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 text-[12px] font-bold text-white/85 shadow-lg backdrop-blur hover:bg-black/75 hover:text-white" onClick={() => summonBoardPanel(id)}>
-                        <Icon size={15} aria-hidden />
-                        <span>{label.replace("Open ","")}</span>
-                      </button>
-                    ))}
-                    <button type="button" data-testid="studio-preview-focus-toggle" aria-label={previewFocus ? "Exit Preview focus" : "Focus Preview"} aria-pressed={previewFocus} title={previewFocus ? "Exit Preview focus" : "Focus Preview"} className="flex h-9 w-full items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3 text-[12px] font-bold text-white/85 shadow-lg backdrop-blur hover:bg-black/75 hover:text-white" onClick={() => { if (!previewFocus) { summonBoardPanel("preview"); dispatchWorkspace({ type: "FOCUS_TOOL" }); } else dispatchWorkspace({ type: "EXIT_FOCUS" }); }}>
-                      <Eye size={15} aria-hidden /><span>{previewFocus ? "Exit focus" : "Focus"}</span>
-                    </button>
                   </div>
                 )}
                 <div
@@ -5374,10 +5582,65 @@ function CommandStudioContent() {
                       : undefined
                   }
                 >
+                  {/* Board title row merged into the pill tab strip
+                      below (prototype, 2026-12-29) — one chrome row,
+                      Hide Board rides at its right end. */}
                   {!boardNarrow && (
-                    <div className="flex shrink-0 items-center justify-between border-b px-3 py-1.5" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-surface)" }}>
-                      <span className="text-[12px] font-bold uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>Board</span>
-                      <button type="button" data-testid="studio-board-hide" aria-label="Hide Board" className="flex min-h-9 items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[13px] font-bold shadow-sm hover:opacity-80" style={{ borderColor: "var(--studio-border-strong)", backgroundColor: "var(--studio-elevated)", color: "var(--text-primary)" }} onClick={() => dispatchWorkspace({ type: "CLOSE_TOOL" })}>
+                    // Board tab strip (approved-redesign piece 6,
+                    // 2026-12-27): the 7 real tools, horizontal, theme-
+                    // aware — replaces the old floating vertical pill
+                    // column, which hardcoded dark bg-black/55 colors
+                    // regardless of theme (a real "light toggle
+                    // doesn't behave" bug, not just a style choice).
+                    // Checks has no tab of its own here — it now rides
+                    // inside the Deploy tab's own panel content
+                    // (BoardPanelBindings.tsx) instead of competing for
+                    // an 8th slot. Focus stays a small separate toggle,
+                    // not counted among the 7.
+                    <div
+                      data-testid="studio-board-rail"
+                      role="tablist"
+                      aria-label="Board tools"
+                      className="flex shrink-0 items-center gap-1 overflow-x-auto border-b px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                      style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-surface)" }}
+                    >
+                      <span className="shrink-0 px-1 text-[11px] font-black uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Board</span>
+                      {BOARD_TOOLS.map(([id, Icon, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          role="tab"
+                          aria-selected={boardFrontPanelId === id}
+                          data-testid={`studio-summon-${id}`}
+                          aria-label={`Open ${label}`}
+                          title={label}
+                          className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12px] font-bold transition-colors hover:bg-black/5"
+                          style={
+                            boardFrontPanelId === id
+                              ? { backgroundColor: "var(--color-accent)", borderColor: "var(--color-accent)", color: "#fff" }
+                              : { color: "var(--text-secondary)", borderColor: "var(--studio-border)", backgroundColor: "var(--studio-elevated)" }
+                          }
+                          onClick={() => summonBoardPanel(id)}
+                        >
+                          <Icon size={14} aria-hidden />
+                          {label}
+                        </button>
+                      ))}
+                      <div className="min-w-0 flex-1" />
+                      <button
+                        type="button"
+                        data-testid="studio-preview-focus-toggle"
+                        aria-label={previewFocus ? "Exit Preview focus" : "Focus Preview"}
+                        aria-pressed={previewFocus}
+                        title={previewFocus ? "Exit Preview focus" : "Focus Preview"}
+                        className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-bold transition-colors hover:bg-black/5"
+                        style={{ color: previewFocus ? "var(--litt-primary)" : "var(--text-muted)" }}
+                        onClick={() => { if (!previewFocus) { summonBoardPanel("preview"); dispatchWorkspace({ type: "FOCUS_TOOL" }); } else dispatchWorkspace({ type: "EXIT_FOCUS" }); }}
+                      >
+                        <Eye size={14} aria-hidden />
+                        {previewFocus ? "Exit focus" : "Focus"}
+                      </button>
+                      <button type="button" data-testid="studio-board-hide" aria-label="Hide Board" className="flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12px] font-bold hover:opacity-80" style={{ borderColor: "var(--studio-border-strong)", backgroundColor: "var(--studio-elevated)", color: "var(--text-primary)" }} onClick={() => dispatchWorkspace({ type: "CLOSE_TOOL" })}>
                         <PanelRightClose size={14} aria-hidden /> Hide Board
                       </button>
                     </div>
@@ -5443,6 +5706,23 @@ function CommandStudioContent() {
                         setBoardSheetDragY(null);
                       }}
                     >
+                      {/* Drawer opener stays reachable while the
+                          Board sheet owns the phone (the top bar
+                          steps aside here): without it the mobile
+                          home drawer had no way in from tool=preview
+                          (staging 2026-12-29 opened: none). */}
+                      <button
+                        type="button"
+                        data-testid="mobile-board-drawer-open"
+                        aria-label="Open navigation"
+                        aria-haspopup="dialog"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={() => setMobileDrawerOpen(true)}
+                        className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-lg"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        <Menu size={20} className="pointer-events-none" aria-hidden />
+                      </button>
                       <button
                         type="button"
                         data-testid="studio-hybrid-board-back-to-chat"
@@ -5468,7 +5748,43 @@ function CommandStudioContent() {
                       />
                     </div>
                   )}
+                  {boardNarrow && boardNarrowOpen && (
+                    // Phone sheet tab strip (piece 6): same 7 tools,
+                    // compact, horizontally scrollable so it fits the
+                    // sheet at any phone width without wrapping.
+                    <div
+                      data-testid="studio-board-rail"
+                      role="tablist"
+                      aria-label="Board tools"
+                      className="flex shrink-0 items-center gap-1 overflow-x-auto border-b px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                      style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-surface)" }}
+                    >
+                      {BOARD_TOOLS.map(([id, Icon, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          role="tab"
+                          aria-selected={boardFrontPanelId === id}
+                          data-testid={`studio-summon-${id}`}
+                          aria-label={`Open ${label}`}
+                          title={label}
+                          className="flex min-h-9 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-bold"
+                          style={
+                            boardFrontPanelId === id
+                              ? { backgroundColor: "var(--color-accent)", borderColor: "var(--color-accent)", color: "#fff" }
+                              : { color: "var(--text-secondary)", borderColor: "var(--studio-border)", backgroundColor: "var(--studio-elevated)" }
+                          }
+                          onClick={() => summonBoardPanel(id)}
+                        >
+                          <Icon size={13} aria-hidden />
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <StudioBoard
+                    singlePanel
+                    externalTabs
                     userId={userId}
                     projectId={boardScopeProjectId}
                     projectType={boardProjectType}

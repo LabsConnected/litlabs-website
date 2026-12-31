@@ -1423,9 +1423,38 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // without an authorization, any would-be change already stopped at
   // a 409 above.
   if (effectiveProjectId && effectiveProjectId !== boundProjectId) {
-    await updateConversationFields(admin, conversation.id, userId, {
-      project_id: effectiveProjectId,
-    });
+    const rebound =
+      (await updateConversationFields(admin, conversation.id, userId, {
+        project_id: effectiveProjectId,
+      })) ||
+      // One immediate retry: a transient write failure must not
+      // strand an authorized switch the user already confirmed.
+      (await updateConversationFields(admin, conversation.id, userId, {
+        project_id: effectiveProjectId,
+      }));
+    if (!rebound) {
+      // Fail closed: running on the new project while the stored
+      // binding still names the old one splits the conversation
+      // across projects (messages rejected by the parent-owner
+      // trigger, or worse, persisted against the wrong binding).
+      // Nothing has run yet — stop plainly so the send can retry.
+      studioLog("message:project_rebind_failed", {
+        conversationId: conversation.id,
+        userId,
+        projectId: effectiveProjectId,
+      });
+      return NextResponse.json(
+        {
+          error: "Project switch could not be saved",
+          code: "PROJECT_REBIND_FAILED",
+          detail:
+            "This chat could not be moved to the target project, so nothing ran. " +
+            "Send the message again to retry the switch.",
+          conversationProject: projectRef(boundProjectId, null),
+        },
+        { status: 409 },
+      );
+    }
   }
 
   // The ONE project identity for this run's execution (step 5). Every
@@ -2953,6 +2982,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               toolId: v2Result.pendingApproval.toolId,
               reason: v2Result.pendingApproval.reason,
               inputs: v2Result.pendingApproval.inputs,
+              // The brief's explicit constraints ride the live event
+              // so the approval card's ledger shows them on first
+              // mount, not only after a reload.
+              userConstraints: v2Result.pendingApproval.userConstraints,
               pausedRunId,
             });
           }
@@ -4066,6 +4099,15 @@ async function getHandler(req: NextRequest, routeCtx: RouteParams) {
           reason: pendingRun.reason,
           pausedRunId: pendingRun.id,
           inputs: pendingRun.inputs,
+          // Reload rehydration: the paused-run record has no
+          // constraints column, but the gated compose inputs carry
+          // the server-stamped userConstraints — surface them so
+          // the ledger keeps the explicit lines after reload.
+          userConstraints: Array.isArray(pendingRun.inputs?.userConstraints)
+            ? pendingRun.inputs.userConstraints.filter(
+                (c): c is string => typeof c === "string",
+              )
+            : undefined,
         };
       } else if (!getActiveExecution(conversation.id)) {
         // A 'streaming' message is only condemned once it has gone quiet:

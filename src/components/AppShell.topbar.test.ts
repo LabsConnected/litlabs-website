@@ -45,19 +45,22 @@ describe("topBarColorsFor", () => {
   it("carries the Studio palette on Studio routes", () => {
     const T = topBarColorsFor(DARK_THEME, true);
     expect(T.bgColor).toBe("#ffffff");
-    expect(T.textColor).toBe("#0e1510");
-    expect(T.textMuted).toBe("#52684f");
-    expect(T.accentColor).toBe("#177a36");
-    expect(T.borderColor).toBe("#86ac72");
+    expect(T.textColor).toBe("#1e1433");
+    expect(T.textMuted).toBe("#6b5f7d");
+    expect(T.accentColor).toBe("#7c3aed");
+    expect(T.borderColor).toBe("#c4b5fd");
     expect(T.boxBg).toBe("#ffffff");
   });
 
-  it("in Dark the Studio route follows the active theme, untouched (same object)", () => {
-    // Since 2026-11-14 the Studio follows the theme in Dark mode (the
-    // globals.css STUDIO DARK RE-SCOPE), so the bar must not carry the
-    // light Studio palette over it — that was Larry's white-bar
-    // patchwork. The light palette applies only in effective Light.
-    expect(topBarColorsFor(DARK_THEME, true, true)).toBe(DARK_THEME);
+  it("in Dark the Studio route carries the plum Studio palette", () => {
+    // Prototype alignment (2026-12-29): dark Studio is plum; the bar
+    // carries that palette explicitly instead of the charcoal theme.
+    const T = topBarColorsFor(DARK_THEME, true, true);
+    expect(T.bgColor).toBe("#1c112e");
+    expect(T.boxBg).toBe("#261840");
+    expect(T.textColor).toBe("#f5f0ff");
+    expect(T.accentColor).toBe("#a78bfa");
+    expect(T.success).toBe(DARK_THEME.success);
   });
 
   it("preserves theme keys the Studio palette does not define", () => {

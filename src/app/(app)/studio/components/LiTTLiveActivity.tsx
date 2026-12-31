@@ -57,8 +57,6 @@ interface LiTTLiveActivityProps {
   onOpenCheck?: (checkId: string, output?: string) => void;
   /** Called when terminal should open. */
   onOpenTerminal?: () => void;
-  /** Called when an approval should be resolved. */
-  onResolveApproval?: (decision: "approved" | "rejected") => void;
   /**
    * ACC-06a item 4: the conversation this panel is showing. The
    * store's approval gate renders here ONLY when it belongs to this
@@ -111,7 +109,6 @@ export default function LiTTLiveActivity({
   onOpenDiff,
   onOpenCheck,
   onOpenTerminal,
-  onResolveApproval,
   conversationId,
   onStop,
   onRollback,
@@ -428,13 +425,11 @@ export default function LiTTLiveActivity({
               />
             </div>
 
-            {/* Pending Approval Card — same store gate as the chat card;
-                phase/error flow through so a decision made in chat locks
-                this card instead of leaving a stale actionable duplicate. */}
+            {/* Pending Approval Card — read-only mirror of the chat
+                gate; the decision itself lives on the chat card. */}
             {pendingApproval && (
               <ApprovalCard
                 approval={pendingApproval}
-                onResolve={onResolveApproval}
                 phase={approvalPhase}
                 error={approvalError}
               />
@@ -544,24 +539,21 @@ function EmptyState() {
  * The Activity view of the SAME store gate the chat card renders. It
  * mirrors the chat card's decision state: the subject comes from the
  * frozen inputs (shared derivation with the canonical ApprovalCard),
- * and once a decision is in flight — wherever it was clicked — the
- * buttons lock and the status line shows the resume, so this surface
- * never offers a second, stale decision for a gate already decided.
- * Retry for a failed decision lives on the chat card.
+ * Read-only: the in-chat ApprovalCard is the ONE decision surface
+ * (staging 2026-12-29 showed Approve here, in the utility bar, and
+ * on the chat card at once). This card mirrors state and points
+ * back to chat; retry for a failed decision lives there too.
  */
 function ApprovalCard({
   approval,
-  onResolve,
   phase = "idle",
   error = null,
 }: {
   approval: { toolId: string; reason: string; pausedRunId?: string; inputs?: Record<string, unknown> };
-  onResolve?: (decision: "approved" | "rejected") => void;
   phase?: "idle" | "submitting" | "executing" | "failed";
   error?: string | null;
 }) {
   const details = deriveApprovalDetailsForTool(approval.toolId, approval.inputs);
-  const buttonsDisabled = phase === "submitting" || phase === "executing" || phase === "failed";
   return (
     <div
       className="rounded-xl border p-2.5"
@@ -605,34 +597,9 @@ function ApprovalCard({
           Approval failed{error ? `: ${error}` : ""} — retry from the chat card.
         </div>
       )}
-      {onResolve && (
-        <div className="flex gap-1.5">
-          <button
-            type="button"
-            onClick={() => onResolve("approved")}
-            disabled={buttonsDisabled}
-            className="flex-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold transition hover:bg-white/10 disabled:opacity-40"
-            style={{
-              borderColor: "var(--litt-primary)40",
-              backgroundColor: "var(--litt-primary)10",
-              color: "var(--litt-primary)",
-            }}
-          >
-            Approve
-          </button>
-          <button
-            type="button"
-            onClick={() => onResolve("rejected")}
-            disabled={buttonsDisabled}
-            className="flex-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold transition hover:bg-white/10 disabled:opacity-40"
-            style={{
-              borderColor: "var(--error)40",
-              backgroundColor: "var(--error)10",
-              color: "var(--error)",
-            }}
-          >
-            Reject
-          </button>
+      {phase === "idle" && (
+        <div className="text-[10px] font-bold" style={{ color: "#e3b341" }}>
+          Waiting in chat — approve or deny on the chat card.
         </div>
       )}
     </div>

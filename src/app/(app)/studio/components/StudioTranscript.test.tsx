@@ -105,6 +105,22 @@ describe("StudioTranscript — Phase 1.1 functional tests", () => {
     expect(screen.getByText("I'm ready to help.")).toBeTruthy();
   });
 
+  it("one Copy per settled answer — no hover-toolbar duplicate", () => {
+    render(
+      <StudioTranscript
+        messages={[{ id: "m1", role: "assistant", content: "Settled answer.", createdAt: Date.now() } as ChatMessage]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("button", { name: "Copy answer" })).toHaveLength(1);
+    expect(screen.queryByTestId("hover-copy-m1")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+    // Markdown copy is a different action and says so.
+    expect(screen.getByRole("button", { name: "Copy MD" })).toBeTruthy();
+  });
+
   it("does not render internal reasoning stored on a legacy assistant message", () => {
     const reasoningSentinel = "INTERNAL_REASONING_SENTINEL_7c91";
     render(
@@ -334,11 +350,11 @@ describe("StudioTranscript — Phase 1.1 functional tests", () => {
         onRegenerateAction={onRegenerate}
       />,
     );
-    // Two Retry affordances exist (persistent mobile button + hover
-    // toolbar); both must target the failed turn.
-    for (const btn of screen.getAllByRole("button", { name: /retry/i })) {
-      fireEvent.click(btn);
-    }
+    // Exactly ONE Retry (2026-12-29 duplicate): the persistent
+    // always-visible button. The hover toolbar no longer repeats it.
+    const retries = screen.getAllByRole("button", { name: /^retry$/i });
+    expect(retries).toHaveLength(1);
+    fireEvent.click(retries[0]);
     expect(onRegenerate).toHaveBeenCalledWith("assistant-failed");
   });
 

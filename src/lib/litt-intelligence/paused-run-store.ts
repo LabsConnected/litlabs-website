@@ -122,6 +122,7 @@ export interface RunResult {
     toolId: string;
     pausedRunId?: string;
     reason: string;
+    userConstraints?: string[];
   };
   /**
    * Round 11: every failure observed during the run (failed tool calls,

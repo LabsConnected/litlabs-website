@@ -93,6 +93,7 @@ describe("/api/capabilities/project-terminal — sandbox fall-through (F4)", () 
     // NOT the disabled branch: no host reason leaks as the error, and the
     // response is the alive-but-no-session shape.
     expect(data.serverReachable).toBe(true);
+    expect(data.executionEnabled).toBe(true);
     expect(data.terminalStatus).toBe("disconnected");
     expect(data.error).toBeNull();
   });
@@ -102,7 +103,11 @@ describe("/api/capabilities/project-terminal — sandbox fall-through (F4)", () 
     const data = await callRoute();
     expect(data.status).toBe("unavailable");
     expect(data.terminalStatus).toBe("unavailable");
+    // Reachable but execution disabled fail-closed: the verdict the
+    // client must read instead of flapping idle/unavailable on
+    // probe success vs timeout.
     expect(data.serverReachable).toBe(true);
+    expect(data.executionEnabled).toBe(false);
     expect(data.error).toBe(HOST_REASON.slice(0, 300));
   });
 
@@ -139,6 +144,7 @@ describe("/api/capabilities/project-terminal — sandbox fall-through (F4)", () 
     authState.userId = null;
     const data = await callRoute();
     expect(data.status).toBe("unavailable");
+    expect(data.executionEnabled).toBe(false);
     expect(data.error).toBe("Not authenticated.");
   });
 });

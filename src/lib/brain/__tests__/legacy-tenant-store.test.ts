@@ -181,7 +181,11 @@ describe("service paths fail closed on authorization errors and fall back only w
     const chain: any = {
       update: () => chain,
       eq: (col: string, val: unknown) => { eqs.push(`${col}=${val}`); return chain; },
-      then: (resolve: (value: { error: null }) => unknown) => resolve({ error: null }),
+      // PostgREST .update().select("id") returns updated rows; the
+      // service requires a row back (no row = false success).
+      select: () => chain,
+      then: (resolve: (value: { data: Array<{ id: string }>; error: null }) => unknown) =>
+        resolve({ data: [{ id: "conv-1" }], error: null }),
     };
     const from = vi.fn(() => chain);
     const client = { rpc: vi.fn().mockResolvedValue({ data: null, error: MISSING }), from };

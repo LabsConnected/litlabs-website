@@ -8,7 +8,11 @@ import "server-only";
  *   1. Pexels stock search   (PEXELS_API_KEY — free tier, professional photography)
  *   2. Pixabay               (PIXABAY_API_KEY — free tier, commercial, no attribution)
  *   3. Openverse             (no key — CC-licensed real photography, commercial-safe)
- *   4. LoremFlickr           (no key — real CC-licensed Flickr photos by keyword)
+ *   4. Wikimedia Commons     (no key — CC/PD real photography with provider
+ *                             title/description/categories; the lane that
+ *                             keeps supply alive when Openverse's anonymous
+ *                             quota is exhausted, staging 2026-12-30)
+ *   5. LoremFlickr           (no key — real CC-licensed Flickr photos by keyword)
  *
  * REAL PHOTOGRAPHY ONLY (Larry ruling 2026-12-12): AI-generated imagery
  * is out of site builds entirely — no generator lane, not even as a
@@ -62,6 +66,7 @@ const PEXELS_API_URL = "https://api.pexels.com/v1/search";
 const PIXABAY_API_URL = "https://pixabay.com/api/";
 const OPENVERSE_API_URL = "https://api.openverse.org/v1/images/";
 const LOREMFLICKR_BASE = "https://loremflickr.com";
+const COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php";
 
 function sanitizeKeywords(raw: string): string {
   return raw
@@ -468,12 +473,30 @@ async function tryOpenverse(
   return null;
 }
 
+/** Openverse anonymous quota (staging 2026-12-30): no PEXELS/PIXABAY
+ *  key is configured on staging, so Openverse anonymous was the only
+ *  metadata lane — and its shared-IP quota answers 429, collapsing
+ *  gallery supply run over run (3 -> 0 -> 1 photos) while every slot
+ *  re-asked every query variant with a transient retry, burning the
+ *  enrichment deadline. Successful searches are cached (Openverse
+ *  encourages caching) and a 429 cools the lane down process-wide so
+ *  later slots fall through to Commons immediately instead of
+ *  re-probing a quota that will not reset inside one build. */
+const OPENVERSE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const OPENVERSE_COOLDOWN_MS = 5 * 60 * 1000;
+const openverseCache = new Map<string, { expires: number; results: OpenverseResult[] }>();
+let openverseCooldownUntil = 0;
+
 /** One Openverse search request (with the shared transient retry),
  *  pre-filtered to fetchable, licensed results. Null on failure. */
 async function fetchOpenverseResults(
   query: string,
   overall?: AbortSignal,
 ): Promise<OpenverseResult[] | null> {
+  const cacheKey = query.toLowerCase();
+  const cached = openverseCache.get(cacheKey);
+  if (cached && cached.expires > Date.now()) return cached.results;
+  if (Date.now() < openverseCooldownUntil) return null;
   const url = new URL(OPENVERSE_API_URL);
   url.searchParams.set("q", query);
   url.searchParams.set("license_type", "commercial");
@@ -487,13 +510,24 @@ async function fetchOpenverseResults(
     } catch {
       resp = null;
     }
+    if (resp?.status === 429) {
+      // Quota, not a blip: no retry, cool the lane down.
+      openverseCooldownUntil = Date.now() + OPENVERSE_COOLDOWN_MS;
+      return null;
+    }
     if (resp !== null && !isTransientStatus(resp.status)) break;
   }
   if (!resp?.ok) return null;
   const data = (await resp.json()) as { results?: OpenverseResult[] };
-  return (data.results ?? []).filter(
+  const results = (data.results ?? []).filter(
     (r) => typeof r.url === "string" && r.url.startsWith("https://") && r.license,
   );
+  if (openverseCache.size >= 100) {
+    const oldest = openverseCache.keys().next().value;
+    if (oldest !== undefined) openverseCache.delete(oldest);
+  }
+  openverseCache.set(cacheKey, { expires: Date.now() + OPENVERSE_CACHE_TTL_MS, results });
+  return results;
 }
 
 function openverseAttribution(r: OpenverseResult): string {
@@ -607,6 +641,12 @@ export async function resolveSlotImage(
     if (overall?.aborted) return null;
   }
 
+  if (!exclude?.has("wikimedia")) {
+    const commons = await collectCommonsCandidates(kw, overall, attempts, avoidUrls);
+    if (commons.length > 0) return commons[Math.abs(seed) % commons.length];
+    if (overall?.aborted) return null;
+  }
+
   // Final real-photo fallback — probe before committing so a flaky host
   // can't write a broken reference into the site. LoremFlickr constructs
   // its URL from the slot keywords, so it is on-topic by construction.
@@ -655,6 +695,256 @@ export async function resolveSlotImage(
 // any bar — the recall gate is identical; only the discard is gone.
 
 const MAX_SLOT_CANDIDATES = 10;
+
+interface CommonsPage {
+  title?: string;
+  categories?: Array<{ title?: string }>;
+  imageinfo?: Array<{
+    url?: string;
+    thumburl?: string;
+    width?: number;
+    height?: number;
+    mime?: string;
+    extmetadata?: Record<string, { value?: string } | undefined>;
+  }>;
+}
+
+/**
+ * Wikimedia Commons — free, no key, real photography with the
+ * provider's own title, description, and categories to verify
+ * against (staging 2026-12-30: with no Pexels/Pixabay key configured
+ * and Openverse's anonymous quota answering 429, this is the lane
+ * that keeps a requested gallery supplied; LoremFlickr carries no
+ * description and is never placed). Commercial-safe licenses only
+ * (CC0 / public domain / CC BY / CC BY-SA — never NC or ND), raster
+ * photographs only, and the location-archive / artwork / signage
+ * shapes Commons is full of are excluded before relevance scoring;
+ * the placement verifier still judges every candidate against its
+ * label exactly as it judges Pexels/Openverse candidates.
+ */
+const COMMONS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const commonsCache = new Map<string, { expires: number; pages: CommonsPage[] }>();
+const COMMONS_EXCLUDE_RE =
+  /\b(geograph|painting|artwork|museum|graffiti|logo|poster|engraving|illustration|drawing|sculpture|statue|storefront|shopfront|signage|canvas|watercolou?r|etching|woodcut|lithograph|sketch|cartoon|rcin)\b|oil on|royal collection/i;
+const COMMONS_CATEGORY_NOISE_RE =
+  /^(cc[- ]|gfdl|fal$|license|files |images |photographs taken|self-published|taken with|flickr|.*photographed in|.*images by|.*missing|artworks|featured pictures|quality images|valued images)/i;
+
+function stripCommonsHtml(raw: string | undefined, cap: number): string {
+  if (!raw) return "";
+  return raw
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, cap);
+}
+
+async function fetchCommonsPages(
+  query: string,
+  overall?: AbortSignal,
+  offset = 0,
+): Promise<CommonsPage[] | null> {
+  const cacheKey = `${query.toLowerCase()}@${offset}`;
+  const cached = commonsCache.get(cacheKey);
+  if (cached && cached.expires > Date.now()) return cached.pages;
+  const url = new URL(COMMONS_API_URL);
+  url.searchParams.set("action", "query");
+  url.searchParams.set("format", "json");
+  url.searchParams.set("generator", "search");
+  url.searchParams.set("gsrsearch", query);
+  url.searchParams.set("gsrnamespace", "6");
+  url.searchParams.set("gsrlimit", "50");
+  if (offset > 0) url.searchParams.set("gsroffset", String(offset));
+  url.searchParams.set("prop", "imageinfo|categories");
+  url.searchParams.set("iiprop", "url|size|mime|extmetadata");
+  url.searchParams.set("iiurlwidth", "1600");
+  url.searchParams.set("cllimit", "50");
+  let resp: Response | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (overall?.aborted) return null;
+    try {
+      resp = await fetch(url, {
+        headers: { Accept: "application/json", "User-Agent": "LiTT/1.0 (https://litlabs.net)" },
+        signal: fetchSignal(overall),
+      });
+    } catch {
+      resp = null;
+    }
+    if (resp !== null && !isTransientStatus(resp.status)) break;
+  }
+  if (!resp?.ok) return null;
+  const data = (await resp.json().catch(() => null)) as {
+    query?: { pages?: Record<string, CommonsPage> };
+  } | null;
+  const pages = Object.values(data?.query?.pages ?? {});
+  if (commonsCache.size >= 100) {
+    const oldest = commonsCache.keys().next().value;
+    if (oldest !== undefined) commonsCache.delete(oldest);
+  }
+  commonsCache.set(cacheKey, { expires: Date.now() + COMMONS_CACHE_TTL_MS, pages });
+  return pages;
+}
+
+/** Commons search shapes for one subject: the subject's own Commons
+ *  category (singular + plural — "Dog grooming", "Coffee shops")
+ *  carries the provider's classification as tags, and intitle:
+ *  variants catch files named for the subject. Plain multi-word
+ *  Commons search ANDs poorly and returns storefront archives, so
+ *  it is not used. Bounded to four queries; results are cached. */
+const COMMONS_TOKEN_EXPANSIONS: Record<string, string> = {
+  groom: "grooming",
+  bath: "bathing",
+  brush: "brushing",
+  trim: "trimming",
+  cut: "cutting",
+  clean: "cleaning",
+  wash: "washing",
+  bake: "baking",
+  cook: "cooking",
+  roof: "roofing",
+  paint: "painting",
+  repair: "repairing",
+  train: "training",
+};
+
+function commonsSubjectForms(keywords: string): string[] {
+  const variants = queryVariants(keywords).slice(0, 2);
+  const subject = variants[0] ?? keywords;
+  // Distilled subjects arrive stemmed ("dog groom"); Commons
+  // categories and file titles carry the full form ("Dog
+  // grooming"). Expand activity tokens before searching or the
+  // category query misses the pool entirely.
+  const expand = (form: string) =>
+    form
+      .split(/\s+/)
+      .map((t) => COMMONS_TOKEN_EXPANSIONS[t] ?? t)
+      .join(" ");
+  const expanded = expand(subject);
+  const tokens = expanded.split(/\s+/).filter(Boolean);
+  // Long slot subjects ("dog grooming bath", "happy groomed dog")
+  // name no Commons category; their animal+activity core does
+  // ("Dog grooming"). Reduced forms widen recall only — every
+  // candidate is still relevance-scored and placement-verified
+  // against the full subject.
+  const animals = ["dog", "puppy", "cat", "kitten", "pet", "horse", "bird", "fish"];
+  const animal = tokens.find((t) => animals.includes(t));
+  const activity = tokens.find((t) =>
+    Object.values(COMMONS_TOKEN_EXPANSIONS).includes(t),
+  );
+  const synonymAnimal =
+    animal === "puppy" ? "dog" : animal === "kitten" ? "cat" : null;
+  return [
+    animal && activity ? `${animal} ${activity}` : "",
+    synonymAnimal && activity ? `${synonymAnimal} ${activity}` : "",
+    expanded,
+    tokens.slice(0, 2).join(" "),
+    tokens.slice(-2).join(" "),
+    subject,
+  ].filter((f, i, arr) => f && arr.indexOf(f) === i);
+}
+
+function commonsQueries(keywords: string): string[] {
+  const forms = commonsSubjectForms(keywords);
+  const queries: string[] = [];
+  for (const form of forms) {
+    // Commons category titles are case-sensitive past the first
+    // letter ("Dog grooming", not "Dog Grooming").
+    const categoryForm = form.charAt(0).toUpperCase() + form.slice(1);
+    if (form.includes(" ")) {
+      queries.push(`incategory:"${categoryForm}"`);
+      if (!categoryForm.endsWith("s")) queries.push(`incategory:"${categoryForm}s"`);
+    }
+  }
+  for (const form of forms) {
+    const formTokens = form.split(/\s+/).filter(Boolean).slice(0, 3);
+    if (formTokens.length > 0) {
+      queries.push(formTokens.map((t) => `intitle:${t}`).join(" "));
+    }
+  }
+  return queries.filter((q, i, arr) => arr.indexOf(q) === i).slice(0, 6);
+}
+
+function commonsCandidate(page: CommonsPage): ResolvedImage | null {
+  const info = page.imageinfo?.[0];
+  if (!info) return null;
+  if (info.mime !== "image/jpeg" && info.mime !== "image/png") return null;
+  if ((info.width ?? 0) < 900 || (info.height ?? 0) < 450) return null;
+  const url = info.thumburl ?? info.url;
+  if (!url || !url.startsWith("https://")) return null;
+  const meta = info.extmetadata ?? {};
+  const license = stripCommonsHtml(meta.LicenseShortName?.value, 60);
+  if (!/^(CC0|Public domain|CC BY(-SA)?(\s|$))/i.test(license)) return null;
+  if (/\b(NC|ND)\b/i.test(license)) return null;
+  const title = (page.title ?? "").replace(/^File:/i, "").replace(/\.[a-z0-9]+$/i, "").trim();
+  let description = stripCommonsHtml(meta.ImageDescription?.value, 400);
+  // Flickr-import boilerplate ("TERMS OF USE: You must link…") is not
+  // a description of the photo; cut it so its tokens cannot score.
+  description = description.split(/TERMS OF USE/i)[0].trim().slice(0, 280);
+  if (COMMONS_EXCLUDE_RE.test(`${title} ${description}`)) return null;
+  const tags = (page.categories ?? [])
+    .map((c) => (c.title ?? "").replace(/^Category:/i, "").trim())
+    .filter((t) => t && !COMMONS_CATEGORY_NOISE_RE.test(t))
+    .slice(0, 12);
+  const artist = stripCommonsHtml(meta.Artist?.value, 80);
+  return {
+    url,
+    provider: "wikimedia",
+    attribution: `${license}${artist ? ` — ${artist}` : ""} (Wikimedia Commons)`,
+    signals: { title, altText: description || undefined, tags, url },
+  };
+}
+
+async function collectCommonsCandidates(
+  keywords: string,
+  overall?: AbortSignal,
+  attempts?: ProviderAttempt[],
+  avoidUrls?: ReadonlySet<string>,
+): Promise<ResolvedImage[]> {
+  const byUrl = new Map<string, { img: ResolvedImage; score: number }>();
+  for (const query of commonsQueries(keywords)) {
+    if (overall?.aborted) break;
+    // Category pools run past one 50-file page and relevance
+    // rejects most of the first page (storefronts, show signage);
+    // the second page is where the usable supply sits. Cached, so
+    // repeat slots pay nothing.
+    const offsets = query.startsWith("incategory:") ? [0, 50] : [0];
+    let pages: CommonsPage[] = [];
+    for (const offset of offsets) {
+      try {
+        const fetched = await fetchCommonsPages(query, overall, offset);
+        if (fetched) pages = [...pages, ...fetched];
+      } catch {
+        // Lane degrades to whatever pages did land.
+      }
+    }
+    if (pages.length === 0) continue;
+    for (const page of pages) {
+      const candidate = commonsCandidate(page);
+      if (!candidate || avoidUrls?.has(candidate.url) || byUrl.has(candidate.url)) continue;
+      // Recall against the full subject OR its reduced core form:
+      // the head-noun rule rejects a "Dog grooming" category photo
+      // for the slot subject "dog grooming bath" (head: bath) even
+      // though placement verification covers 2/3 of that label.
+      // Reduced forms widen recall only; placement still verifies
+      // against the full label.
+      let best = 0;
+      for (const form of [keywords, ...commonsSubjectForms(keywords)]) {
+        const verdict = await metadataRelevanceScorer.score(form, candidate.signals ?? {});
+        if (verdict.accept) best = Math.max(best, verdict.score);
+      }
+      if (best === 0) continue;
+      byUrl.set(candidate.url, { img: candidate, score: best });
+    }
+  }
+  const out = [...byUrl.values()]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, MAX_SLOT_CANDIDATES)
+    .map((c) => c.img);
+  attempts?.push({ provider: "wikimedia", status: out.length > 0 ? "resolved" : "failed" });
+  return out;
+}
 
 async function collectPexelsCandidates(
   keywords: string,
@@ -808,8 +1098,10 @@ export async function resolveSlotCandidates(
     const pixabay = await collectPixabayCandidates(kw, overall, attempts, avoidUrls);
     if (overall?.aborted) return [...pexels, ...pixabay];
     const openverse = await collectOpenverseCandidates(kw, seed, overall, attempts, avoidUrls);
+    if (overall?.aborted) return [...pexels, ...pixabay, ...openverse];
+    const commons = await collectCommonsCandidates(kw, overall, attempts, avoidUrls);
     const seen = new Set<string>();
-    const merged = [...pexels, ...pixabay, ...openverse].filter((c) => {
+    const merged = [...pexels, ...pixabay, ...openverse, ...commons].filter((c) => {
       if (seen.has(c.url)) return false;
       seen.add(c.url);
       return true;
@@ -826,4 +1118,13 @@ export async function resolveSlotCandidates(
   } catch {
     return [];
   }
+}
+
+/** Test-only: provider caches/cooldown are process state; tests that
+ *  stub fetch must start from a clean lane. */
+export function __resetResolverCachesForTests(): void {
+  openverseCache.clear();
+  commonsCache.clear();
+  openverseCooldownUntil = 0;
+  pixabayCache.clear();
 }

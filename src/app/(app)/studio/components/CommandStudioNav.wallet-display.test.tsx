@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import CommandStudioNav from "./CommandStudioNav";
 
@@ -28,8 +28,28 @@ vi.mock("@/context/WalletContext", () => ({
   useWallet: () => mockWallet.state,
 }));
 
+vi.mock("@/hooks/useClerkAuth", () => ({
+  useClerkAuth: () => ({ userId: "user_test", getToken: async () => null }),
+}));
+
+beforeEach(() => {
+  vi.stubGlobal("fetch", vi.fn(async () => ({
+    ok: true,
+    json: async () => ({ projects: [] }),
+  })));
+});
+
 function renderNav() {
-  return render(<CommandStudioNav active="studio" onSelect={vi.fn()} />);
+  return render(
+    <CommandStudioNav
+      active="studio"
+      onSelect={vi.fn()}
+      onSelectStage={vi.fn()}
+      projectId={null}
+      projectName={null}
+      onSelectProject={vi.fn()}
+    />,
+  );
 }
 
 describe("CommandStudioNav wallet footer (FR-054)", () => {
@@ -48,7 +68,7 @@ describe("CommandStudioNav wallet footer (FR-054)", () => {
     expect(link.textContent).not.toContain("12,345");
   });
 
-  it("never flashes 0 while the wallet is loading", () => {
+  it("never flashes 0 while the wallet is loading — shows a spinner, not a number", () => {
     mockWallet.state = {
       ...mockWallet.state,
       balance: 0,
@@ -58,7 +78,8 @@ describe("CommandStudioNav wallet footer (FR-054)", () => {
     };
     renderNav();
     const link = screen.getByRole("link", { name: "View wallet" });
-    expect(link.textContent).toContain("…");
+    expect(link.textContent?.trim()).toBe("");
+    expect(link.querySelector("svg.animate-spin")).toBeTruthy();
     expect(link.getAttribute("title")).toBe("LiTTBits");
   });
 

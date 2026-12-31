@@ -477,7 +477,7 @@ function IconSpeaker({ size = 12 }: { size?: number }) {
   );
 }
 
-/** Hover actions toolbar — appears on message hover with Copy, Reply, Pin, Regenerate, Branch. */
+/** Hover actions toolbar — Reply, Pin, Read, Copy MD, Regenerate, Branch. Text Copy lives under the answer, once. */
 function MessageHoverActions({
   message,
   isUser,
@@ -514,33 +514,32 @@ function MessageHoverActions({
   // Failed turns can legitimately have no provider response text. Keep the
   // recovery action visible so Retry can re-send the parent user turn.
   if (!message.content?.trim() && !isFailed) return null;
+  // No text Copy here: the always-visible "Copy" under every settled
+  // answer is the ONE copy control (staging 2026-12-29 duplicate —
+  // hover Copy + answer Copy for the same text). Markdown copy stays,
+  // labeled for what it copies.
+  void onCopyText;
   const actions: { icon: React.ReactNode; label: string; onClick: () => void; active?: boolean; testId?: string }[] = [
-    {
-      icon: isCopied && copiedKind === "text" ? <IconCheck /> : <IconCopy />,
-      label: isCopied && copiedKind === "text" ? "Copied" : "Copy",
-      onClick: onCopyText,
-      active: isCopied && copiedKind === "text",
-      testId: `hover-copy-${message.id}`,
-    },
     { icon: <IconReply />, label: "Reply", onClick: () => onReply?.() },
     { icon: <IconPin filled={isPinned} />, label: isPinned ? "Unpin" : "Pin", onClick: () => onPin?.(), active: isPinned },
     { icon: <IconSpeaker />, label: "Read", onClick: onSpeak },
   ];
-  if (isCopied && copiedKind === "markdown") {
-    actions[0] = { icon: <IconCheck />, label: "Copied", onClick: onCopyMarkdown, active: true };
-  } else {
-    actions.push({ icon: <IconCopy />, label: "MD", onClick: onCopyMarkdown, testId: `hover-md-${message.id}` });
-  }
+  actions.push({
+    icon: isCopied && copiedKind === "markdown" ? <IconCheck /> : <IconCopy />,
+    label: isCopied && copiedKind === "markdown" ? "Copied" : "Copy MD",
+    onClick: onCopyMarkdown,
+    active: isCopied && copiedKind === "markdown",
+    testId: `hover-md-${message.id}`,
+  });
   if (isLastAssistant && !isFailed && onRegenerate) {
     actions.push({ icon: <IconRefresh />, label: "Regenerate", onClick: () => onRegenerate() });
   }
   if (onBranch) {
     actions.push({ icon: <IconBranch />, label: "Branch", onClick: onBranch });
   }
-  if (isFailed && onRegenerate) {
-    // Retry re-runs THIS failed turn, not the last completed response.
-    actions.push({ icon: <IconRefresh />, label: "Retry", onClick: () => onRegenerate(message.id) });
-  }
+  // No hover Retry (2026-12-29 duplicate): the failed turn's
+  // persistent, always-visible Retry below the bubble is the ONE
+  // retry control — it re-runs THIS failed turn and works on touch.
   return (
     <div
       className="pointer-events-none absolute top-0 z-20 flex items-center gap-0.5 rounded-lg border p-0.5 opacity-0 shadow-xl transition-all duration-150 group-hover:opacity-100 group-hover:pointer-events-auto"
@@ -563,7 +562,9 @@ function MessageHoverActions({
           data-testid={action.testId}
         >
           {action.icon}
-          <span className="hidden sm:inline">{action.label}</span>
+          {/* aria-label above already names the button; the visible
+              label is decorative for AT (else "Copy / Copy"). */}
+          <span aria-hidden className="hidden sm:inline">{action.label}</span>
         </button>
       ))}
     </div>

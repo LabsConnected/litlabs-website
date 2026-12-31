@@ -223,7 +223,7 @@ export default function LiTEmptyState({
                 <p className="mb-2 text-[11px] font-bold uppercase tracking-[0.12em]" style={{ color: "var(--text-muted)" }}>
                   Or pick a start — describing it below works too
                 </p>
-                <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+                <div className="grid max-w-xl grid-cols-2 gap-2" data-testid="studio-hero-chips">
                   {([
                     ["start_website", "Website", "A site for a business, a person, or an idea."],
                     ["start_app", "App", "Something people use: booking, tracking, a tool."],

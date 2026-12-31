@@ -63,3 +63,11 @@ describe("shouldAutoNameProjectFromBrief", () => {
     expect(derived).not.toBeNull();
   });
 });
+
+
+describe("shouldAutoNameProjectFromBrief — 2026-12-29 qualification", () => {
+  it("the front-door LiTT Chat placeholder can still be named from the brief", () => {
+    expect(shouldAutoNameProjectFromBrief({ projectName: "LiTT Chat", isEditTurn: false })).toBe(true);
+    expect(shouldAutoNameProjectFromBrief({ projectName: "LiTT Chat", isEditTurn: true })).toBe(false);
+  });
+});

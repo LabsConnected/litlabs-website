@@ -29,25 +29,39 @@ describe("globals.css — Studio dark re-scope", () => {
     expect(css).toContain("@media (prefers-color-scheme: dark)");
   });
 
-  it("re-points the Studio surface tokens at the theme's root variables", () => {
+  it("pins the dark Studio tokens to the plum prototype palette", () => {
     for (const block of [darkBlock, systemBlock]) {
-      expect(block).toContain("--studio-bg: var(--bg-color)");
-      expect(block).toContain("--studio-surface: var(--box-bg)");
-      expect(block).toContain("--studio-elevated: var(--box-bg)");
-      expect(block).toContain("--studio-card: var(--box-bg)");
-      expect(block).toContain("--studio-border: var(--border-color)");
-      expect(block).toContain("--text-primary: var(--text-color)");
-      expect(block).toContain("--color-accent: var(--accent-color)");
+      // Prototype alignment (2026-12-29): near-black plum, not the
+      // charcoal account skin that read grey on staging.
+      expect(block).toContain("--studio-bg: #140b22");
+      expect(block).toContain("--studio-surface: #1c112e");
+      expect(block).toContain("--studio-elevated: #261840");
+      expect(block).toContain("--studio-card: #211436");
+      expect(block).toContain("--studio-border: rgba(167, 139, 250, 0.22)");
+      expect(block).toContain("--text-primary: #f5f0ff");
+      expect(block).not.toContain("var(--box-bg)");
+      // Purple ruling (Larry, 2026-12-26): dark Studio accent is pinned
+      // purple, not the theme accent; on-accent stays white for contrast.
+      expect(block).toContain("--color-accent: #a78bfa");
+      expect(block).toContain("--color-accent-strong: #8b5cf6");
+      expect(block).toContain("--color-on-accent: #ffffff");
+      expect(block).toContain("--litt-primary: #a78bfa");
     }
   });
 
-  it("leaves the light .studio-shell block untouched", () => {
+  it("pins the light .studio-shell block to the calm purple palette", () => {
     const lightStart = css.indexOf(".studio-shell {");
     const lightBlock = css.slice(lightStart, css.indexOf("}", lightStart));
-    expect(lightBlock).toContain("--studio-bg: #e3edd8");
+    // Purple ruling (Larry, 2026-12-26): lavender surfaces, deep purple
+    // primary; the old green family must not creep back in.
+    expect(lightBlock).toContain("--studio-bg: #f1ebff");
     expect(lightBlock).toContain("--studio-surface: #ffffff");
-    expect(lightBlock).toContain("--studio-border: #86ac72");
-    expect(lightBlock).toContain("--text-primary: #0e1510");
+    expect(lightBlock).toContain("--studio-border: #c4b5fd");
+    expect(lightBlock).toContain("--text-primary: #1e1433");
+    expect(lightBlock).toContain("--color-accent: #7c3aed");
+    expect(lightBlock).toContain("--litt-primary: #7c3aed");
+    expect(lightBlock).not.toContain("#e3edd8");
+    expect(lightBlock).not.toContain("#86ac72");
     // The light block itself never references the theme root variables.
     expect(lightBlock).not.toContain("var(--box-bg)");
   });

@@ -30,7 +30,13 @@ import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
 import { Agent, fetch as undiciFetch, type Dispatcher } from "undici";
 import { findToolCallMarkup, hasToolCallEnvelope, recoverTextToolCalls, stripEnvelopeMarkup, stripToolCallMarkupText } from "./tool-call-markup";
 import { designFromBrief } from "./brief-design";
-import { sectionsFromBrief } from "./brief-sections";
+import {
+  sectionsFromBrief,
+  refusedSectionsFromBrief,
+  userConstraintsFromBrief,
+  sectionMatchesRefused,
+  requestedGalleryPhotoCount,
+} from "./brief-sections";
 import { formFieldsFromBrief } from "./brief-form-fields";
 import { packDemoServiceItem } from "./site-compose";
 import { extractBriefServices, genericServiceDescription, serviceTokens } from "./brief-services";
@@ -2251,6 +2257,26 @@ export function deterministicComposeResponse(
   // they must edit via compose, never route to deploy/generic template.
   const isBuild = hasPositiveBuildAsk(ownWords);
   if (!composeTool || alreadyComposed || !isBuild) return null;
+  // This plan is a BUSINESS template (services/gallery/process/
+  // features/areas/faq/booking/contact). Precomputing it for every
+  // build ask forced that template onto non-business requests
+  // (2026-12-29 qualification: an astronomy/portfolio brief got
+  // Services + Book a visit under the title "Your Website", and the
+  // model never saw the request). Only a brief carrying a business
+  // signal gets the instant template; anything else goes to the
+  // model, and the all-routes-failed fallback fails honestly
+  // instead of shipping the wrong site.
+  // Negated mentions are not signals: "not a business: no services,
+  // no booking" must not trip the gate it is refusing.
+  const signalWords = ownWords.replace(
+    /\b(?:no|not|never|without|don'?t|do not|doesn'?t|does not)\b[^.!?;,]*/gi,
+    " ",
+  );
+  const businessSignal =
+    /\b(business|shop|store|salon|groom\w*|restaurant|cafe|coffee|bakery|plumb\w*|roof\w*|clean\w*|repair|clinic|dentist|barber|landscap\w*|contractor|services?|booking|appointments?|customers?|clients?|menu|pricing|prices|quote|storefront|company|firm|agency|gym|fitness|hotel|motel|daycare|vet|auto|mechanic|electric\w*|hvac|lawn|moving company)\b/i.test(
+      signalWords,
+    );
+  if (!businessSignal) return null;
   // Content signals (dog/topic/design) still read the full text: once
   // the user's own words establish a build, a resolver annotation
   // legitimately names what the build is about ("build it — referring
@@ -2264,8 +2290,15 @@ export function deterministicComposeResponse(
   const briefDesign = designFromBrief(lastUser);
   const quoted = lastUser.match(/["“]([^"”]{3,60})["”]/)?.[1]?.trim();
   const forMatch = lastUser.match(/\bfor\s+(?:a\s+|an\s+|the\s+)?([A-Z][A-Za-z0-9&' ]{2,50}?)(?:\s+in\s+|\s+with\b|[.,]|$)/)?.[1]?.trim();
-  const title = dog ? "Spring Lake Dog Grooming" : (quoted || forMatch || "Your Website");
   const town = /spring lake/i.test(lastUser) ? "Spring Lake" : null;
+  // The brief's own name wins; the Spring Lake dog title is only for
+  // a brief that actually says Spring Lake (2026-12-29: an Austin
+  // brief naming "Paws Up Austin" was titled Spring Lake Dog
+  // Grooming because the dog branch ran before the name extraction).
+  const title =
+    quoted ||
+    forMatch ||
+    (dog && town ? "Spring Lake Dog Grooming" : dog ? "Dog Grooming" : "Your Website");
   // Dog services come from the pets pack itself (2026-12-18): the
   // pack's demo services are the template content, pack-sourced with
   // plain prices. The hardcoded list this replaces restated the pack
@@ -2330,6 +2363,8 @@ export function deterministicComposeResponse(
   // including execution-time validation against the project's stored
   // pack, so it is not this composer's call to remove them.)
   const briefSections = sectionsFromBrief(lastUser);
+  const refusedKinds = refusedSectionsFromBrief(lastUser);
+  const bookingRefused = refusedKinds.has("booking") || refusedKinds.has("form");
   // Fields the brief itself named for the form (2026-12-18): they are
   // authoritative — planned first, under the brief's own labels —
   // with the standard fields the brief did not name after them. A
@@ -2376,7 +2411,7 @@ export function deterministicComposeResponse(
       ? ["dog grooming bath", "happy groomed dog", "dog haircut salon", "puppy grooming", "dog nail trim grooming", "dog brush grooming salon"]
       : ["small business team", "workshop tools", "finished project", "customer service", "local business interior", "craftsman working"] },
     { kind: "process", heading: "How it works", items: [
-      { title: "Tell us what you need", text: "Share the details in the booking form below." },
+      { title: "Tell us what you need", text: bookingRefused ? "Share the details in the contact section below." : "Share the details in the booking form below." },
       { title: "We confirm the plan", text: "We reply with timing and next steps to confirm." },
       { title: dog ? "Groom day" : "We get it done", text: dog ? "Gentle handling, quality products, checked before pickup." : "Quality work, checked before we call it finished." },
     ] },
@@ -2384,7 +2419,9 @@ export function deterministicComposeResponse(
       { title: "Local and accountable", text: town ? `Based in ${town} — you talk to the people doing the work.` : "You talk to the people doing the work." },
       { title: "Clear communication", text: "Straight answers before, during, and after." },
       { title: "Quality checked", text: "Finished work is checked before it is called done." },
-      { title: "Easy booking", text: "Request a time online in under a minute." },
+      bookingRefused
+        ? { title: "Clear next steps", text: "Get in touch and we will confirm timing and next steps." }
+        : { title: "Easy booking", text: "Request a time online in under a minute." },
     ] },
     // Service area names ONLY the town the brief named (Run 13
     // follow-up, 2026-12-22): the old list hardcoded three
@@ -2394,7 +2431,7 @@ export function deterministicComposeResponse(
     // composer's to add.
     { kind: "areas", heading: "Service area", towns: town ? [town] : ["Local area"] },
     { kind: "faq", heading: "Frequently asked questions", items: [
-      { question: "How do I get started?", answer: "Use the booking form and we will confirm the next step." },
+      { question: "How do I get started?", answer: bookingRefused ? "Get in touch and we will confirm the next step." : "Use the booking form and we will confirm the next step." },
       { question: "What does it cost?", answer: dog ? "Pricing depends on your dog's size and coat — ask for a quote; no price is promised here." : "Pricing depends on the job — ask for a quote; no price is promised here." },
       { question: "How soon can you help?", answer: "Timing depends on availability; we confirm it with you directly." },
       { question: "What areas do you serve?", answer: "See the service area section; ask if your town is not listed." },
@@ -2410,7 +2447,7 @@ export function deterministicComposeResponse(
     // keeps the items that trace to the brief.
     { kind: "booking", heading: "Book a visit", formKind: "reservation", button: "Request this time", fields: bookingFields },
     { kind: "contact", heading: "Contact", items: [
-      { label: "Hours", value: "By appointment" },
+      { label: "Hours", value: bookingRefused ? "Contact for current hours" : "By appointment" },
       { label: "Location", value: town ? `${town}, Michigan` : "Local service area" },
     ] },
     { kind: "footer", text: `${title}${town ? ` — ${town}, Michigan` : ""}` },
@@ -2443,6 +2480,17 @@ export function deterministicComposeResponse(
       text: "By appointment — book online for current availability.",
     });
   }
+  // Sections the brief explicitly refused never enter the plan,
+  // even though the template carries them by default — and the
+  // refusal is stamped into the inputs so pack repair, execution
+  // validation and HTML assembly enforce the same constraint
+  // instead of topping the refused sections back up (2026-12-29,
+  // Paws Up Austin: repair re-added "Happy guests" + "Book a
+  // visit" after this filter had removed gallery + booking).
+  const finalSections = planSections.filter(
+    (sec) => !sectionMatchesRefused(sec, refusedKinds),
+  );
+  const userConstraints = userConstraintsFromBrief(lastUser);
   return {
     text: "Here is the plan — tap Continue and I will build it.",
     toolCalls: [{
@@ -2451,19 +2499,28 @@ export function deterministicComposeResponse(
       inputs: {
         title,
         allowOverwrite: true,
-        seoTitle: dog ? `${title} - Pet Services in Spring Lake, Michigan` : undefined,
-        description: dog ? "Gentle grooming and spa care for Spring Lake dogs." : `${title} — quality service, clear communication, easy booking.`,
+        seoTitle: dog && town ? `${title} - Pet Services in Spring Lake, Michigan` : undefined,
+        description: bookingRefused
+          ? `${title} — quality service, clear communication, and care you can count on.`
+          : dog && town ? "Gentle grooming and spa care for Spring Lake dogs." : `${title} — quality service, clear communication, easy booking.`,
         theme: briefDesign.theme ?? (/blue|ocean|dog|groom/i.test(lastUser) ? "ocean" : "light"),
         accentHue: briefDesign.accentHue ?? 210,
         hero: {
           variant: "split",
-          heading: dog ? "Gentle Grooming & Spa for Spring Lake Dogs" : title,
-          subheading: dog ? "Baths, full grooms, puppy first visits, and nail care — book a visit today." : "Quality service, clear prices, easy booking.",
-          cta: "Book a visit",
-          href: "#booking",
+          heading: dog && town ? "Gentle Grooming & Spa for Spring Lake Dogs" : title,
+          subheading: bookingRefused
+            ? (dog ? "Baths, full grooms, puppy first visits, and nail care." : "Quality service and clear prices.")
+            : dog ? "Baths, full grooms, puppy first visits, and nail care — book a visit today." : "Quality service, clear prices, easy booking.",
+          cta: bookingRefused ? "Contact us" : "Book a visit",
+          href: bookingRefused ? "#contact" : "#booking",
           image: dog ? "dog grooming salon happy dog" : "small business team working",
         },
-        sections: planSections,
+        sections: finalSections,
+        ...(refusedKinds.size > 0 ? { refusedSections: [...refusedKinds] } : {}),
+        ...(requestedGalleryPhotoCount(lastUser)
+          ? { galleryMinPhotos: requestedGalleryPhotoCount(lastUser) }
+          : {}),
+        ...(userConstraints.length > 0 ? { userConstraints } : {}),
       },
     }],
     finishReason: "tool_calls",

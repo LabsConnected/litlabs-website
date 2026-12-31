@@ -116,11 +116,17 @@ async function writeResumedResultToTranscript(opts: {
     try {
       const awaiting = await getAwaitingApprovalAssistantMessage(opts.conversationId, opts.userId);
       if (awaiting) {
-        await updateMessageStatus(awaiting.id, opts.userId, opts.status, opts.content);
-        return true;
+        // Honor the write result: a false here means the update
+        // matched no row. Returning true anyway was the false
+        // success this function's contract exists to prevent — the
+        // retry below re-reads, and if the stub is gone the insert
+        // fallback carries the outcome instead.
+        const updated = await updateMessageStatus(awaiting.id, opts.userId, opts.status, opts.content);
+        if (updated) return true;
+        throw new Error("transcript update matched no message row");
       }
       if (opts.content?.trim()) {
-        await insertMessage({
+        const inserted = await insertMessage({
           conversationId: opts.conversationId,
           ownerId: opts.userId,
           projectId: opts.projectId,
@@ -129,6 +135,11 @@ async function writeResumedResultToTranscript(opts: {
           status: opts.status,
           clientRequestId: `resume:${opts.pausedRunId}`,
         });
+        // duplicate=true is success: a racing settler already wrote
+        // this exact resume outcome.
+        if (!inserted.message) {
+          throw new Error(inserted.error || "transcript insert returned no message");
+        }
       }
       return true;
     } catch (err) {
@@ -1526,6 +1537,7 @@ export async function POST(
               // persisted — never write the key as undefined (the event
               // sanitizer must not turn it into the string "undefined").
               reason: result.pendingApproval.reason,
+              userConstraints: result.pendingApproval.userConstraints,
             }
           : undefined,
         // Persist the quality-loop finale on the run record: the durable,
@@ -1678,6 +1690,7 @@ export async function POST(
           toolId: result.pendingApproval.toolId,
           pausedRunId: nestedPausedRunId,
           reason: result.pendingApproval.reason,
+          userConstraints: result.pendingApproval.userConstraints,
         };
         await settleResumedRunOutcome({
           record: resolved,

@@ -1,4 +1,5 @@
 "use client";
+import StudioRegionBoundary from "../StudioRegionBoundary";
 
 /**
  * StudioBoard — the board IS Studio (board-only rebuild, 2026-11-14,
@@ -175,9 +176,24 @@ export interface StudioBoardProps {
    * summoning a chat panel — there is no chat panel anymore.
    */
   onReturnToChat?: () => void;
+  /**
+   * Prototype Board (2026-12-29): exactly ONE panel at a time fills
+   * 100% of the Board region at every width; the pill tab strip
+   * switches which one. Other open panels stay mounted but hidden,
+   * so preview/terminal/draft state survives switching. Geometry,
+   * pan and zoom in the layout store are untouched — turning this
+   * off restores the free-window workbench exactly.
+   */
+  singlePanel?: boolean;
+  /**
+   * The host renders the pill tab strip itself (CommandStudio's
+   * in-flow rail), so the Board's floating toolbar, minimize tray
+   * and phone bottom nav stand down instead of duplicating tabs.
+   */
+  externalTabs?: boolean;
 }
 
-export default function StudioBoard({
+function StudioBoardInner({
   userId,
   projectId,
   projectType = "website",
@@ -186,6 +202,8 @@ export default function StudioBoard({
   onPickProject,
   onStartProject,
   onReturnToChat,
+  singlePanel = false,
+  externalTabs = false,
 }: StudioBoardProps) {
   const { tokens } = useTheme();
   const scope = boardScopeKey(userId, projectId);
@@ -541,8 +559,8 @@ export default function StudioBoard({
   };
 
   const onBackgroundPointerDown = (event: ReactPointerEvent) => {
-    // No pan gesture in the phone stack — the column scrolls instead.
-    if (narrow) return;
+    // No pan gesture in the phone stack or single-panel Board.
+    if (narrow || singlePanel) return;
     const target = event.target as HTMLElement;
     if (target.closest("[data-panel-id]") || target.closest("[data-board-chrome]")) return;
     // Pointer capture for the same reason as BoardPanel's drag sessions:
@@ -684,7 +702,7 @@ export default function StudioBoard({
   // placeholder has no state worth keeping, so it is not rendered at
   // all. Desktop is unchanged.)
   const stackPanels =
-    narrow && noProject
+    (narrow || singlePanel) && noProject
       ? visibleNow.filter((p) => p.id === frontPanelId)
       : visibleNow;
   const presetNames = Object.keys(layout.presets).sort();
@@ -692,6 +710,7 @@ export default function StudioBoard({
   const menuButton =
     "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[11px] font-medium transition-colors hover:bg-black/5";
 
+  const panelIsFront = (id: BoardPanelId) => id === frontPanelId;
   const renderSummonButton = (id: BoardPanelId) => {
     const def = boardDefinition(id);
     const Icon = PANEL_ICONS[id];
@@ -707,6 +726,8 @@ export default function StudioBoard({
         key={id}
         type="button"
         data-testid={`board-summon-${id}`}
+        role={singlePanel ? "tab" : undefined}
+        aria-selected={singlePanel ? panelIsFront(id) : undefined}
         aria-pressed={open}
         title={def.title}
         aria-label={
@@ -714,9 +735,9 @@ export default function StudioBoard({
             ? `${def.title}, ${status.label}`
             : def.title
         }
-        className="pointer-events-auto flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-1 text-[11px] font-medium transition-colors"
+        className="pointer-events-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1.5 text-[11px] font-bold transition-colors"
         style={
-          open
+          (singlePanel ? panelIsFront(id) : open)
             ? { backgroundColor: BOARD_ACCENT_VIOLET, color: "#FFFFFF" }
             : { color: tokens.text }
         }
@@ -733,6 +754,7 @@ export default function StudioBoard({
             />
           )}
         </span>
+        <span>{id === "preview" ? "Preview" : id === "media" ? "Images" : id === "terminal" ? "Terminal" : def.title}</span>
         {status?.badge != null && status.badge > 0 && (
           <span
             data-testid={`board-summon-badge-${id}`}
@@ -771,7 +793,7 @@ export default function StudioBoard({
         // board summons it — right-clicks on panels and chrome keep
         // their native behavior. Desktop only; the phone stack has no
         // right-click and its More sheet covers the same ground.
-        if (narrow) return;
+        if (narrow || singlePanel) return;
         const target = event.target as HTMLElement;
         if (target.closest("[data-panel-id]") || target.closest("[data-board-chrome]")) return;
         event.preventDefault();
@@ -786,12 +808,15 @@ export default function StudioBoard({
       <div
         ref={worldRef}
         className={
-          narrow
-            ? "absolute inset-0 flex flex-col gap-3 overflow-y-auto p-3 pb-24"
-            : "absolute left-0 top-0 h-full w-full"
+          singlePanel
+            ? "absolute inset-0 flex flex-col overflow-hidden p-2"
+            : narrow
+              ? "absolute inset-0 flex flex-col gap-3 overflow-y-auto p-3 pb-24"
+              : "absolute left-0 top-0 h-full w-full"
         }
+        data-single-panel={singlePanel || undefined}
         style={
-          narrow
+          singlePanel || narrow
             ? undefined
             : {
                 transform: `translate(${viewport.panX}px, ${viewport.panY}px) scale(${viewport.scale})`,
@@ -809,9 +834,9 @@ export default function StudioBoard({
             rect={panel.rect}
             zIndex={panel.z}
             maximized={panel.maximized}
-            stacked={narrow}
-            stackFill={narrow && panel.id === frontPanelId}
-            stackHidden={narrow && panel.id !== frontPanelId}
+            stacked={narrow || singlePanel}
+            stackFill={(narrow || singlePanel) && panel.id === frontPanelId}
+            stackHidden={(narrow || singlePanel) && panel.id !== frontPanelId}
             icon={<PanelIcon size={13} />}
             status={statusForPanel(panel.id)}
             front={panel.id === frontPanelId}
@@ -966,8 +991,8 @@ export default function StudioBoard({
       <div
         data-board-chrome
         data-testid="board-toolbar"
-        className={`pointer-events-none absolute left-1/2 top-2 z-[9999] max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-0.5 rounded-full border px-1.5 py-1 shadow-md ${narrow ? "hidden" : "flex"}`}
-        style={{ backgroundColor: tokens.surface, borderColor: tokens.border }}
+        className={`pointer-events-none absolute left-1/2 top-2 z-[9999] max-w-[calc(100%-16px)] -translate-x-1/2 items-center gap-0.5 rounded-full border px-1.5 py-1 shadow-md ${narrow || externalTabs ? "hidden" : "flex"}`}
+        style={{ backgroundColor: "var(--studio-surface)", borderColor: "var(--studio-border)" }}
       >
         {/* The horizontal scroll region wraps ONLY the summon row.
             It must never contain the Layout or Board Settings menus:
@@ -1004,7 +1029,7 @@ export default function StudioBoard({
             <div
               data-testid="board-layout-menu-popover"
               className="pointer-events-auto absolute right-0 top-[calc(100%+8px)] w-52 rounded-xl border p-1.5 shadow-lg"
-              style={{ backgroundColor: tokens.surface, borderColor: tokens.border }}
+              style={{ backgroundColor: "var(--studio-surface)", borderColor: "var(--studio-border)" }}
             >
               {MENU_PANELS.map((id) => {
                 const def = boardDefinition(id);
@@ -1182,12 +1207,12 @@ export default function StudioBoard({
           Desktop only — on the phone the bottom nav / More sheet is
           the restore path, and a floating tray chip over the focused
           tool was the 2026-12-25 live defect. */}
-      {!narrow && minimized.length > 0 && (
+      {!narrow && !externalTabs && minimized.length > 0 && (
         <div
           data-board-chrome
           data-testid="board-tray"
           className="absolute bottom-3 left-1/2 z-[9999] flex -translate-x-1/2 items-center gap-1.5 rounded-full border px-2 py-1.5 shadow-md"
-          style={{ backgroundColor: tokens.surface, borderColor: tokens.border }}
+          style={{ backgroundColor: "var(--studio-surface)", borderColor: "var(--studio-border)" }}
         >
           {minimized.map((panel) => (
             <button
@@ -1294,14 +1319,14 @@ export default function StudioBoard({
           (Finish Spec). Targets are 56px tall, the bar respects the
           bottom safe area, and the More sheet carries every remaining
           panel plus Settings (its phone home). */}
-      {narrow && (
+      {narrow && !externalTabs && (
         <>
           {mobileSheetOpen && (
             <div
               data-board-chrome
               data-testid="board-mobile-more-sheet"
               className="absolute inset-x-3 bottom-[calc(76px+env(safe-area-inset-bottom))] z-[9999] rounded-2xl border p-2 shadow-xl"
-              style={{ backgroundColor: tokens.surface, borderColor: tokens.border }}
+              style={{ backgroundColor: "var(--studio-surface)", borderColor: "var(--studio-border)" }}
             >
               <div className="grid grid-cols-2 gap-1">
                 {BOARD_PANEL_IDS.filter((id) => id !== "chat").map((id) => {
@@ -1463,5 +1488,18 @@ export default function StudioBoard({
         </>
       )}
     </div>
+  );
+}
+
+/**
+ * Crash isolation: a render crash in this region fails alone with a
+ * Retry state instead of taking the whole Studio (chat included) to
+ * the route error page. See StudioRegionBoundary.
+ */
+export default function StudioBoard(props: Parameters<typeof StudioBoardInner>[0]) {
+  return (
+    <StudioRegionBoundary label="Board">
+      <StudioBoardInner {...props} />
+    </StudioRegionBoundary>
   );
 }

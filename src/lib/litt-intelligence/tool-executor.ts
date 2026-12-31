@@ -23,9 +23,11 @@ import {
 import {
   executeWebSearch,
   executeWebFetch,
+  executeWebFetchContent,
   type WebSearchToolResponse,
   type WebFetchToolResponse,
 } from "./web-search-tool";
+import { extractOfficialStoreHoursEvidence } from "./store-hours-official-page";
 import {
   runOneShotScreenshot,
   detectScreenshotIntent,
@@ -927,7 +929,7 @@ const STORE_TEMPORAL_ADVERB_WORDS = new Set([
 // Departments ride after a chain name in any casing and are part
 // of the asked business: "walmart pharmacy" is not the main store.
 const STORE_DEPARTMENT_PHRASES = [
-  "auto center","tire center","garden center","photo center","vision center","health clinic",
+  "auto care center","auto center","tire center","garden center","photo center","vision center","health clinic",
   "pharmacy","optical","vision","clinic","bakery","deli","salon","bank","fuel","garden","photo","tire","auto",
 ];
 function departmentSuffixAfter(text: string, place?: string | null): string {
@@ -1307,7 +1309,7 @@ const STORE_CITY_REPLY_NON_CITY_PHRASES = new Set([
 // with no place yet, never a city ("Target", "Walmart").
 const STORE_KNOWN_BUSINESS_NAMES = new Set([
   "best buy","geek squad","target","walmart","costco","kroger","meijer","home depot","lowe's","lowes",
-  "amazon","google","apple","microsoft","walgreens","cvs","rite aid","dollar general",
+  "amazon","google","apple","microsoft","walgreens","cvs","cvs pharmacy","discount tire","mavis discount tire","belle tire","america's tire","tire discounters","bank of america","olive garden","rite aid","dollar general",
   "family dollar","dollar tree","aldi","trader joe's","whole foods","safeway","publix",
   "mcdonald's","mcdonalds","starbucks","subway","domino's","pizza hut","taco bell","wendy's","burger king",
   "jack in the box",
@@ -1511,9 +1513,22 @@ export function resolveStoreHoursTurn(message: string, history: ConversationTurn
   return {kind:"search",business,place,dateLabel:date.label,ask,weekday:date.weekday,query:`${business} ${place.replace(/,/g,"")} store hours ${date.queryDate.replace(/,/g,"")} opening closing time`};
 }
 
-export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:"search"}>, results: Array<{title:string;url:string;description:string}>): string {
+export type StoreHoursSearchResult = { title: string; url: string; description: string };
+
+export function formatStoreHoursSearchResult(
+  turn: Extract<StoreHoursTurn,{kind:"search"}>,
+  results: StoreHoursSearchResult[],
+  probe?: { officialBranchUrls: string[] },
+): string {
   const norm=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]+/g," ").trim().split(" ").map(w=>({avenue:"ave",street:"st",road:"rd",boulevard:"blvd",drive:"dr",lane:"ln",court:"ct",parkway:"pkwy"} as Record<string,string>)[w] ?? w).join(" ");
-  const businessTokens=norm(turn.business).split(" ").filter(t=>t.length>2);
+  // "Auto care center" evidence may name the department "Auto
+  // Center": the care token must not filter that result out.
+  // "Mavis Discount Tire" evidence may name the chain "Mavis
+  // Tires & Brakes": the distinctive Mavis token pins the chain,
+  // and a Discount Tire result without it never matches.
+  const businessTokens=norm(turn.business)==="mavis discount tire" ? ["mavis"]
+    : norm(turn.business).split(" ").filter(t=>t.length>2)
+    .filter((t,i,all)=>!(t==="care" && all[i-1]==="auto" && all[i+1]==="center"));
   const placeParts=turn.place.split(",").map(x=>x.trim());
   const city=placeParts[0].toLowerCase();
   const stateRaw=placeParts[1] ?? "";
@@ -1563,6 +1578,205 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
       // department label.
       || /^\s*(?:the\s+)?store(?!\s+hours\b)\b/i.test(seg)
       || /\bstore\s+(?:is|was|will|remains?|opens?|closes?|closed)\b/i.test(seg));
+  // A department schedule heading ("Pharmacy counter hours:",
+  // "Garden Center Hours:") heads that department's list, never
+  // the main store's — wherever it rides in the snippet. A
+  // department word completing the asked brand ("CVS Pharmacy
+  // Hours:", "Olive Garden Hours:", "Discount Tire Hours:") heads
+  // the store itself, so the brand phrase is blanked before the
+  // heading test.
+  // A department owns its schedule in heading form ("Pharmacy
+  // Hours:", "Pharmacy: Tuesday"), abbreviated form ("Pharmacy
+  // Hrs:"), and prose form ("Pharmacy counter opens Tuesday",
+  // "Garden Center is closed Tuesday") alike. A department
+  // mention without a schedule verb or heading ("Pharmacy
+  // services available during store hours") owns nothing.
+  const deptNameAlt="auto\\s+care\\s+center|auto\\s+center|tire\\s+center|garden\\s+center|photo\\s+center|vision\\s+center|optical\\s+center|health\\s+clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto";
+  const deptHeadingRe=new RegExp(`\\b(${deptNameAlt})(?:\\s+(?:counter|department|center|station))?(?:\\s+store)?(?:\\s*(?:hours?|hrs)\\b|\\s*:|\\s+[-–]\\s*(?=(?:${geekWeekday}|closed|\\d))|\\s+(?=(?:${geekWeekday})\\b)|\\s+(?:is\\s+|will\\s+be\\s+)?(?:open|opens|opening|closed|closes|closing)\\b)`,"i");
+  // A department word completing a brand name is the store
+  // itself, not a department inside another store: "Discount
+  // Tire", "Olive Garden", and "CVS Pharmacy" ask for the
+  // store's schedule (CVS store hours, not the pharmacy
+  // counter's), exactly like "NAPA Auto Parts". The shorthand
+  // "CVS" asks for the same store.
+  const brandDeptNames=new Set(["discount tire","mavis discount tire","olive garden","cvs pharmacy","cvs","belle tire","america's tire","tire discounters","bank of america"]);
+  const brandKey=turn.business.trim().toLowerCase().replace(/’/g,"'");
+  const askedDept=brandDeptNames.has(brandKey) ? undefined
+    : brandKey
+    .match(/\b(auto care center|auto center|tire center|garden center|photo center|vision center|optical center|health clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto)(?:\s+department)?$/)?.[1];
+  const blankBrand=(seg:string)=>{
+    // A department ask ("Walmart pharmacy") blanks only the
+    // host name: blanking the whole asked name erases the
+    // department heading itself ("Walmart Pharmacy Hours:")
+    // and the owner scan misses that schedule.
+    const brand=(askedDept
+      ? turn.business.trim().replace(new RegExp(`\\s+${askedDept.replace(/\s+/g,"\\s+")}(?:\\s+department)?$`,"i"),"")
+      : turn.business.trim());
+    if(!brand) return seg;
+    const blank=(m:string)=>" ".repeat(m.length);
+    // Brand words join with a slash as often as a space
+    // ("CVS/pharmacy Hours:"); the shorthand "CVS" still heads
+    // the full "CVS Pharmacy Hours:" store schedule, while a
+    // bare "Pharmacy Hours:" stays the counter's.
+    let out=seg;
+    if(brandKey==="cvs" || brandKey==="cvs pharmacy")
+      out=out.replace(/\bcvs[\s/]+pharmacy\b/gi,blank);
+    out=out.replace(new RegExp(`\\b${brand.replace(/[.*+?^${}()|[\]\\]/g,"\\$&").replace(/\s+/g,"[\\s/]+")}\\b`,"gi"),blank);
+    // "Tire Hours:" / "Tire Center Hours:" at a tire brand and
+    // "Bank Hours:" / "Bank Center Hours:" at Bank of America
+    // head the store itself; the department word is part of
+    // the brand, not a department inside it.
+    if(brandDeptNames.has(brandKey)){
+      for(const token of ["tire","bank"])
+        if(new RegExp(`\\b${token}\\b`).test(brandKey))
+          out=out.replace(new RegExp(`\\b${token}(?:\\s+(?:center|counter|department))?(?:\\s+store)?(?:\\s*(?:hours?|hrs)\\b|\\s*:|\\s+(?:is\\s+)?(?:open|opens|closed|closes)\\b)`,"gi"),blank);
+    }
+    return out;
+  };
+  const deptHeadingIndex=(seg:string)=>blankBrand(seg).search(deptHeadingRe);
+  // Every department owner in a segment, with its normalized
+  // identity: "auto care center" and "auto center" are one
+  // department, "garden center" answers a "garden" ask, and a
+  // second department riding in the same segment is a boundary
+  // the first department's evidence must not cross.
+  const normDeptName=(name:string)=>{
+    const n=name.toLowerCase().replace(/\s+/g," ").trim();
+    if(n==="auto care center" || n==="auto center") return "auto";
+    if(n==="health clinic") return "clinic";
+    return n.replace(/\s+center$/,"");
+  };
+  const deptOwnerMatches=(seg:string)=>{
+    const blanked=blankBrand(seg);
+    const re=new RegExp(deptHeadingRe.source,"gi");
+    const out: Array<{index:number;name:string}>=[];
+    for(const m of blanked.matchAll(re)) out.push({index:m.index ?? 0,name:normDeptName(m[1])});
+    return out;
+  };
+  const storeHeadingIndex=(seg:string)=>seg.search(/\b(?:main\s+)?store\s+hours?\b/i);
+  // The store owns its schedule in prose form too: "the store
+  // opens Tuesday ..." after a department schedule is the
+  // store's part of a mixed segment.
+  const storeOwnerIndex=(seg:string)=>{
+    const re=/\b(?:main\s+)?store\s+(?:hours?|hrs)\b|\b(?:the\s+)?store\s+(?:is|was|will|remains?|opens?|closes?|closed)\b|\bstore\s*:\s*(?=(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|closed)\b)/gi;
+    for(const m of seg.matchAll(re)){
+      const idx=m.index ?? 0;
+      // "Geek Squad Store Hours:" and "Pharmacy Store Hours:"
+      // head that owner's list, not the main store's. A brand
+      // heading ("Discount Tire Store Hours:") heads the store.
+      if(/\bstore\s+(?:hours?|hrs)\b/i.test(m[0])){
+        const before=seg.slice(0,idx).trimEnd().toLowerCase().replace(/’/g,"'");
+        const brandEnds=brandDeptNames.has(brandKey)
+          && (before.endsWith(brandKey) || (brandKey==="cvs" && before.endsWith("cvs pharmacy")));
+        if(!brandEnds && new RegExp(`\\b(?:geek\\s+squad(?:\\s+department)?(?:'s)?|(?:${deptNameAlt})(?:\\s+(?:counter|department|center))?)$`,"i").test(before)) continue;
+      }
+      return idx;
+    }
+    return -1;
+  };
+  // A bare "Store Hours:" heading is not explicit store
+  // ownership: on the department page it heads the
+  // department's own list. "Main Store Hours" and store prose
+  // ("the store opens ...") are explicit.
+  const hasExplicitStoreOwner=(seg:string)=>{
+    const re=/\b(?:main\s+)?store\s+(?:hours?|hrs)\b|\b(?:the\s+)?store\s+(?:is|was|will|remains?|opens?|closes?|closed)\b|\bstore\s*:\s*(?=(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|closed)\b)/gi;
+    for(const m of seg.matchAll(re))
+      if(!/^(?:store\s+(?:hours?|hrs))$/i.test(m[0].trim())) return true;
+    return false;
+  };
+  const geekOwnerIndex=(seg:string)=>isGeekScheduleSegment(seg) ? seg.search(/\bgeek\s*squad\b/i) : -1;
+  const isDeptScheduleSegment=(seg:string)=>
+    segmentHasSchedule(seg) && deptHeadingIndex(seg)>=0 && storeOwnerIndex(seg)<0;
+  // A schedule riding before the department heading is the
+  // store's even without the literal "Store Hours" label:
+  // "Tuesday: 6:00 AM - 11:00 PM Pharmacy Hours: ...", "The
+  // store is open Tuesday: 6:00 AM - 11:00 PM and pharmacy
+  // hours: ...", and "Tuesday: Closed Pharmacy Hours: ..."
+  // carry both schedules in one segment.
+  const scheduleBeforeDept=(seg:string)=>{
+    const deptIdx=deptHeadingIndex(seg);
+    if(deptIdx<=0) return false;
+    const before=seg.slice(0,deptIdx);
+    return /\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*[-–]/i.test(before)
+      || new RegExp(`\\b(?:${geekWeekday})\\b[^.!?]{0,30}\\bclosed\\b`,"i").test(before)
+      || /\bopens?\b[^.!?]{0,60}\bcloses?\b/i.test(before);
+  };
+  // Main-store evidence from a segment carrying both schedules:
+  // keep only the store-owned part, bounded by the next
+  // department or Geek Squad owner, and drop a
+  // department-only part.
+  const storeEvidenceSegment=(seg:string)=>{
+    const otherIdxs=[...deptOwnerMatches(seg).map(m=>m.index),geekOwnerIndex(seg)].filter(i=>i>=0);
+    if(!otherIdxs.length) return seg;
+    const firstOther=Math.min(...otherIdxs);
+    const storeIdx=storeOwnerIndex(seg);
+    if(storeIdx>firstOther){
+      // A bare store heading with no schedule between the
+      // other owner and it heads that owner's list ("Geek
+      // Squad Muskegon, MI Store Hours: Tuesday: ..."), not
+      // the main store's.
+      if(/^\s*(?:main\s+)?store\s+(?:hours?|hrs)\b/i.test(seg.slice(storeIdx))
+        && !/\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*[-–]|\bclosed\b/i.test(seg.slice(firstOther,storeIdx))) return "";
+      const nextOther=otherIdxs.filter(i=>i>storeIdx).sort((a,b)=>a-b)[0];
+      return seg.slice(storeIdx,nextOther ?? undefined);
+    }
+    const before=seg.slice(0,firstOther);
+    if(storeIdx>=0 || scheduleBeforeDept(seg)
+      || /\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*[-–]/i.test(before)
+      || new RegExp(`\\b(?:${geekWeekday})\\b[^.!?]{0,30}\\bclosed\\b`,"i").test(before)) return before;
+    return "";
+  };
+  // Competing-chain ownership inside a segment: "Mavis
+  // Discount Tire ... Tuesday: 7-8 Discount Tire ... Tuesday:
+  // 8-6" answers a Discount Tire ask from the genuine part
+  // only, and a passing competing mention ("near Mavis
+  // Discount Tire.") does not poison a genuine result. A
+  // competing title or host still rejects the whole result in
+  // the matching filter below.
+  const chainOwners=(seg:string)=>{
+    const key=norm(turn.business);
+    const genuine: number[]=[];
+    const competing: number[]=[];
+    if(key!=="discount tire" && key!=="mavis discount tire") return {genuine,competing};
+    // A passing mention ("near Mavis Discount Tire", "across
+    // from Discount Tire") is not schedule ownership.
+    const passing=(idx:number)=>/\b(?:near|next\s+to|across\s+from|beside|adjacent\s+to|by)\s+$/i.test(seg.slice(Math.max(0,idx-20),idx));
+    for(const m of seg.matchAll(/\bmavis\s+(?:discount\s+tire|tires?)\b/gi)){
+      const idx=m.index ?? 0;
+      if(!passing(idx)) (key==="mavis discount tire" ? genuine : competing).push(idx);
+    }
+    for(const m of seg.matchAll(/\btire\s+discounters\b/gi)){
+      const idx=m.index ?? 0;
+      if(!passing(idx)) competing.push(idx);
+    }
+    for(const m of seg.matchAll(/\bdiscount\s+tire\b/gi)){
+      const idx=m.index ?? 0;
+      if(/\bmavis\s+$/i.test(seg.slice(0,idx)) || passing(idx)) continue;
+      (key==="discount tire" ? genuine : competing).push(idx);
+    }
+    return {genuine:genuine.sort((a,b)=>a-b),competing:competing.sort((a,b)=>a-b)};
+  };
+  const chainSlice=(seg:string)=>{
+    const {genuine,competing}=chainOwners(seg);
+    if(!competing.length) return seg;
+    if(!genuine.length) return "";
+    const spans: string[]=[];
+    for(const start of genuine){
+      const end=competing.filter(i=>i>start)[0];
+      spans.push(seg.slice(start,end ?? undefined).trim());
+    }
+    return spans.filter(Boolean).join(". ");
+  };
+  // Both chains named as subjects before a single schedule
+  // ("Discount Tire and Mavis Discount Tire Muskegon;
+  // Tuesday: ...") leave that schedule's owner ambiguous.
+  // Owners separated by their own schedules are not ambiguous.
+  const chainAmbiguous=(seg:string)=>{
+    const {genuine,competing}=chainOwners(seg);
+    if(!genuine.length || !competing.length) return false;
+    const first=Math.min(genuine[0],competing[0]);
+    const last=Math.max(genuine[genuine.length-1],competing[competing.length-1]);
+    return !/\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*[-–]|\bclosed\b/i.test(seg.slice(first,last));
+  };
   const evidenceText=(r:{title:string;url:string;description:string}):string|null=>{
     const titleGeek=/\bgeek\s*squad\b/i.test(r.title);
     const urlGeek=/geek-?squad/i.test(r.url);
@@ -1574,7 +1788,34 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     // between the owner and "Store", orphaning the label and
     // leaving a bare "Store Hours:" list to inherit or read as
     // the store's. Bare "Store Hours:" still starts a segment.
-    const rawSegments=r.description.split(new RegExp(`(?<=[.!?])\\s+(?=[A-Z])|\\s*[;|]\\s*|,\\s+(?=(?:geek\\s*squad|best\\s*buy|main\\s+store\\s+hours|store hours)\\b)|(?<!\\bmain|\\bgeek\\s+squad(?:\\s+department)?(?:['’]s)?|\\bbest\\s*buy)\\s+(?=(?:main\\s+store|store)\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:geek\\s+squad(?:['’]s)?\\s+(?:department\\s+)?(?:store\\s+)?|best\\s*buy\\s+(?:store\\s+)?)hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:best\\s*buy|geek\\s*squad)(?:\\s+in)?(?:\\s+(?!services?\\b|repairs?\\b|support\\b|available\\b|during\\b)[A-Z][\\w.'-]*){1,4}(?:,\\s*[A-Z][\\w.'-]*)?\\s+store\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))`,"i")).filter(Boolean);
+    // The official page disclaimer "Geek Squad hours may vary
+    // from Store hours" is not a schedule. Flattened search
+    // snippets run it into the store's dated list with no
+    // sentence break, and the department label then poisons the
+    // whole segment: live Muskegon returned couldn't verify
+    // despite the official dated list riding in the same result.
+    // Strip the disclaimer wherever it rides; a real Geek Squad
+    // schedule elsewhere in the snippet is untouched.
+    const description=r.description.replace(/\b(?:geek\s*squad(?:\u00ae)?|auto\s+care\s+center|auto\s+center|tire\s+center|garden\s+center|photo\s+center|vision\s+center|optical\s+center|health\s+clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto|holiday|department)\s+hours?\s+(?:may\s+)?(?:vary|differ)(?:\s+from\s+(?:the\s+)?store(?:'s)?(?:\s+hours?)?|\s+by\s+(?:location|store|branch))?\.?/gi," ");
+    // Chain ownership rides with each segment: slicing a
+    // competing segment away entirely orphaned its unlabeled
+    // continuation schedule ("Discount Tire; Mavis Discount
+    // Tire; Tuesday: 7-8" verified Mavis hours for Discount
+    // Tire). A competing-only segment stays, labeled
+    // competing, and its continuations inherit that label.
+    const rawSegments=description.split(new RegExp(`(?<=[.!?])\\s+(?=[A-Z])|\\s*[;|]\\s*|,\\s+(?=(?:geek\\s*squad|best\\s*buy|main\\s+store\\s+hours|store hours)\\b)|(?<!\\bmain|\\bgeek\\s+squad(?:\\s+department)?(?:['’]s)?|\\bbest\\s*buy|\\b(?:pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire|auto|center|counter|department))\\s+(?=(?:main\\s+store|store)\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:geek\\s+squad(?:['’]s)?\\s+(?:department\\s+)?(?:store\\s+)?|best\\s*buy\\s+(?:store\\s+)?)hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))|\\s+(?=(?:best\\s*buy|geek\\s*squad)(?:\\s+in)?(?:\\s+(?!services?\\b|repairs?\\b|support\\b|available\\b|during\\b)[A-Z][\\w.'-]*){1,4}(?:,\\s*[A-Z][\\w.'-]*)?\\s+store\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b))`,"i"))
+      .filter(Boolean)
+      .map(seg=>{
+        const {genuine,competing}=chainOwners(seg);
+        const lastGenuine=genuine[genuine.length-1] ?? -1;
+        const lastCompeting=competing[competing.length-1] ?? -1;
+        return {
+          seg: chainSlice(seg) || seg,
+          chainLast: lastGenuine<0 && lastCompeting<0 ? null : lastCompeting>lastGenuine ? "competing" as const : "genuine" as const,
+          chainHasGenuine: genuine.length>0,
+          chainAmbiguous: chainAmbiguous(seg),
+        };
+      });
     // An owner-and-city heading is one segment whole: "Best Buy
     // Muskegon, Michigan Store Hours: Tuesday: ..." on the Geek
     // Squad page heads the STORE's schedule. The splitter cuts
@@ -1586,15 +1827,15 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     // "Geek Squad Federal Way, Washington", lowercase forms).
     const ownerPlaceTail=/(?:best\s*buy|geek\s*squad)(?:\s+in)?(?:\s+(?!services?\b|repairs?\b|support\b|available\b|during\b)(?:[A-Z][\w.'-]*|\d[\w.'-]*))+(?:,\s*(?:[A-Z][\w.'-]*|[A-Z]{2}))?\.?$/i;
     const ownerPlaceTailLower=/(?:best\s*buy|geek\s*squad)(?:\s+in)?(?:\s+(?!services?\b|repairs?\b|support\b|available\b|during\b)[a-z][\w.'-]*){1,3}(?:,\s*[a-z][\w.'-]*)?\.?$/;
-    const segments: string[]=[];
-    for(const seg of rawSegments){
+    const segments: typeof rawSegments=[];
+    for(const item of rawSegments){
       const prev=segments[segments.length-1];
       if(prev
-        && new RegExp(`^\\s*store\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b)`,"i").test(seg)
-        && !segmentHasSchedule(prev)
-        && (ownerPlaceTail.test(prev.trim()) || ownerPlaceTailLower.test(prev.trim()))){
-        segments[segments.length-1]=`${prev.trim().replace(/\.$/,"")} ${seg.trim()}`;
-      } else segments.push(seg);
+        && new RegExp(`^\\s*store\\s+hours?(?:\\s*:|\\s+(?:${geekWeekday})\\b)`,"i").test(item.seg)
+        && !segmentHasSchedule(prev.seg)
+        && (ownerPlaceTail.test(prev.seg.trim()) || ownerPlaceTailLower.test(prev.seg.trim()))){
+        prev.seg=`${prev.seg.trim().replace(/\.$/,"")} ${item.seg.trim()}`;
+      } else segments.push(item);
     }
     // Semicolon schedule lists inherit their opening label:
     // "Geek Squad hours Tuesday: 11-7; Wednesday: 11-7" makes the
@@ -1603,11 +1844,28 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     // services mention during store hours labels what follows as
     // the store's. An explicit label always overrides inheritance;
     // a non-schedule segment resets it.
-    const labeledSegments: Array<{ seg: string; label: "geek" | "store" | null }> = [];
-    let currentLabel: "geek" | "store" | null = null;
-    for(const seg of segments){
-      let label: "geek" | "store" | null;
-      if(isGeekScheduleSegment(seg)) label="geek";
+    const labeledSegments: Array<{ seg: string; label: "geek" | "store" | "dept" | "competing" | null; deptName: string | null }> = [];
+    let currentLabel: "geek" | "store" | "dept" | "competing" | null = null;
+    let currentDeptName: string | null = null;
+    for(const item of segments){
+      const seg=item.seg;
+      let label: "geek" | "store" | "dept" | "competing" | null;
+      const owners=deptOwnerMatches(seg);
+      let deptName: string | null = owners[0]?.name ?? null;
+      // A competing-chain segment, or both chains named before
+      // one schedule, owns nothing for the asked chain; its
+      // unlabeled continuations inherit the competing label.
+      if(item.chainAmbiguous || (item.chainLast==="competing" && !item.chainHasGenuine)) label="competing";
+      else if(isGeekScheduleSegment(seg)) label="geek";
+      // A department-owned schedule ("Pharmacy counter hours:
+      // Tuesday: 9-7; Wednesday: 9-7", "Pharmacy opens
+      // Tuesday ...") labels its continuation segments as that
+      // department's. A segment carrying both owners reads as
+      // the store's; storeEvidenceSegment keeps only the
+      // store-owned part and the department slice keeps only
+      // the department-owned part.
+      else if(owners.length && (storeOwnerIndex(seg)>=0 || scheduleBeforeDept(seg))) label="store";
+      else if(isDeptScheduleSegment(seg)) label="dept";
       // A bare "Store Hours" heading is not store evidence by
       // itself: on the department page it heads the department's
       // own dated list. Explicit store subjects and services
@@ -1615,16 +1873,135 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
       else if(isStoreScheduleSegment(seg)
         || /\bgeek\s*squad\b[^.!?]*\bduring store hours\b/i.test(seg)
         // A "Store Hours:" heading after an explicit Geek Squad
-        // schedule switches back to the store's list; as the
-        // opening heading it stays unlabeled and the page title
-        // decides whose schedule it heads.
-        || (currentLabel==="geek" && new RegExp(`^\\s*store hours(?:\\s*:|\\s+(?:${geekWeekday})\\b)`,"i").test(seg))) label="store";
-      else if(segmentHasSchedule(seg)) label=currentLabel;
+        // or department schedule switches back to the store's
+        // list; as the opening heading it stays unlabeled and the
+        // page title decides whose schedule it heads.
+        || ((currentLabel==="geek" || currentLabel==="dept") && new RegExp(`^\\s*store hours(?:\\s*:|\\s+(?:${geekWeekday})\\b)`,"i").test(seg))) label="store";
+      else if(segmentHasSchedule(seg)){ label=currentLabel; deptName=label==="dept" ? currentDeptName : deptName; }
       else label=null;
-      labeledSegments.push({ seg, label });
-      currentLabel=label;
+      labeledSegments.push({ seg, label, deptName });
+      // Continuations inherit the LAST explicit owner in the
+      // segment, not its label: "Store Hours: Monday: 6-11
+      // Pharmacy Hours: Monday: 9-7; Tuesday: 9-7" makes the
+      // Tuesday segment the pharmacy's, and the reverse order
+      // makes it the store's.
+      const lastDept=owners[owners.length-1];
+      const storeIdx=storeOwnerIndex(seg);
+      const geekIdx=geekOwnerIndex(seg);
+      // The last chain owner in the segment owns what follows:
+      // a genuine name resets a competing continuation, and a
+      // competing name claims the unlabeled schedule after it.
+      if(item.chainAmbiguous || item.chainLast==="competing"){ currentLabel="competing"; currentDeptName=null; }
+      else if(label===null){ currentLabel=null; currentDeptName=null; }
+      // An explicit department heading after the chain name
+      // ("Discount Tire Muskegon, Michigan Auto Center Hours:
+      // Monday: ...; Tuesday: ...") owns its continuations;
+      // the genuine chain name must not relabel them as the
+      // main store's hours.
+      else if(lastDept && lastDept.index>storeIdx && lastDept.index>geekIdx){ currentLabel="dept"; currentDeptName=lastDept.name; }
+      // "Geek Squad Muskegon, MI Store Hours: Tuesday: ..."
+      // heads the department list: the store heading inside a
+      // Geek segment with no schedule before it is Geek
+      // Squad's, and Wednesday inherits Geek Squad.
+      else if(label==="geek" && geekIdx>=0
+        && (storeIdx<0 || !/\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*[-–]|\bclosed\b/i.test(seg.slice(geekIdx,storeIdx)))){ currentLabel="geek"; currentDeptName=null; }
+      else if(geekIdx>storeIdx && geekIdx>=0){ currentLabel="geek"; currentDeptName=null; }
+      else if(item.chainLast==="genuine"){ currentLabel="store"; currentDeptName=null; }
+      else if(label==="store" || hasExplicitStoreOwner(seg)){ currentLabel="store"; currentDeptName=null; }
+      else { currentLabel=label; currentDeptName=label==="dept" ? deptName : null; }
     }
     const geekSegments=labeledSegments.filter(x=>x.label==="geek").map(x=>x.seg);
+    // Overlapping departments: a pharmacy/optical/etc. ask reads
+    // only that department's schedule, never the main store's. A
+    // disclaimer alone is not department evidence. The department
+    // word must trail the business name ("Walmart pharmacy",
+    // "Walmart auto center"): inside a longer name it is part of
+    // the store itself ("NAPA Auto Parts", "Advance Auto Parts"),
+    // and treating it as a department discarded the store's own
+    // opening schedule.
+    if(askedDept && !askedGeekSquad){
+      // Walmart names the department both ways: an "auto care
+      // center" ask reads an "Auto Center Hours" heading and the
+      // reverse, never the main store's schedule.
+      const deptRe=/^auto (?:care )?center$/.test(askedDept)
+        ? /\bauto\s+(?:care\s+)?center\b/i
+        : new RegExp(`\\b${askedDept.replace(/\s+/g,"\\s+")}\\b`,"i");
+      const askedDeptName=normDeptName(askedDept);
+      // The department's part of a segment runs from its own
+      // owner heading/prose to the next owner: another
+      // department, the store, or Geek Squad. Slicing at the
+      // first department word instead let a store schedule, or
+      // a second department's schedule riding after the asked
+      // department's heading, verify the asked department.
+      const deptSlice=(seg:string)=>{
+        const owners=deptOwnerMatches(seg);
+        const own=owners.find(o=>o.name===askedDeptName);
+        if(!own) return "";
+        // A store heading immediately completing the
+        // department heading ("Pharmacy Store Hours:") is not
+        // a boundary; a store owner after the department
+        // schedule is.
+        let storeBoundary=-1;
+        for(let offset=own.index+1; offset<seg.length;){
+          const rel=storeOwnerIndex(seg.slice(offset));
+          if(rel<0) break;
+          const candidate=offset+rel;
+          if(/^\s*(?:main\s+)?store\s+(?:hours?|hrs)\b/i.test(seg.slice(candidate))
+            && !/\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)\s*[-–]|\bclosed\b/i.test(seg.slice(own.index,candidate))){
+            offset=candidate+5;
+            continue;
+          }
+          storeBoundary=candidate;
+          break;
+        }
+        const boundaries=[
+          ...owners.filter(o=>o.index>own.index && o.name!==askedDeptName).map(o=>o.index),
+          storeBoundary,
+          geekOwnerIndex(seg.slice(own.index+1))>=0 ? own.index+1+geekOwnerIndex(seg.slice(own.index+1)) : -1,
+        ].filter(i=>i>own.index).sort((a,b)=>a-b);
+        return seg.slice(own.index,boundaries[0] ?? undefined);
+      };
+      // Explicit department evidence: segments this department
+      // owns, its continuations (the department word does not
+      // repeat), and its slice of a mixed segment. A segment
+      // merely mentioning the department ("Pharmacy services
+      // during store hours Tuesday: 6-11", "Walmart Pharmacy
+      // Muskegon Store Hours: Tuesday: 6-11") is not evidence.
+      const explicit=labeledSegments.flatMap(x=>{
+        if(x.label==="dept" && x.deptName===askedDeptName && segmentHasSchedule(x.seg))
+          return [deptOwnerMatches(x.seg).some(o=>o.name===askedDeptName) ? deptSlice(x.seg) : x.seg];
+        if(deptOwnerMatches(x.seg).some(o=>o.name===askedDeptName)) return [deptSlice(x.seg)];
+        return [];
+      }).filter(Boolean);
+      if(explicit.length) return `${r.title} ${explicit.join(". ")}`;
+      // URL slugs hyphenate the department (".../auto-care-center",
+      // ".../vision-center"): normalize separators or a generic
+      // title leaves the department's own page unrecognized and
+      // its schedule discarded. On the department's own page an
+      // unlabeled schedule is the department's only when no
+      // explicit owner schedule rides in the snippet: an
+      // unlabeled store schedule before the department heading,
+      // or after a reset, must not fill the department's day.
+      const deptPage=deptRe.test(r.title) || deptRe.test(r.url.replace(/[-_]+/g," "));
+      const anyExplicitOwner=labeledSegments.some(x=>segmentHasSchedule(x.seg)
+        && (x.label==="dept" || x.label==="geek" || hasExplicitStoreOwner(x.seg) || deptOwnerMatches(x.seg).length>0));
+      if(deptPage && !anyExplicitOwner){
+        const own=labeledSegments.filter(x=>x.label===null && segmentHasSchedule(x.seg)).map(x=>x.seg);
+        return own.length ? `${r.title} ${own.join(". ")}` : null;
+      }
+      // A name-adjacent schedule with no explicit owner
+      // anywhere ("Walmart Pharmacy Muskegon Tuesday: 9-7" on
+      // the main store page) is the department's; a services
+      // mention or a store heading in the segment is not.
+      if(!labeledSegments.some(x=>deptOwnerMatches(x.seg).length>0)){
+        const adjacent=labeledSegments.filter(x=>x.label===null && segmentHasSchedule(x.seg)
+          && deptRe.test(x.seg) && storeOwnerIndex(x.seg)<0
+          && !/\b(?:services?|repairs?|support|available)\b/i.test(x.seg))
+          .map(x=>x.seg.slice(Math.max(0,x.seg.search(deptRe))));
+        return adjacent.length ? `${r.title} ${adjacent.join(". ")}` : null;
+      }
+      return null;
+    }
     if(askedGeekSquad){
       if(titleGeek || urlGeek){
         // The department page's own schedule is Geek Squad evidence
@@ -1632,7 +2009,7 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
         // Store-labeled segments riding on the page (a store
         // closure sentence after the department schedule) are
         // excluded, never relabeled as department hours.
-        const scheduleSegments=segments.filter(segmentHasSchedule);
+        const scheduleSegments=segments.map(x=>x.seg).filter(segmentHasSchedule);
         if(scheduleSegments.length && scheduleSegments.every(isStoreScheduleSegment)) return null;
         const ownSegments=labeledSegments.filter(x=>x.label!=="store").map(x=>x.seg);
         return ownSegments.length ? `${r.title} ${ownSegments.join(". ")}` : null;
@@ -1643,13 +2020,94 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     // even when its snippet carries a store-hours label: the dated
     // list on that page is the department's schedule.
     if(titleGeek || urlGeek) return null;
-    const storeSegments=labeledSegments.filter(x=>x.label!=="geek").map(x=>x.seg);
+    // Same rule for other departments: a generic-titled page whose
+    // URL slug names the department (".../auto-care-center",
+    // ".../pharmacy") carries that department's unlabeled
+    // schedule, not the main store's. Only an explicitly
+    // main-store-labeled segment riding on the page is store
+    // evidence. Bare "auto" is excluded: it rides inside store
+    // names ("NAPA Auto Parts") that are the store itself.
+    const deptPageRe=/\b(auto care center|auto center|tire center|garden center|photo center|vision center|optical center|health clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire)\b/i;
+    // A department word inside the asked brand ("Discount Tire",
+    // "Olive Garden", "CVS Pharmacy") or inside the place city
+    // ("Garden Grove") does not make this a department page:
+    // strip those phrases before testing, or the store's own
+    // schedule is discarded as a department's. A genuine
+    // department riding after the chain ("Walmart pharmacy",
+    // ".../garden-center") survives the strip and still labels.
+    const stripBrandPlace=(s:string)=>{
+      let out=s.replace(/[-_]+/g," ");
+      // The shorthand "CVS" ask still names the "CVS Pharmacy"
+      // storefront, slash form included; stripping only "CVS"
+      // would leave "Pharmacy" labeling a department page.
+      const phrases=[turn.business, turn.place.split(",")[0]];
+      if(brandKey==="cvs" || brandKey==="cvs pharmacy") phrases.unshift("cvs pharmacy");
+      for(const phrase of phrases){
+        const p=phrase.trim().toLowerCase();
+        if(p) out=out.replace(new RegExp(`\\b${p.replace(/[.*+?^${}()|[\]\\]/g,"\\$&").replace(/\s+/g,"[\\s/]+")}\\b`,"gi")," ");
+      }
+      // A category listing ("Tire stores Muskegon") is not a
+      // department page.
+      out=out.replace(/\b(?:tire|garden|photo|bank|fuel|pharmacy|optical|vision|clinic|bakery|deli|salon)\s+(?:stores|locations|shops)\b/gi," ");
+      return out;
+    };
+    // Explicit store parts of mixed segments count even when
+    // the segment label is the department's or Geek Squad's;
+    // storeEvidenceSegment returns "" for a department-only
+    // segment, so nothing department-owned leaks through.
+    const explicitStoreSegments=labeledSegments.flatMap(x=>{
+      if(x.label==="store") return [storeEvidenceSegment(x.seg)];
+      // A department/Geek continuation segment carries no
+      // owner word of its own; only a segment that itself
+      // contains the other owner plus an explicit store part
+      // contributes, never the continuation whole.
+      if((x.label==="dept" || x.label==="geek")
+        && (deptOwnerMatches(x.seg).length>0 || geekOwnerIndex(x.seg)>=0)){
+        const slice=storeEvidenceSegment(x.seg);
+        return slice && slice!==x.seg ? [slice] : [];
+      }
+      return [];
+    }).filter(Boolean);
+    if(deptPageRe.test(stripBrandPlace(r.title)) || deptPageRe.test(stripBrandPlace(r.url))){
+      return explicitStoreSegments.length ? `${r.title} ${explicitStoreSegments.join(". ")}` : null;
+    }
+    // An unlabeled name-adjacent department schedule
+    // ("Walmart Pharmacy Muskegon Tuesday: 9-7") belongs to
+    // that department, not the main store, unless a services
+    // mention ties it to store hours.
+    const nullStoreSegments=labeledSegments.filter(x=>{
+      if(x.label!==null) return false;
+      // Brand-owned department words are blanked first ("Tire
+      // Center Hours" at Discount Tire heads the store), then
+      // the place city ("Garden Grove") is stripped.
+      const placePhrase=turn.place.split(",")[0].trim();
+      const stripped=blankBrand(x.seg).replace(new RegExp(`\\b${placePhrase.replace(/[.*+?^${}()|[\]\\]/g,"\\$&").replace(/\s+/g,"[\\s/]+")}\\b`,"gi")," ");
+      const deptIdx=stripped.search(new RegExp(`\\b(?:${deptNameAlt})\\b`,"i"));
+      if(deptIdx<0) return true;
+      if(/\b(?:services?|repairs?|support|available)\b[^.!?]*\bduring store hours\b/i.test(x.seg)) return true;
+      const scheduleIdx=x.seg.search(new RegExp(`\\b(?:${geekWeekday})\\b|\\d{1,2}:\\d{2}`,"i"));
+      return scheduleIdx>=0 && deptIdx>scheduleIdx;
+    }).map(x=>storeEvidenceSegment(x.seg)).filter(Boolean);
+    const storeSegments=[...explicitStoreSegments,...nullStoreSegments];
     return storeSegments.length ? `${r.title} ${storeSegments.join(". ")}` : null;
   };
   const matching=results.filter(r=>{
     const text=`${r.title} ${r.description} ${r.url}`;
     const n=` ${norm(text)} `;
     if(!businessTokens.every(t=>n.includes(` ${t} `) || n.includes(t))) return false;
+    // A different chain whose name contains the asked brand is
+    // never evidence for it: "Mavis Discount Tire" and "Tire
+    // Discounters" are not Discount Tire, however the tokens
+    // line up. The competing chain's own page (title or host)
+    // rejects the whole result; a competing mention or segment
+    // inside a genuine or aggregator snippet is sliced out per
+    // segment by chainSlice, not allowed to poison the rest.
+    const competingChains:Record<string,{phrases:string[];hosts:string[]}>={
+      "discount tire":{phrases:["mavis discount tire","tire discounters"],hosts:["mavistire.","tirediscounters."]},
+    };
+    const competing=competingChains[norm(turn.business)];
+    if(competing && (competing.phrases.some(p=>` ${norm(r.title)} `.includes(` ${p} `))
+      || competing.hosts.some(h=>r.url.toLowerCase().includes(h)))) return false;
     if(!evidenceText(r)) return false;
     if(isAddress) {
       // A street address or ZIP pins one branch: the result must carry that
@@ -1888,6 +2346,62 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
   };
   const aggregatorHosts=["storeopeninghours","hours-locations","openinghours","storehours","hoursguide","storeopeningtimes","openingtimes","findopen","yelp.","tripadvisor.","mapquest.","chamberofcommerce."];
   const tierOf=(r:{title:string;url:string;description:string})=>isOfficial(r) ? 0 : aggregatorHosts.some(h=>hostOf(r.url).includes(h)) ? 2 : 1;
+  // An official page for the asked branch vetoes third-party hours
+  // even when its snippet carries no parseable schedule for the
+  // asked day. Selection below only sees candidates, so an official
+  // result whose hours did not parse was invisible and an aggregator
+  // answered alone: staging cited storeopeninghours 11 AM-7 PM for
+  // Wednesday, December 30, 2026 while the official Muskegon store
+  // page rode first in the sources list, and a tier-1 listing could
+  // still fill the same gap. Official wins or the answer is an
+  // honest couldn't-verify (the resolver fetches the official page
+  // itself before settling for that). The veto is bounded to the
+  // asked entity at the asked branch: a department page (Geek Squad,
+  // pharmacy, ...) never vetoes main-store hours, the main store
+  // page never vetoes a department ask, and another branch's
+  // official page vetoes nothing here.
+  const officialBranchResults=results.filter(r=>{
+    if(!isOfficial(r)) return false;
+    const titleUrl=`${r.title} ${r.url.replace(/[-_]+/g," ")}`;
+    if(askedGeekSquad){
+      if(!/\bgeek\s*squad\b/i.test(titleUrl) && !/geeksquad/i.test(r.url)) return false;
+    } else if(askedDept){
+      const deptRe=/^auto (?:care )?center$/.test(askedDept)
+        ? /\bauto\s+(?:care\s+)?center\b/i
+        : new RegExp(`\\b${askedDept.replace(/\s+/g,"\\s+")}\\b`,"i");
+      if(!deptRe.test(titleUrl)) return false;
+    } else {
+      if(/\bgeek\s*squad\b/i.test(r.title) || /geek-?squad/i.test(r.url)) return false;
+      // A department word inside the asked brand ("Discount Tire")
+      // or the place city ("Garden Grove") is not a department
+      // page; strip those phrases before testing, mirroring
+      // evidenceText. A genuine department riding after the chain
+      // (".../pharmacy") survives the strip and still labels.
+      let stripped=titleUrl;
+      const phrases=[turn.business,turn.place.split(",")[0]];
+      if(brandKey==="cvs" || brandKey==="cvs pharmacy") phrases.unshift("cvs pharmacy");
+      for(const phrase of phrases){
+        const p=phrase.trim().toLowerCase();
+        if(p) stripped=stripped.replace(new RegExp(`\\b${p.replace(/[.*+?^${}()|[\]\\]/g,"\\$&").replace(/\s+/g,"[\\s/]+")}\\b`,"gi")," ");
+      }
+      stripped=stripped.replace(/\b(?:tire|garden|photo|bank|fuel|pharmacy|optical|vision|clinic|bakery|deli|salon)\s+(?:stores|locations|shops)\b/gi," ");
+      if(/\b(auto care center|auto center|tire center|garden center|photo center|vision center|optical center|health clinic|pharmacy|optical|vision|clinic|bakery|deli|salon|bank|fuel|garden|photo|tire)\b/i.test(stripped)) return false;
+    }
+    const text=`${r.title} ${r.description} ${r.url}`;
+    const n=` ${norm(text)} `;
+    if(!businessTokens.every(t=>n.includes(` ${t} `) || n.includes(t))) return false;
+    if(isAddress){
+      if(/^\d/.test(turn.place)) return norm(text).includes(norm(turn.place));
+      return true;
+    }
+    if(!norm(text).includes(norm(city))) return false;
+    if(stateRaw && !(norm(text).includes(norm(stateName)) || new RegExp(`\\b${stateAbbr}\\b`).test(text))) return false;
+    return true;
+  });
+  const officialBranchPresent=officialBranchResults.length>0;
+  if(probe){
+    probe.officialBranchUrls=[...new Set(officialBranchResults.map(r=>r.url).filter(Boolean))];
+  }
   const toMinutes=(t:string)=>{
     const m=t.toLowerCase().match(/(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?/);
     if(!m) return null;
@@ -1927,11 +2441,16 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
         const range=closedDay ? null : text.match(new RegExp(`${day}[^0-9]{0,30}${time}\\s*(?:-|–|to)\\s*${time}`,"i"))
           ?? text.match(new RegExp(`${time}\\s*(?:-|–|to)\\s*${time}[^a-z]{0,12}${day}(?!\\s*,?\\s*(?:${monthAlt})\\.?\\s*\\d)`,"i"));
         const opens=closedDay ? null : text.match(new RegExp(`${day}[^.]{0,40}opens?\\s+(?:at\\s+)?${time}`,"i"))
-          ?? text.match(new RegExp(`opens?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"));
+          ?? text.match(new RegExp(`opens?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"))
+          // "The store opens Tuesday at 7:30 AM": the weekday rides
+          // between the verb and the time.
+          ?? text.match(new RegExp(`opens?\\s+(?:on\\s+)?${day}\\s+(?:at\\s+)?${time}`,"i"));
         const closes=closedDay ? null : text.match(new RegExp(`${day}[^.]{0,40}closes?\\s+(?:at\\s+)?${time}`,"i"))
-          ?? text.match(new RegExp(`closes?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"));
+          ?? text.match(new RegExp(`closes?\\s+(?:at\\s+)?${time}[^.]{0,30}\\b${day}\\b`,"i"))
+          ?? text.match(new RegExp(`closes?\\s+(?:on\\s+)?${day}\\s+(?:at\\s+)?${time}`,"i"));
         if(closedDay) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} is closed on ${dayLabel}`,closed:true,open:null,close:null,complete:2});
         else if(range) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} is open ${range[1]} - ${range[2]} on ${dayLabel}`,closed:false,open:toMinutes(range[1]),close:toMinutes(range[2]),complete:2});
+        else if(opens && closes) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} is open ${opens[1]} - ${closes[1]} on ${dayLabel}`,closed:false,open:toMinutes(opens[1]),close:toMinutes(closes[1]),complete:2});
         else if(turn.ask==="close" && closes) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} closes at ${closes[1]} on ${dayLabel}`,closed:false,open:null,close:toMinutes(closes[1]),complete:1});
         else if(turn.ask!=="close" && opens) addCandidate(day,{...base,sentence:`${turn.business} in ${turn.place} opens at ${opens[1]} on ${dayLabel}`,closed:false,open:toMinutes(opens[1]),close:null,complete:1});
       }
@@ -1941,6 +2460,11 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
     const list=candidates.get(day);
     if(!list?.length) continue;
     const tier=Math.min(...list.map(c=>c.tier));
+    // Third-party-only evidence for this day, with the official
+    // branch page present but unparseable for it, verifies
+    // nothing: the honest couldn't-verify below beats citing
+    // hours the official source did not confirm.
+    if(officialBranchPresent && tier>0) continue;
     const inTier=list.filter(c=>c.tier===tier);
     const mode=Math.min(...inTier.map(c=>c.mode));
     const winners=inTier.filter(c=>c.mode===mode);
@@ -1959,6 +2483,142 @@ export function formatStoreHoursSearchResult(turn: Extract<StoreHoursTurn,{kind:
   }
   const wanted=turn.ask==="close" ? "closing time" : "exact hours";
   return `I searched for ${turn.business} in ${turn.place} for ${turn.dateLabel}, but I couldn't verify that branch's ${wanted} from the results, so I won't guess. Try the branch ZIP or street name and I will check again.`;
+}
+
+/**
+ * Store-hours answer with official-page extraction.
+ *
+ * Snippets alone left the exact Muskegon sequence at couldn't-verify
+ * even though the official branch page publishes its schedule: the
+ * snippet carried a disclaimer / a dated list ending before the
+ * asked day. When snippet formatting verifies nothing and an
+ * official page for the asked branch is among the results, fetch
+ * that page (SSRF-safe, bounded to two candidates) and extract its
+ * structured/dated schedule, then re-run the same formatter so every
+ * ownership, conflict, and official-wins rule still decides. Any
+ * failure — fetch error, redirect to a different branch, ambiguous
+ * page, stale weekly schema for a far-off date — keeps the honest
+ * couldn't-verify. Third-party pages are never fetched for this:
+ * official wins or unavailable, never an aggregator fill-in.
+ */
+export type OfficialPageFetch = (
+  url: string,
+) => Promise<{ url: string; content: string } | null>;
+
+function storeHoursTargetDates(
+  turn: Extract<StoreHoursTurn, { kind: "search" }>,
+): Array<{ month: number; day: number; year: number }> {
+  const dates: Array<{ month: number; day: number; year: number }> = [];
+  for (const match of turn.dateLabel.matchAll(
+    /(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday),\s+([A-Za-z]+)\s+(\d{1,2}),\s+(\d{4})/g,
+  )) {
+    const month = STORE_MONTHS[match[1].toLowerCase()];
+    if (month !== undefined) {
+      dates.push({ month, day: Number(match[2]), year: Number(match[3]) });
+    }
+  }
+  return dates;
+}
+
+/**
+ * Same branch page after redirects: host may gain/lose a locale or
+ * www label and the path a locale prefix or trailing slash, but the
+ * branch-identifying path segments must survive. A redirect to a
+ * city listing, homepage, or another branch rejects the fetch.
+ */
+function sameBranchPage(requested: string, finalUrl: string): boolean {
+  try {
+    const a = new URL(requested);
+    const b = new URL(finalUrl);
+    const registrable = (host: string) =>
+      host.toLowerCase().replace(/^www\./, "").split(".").slice(-2).join(".");
+    if (registrable(a.hostname) !== registrable(b.hostname)) return false;
+    const segments = (url: URL) =>
+      url.pathname
+        .toLowerCase()
+        .split("/")
+        .filter(Boolean)
+        .filter((segment) => !/^[a-z]{2}(?:-[a-z]{2})?$/.test(segment));
+    const aSegments = segments(a);
+    const bSegments = segments(b);
+    if (!aSegments.length) return false;
+    // The requested branch slug must still be the final page's slug.
+    return aSegments[aSegments.length - 1] === bSegments[bSegments.length - 1];
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveStoreHoursSearchResult(
+  turn: Extract<StoreHoursTurn, { kind: "search" }>,
+  results: StoreHoursSearchResult[],
+  fetchOfficialPage: OfficialPageFetch,
+  now: Date = new Date(),
+): Promise<string> {
+  const probe = { officialBranchUrls: [] as string[] };
+  const snippetAnswer = formatStoreHoursSearchResult(turn, results, probe);
+  if (!snippetAnswer.includes("couldn't verify")) return snippetAnswer;
+  if (!probe.officialBranchUrls.length) return snippetAnswer;
+
+  const targetDates = storeHoursTargetDates(turn);
+  // Branch-specific pages (deeper path, street slug) before city
+  // listings; bounded to two fetches per turn.
+  const candidates = [...probe.officialBranchUrls]
+    .sort((a, b) => {
+      const depth = (url: string) => {
+        try {
+          return new URL(url).pathname.split("/").filter(Boolean).length;
+        } catch {
+          return 0;
+        }
+      };
+      return depth(b) - depth(a);
+    })
+    .slice(0, 2);
+
+  for (const url of candidates) {
+    let fetched: { url: string; content: string } | null = null;
+    try {
+      fetched = await fetchOfficialPage(url);
+    } catch {
+      fetched = null;
+    }
+    if (!fetched?.content || !sameBranchPage(url, fetched.url)) continue;
+
+    const extracted = extractOfficialStoreHoursEvidence(fetched.content, {
+      business: turn.business,
+      place: turn.place,
+      targetDates,
+    });
+    if (!extracted) continue;
+
+    // Weekly compact schema describes the current week. It verifies
+    // a near date (the exact tomorrow sequence) but never a far-off
+    // or long-past one, where a holiday schedule could differ and
+    // only exact dated evidence may answer.
+    if (extracted.compact && !extracted.exactDated && targetDates.length) {
+      const nowDay = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+      const near = targetDates.every((target) => {
+        const diffDays =
+          (Date.UTC(target.year, target.month, target.day) - nowDay) / 86_400_000;
+        return diffDays >= -1 && diffDays <= 8;
+      });
+      if (!near) continue;
+    }
+
+    const augmented = results.map((result) =>
+      result.url === url
+        ? {
+            ...result,
+            url: fetched.url,
+            description: `${result.description}. ${extracted.evidence}`,
+          }
+        : result,
+    );
+    const answer = formatStoreHoursSearchResult(turn, augmented);
+    if (!answer.includes("couldn't verify")) return answer;
+  }
+  return snippetAnswer;
 }
 
 export function planningEstimateAnswer(message: string): string | null {
@@ -2750,7 +3410,7 @@ async function executeWebSearchTool(
   clientTimeZone?: string,
 ): Promise<ToolExecutionResult> {
   const ctx = await getUserContext(userId, {
-    capabilities: ["web.search"],
+    capabilities: ["web.search", "web.fetch"],
     headers,
   });
   const storeTurn = resolveStoreHoursTurn(message, history ?? [], now ?? new Date(), clientTimeZone && isValidTimeZone(clientTimeZone) ? clientTimeZone : (ctx.timezone && isValidTimeZone(ctx.timezone) ? ctx.timezone : "America/New_York"));
@@ -2773,7 +3433,19 @@ async function executeWebSearchTool(
     return {
       executed: true,
       toolId: "web_search",
-      text: storeTurn?.kind === "search" ? formatStoreHoursSearchResult(storeTurn, result.data.results) : result.formatted,
+      text: storeTurn?.kind === "search"
+        ? await resolveStoreHoursSearchResult(
+            storeTurn,
+            result.data.results,
+            async (url) => {
+              const fetched = await executeWebFetchContent(ctx, url);
+              return fetched.success
+                ? { url: fetched.url, content: fetched.content }
+                : null;
+            },
+            now ?? new Date(),
+          )
+        : result.formatted,
       metadata,
       raw: result,
     };

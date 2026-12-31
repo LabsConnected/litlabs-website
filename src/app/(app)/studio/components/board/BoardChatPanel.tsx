@@ -192,7 +192,26 @@ export default function BoardChatPanel({
     )
     .map((e) => e.summary ?? "Check failed");
   const runFinished = (phase === "done" || phase === "failed") && !isRunning;
-  const showResultCard = runFinished && (planSteps.length > 0 || checkpoint !== null || failedChecks.length > 0);
+  // Build evidence gate (phone test 2026-12-30): a casual chat turn
+  // ("just chatting, don't build") surfaced a "Site ready" card —
+  // the rehydrated terminal phase plus the GLOBAL checkpoint (not
+  // scoped to this conversation) was enough. The card is a BUILD
+  // verdict: it shows only when this conversation's scoped events
+  // carry build evidence — a build_result check, a checkpoint
+  // event, or a file-mutation tool result. Plain chat steps and a
+  // stale global checkpoint never qualify.
+  const MUTATION_TOOL_IDS = new Set([
+    "files.create", "create_file", "files.delete", "delete_file",
+    "files.rename", "rename_file", "edit_file", "files.write",
+    "write_file", "workspace.write",
+  ]);
+  const hasBuildEvidence = events.some(
+    (e) =>
+      e.type === "build_result" ||
+      e.type === "checkpoint" ||
+      (e.type === "tool_result" && e.toolId != null && MUTATION_TOOL_IDS.has(e.toolId)),
+  );
+  const showResultCard = runFinished && hasBuildEvidence;
   const resultOk = phase === "done" && failedChecks.length === 0;
 
   return (
@@ -238,7 +257,7 @@ export default function BoardChatPanel({
               data-testid="board-chat-progress"
               role="status"
               className="mx-2 mb-2 flex shrink-0 items-center gap-2 rounded-xl border px-3 py-2"
-              style={{ borderColor: tokens.border, backgroundColor: tokens.surfaceElevated }}
+              style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-elevated)" }}
             >
               <LoaderCircle
                 size={14}
@@ -255,7 +274,7 @@ export default function BoardChatPanel({
           {showResultCard && (
             <div
               className="mx-2 mb-2 shrink-0 rounded-xl border p-3"
-              style={{ borderColor: tokens.border, backgroundColor: tokens.surfaceElevated }}
+              style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-elevated)" }}
               data-testid="board-chat-result-card"
             >
               <div className="flex items-center gap-2">
@@ -286,7 +305,7 @@ export default function BoardChatPanel({
                   onClick={onOpenPreview}
                 >
                   <Eye size={12} aria-hidden />
-                  Preview
+                  Open Preview
                 </button>
                 {onReviewChanges && (
                   <button

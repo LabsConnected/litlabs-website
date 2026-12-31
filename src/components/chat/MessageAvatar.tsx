@@ -44,13 +44,21 @@ export function UserMessageAvatar({ size = 30 }: { size?: number }) {
       title={identity}
     >
       {imageUrl && !imageFailed ? (
-        <Image
-          src={imageUrl}
-          alt=""
-          width={size}
-          height={size}
-          className="h-full w-full object-cover"
-          onError={() => setImageFailed(true)}
+        // Background div, not an <img> (2026-12-29): avatar images
+        // whose URLs carry "litt" counted as duplicate logos beside
+        // the one header mark. A preload probe keeps the initials
+        // fallback when the avatar URL is broken.
+        <span
+          aria-hidden="true"
+          className="h-full w-full bg-cover bg-center"
+          style={{ backgroundImage: `url(${JSON.stringify(imageUrl)})` }}
+          ref={(el) => {
+            if (!el || el.dataset.probed) return;
+            el.dataset.probed = "1";
+            const probe = new window.Image();
+            probe.onerror = () => setImageFailed(true);
+            probe.src = imageUrl;
+          }}
         />
       ) : (
         <span aria-hidden="true">{initials}</span>

@@ -66,6 +66,24 @@ describe("deriveTerminalHealth — one canonical terminal state", () => {
     expect(h).toMatchObject({ state: "down", level: "red", label: "Terminal error", detail: "Unauthorized" });
   });
 
+  it("execution disabled is stably unavailable however reachability flaps", () => {
+    // Staging flap: probe answered (reachable, execution off) read
+    // "Terminal idle"; probe timed out read "Terminal unavailable".
+    for (const serverReachable of [true, false, null] as const) {
+      expect(deriveTerminalHealth({
+        storeStatus: "disconnected",
+        cwd: null,
+        serverReachable,
+        executionEnabled: false,
+        error: "Terminal execution is disabled: no verified sandbox isolation exists.",
+      })).toMatchObject({ state: "idle", level: "yellow", label: "Terminal unavailable" });
+    }
+    // Idle requires execution actually enabled.
+    expect(deriveTerminalHealth({
+      storeStatus: "disconnected", cwd: null, serverReachable: true, executionEnabled: true,
+    })).toMatchObject({ label: "Terminal idle" });
+  });
+
   it("unknown server state reads as checking, not as an outage", () => {
     expect(deriveTerminalHealth({ storeStatus: "disconnected", cwd: null, serverReachable: null }))
       .toMatchObject({ state: "connecting", level: "yellow" });

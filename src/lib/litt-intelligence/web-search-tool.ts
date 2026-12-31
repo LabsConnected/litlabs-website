@@ -53,6 +53,21 @@ export type WebFetchToolResponse =
       error: string;
     };
 
+/** Raw fetched page for structured extraction (never shown verbatim). */
+export type WebFetchContentResponse =
+  | {
+      success: true;
+      url: string;
+      status: number;
+      content: string;
+      truncated: boolean;
+      provider: "agent_core_safe_fetch";
+    }
+  | {
+      success: false;
+      error: string;
+    };
+
 /** Shape of @litt/agent-core's webSearch result (WebSearchResult). */
 interface CoreWebSearchResult {
   query: string;
@@ -324,7 +339,6 @@ async function executeCoreWebSearch(
   }
 }
 
-
 /**
  * Picture for the answer (Larry, 2026-12-11): when no search result
  * carries an image, resolve one topic-true picture through the
@@ -434,14 +448,16 @@ export async function executeWebSearch(
 const WEB_FETCH_MAX_CHARS = 6000;
 
 /**
- * Fetch a URL's content via the registry's SSRF-safe `web.fetch` tool
- * (agent-core safeFetch). Used by the chat realtime path when the user
- * asks LiTT to read a specific page.
+ * Fetch a URL's raw content via the registry's SSRF-safe `web.fetch`
+ * tool (agent-core safeFetch: scheme/host/DNS validation, redirect
+ * re-validation, timeout and size caps). Structured extraction
+ * callers (official store-page hours) need the page itself, not the
+ * chat-clipped rendering below.
  */
-export async function executeWebFetch(
+export async function executeWebFetchContent(
   ctx: UserContext,
   url: string,
-): Promise<WebFetchToolResponse> {
+): Promise<WebFetchContentResponse> {
   const perm = checkPermission(ctx, "web.fetch");
   if (!perm.allowed) {
     return { success: false, error: perm.message };
@@ -462,27 +478,30 @@ export async function executeWebFetch(
     }
 
     const fetched = unwrapRegistryPayload(res.result) as CoreSafeFetchResult;
-    const content = (fetched.content ?? "").trim();
-    const clipped =
-      content.length > WEB_FETCH_MAX_CHARS
-        ? `${content.slice(0, WEB_FETCH_MAX_CHARS)}\n… [truncated]`
-        : content;
+    const content = fetched.content ?? "";
 
     await recordToolCall(ctx.userId, {
       capabilityId: "web.fetch",
       provider: "agent_core_safe_fetch",
       action: "web.fetch",
-      success: true,
+      success: fetched.ok !== false,
       inputSummary: { url },
       outputSummary: { status: fetched.status, chars: content.length },
     });
 
+    if (fetched.ok === false) {
+      return {
+        success: false,
+        error: `Fetch returned HTTP ${fetched.status}`,
+      };
+    }
     return {
       success: true,
+      url: fetched.url || url,
+      status: fetched.status,
+      content,
+      truncated: Boolean(fetched.truncated),
       provider: "agent_core_safe_fetch",
-      formatted: content
-        ? `Content from ${fetched.url} (HTTP ${fetched.status}):\n\n${clipped}`
-        : `I fetched ${fetched.url} (HTTP ${fetched.status}) but it returned no readable text content.`,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : "Web fetch failed";
@@ -496,4 +515,28 @@ export async function executeWebFetch(
     });
     return { success: false, error: message };
   }
+}
+
+/**
+ * Fetch a URL's content for chat display. Used by the chat realtime
+ * path when the user asks LiTT to read a specific page.
+ */
+export async function executeWebFetch(
+  ctx: UserContext,
+  url: string,
+): Promise<WebFetchToolResponse> {
+  const fetched = await executeWebFetchContent(ctx, url);
+  if (!fetched.success) return fetched;
+  const content = fetched.content.trim();
+  const clipped =
+    content.length > WEB_FETCH_MAX_CHARS
+      ? `${content.slice(0, WEB_FETCH_MAX_CHARS)}\n… [truncated]`
+      : content;
+  return {
+    success: true,
+    provider: "agent_core_safe_fetch",
+    formatted: content
+      ? `Content from ${fetched.url} (HTTP ${fetched.status}):\n\n${clipped}`
+      : `I fetched ${fetched.url} (HTTP ${fetched.status}) but it returned no readable text content.`,
+  };
 }

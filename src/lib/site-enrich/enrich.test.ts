@@ -8,9 +8,18 @@ vi.mock("@/lib/litt-intelligence/tool-handlers-v2", () => ({
 }));
 
 import { auditStaticSiteHtml } from "./audit";
-import { applyResponsiveFloor, enrichStaticSiteVisuals } from "./enrich";
-import { resolveSlotCandidates, resolveSlotImage } from "./resolver";
+import {
+  applyResponsiveFloor,
+  distilledPhotoSubject,
+  enrichStaticSiteVisuals,
+  galleryPhotoSubjects,
+} from "./enrich";
+import { resolveSlotCandidates, resolveSlotImage, __resetResolverCachesForTests } from "./resolver";
 import { selectVerifiedCandidate, verifyImageForSubject } from "./gallery-verification";
+
+// Provider caches/cooldown are process state (2026-12-30 Commons +
+// Openverse quota lane) — each test starts from a clean lane.
+beforeEach(() => __resetResolverCachesForTests());
 
 // Openverse is a JSON API, not an image URL — default it to an empty
 // result set so provider-order tests exercise the image lanes only.
@@ -24,6 +33,17 @@ function openverseEmpty() {
 }
 function isOpenverse(url: string) {
   return url.includes("api.openverse.org");
+}
+function isCommons(url: string) {
+  return url.includes("commons.wikimedia.org");
+}
+function commonsEmpty() {
+  return {
+    ok: true,
+    status: 200,
+    headers: new Map([["content-type", "application/json"]]),
+    json: async () => ({ query: { pages: {} } }),
+  };
 }
 
 // A tiny valid JPEG header so nothing downstream complains about content.
@@ -303,6 +323,7 @@ describe("resolveSlotImage", () => {
         fetches += 1;
         return openverseEmpty();
       }
+      if (isCommons(u)) return commonsEmpty();
       fetches += 1;
       if (fetches === 2) return { ok: false, status: 503, headers: new Map() };
       return fakeImageResponse(u);
@@ -607,6 +628,173 @@ describe("enrichStaticSiteVisuals", () => {
     expect(html).toContain('src="assets/images/coffee-beans.jpg"');
     expect(html).not.toContain("data-litt-image");
     expect(report.audit?.slotCount ?? 0).toBe(0);
+  });
+
+  it("a refused gallery suppresses the floor: no litt-gallery appended, no shortfall (Paws 2026-12-29)", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
+    const transport = makeTransport({
+      "index.html": `<html><body><section class="hero"><h1>Paws Up Austin</h1><img data-litt-image="dog grooming bath" alt="Dog grooming"></section><section id="services"><h2>Services</h2><p>Baths and grooms. Request a time online in under a minute.</p></section></body></html>`,
+    });
+    let insertN = 0;
+    mockInsertAssetFromUrl.mockImplementation(async () => {
+      insertN += 1;
+      const p = `assets/images/photo-${insertN}.jpg`;
+      return { success: true, path: p, sitePath: p };
+    });
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
+
+    const report = await enrichStaticSiteVisuals(transport as never, {
+      topicKeywords: "dog grooming Austin",
+      refusedSections: ["gallery", "booking"],
+    });
+    const html = transport.files.get("index.html")!;
+    expect(html).not.toContain("litt-gallery");
+    expect(html).not.toMatch(/aria-label="Gallery"/i);
+    expect(html).not.toMatch(/request a time online/i);
+    expect(report.floorShortfall).toBeUndefined();
+    // The authored hero slot still materialized — refusal removes
+    // the gallery surface, not the page's own photography.
+    expect(html).toContain('src="assets/images/photo-1.jpg"');
+  });
+
+  it("tops a 3-photo gallery up to the brief's requested four (2026-12-30 staging)", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
+    const transport = makeTransport({
+      "index.html":
+        `<html><head><title>Happy Paws Austin</title></head><body>` +
+        `<section class="hero"><h1>Happy Paws Austin</h1><img src="assets/images/hero.jpg" alt="dog grooming salon"></section>` +
+        `<section id="gallery-2"><h2>Gallery</h2>` +
+        `<img src="assets/images/g1.jpg" alt="dog grooming bath">` +
+        `<img src="assets/images/g2.jpg" alt="dog grooming haircut">` +
+        `<img src="assets/images/g3.jpg" alt="dog grooming brush">` +
+        `</section><section id="services"><h2>Services</h2><p>Dog grooming baths and grooms in Austin.</p></section></body></html>`,
+      "assets/images/hero.jpg": "x".repeat(6000),
+      "assets/images/g1.jpg": "x".repeat(6000),
+      "assets/images/g2.jpg": "x".repeat(6000),
+      "assets/images/g3.jpg": "x".repeat(6000),
+    });
+    let insertN = 0;
+    mockInsertAssetFromUrl.mockImplementation(async () => {
+      insertN += 1;
+      const p = `assets/images/topup-${insertN}.jpg`;
+      return { success: true, path: p, sitePath: p };
+    });
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
+
+    const report = await enrichStaticSiteVisuals(transport as never, {
+      topicKeywords: "dog grooming Austin",
+      galleryMinPhotos: 4,
+    });
+    const html = transport.files.get("index.html")!;
+    const gallery = html.match(/<section id="gallery-2">[\s\S]*?<\/section>/)?.[0] ?? "";
+    expect((gallery.match(/<img\b/g) ?? []).length).toBe(4);
+    expect(report.floorShortfall?.gallery).toBeUndefined();
+  });
+
+  it("distills the photo subject from authored slot vocabulary, not the repeated brand (2026-12-30 staging)", () => {
+    // Live shape: "Paws Gallery Austin" repeats in title/nav/hero/
+    // footer until body-frequency distillation returned "paw austin"
+    // — a label no provider description covers — while three
+    // gallery photos had already landed under authored subjects.
+    const html =
+      `<html><head><title>Paws Gallery Austin — Pet Services in Austin, TX</title></head><body>` +
+      `<nav>Paws Gallery Austin</nav><section class="hero"><h1>Paws Gallery Austin</h1>` +
+      `<p>Baths, full grooms, puppy first visits, and nail care.</p>` +
+      `<img src="assets/images/hero.jpg" data-litt-blueprint-query="happy dog playing in yard" alt="dog sitting grass"></section>` +
+      `<section id="services"><h2>Services</h2><p>Bath and brush. Full groom. Nail trim and grind. Teeth brushing.</p></section>` +
+      `<section id="gallery-2"><h2>Gallery</h2>` +
+      `<img src="assets/images/g1.jpg" data-litt-blueprint-query="dog grooming bath" alt="dog grooming bath">` +
+      `<img src="assets/images/g2.jpg" data-litt-blueprint-query="happy groomed dog" alt="happy paws dog grooming">` +
+      `<img src="assets/images/g3.jpg" data-litt-blueprint-query="puppy grooming" alt="dog grooming service">` +
+      `</section><footer>Paws Gallery Austin Paws Gallery Austin</footer></body></html>`;
+    expect(distilledPhotoSubject(html, "Paws Gallery Austin")).toBe("dog groom");
+    expect(galleryPhotoSubjects(html, "Paws Gallery Austin")).toEqual([
+      "dog groom",
+      "dog groom bath",
+      "happy groomed dog",
+      "puppy groom",
+    ]);
+  });
+
+  it("tops up to the requested four on a brand-flooded page when providers only verify dog-grooming photos", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
+    const transport = makeTransport({
+      "index.html":
+        `<html><head><title>Paws Gallery Austin — Pet Services in Austin, TX</title></head><body>` +
+        `<nav>Paws Gallery Austin</nav><section class="hero"><h1>Paws Gallery Austin</h1>` +
+        `<p>Baths, full grooms, puppy first visits, and nail care.</p>` +
+        `<img src="assets/images/hero.jpg" data-litt-blueprint-query="happy dog playing in yard" alt="dog sitting grass"></section>` +
+        `<section id="services"><h2>Services</h2><p>Bath and brush. Full groom. Nail trim and grind. Teeth brushing.</p></section>` +
+        `<section id="gallery-2"><h2>Gallery</h2>` +
+        `<img src="assets/images/g1.jpg" data-litt-blueprint-query="dog grooming bath" alt="dog grooming bath">` +
+        `<img src="assets/images/g2.jpg" data-litt-blueprint-query="happy groomed dog" alt="happy paws dog grooming">` +
+        `<img src="assets/images/g3.jpg" data-litt-blueprint-query="puppy grooming" alt="dog grooming service">` +
+        `</section><footer>Paws Gallery Austin Paws Gallery Austin</footer></body></html>`,
+      "assets/images/hero.jpg": "x".repeat(6000),
+      "assets/images/g1.jpg": "x".repeat(6000),
+      "assets/images/g2.jpg": "x".repeat(6000),
+      "assets/images/g3.jpg": "x".repeat(6000),
+    });
+    let insertN = 0;
+    mockInsertAssetFromUrl.mockImplementation(async () => {
+      insertN += 1;
+      const p = `assets/images/brand-topup-${insertN}.jpg`;
+      return { success: true, path: p, sitePath: p };
+    });
+    // Provider pool describes only dog-grooming photos, whatever the
+    // query: a "paw austin" label can never verify against it.
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => {
+      const url = String(u);
+      if (!isPexels(url)) return fakeImageResponse(url);
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([["content-type", "application/json"]]),
+        json: async () => ({
+          photos: [0, 1, 2, 3].map((i) => ({
+            src: { large2x: `https://images.pexels.com/dog-grooming-${i}.jpg` },
+            photographer: "Test",
+            alt: "dog grooming bath",
+          })),
+        }),
+      };
+    }));
+
+    const report = await enrichStaticSiteVisuals(transport as never, {
+      topicKeywords: "Build a dog grooming website called Paws Gallery Austin with a gallery of at least four photos",
+      galleryMinPhotos: 4,
+    });
+    const html = transport.files.get("index.html")!;
+    const gallery = html.match(/<section id="gallery-2">[\s\S]*?<\/section>/)?.[0] ?? "";
+    expect((gallery.match(/<img\b/g) ?? []).length).toBe(4);
+    expect(report.floorShortfall?.gallery).toBeUndefined();
+  });
+
+  it("strips authored refused gallery/booking sections as repair before slots buy photos", async () => {
+    process.env.PEXELS_API_KEY = "test-key";
+    const transport = makeTransport({
+      "index.html": `<html><body><nav><a href="#gallery">Gallery</a><a href="#booking">Book</a></nav><section class="hero"><h1>Paws Up Austin</h1></section><section id="gallery"><h2>Happy guests</h2><img data-litt-image="happy dog" alt="Happy dog"></section><section id="booking"><h2>Book a visit</h2><form><input name="name"></form></section><section id="services"><h2>Services</h2></section></body></html>`,
+    });
+    mockInsertAssetFromUrl.mockResolvedValue({
+      success: true,
+      path: "assets/images/x.jpg",
+      sitePath: "assets/images/x.jpg",
+    });
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isPexels(String(u)) ? pexelsEchoResponse(String(u)) : fakeImageResponse(String(u))));
+
+    await enrichStaticSiteVisuals(transport as never, {
+      topicKeywords: "dog grooming Austin",
+      refusedSections: ["gallery", "booking"],
+    });
+    const html = transport.files.get("index.html")!;
+    expect(html).not.toContain("Happy guests");
+    expect(html).not.toContain("Book a visit");
+    expect(html).not.toMatch(/<form\b/i);
+    expect(html).not.toContain('href="#gallery"');
+    expect(html).toContain("Services");
   });
 
   it("injects a hero background for data-litt-bg", async () => {

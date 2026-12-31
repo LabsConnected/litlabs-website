@@ -275,6 +275,19 @@ export function useCanonicalConversation({
   capabilities?: ConnectionCapabilities;
 } = {}) {
   const [busy, setBusy] = useState(false);
+  // Staging fail #6 (2026-12-27): `busy` is React state — two rapid
+  // submit triggers in the same tick (e.g. a double Enter, or a stuck
+  // click handler re-firing before the re-render that would flip
+  // `busy` to true) can both pass the `|| busy` guard in send() below
+  // and both POST, producing a real duplicate user turn server-side.
+  // busyRef is synchronous and updated alongside every setBusy call
+  // (see setBusyState), so the guard closes that window regardless of
+  // render timing.
+  const busyRef = useRef(false);
+  const setBusyState = useCallback((value: boolean) => {
+    busyRef.current = value;
+    setBusy(value);
+  }, []);
   const [sendError, setSendErrorState] = useState<string | null>(null);
   // The server refusal CODE that produced the current sendError, when
   // it came from a coded refusal (walk2 D2, 2026-12-19). The banner
@@ -460,6 +473,7 @@ export function useCanonicalConversation({
       pausedRunId: gate.pausedRunId,
       conversationId,
       inputs: gate.inputs,
+      userConstraints: gate.userConstraints,
     });
   }, [canonicalMessages, selectedConversationId]);
 
@@ -545,6 +559,7 @@ export function useCanonicalConversation({
           // at click time.
           conversationId,
           inputs: lastAssistant.pendingApproval.inputs,
+          userConstraints: lastAssistant.pendingApproval.userConstraints,
         });
       }
       // Verdict persistence (Runs 15/16): a hard reload starts the
@@ -570,9 +585,14 @@ export function useCanonicalConversation({
           }
           for (const activity of lastAssistant.toolActivity ?? []) {
             exec.addEvent({
-              type: activity.success === false ? "build_result" : "tool_result",
+              type: /: (passed|failed)$/.test(activity.summary ?? "") ? "build_result" : "tool_result",
               summary: activity.summary,
               success: activity.success,
+              // Preserve the tool identity: the result card gates on
+              // build evidence (mutation tool results), and dropping
+              // toolId made casual-chat steps indistinguishable from
+              // build steps after reload (phone test 2026-12-30).
+              toolId: activity.toolId,
               taskId,
             });
           }
@@ -679,7 +699,7 @@ export function useCanonicalConversation({
       // finally does this idempotently; the recover/repoll paths (no send in
       // flight) would otherwise leave busy/streaming stuck true forever.
       getStore().setStreaming(false);
-      setBusy(false);
+      setBusyState(false);
       // ACC-05 item 5b: a terminal canonical state must also END the
       // execution-store run. This reconcile path is the only finisher
       // for runs whose send already returned still-active
@@ -882,7 +902,7 @@ export function useCanonicalConversation({
       optimisticUserId: userTurn?.id ?? "",
       optimisticAssistantId: streamingAssistant.id,
     };
-    setBusy(true);
+    setBusyState(true);
     store.setStreaming(true);
     await reconcileAndApply(activeRunRef.current, {});
   }, [getStore, reconcileAndApply, setBusy]);
@@ -915,9 +935,101 @@ export function useCanonicalConversation({
       projectGenerationRef.current += 1;
       activeRunRef.current = null;
       clearRunRepoll();
-      setBusy(false);
+      setBusyState(false);
     }
+    // URL-conversation restore (staging 2026-12-29): a reload URL can
+    // name ?conversation=<id> with NO ?project= — the normal shape
+    // after a clean-start chat, where the server minted the bound
+    // project and the client never pinned it. The project-scoped
+    // list below can never contain that conversation (no project
+    // resolved, or capabilities resolved a different one), so the
+    // transcript was silently dropped and Studio landed on the
+    // fresh "What do you want to create?" / No project state. The
+    // unscoped list endpoint is owner-scoped, so resolve the named
+    // conversation from it, select + load it, and pin its own
+    // project into the URL (unless the URL explicitly names a
+    // project — that chosen cross-project state is the send guard's
+    // to own, so only the transcript restores there).
+    const restoreUrlConversation = async (
+      urlConversationId: string,
+      generation: number,
+    ): Promise<boolean> => {
+      try {
+        const res = await fetch("/api/studio/conversations", {
+          cache: "no-store",
+          credentials: "include",
+          headers: await authHeaders(),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!res.ok) return false;
+        const data = await res.json().catch(() => null);
+        if (projectGenerationRef.current !== generation) return false;
+        if (creatingNewChatRef.current) return false;
+        const all = ((data as { conversations?: Conversation[] } | null)
+          ?.conversations ?? []) as Conversation[];
+        const found = all.find((c) => c.id === urlConversationId);
+        if (!found) return false;
+        const { agentSlug } = parseConversationFromUrl(searchParamsRef.current);
+        const agentInstanceFromUrl =
+          searchParamsRef.current?.get("agentInstance") ?? null;
+        s.setConversations(all.filter((c) => c.projectId === found.projectId));
+        s.selectConversation(found.id);
+        if (agentInstanceFromUrl) {
+          useStudioAgentStore
+            .getState()
+            .setActiveAgentInstance(agentInstanceFromUrl, agentSlug ?? undefined);
+        } else if (agentSlug) {
+          s.setActiveAgent(agentSlug);
+          setActiveAgentId(agentSlug);
+        }
+        const explicitUrlProjectId = searchParamsRef.current?.get("project") ?? null;
+        if (found.projectId && !explicitUrlProjectId && found.projectId !== projectId) {
+          // Adopt the conversation's project BEFORE pinning it in
+          // the URL: the pin re-runs this loader with that project,
+          // and loadedProjectIdRef already naming it keeps the
+          // re-run from resetting the just-restored selection.
+          loadedProjectIdRef.current = found.projectId;
+          setActiveProjectId(found.projectId, userId);
+          const params = new URLSearchParams(
+            searchParamsRef.current?.toString() ?? "",
+          );
+          params.set("project", found.projectId);
+          params.set("conversation", found.id);
+          router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+        }
+        await loadMessages(found.id);
+        if (
+          projectGenerationRef.current === generation &&
+          getStore().selectedConversationId === found.id
+        ) {
+          await recoverInterruptedRuns(found.id);
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
     if (!projectId) {
+      const { conversationId: urlConversationId } = parseConversationFromUrl(
+        searchParamsRef.current,
+      );
+      const liveSelection = getStore().selectedConversationId;
+      if (
+        urlConversationId &&
+        !creatingNewChatRef.current &&
+        liveSelection !== urlConversationId
+      ) {
+        s.setLoading(true);
+        try {
+          await restoreUrlConversation(
+            urlConversationId,
+            projectGenerationRef.current,
+          );
+        } finally {
+          s.setLoading(false);
+        }
+      }
       conversationsHydratedRef.current = true;
       return;
     }
@@ -980,6 +1092,22 @@ export function useCanonicalConversation({
           conversationId && conversations.some((c) => c.id === conversationId)
             ? conversationId
             : null;
+        // Named in the URL but not in THIS project's list: when the
+        // URL names no project, the resolved project is only a
+        // capabilities fallback and the conversation's own project
+        // wins (restoreUrlConversation pins it). When the URL names
+        // a project explicitly, the transcript still restores and
+        // the cross-project send guard owns the mismatch. Only a
+        // conversation the owner-scoped list cannot find at all
+        // falls through to the project-open restore below.
+        if (conversationId && !urlConversationId) {
+          const restored = await restoreUrlConversation(conversationId, generation);
+          if (restored) {
+            conversationsHydratedRef.current = true;
+            getStore().setLoading(false);
+            return;
+          }
+        }
         if (urlConversationId) {
           s.selectConversation(urlConversationId);
           if (agentInstanceFromUrl) {
@@ -1062,7 +1190,7 @@ export function useCanonicalConversation({
     } finally {
       if (isCurrent()) getStore().setLoading(false);
     }
-  }, [getStore, setActiveAgentId, loadMessages, recoverInterruptedRuns, serverProjectId, userId, authHeaders, clearRunRepoll, setBusy, setSendError, setFallbackNotice]);
+  }, [getStore, setActiveAgentId, loadMessages, recoverInterruptedRuns, serverProjectId, userId, authHeaders, clearRunRepoll, setBusy, setSendError, setFallbackNotice, router, pathname]);
 
   // Create a new conversation
   const createConversation = useCallback(async (
@@ -1314,7 +1442,12 @@ export function useCanonicalConversation({
         );
         params.set("project", restore.projectId);
         params.set("conversation", restore.conversationId);
-        if (restore.workspaceTool) params.set("tool", restore.workspaceTool);
+        // Persisted workspaceTool is context, not a request (Larry,
+        // 2026-12-30): writing tool=preview here replayed as an
+        // explicit deep link and summoned the Board over plain chat
+        // on reload. Restore lands chat-first; the panel is one tap
+        // away and an explicit tool link still opens it.
+        params.set("tool", "chat");
         router.replace(`${pathname}?${params.toString()}`, { scroll: false });
       } catch {
         // Restore is best-effort — a failure leaves the clean entry.
@@ -1364,7 +1497,11 @@ export function useCanonicalConversation({
       sendOpts?: { retryOfMessageId?: string },
     ): Promise<SendResult> => {
       const text = value.trim();
-      if ((!text && !attachments?.length) || busy) return { accepted: false, persisted: false };
+      // busyRef (not `busy` state) closes the double-submit race: two
+      // triggers in the same tick both read stale state before either
+      // re-render lands, but the ref flips synchronously the instant
+      // the first one proceeds (see setBusyState).
+      if ((!text && !attachments?.length) || busyRef.current) return { accepted: false, persisted: false };
 
       // Do not send until Clerk has loaded the session, and block sends
       // while reauthentication is required (expired session banner shown).
@@ -1724,7 +1861,7 @@ export function useCanonicalConversation({
         }
       };
 
-      setBusy(true);
+      setBusyState(true);
       useExecutionStore.getState().startRun();
 
       if (!conversationId) {
@@ -1737,7 +1874,7 @@ export function useCanonicalConversation({
           // optimistic state and require reauthentication if it was a 401.
           rollbackOptimistic(optimisticConversationId);
           useExecutionStore.getState().endRun("failed");
-          setBusy(false);
+          setBusyState(false);
           if (sendErrorRef.current?.includes("session expired")) {
             setRequiresReauth(true);
             mobileDiag("auth", "conversation_create_reauth_required");
@@ -1898,7 +2035,7 @@ export function useCanonicalConversation({
         if (projectGenerationRef.current !== sendGeneration) {
           rollbackOptimistic(activeConversationId);
           useExecutionStore.getState().endRun("cancelled");
-          setBusy(false);
+          setBusyState(false);
           setSendError("Project switched before your message was sent — it wasn't sent. Send it again if you still want to.");
           return { accepted: false, persisted: false, errorKind: "cancelled" };
         }
@@ -2192,7 +2329,7 @@ export function useCanonicalConversation({
         let buffer = "";
         let donePayload: Record<string, unknown> | null = null;
         let errorPayload: { message?: string; code?: string; revision?: number; partialText?: string; turnKind?: string } | null = null;
-        let pendingApprovalState: { toolId: string; reason: string; pausedRunId?: string; inputs?: Record<string, unknown>; conversationId?: string } | null = null;
+        let pendingApprovalState: { toolId: string; reason: string; pausedRunId?: string; inputs?: Record<string, unknown>; conversationId?: string; userConstraints?: string[] } | null = null;
         const toolActivity: Array<{ toolId: string; success?: boolean; summary: string }> = [];
 
         const flushUpdate = () => {
@@ -2238,6 +2375,7 @@ export function useCanonicalConversation({
                 reason?: string;
                 pausedRunId?: string;
                 inputs?: Record<string, unknown>;
+                userConstraints?: string[];
                 label?: string;
                 gitSha?: string;
                 check?: string;
@@ -2264,6 +2402,7 @@ export function useCanonicalConversation({
                   pausedRunId: evt.pausedRunId,
                   inputs: evt.inputs,
                   conversationId: activeConversationId,
+                  userConstraints: evt.userConstraints,
                 };
               } else if (evt.type === "checkpoint" && evt.label) {
                 toolActivity.push({
@@ -2519,7 +2658,7 @@ export function useCanonicalConversation({
             activeRunRef.current = null;
           }
           getStore().setStreaming(false);
-          setBusy(false);
+          setBusyState(false);
           useExecutionStore.getState().endRun(endRunReason, activeConversationId);
         }
         // runStillActive: canonical state confirmed the server is still
@@ -2633,7 +2772,7 @@ export function useCanonicalConversation({
       }
     }
 
-    setBusy(true);
+    setBusyState(true);
     getStore().setStreaming(true);
     // Bounded and cancellable: the 120s timeout matches the send() stall
     // watchdog, and Stop aborts the request via the shared requestAbortRef.
@@ -2693,7 +2832,7 @@ export function useCanonicalConversation({
         if (isCurrentProject()) {
           getStore().setStreaming(false);
           useExecutionStore.getState().endRun(undefined, conversationId);
-          setBusy(false);
+          setBusyState(false);
         }
       }
     }

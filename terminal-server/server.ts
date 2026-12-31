@@ -863,7 +863,10 @@ function ownershipFingerprint(): { secretSha: string; serviceKeySha: string; wor
     secretSha: digest(process.env.TERMINAL_AUTH_SECRET ?? ""),
     serviceKeySha: digest(process.env.TERMINAL_INTERNAL_SERVICE_KEY ?? ""),
     workspaceRoot: process.env.TERMINAL_WORKSPACE_ROOT ?? "",
-    port: String(process.env.TERMINAL_SERVER_PORT ?? ""),
+    // PORT is what server.listen actually binds (Railway injects 8080);
+    // TERMINAL_SERVER_PORT is only a fallback. Reporting the fallback here
+    // misled operators into diagnosing the internal URL against port 4001.
+    port: String(PORT),
     pid: process.pid,
   };
 }

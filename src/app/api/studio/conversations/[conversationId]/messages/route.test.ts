@@ -52,7 +52,7 @@ vi.mock("@/lib/studio/conversation-service", () => ({
   insertMessage: vi.fn(),
   updateMessageStatus: vi.fn(),
   touchStreamingMessage: vi.fn(() => Promise.resolve(true)),
-  updateConversationFields: vi.fn(() => Promise.resolve()),
+  updateConversationFields: vi.fn(() => Promise.resolve(true)),
 }));
 
 vi.mock("@/lib/studio/agent-registry", () => ({
@@ -2582,6 +2582,7 @@ describe("POST /api/studio/conversations/[conversationId]/messages — run proje
       fields: Record<string, unknown>,
     ) => {
       bindUpdates.push(fields);
+      return true;
     }) as never);
 
     vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
@@ -2830,6 +2831,7 @@ describe("POST /api/studio/conversations/[conversationId]/messages — project-c
       fields: Record<string, unknown>,
     ) => {
       bindUpdates.push(fields);
+      return true;
     }) as never);
     conversationProjectId = "proj-old";
     duplicateInsert = false;
@@ -5201,6 +5203,7 @@ describe("POST /api/studio/conversations/[conversationId]/messages — new-proje
       fields: Record<string, unknown>,
     ) => {
       bindUpdates.push(fields);
+      return true;
     }) as never);
 
     vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
@@ -5305,6 +5308,35 @@ describe("POST /api/studio/conversations/[conversationId]/messages — new-proje
         projectName: "QA Disposable Roofing Dec 5",
       }),
     );
+  });
+
+  it("rebind persist failure: 409 PROJECT_REBIND_FAILED — runs in neither project", async () => {
+    // The stored binding never moves (update matches no row / write
+    // fails). Proceeding would run on the new project while the
+    // conversation still binds the old one.
+    vi.mocked(updateConversationFields).mockImplementation((async (
+      _admin: unknown,
+      _id: unknown,
+      _user: unknown,
+      fields: Record<string, unknown>,
+    ) => {
+      bindUpdates.push(fields);
+      return !("project_id" in fields);
+    }) as never);
+
+    const res = await POST(
+      makeRequest({
+        message: 'Create a new project called "QA Disposable Roofing Dec 5" and build a roofing website in it',
+      }),
+      routeParams,
+    );
+    const body = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(body.code).toBe("PROJECT_REBIND_FAILED");
+    expect(body.conversationProject).toEqual({ id: "proj-benchmark", name: null });
+    expect(createWorkspaceTransport).not.toHaveBeenCalled();
+    expect(runLaunchFlow).not.toHaveBeenCalled();
   });
 
   it("unnamed create request: 409 PROJECT_CREATE_NEEDS_NAME naming the bound project — creates nothing, runs nothing, binds nothing", async () => {

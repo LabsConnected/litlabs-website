@@ -65,3 +65,26 @@ describe("useExecutionStore approval-entry dedupe", () => {
     expect(approvalEntries()).toHaveLength(2);
   });
 });
+
+describe("pending_approval explicit constraints (2026-12-29)", () => {
+  beforeEach(() => {
+    useExecutionStore.getState().reset();
+  });
+
+  it("mounts the gate with the brief's exact constraint lines from the SSE event", () => {
+    feedSSEEventToExecutionStore({
+      type: "pending_approval",
+      toolId: "site.compose",
+      reason: "Approve this build?",
+      pausedRunId: "gate-constraints",
+      userConstraints: ["No gallery section", "No booking section", "Do not publish"],
+    }, "conv-1");
+    const gate = useExecutionStore.getState().pendingApproval;
+    expect(gate?.userConstraints).toEqual([
+      "No gallery section",
+      "No booking section",
+      "Do not publish",
+    ]);
+    expect(gate?.conversationId).toBe("conv-1");
+  });
+});

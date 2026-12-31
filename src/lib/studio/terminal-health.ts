@@ -29,6 +29,12 @@ export interface TerminalHealthInput {
   cwd: string | null;
   /** Terminal server /health result. null = not checked yet. */
   serverReachable: boolean | null;
+  /**
+   * Execution verdict from the probe. false = disabled fail-closed:
+   * the label is stably "Terminal unavailable" however reachability
+   * flaps. null/undefined = producer did not report it (legacy).
+   */
+  executionEnabled?: boolean | null;
   error?: string | null;
   /**
    * Which route the live session took ("sandbox" | "host"), when the
@@ -67,7 +73,7 @@ const UNAVAILABLE_STATES: ReadonlySet<TerminalStatus> = new Set([
 ]);
 
 export function deriveTerminalHealth(input: TerminalHealthInput): TerminalHealth {
-  const { storeStatus, cwd, serverReachable, error, route } = input;
+  const { storeStatus, cwd, serverReachable, executionEnabled, error, route } = input;
 
   if (storeStatus === "connected" && cwd) {
     const sandbox = route === "sandbox" || (route == null && cwd === "/workspace");
@@ -109,6 +115,18 @@ export function deriveTerminalHealth(input: TerminalHealthInput): TerminalHealth
   // (useConnectionSummary), so red/down here painted a false alarm on
   // every fresh load. Whether the server can execute is the runtime
   // phase's truth (terminal_unreachable), not this label's.
+  // Execution disabled fail-closed outranks reachability: staging
+  // flapped "Terminal idle" (probe answered, execution off) against
+  // "Terminal unavailable" (probe timed out). Idle is only honest
+  // when execution is actually enabled.
+  if (executionEnabled === false) {
+    return {
+      state: "idle",
+      level: "yellow",
+      label: "Terminal unavailable",
+      detail: error || "Terminal execution is disabled in this environment.",
+    };
+  }
   if (serverReachable === true) {
     return {
       state: "idle",
@@ -149,6 +167,7 @@ export function terminalHealthOf(caps: {
   terminalStatus: TerminalStatus;
   terminalCwd?: string | null;
   terminalServerReachable?: boolean;
+  terminalExecutionEnabled?: boolean;
   terminalError?: string | null;
   terminalRoute?: string | null;
 }): TerminalHealth {
@@ -158,6 +177,7 @@ export function terminalHealthOf(caps: {
       storeStatus: caps.terminalStatus,
       cwd: caps.terminalCwd ?? null,
       serverReachable: caps.terminalServerReachable ?? null,
+      executionEnabled: caps.terminalExecutionEnabled ?? null,
       error: caps.terminalError ?? null,
       route: caps.terminalRoute ?? null,
     })

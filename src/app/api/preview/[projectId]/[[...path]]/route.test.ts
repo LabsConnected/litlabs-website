@@ -656,9 +656,9 @@ describe("GET /api/preview/[projectId]/[[...path]] — workspace durability", ()
     return fetchMock;
   }
 
-  function sessionGet(path?: string[]) {
+  function sessionGet(path?: string[], headers?: Record<string, string>) {
     return GET(
-      new Request("https://x.test/api/preview/proj-1/index.html") as unknown as import("next/server").NextRequest,
+      new Request("https://x.test/api/preview/proj-1/index.html", { headers }) as unknown as import("next/server").NextRequest,
       makeParams("proj-1", path),
     );
   }
@@ -704,10 +704,20 @@ describe("GET /api/preview/[projectId]/[[...path]] — workspace durability", ()
     fetchSequence(missing("File not found"));
     // restoreMock default: no-deployments.
 
-    const res = await sessionGet(["index.html"]);
+    const res = await sessionGet(["index.html"], { accept: "application/json" });
 
     expect(res.status).toBe(404);
     expect((await res.json()).code).toBe("index-not-built");
+  });
+
+  it("document request for unbuilt index gets plain words, not raw JSON (phone test 2026-12-30)", async () => {
+    fetchSequence(missing("File not found"));
+    const res = await sessionGet(["index.html"], { accept: "text/html" });
+    expect(res.status).toBe(404);
+    expect(res.headers.get("content-type")).toContain("text/html");
+    const body = await res.text();
+    expect(body).toContain("hasn't been built yet");
+    expect(body).not.toContain("index-not-built");
   });
 
   it("does NOT run recovery for token-mode requests (the session probe heals)", async () => {

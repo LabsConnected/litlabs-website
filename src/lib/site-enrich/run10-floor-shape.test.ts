@@ -8,6 +8,11 @@ vi.mock("@/lib/litt-intelligence/tool-handlers-v2", () => ({
 }));
 
 import { enrichStaticSiteVisuals } from "./enrich";
+import { __resetResolverCachesForTests } from "./resolver";
+
+// Provider caches/cooldown are process state (2026-12-30 Commons +
+// Openverse quota lane) — each test starts from a clean lane.
+beforeEach(() => __resetResolverCachesForTests());
 
 /**
  * Run 10 diagnosis, Q3 (2026-12-21, live 903f6b5c): did the
@@ -37,7 +42,7 @@ import { enrichStaticSiteVisuals } from "./enrich";
  * verify against the page's distilled subject, the gallery
  * reaches 3 and no shortfall is recorded; with the original
  * pool — whose descriptions cannot cover this page's distilled
- * subject ("bath dog": no pool alt names a bath) — verified-or-
+ * subject ("dog groom": no pool alt names grooming) — verified-or-
  * nothing holds, nothing unverifiable is placed, and the
  * gallery shortfall IS recorded.
  */
@@ -62,15 +67,14 @@ function fakeImageResponse(url = "https://img.example/photo.jpg") {
 }
 
 const POOL: Array<{ alt: string; file: string }> = [
-  { alt: "A dog being groomed at a pet salon", file: "salon2.jpg" },
-  { alt: "Happy dog after its grooming appointment", file: "happy2.jpg" },
-  { alt: "Small dog sitting on a grooming table", file: "table.jpg" },
+  { alt: "A dog sitting in a park", file: "park.jpg" },
+  { alt: "Happy dog running on grass", file: "grass.jpg" },
+  { alt: "Small dog looking at the camera", file: "camera.jpg" },
 ];
 
 /** The same pool with one description that covers this page's
- *  distilled subject ("bath dog" — the thin services copy makes
- *  "bath" the page's most repeated activity token): a photo of
- *  a dog IN a bath verifies where the groom-only alts cannot. */
+ *  distilled subject ("dog groom"): a photo of a dog being
+ *  groomed verifies where dog-only alts cannot. */
 const COVERING_POOL: Array<{ alt: string; file: string }> = [
   { alt: "A dog being groomed at a pet salon", file: "salon2.jpg" },
   { alt: "Happy dog after its grooming appointment", file: "happy2.jpg" },
@@ -215,8 +219,8 @@ describe("run 10's shape under the run-11 floor — the gallery is topped up its
     });
 
     const html = transport.files.get("index.html")!;
-    // Verified-or-nothing held: the groom-only pool descriptions
-    // do not cover this page's distilled subject ("bath dog"),
+    // Verified-or-nothing held: the dog-only pool descriptions
+    // do not cover this page's distilled subject ("dog groom"),
     // so nothing was placed — and the shortfall is now RECORDED
     // in gallery scope instead of the old silence (the page-wide
     // pair stays 0/0: the page-wide floor owed nothing).

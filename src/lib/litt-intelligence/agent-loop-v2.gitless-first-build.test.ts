@@ -56,7 +56,19 @@ describe("runAgentLoopV2 — first build in a fresh gitless static workspace (AC
         text: "",
         toolCalls: [{
           toolCallId: "tc-write", toolId: "files.write",
-          inputs: { projectId: "p-test", path: "index.html", content: "<h1>Sunny Crust Bakery</h1>" },
+          // A complete page, not a fragment: build-output verification
+          // re-reads index.html and requires a real <html> document.
+          inputs: {
+            projectId: "p-test", path: "index.html",
+            content:
+              "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
+              "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
+              "<title>Sunny Crust Bakery</title>" +
+              "<style>body{font-family:system-ui,sans-serif;background:#ffffff;color:#111111;margin:2rem}</style></head>" +
+              "<body><main><h1>Sunny Crust Bakery</h1>" +
+              "<p>Fresh bread and pastries, baked every morning in our neighborhood bakery.</p>" +
+              "</main></body></html>",
+          },
         }],
         finishReason: "tool_calls", model: "gemini-2.5-flash", provider: "gemini",
       })

@@ -1,6 +1,28 @@
 import { describe, it, expect } from "vitest";
 
-import { parseLlmProviderHealth } from "./useConnectionSummary";
+import { parseLlmProviderHealth, resolveExplicitProjectId } from "./useConnectionSummary";
+
+/**
+ * Regression coverage for the returning-owner landing fix (approved-
+ * redesign piece 4): a bare /studio visit used to request capabilities
+ * with no project at all whenever the URL carried no ?project=, landing
+ * every returning owner on the Select-project gate even with a real
+ * project open last session.
+ */
+describe("resolveExplicitProjectId", () => {
+  it("prefers the URL's explicit ?project= over the last-opened project", () => {
+    expect(resolveExplicitProjectId("url-project", "last-opened-project")).toBe("url-project");
+  });
+
+  it("falls back to the last-opened project when the URL carries none", () => {
+    expect(resolveExplicitProjectId(null, "last-opened-project")).toBe("last-opened-project");
+    expect(resolveExplicitProjectId(undefined, "last-opened-project")).toBe("last-opened-project");
+  });
+
+  it("resolves to null (no project) when neither is present — the Pick/Start-a-project state", () => {
+    expect(resolveExplicitProjectId(null, null)).toBeNull();
+  });
+});
 
 /**
  * Regression tests: the new-project setup showed a stale

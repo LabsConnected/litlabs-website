@@ -8,6 +8,10 @@ import {
   type ProjectRuntimeState,
 } from "@/lib/projects/runtime-state";
 
+vi.mock("@/components/AppShell", () => ({
+  StudioHeaderCluster: () => <div data-testid="studio-header-cluster" />,
+}));
+
 // Mock wallet
 vi.mock("@/context/WalletContext", () => ({
   useWallet: () => ({ balance: 100, isLoading: false }),
@@ -377,10 +381,11 @@ describe("CommandStudioHeader — mobile scroll affordance (Phase 1 #1)", () => 
     expect(screen.getByLabelText("More actions")).toBeTruthy();
   });
 
-  it("board shell header chrome: no dock toggle, no New Chat, no bell, no Owner badge", () => {
-    // Larry's cleanup (2026-11-14): the bell + Owner badge live in the app
-    // top bar beside "LiTT READY"; New Chat lives inside the board chat
-    // panel only; the Studio header keeps neither.
+  it("board shell header chrome: no dock toggle, no New Chat; logo + account cluster merged in", () => {
+    // Merged single header (prototype, 2026-12-29): the app bar no
+    // longer stacks above Studio, so logo + notifications/owner/
+    // account cluster live in this one row. New Chat stays in the
+    // board chat panel only.
     render(
       <CommandStudioHeader
         onPreviewAction={vi.fn()}
@@ -391,8 +396,8 @@ describe("CommandStudioHeader — mobile scroll affordance (Phase 1 #1)", () => 
     );
     expect(screen.queryByTestId("studio-dock-toggle")).toBeNull();
     expect(screen.queryByRole("button", { name: /new chat/i })).toBeNull();
-    expect(screen.queryByLabelText(/notifications/i)).toBeNull();
-    expect(screen.queryByTestId("owner-test-mode-indicator")).toBeNull();
+    expect(screen.getByTestId("studio-header-logo")).toBeTruthy();
+    expect(screen.getByTestId("studio-header-cluster")).toBeTruthy();
   });
 
   it("workspace status popover reports real per-provider health, not subsystem capabilities", () => {

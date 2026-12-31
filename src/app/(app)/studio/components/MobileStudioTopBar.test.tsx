@@ -7,6 +7,10 @@ vi.mock("@/hooks/useClerkAuth", () => ({
   useClerkAuth: () => ({ getToken: vi.fn().mockResolvedValue("test-token") }),
 }));
 
+vi.mock("@/components/AppShell", () => ({
+  StudioHeaderCluster: () => <div data-testid="studio-header-cluster" />,
+}));
+
 vi.mock("@clerk/nextjs", () => ({
   useUser: () => ({
     user: {
@@ -84,7 +88,7 @@ describe("MobileStudioTopBar slim row (phone top-bar slimming, Larry 2026-12-18)
     expect(within(bar).queryByText("New Chat")).toBeNull();
   });
 
-  it("carries NO logo in this row — the mark moved one bar up into the AppShell top row (Larry, 2026-12-18 23:06)", () => {
+  it("carries the ONE logo in this row — merged single header (prototype, 2026-12-29)", () => {
     render(
       <MobileStudioTopBar
         projectId="p1"
@@ -97,12 +101,10 @@ describe("MobileStudioTopBar slim row (phone top-bar slimming, Larry 2026-12-18)
       />,
     );
     const bar = screen.getByTestId("mobile-studio-topbar");
-    // The 18:03 fix put the wide Tech-Nature logo in THIS row (the
-    // project-picker row); Larry ruled it one bar too low. The bar
-    // now renders no brand link and no logo image at all — the mark
-    // lives in the AppShell top row beside OWNER + avatar.
-    expect(within(bar).queryByRole("link", { name: "LiTTree LabStudios home" })).toBeNull();
-    expect(within(bar).queryByAltText("LiTTree LabStudios")).toBeNull();
+    // The app bar no longer stacks above Studio, so the one logo
+    // and the account cluster live in this merged row, exactly once.
+    expect(within(bar).getByTestId("studio-header-logo")).toBeTruthy();
+    expect(within(bar).getByTestId("studio-header-cluster")).toBeTruthy();
     // The row stays one slim row: picker and hamburger still render.
     expect(within(bar).getByTitle("Switch active project")).toBeTruthy();
     expect(within(bar).getByTestId("mobile-studio-menu")).toBeTruthy();
@@ -188,6 +190,24 @@ describe("MobileStudioTopBar slim row (phone top-bar slimming, Larry 2026-12-18)
     );
     fireEvent.click(screen.getByTestId("mobile-studio-menu"));
     expect(onOpenMenu).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("studio-menu-sheet")).toBeNull();
+  });
+
+  it("drawer mode: left hamburger opens the drawer, bottom sheet stands down", () => {
+    const onOpenDrawer = vi.fn();
+    render(
+      <MobileStudioTopBar
+        projectId="p1"
+        projectName="Alpha"
+        chatOpen
+        onOpenMenu={vi.fn()}
+        navItems={NAV_ITEMS}
+        onOpenDrawer={onOpenDrawer}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("mobile-studio-drawer-open"));
+    expect(onOpenDrawer).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("mobile-studio-menu")).toBeNull();
     expect(screen.queryByTestId("studio-menu-sheet")).toBeNull();
   });
 });

@@ -130,6 +130,8 @@ export interface PendingApproval {
    */
   conversationId?: string;
   inputs?: Record<string, unknown>;
+  /** Actual user constraints from the brief (e.g. 'No gallery section'), server-stamped. */
+  userConstraints?: string[];
 }
 
 /**
@@ -637,7 +639,7 @@ const TOOL_LABELS: Record<string, string> = {
   "files.patch": "Updated a file",
   "workspace.write": "Wrote a file",
   apply_patch: "Updated your files",
-  "site.compose": "Built your page",
+  "site.compose": "Building your page…",
   "site.patch": "Updated your page",
   "project.scan": "Scanned your project",
   "project.read_context": "Looked over your project",
@@ -1155,6 +1157,7 @@ export function feedSSEEventToExecutionStore(
     reason?: string;
     pausedRunId?: string;
     inputs?: Record<string, unknown>;
+    userConstraints?: string[];
     /** Conversation the SSE stream belongs to — gates bind to it. */
     conversationId?: string;
     label?: string;
@@ -1340,6 +1343,7 @@ export function feedSSEEventToExecutionStore(
         // mismatched pair with "Conversation mismatch").
         conversationId: conversationId ?? evt.conversationId,
         inputs: evt.inputs,
+        userConstraints: evt.userConstraints,
       });
       break;
 

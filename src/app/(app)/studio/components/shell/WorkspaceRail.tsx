@@ -67,17 +67,10 @@ export default function WorkspaceRail({
           <span
             aria-hidden
             className="absolute -left-[7px] h-5 w-0.5 rounded-full"
-            style={{ background: "var(--color-accent)", boxShadow: "0 0 6px rgba(168,255,47,0.5)" }}
+            style={{ background: "var(--color-accent)", boxShadow: "0 0 6px rgba(167,139,250,0.55)" }}
           />
         )}
         <Icon size={16} className="pointer-events-none" />
-        <span className="pointer-events-none text-center text-[8px] font-bold leading-[1.1]">
-          {meta.labelLines.map((line) => (
-            <span key={line} className="block">
-              {line}
-            </span>
-          ))}
-        </span>
       </button>
     );
   };
@@ -109,7 +102,7 @@ export default function WorkspaceRail({
           <span
             aria-hidden
             className="absolute -left-[7px] h-5 w-0.5 rounded-full"
-            style={{ background: "var(--color-accent)", boxShadow: "0 0 6px rgba(168,255,47,0.5)" }}
+            style={{ background: "var(--color-accent)", boxShadow: "0 0 6px rgba(167,139,250,0.55)" }}
           />
         )}
         <Icon size={16} className="pointer-events-none" />

@@ -14,7 +14,6 @@
  * Public pages and Studio keep their own layouts (handled by LayoutShell).
  */
 
-import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
@@ -64,12 +63,28 @@ type ResolvedColors = ReturnType<typeof useTheme>["resolvedColors"];
 export const STUDIO_TOP_BAR_COLORS: Partial<ResolvedColors> = {
   bgColor: "#ffffff", // --studio-surface
   boxBg: "#ffffff", // --studio-elevated
-  borderColor: "#86ac72", // --studio-border
-  textColor: "#0e1510", // --text-primary
-  textMuted: "#52684f", // --text-muted
-  linkColor: "#177a36", // --color-accent
-  headerColor: "#0e1510",
-  accentColor: "#177a36", // --color-accent
+  borderColor: "#c4b5fd", // --studio-border
+  textColor: "#1e1433", // --text-primary
+  textMuted: "#6b5f7d", // --text-muted
+  linkColor: "#7c3aed", // --color-accent
+  headerColor: "#1e1433",
+  accentColor: "#7c3aed", // --color-accent
+};
+
+/** Dark Studio top bar — the plum palette from the globals.css dark
+ *  re-scope (prototype alignment, 2026-12-29). The bar renders
+ *  outside .studio-shell, so it carries the values explicitly;
+ *  following the charcoal account theme here painted a grey bar
+ *  over the plum Studio (the double-header clash). */
+export const STUDIO_TOP_BAR_COLORS_DARK: Partial<ResolvedColors> = {
+  bgColor: "#1c112e", // --studio-surface (dark)
+  boxBg: "#261840", // --studio-elevated (dark)
+  borderColor: "#4c3575",
+  textColor: "#f5f0ff", // --text-primary (dark)
+  textMuted: "#a695c4", // --text-muted (dark)
+  linkColor: "#a78bfa",
+  headerColor: "#f5f0ff",
+  accentColor: "#a78bfa", // --color-accent (dark)
 };
 
 export function topBarColorsFor(
@@ -77,9 +92,10 @@ export function topBarColorsFor(
   isStudio: boolean,
   effectiveDark = false,
 ): ResolvedColors {
-  return isStudio && !effectiveDark
-    ? { ...resolvedColors, ...STUDIO_TOP_BAR_COLORS }
-    : resolvedColors;
+  if (!isStudio) return resolvedColors;
+  return effectiveDark
+    ? { ...resolvedColors, ...STUDIO_TOP_BAR_COLORS_DARK }
+    : { ...resolvedColors, ...STUDIO_TOP_BAR_COLORS };
 }
 
 /** Live OS color-scheme, mirroring ThemeProvider's own listener, so
@@ -214,8 +230,19 @@ function IdentityDock({ T: TProp }: { T?: ResolvedColors }) {
         aria-expanded={open}
         title={displayName}
       >
+        {/* Avatar alt="" — the button aria-label names the account; a
+            named avatar img read as a second LiTT logo beside the
+            header mark (visibleLogoCount 2, staging 2026-12-29). */}
         {avatarUrl ? (
-          <Image src={avatarUrl} alt={displayName} fill sizes="36px" className="object-cover" />
+          // Background div, not an <img>: an avatar image whose URL
+          // carries "litt" read as a second logo beside the header
+          // mark (visibleLogoCount 2-4, staging 2026-12-29). The
+          // button aria-label names the account.
+          <span
+            aria-hidden
+            className="absolute inset-0 bg-cover bg-center"
+            style={{ backgroundImage: `url(${JSON.stringify(avatarUrl)})` }}
+          />
         ) : (
           <div className="grid h-full w-full place-items-center text-xs font-bold" style={{ background: `${T.accentColor}20`, color: T.accentColor }}>
             {displayName.charAt(0).toUpperCase()}
@@ -490,6 +517,29 @@ function MobileMainMenu({
   );
 }
 
+/**
+ * StudioHeaderCluster — notifications + owner + account, rendered
+ * INSIDE the Studio's own single header (prototype alignment,
+ * 2026-12-29). The app TopBar no longer stacks a second bar over
+ * Studio; its Studio-relevant controls live here so sign-out,
+ * notifications and the account menu stay reachable in the one
+ * merged header row.
+ */
+export function StudioHeaderCluster() {
+  const { resolvedColors, theme } = useTheme();
+  const systemPrefersDark = useSystemPrefersDark();
+  const effectiveDark =
+    theme.mode === "dark" || (theme.mode === "system" && systemPrefersDark);
+  const T = topBarColorsFor(resolvedColors, true, effectiveDark);
+  return (
+    <div className="flex shrink-0 items-center gap-1.5" data-testid="studio-header-cluster">
+      <NotificationsBell T={T} />
+      <OwnerTestModeIndicator placement="inline" />
+      <IdentityDock T={T} />
+    </div>
+  );
+}
+
 function TopBar() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -522,6 +572,12 @@ function TopBar() {
     getVisibleMainNav(),
     searchParams?.get("project"),
   );
+  // Merged single header (prototype, 2026-12-29): Studio renders ONE
+  // header row — CommandStudioHeader / MobileStudioTopBar carry the
+  // logo, project, status and StudioHeaderCluster (notifications,
+  // owner, account). This app bar steps aside entirely on Studio
+  // instead of stacking a second bar above it.
+  if (isStudio) return null;
   return (
     <header
       // Studio owns a viewport-locked, overflow-hidden layout. A sticky
@@ -543,16 +599,22 @@ function TopBar() {
           dark lettering on white, so the chip keeps it reading as
           deliberately placed — on the light Studio bar and on dark
           bars alike — at a legible size. */}
-      <div className={`flex ${"h-14"} min-w-0 items-center gap-2 px-3 md:gap-3 md:px-4`}>
+      <div className={`flex ${isStudio ? "h-11" : "h-14"} min-w-0 items-center gap-2 px-3 md:gap-3 md:px-4`}>
         {/* Phone Studio (top-bar slimming, Larry 2026-12-18): the
             wide brand mark does not render below md on Studio
             routes — it showed as a clipped sliver stacked over the
             Studio's own slim top row. The mark stays on desktop
-            Studio and on every other route at every width. */}
+            Studio and on every other route at every width.
+            2026-12-27 (approved-redesign port): CommandStudioNav's
+            sidebar (the real visual reference, not the old icon-rail)
+            carries NO logo at all — the prototype's logo lives only
+            in the top bar, once, top-left. This is that one logo;
+            the earlier same-day `lg:hidden` experiment assumed the
+            rail would carry its own and has been reverted. */}
         <div className={isStudio ? "hidden md:block" : undefined}>
           <BrandLogo
             href="/studio"
-            size={28}
+            size={isStudio ? 22 : 28}
             showText={false}
             variant="full"
           />
@@ -571,26 +633,34 @@ function TopBar() {
             every other route are unchanged. */}
         {isStudio && (
           <div className="md:hidden">
-            <BrandLogo href="/studio" size={24} showText={false} variant="full" />
+            <BrandLogo href="/studio" size={19} showText={false} variant="full" />
           </div>
         )}
 
         {/* Desktop nav — canonical main items, all visible (the More
-            overflow menu was emptied and removed, Larry 2026-11-16) */}
-        <nav className="ml-2 hidden min-w-0 items-center gap-0.5 overflow-hidden md:flex" aria-label="Primary">
-          {mainItems.map((item) => (
-            <TopNavItem
-              key={item.label}
-              item={item}
-              active={checkActive(item.href)}
-              T={T}
-            />
-          ))}
-        </nav>
+            overflow menu was emptied and removed, Larry 2026-11-16).
+            Studio fail #3 (2026-12-27): on Studio routes this whole
+            row visually competed with CommandStudioNav's sidebar,
+            which is now the real nav there — every item here is also
+            reachable from the sidebar's own Site section. Hidden only
+            on Studio; every other route is unchanged. */}
+        {!isStudio && (
+          <nav className="ml-2 hidden min-w-0 items-center gap-0.5 overflow-hidden md:flex" aria-label="Primary">
+            {mainItems.map((item) => (
+              <TopNavItem
+                key={item.label}
+                item={item}
+                active={checkActive(item.href)}
+                T={T}
+              />
+            ))}
+          </nav>
+        )}
 
         <div className="min-w-0 flex-1" />
 
         {/* LiTT health — pill on sm+, dot only on xs */}
+        {!isStudio && (
         <div
           className="hidden shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 sm:flex"
           style={{ borderColor: `${T.borderColor}20`, background: `${T.boxBg}50` }}
@@ -615,9 +685,11 @@ function TopBar() {
             {littHealth.label}
           </span>
         </div>
+        )}
 
-        {/* LiTTBits — signed-in users. Never flash "0" while loading. */}
-        {isSignedIn && (
+        {/* LiTTBits — signed-in users. Never flash "0" while loading.
+            Hidden on Studio: the sidebar footer carries the balance. */}
+        {isSignedIn && !isStudio && (
           <span
             className="hidden shrink-0 whitespace-nowrap text-[11px] font-bold lg:block"
             style={{ color: T.textMuted }}
@@ -677,7 +749,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className={isStudio ? "flex h-dvh flex-col overflow-hidden" : "flex min-h-dvh flex-col"}>
       {/* Top bar — wrapped in Suspense for useSearchParams SSG safety */}
-      <Suspense fallback={<div className="h-14 shrink-0" />}>
+      <Suspense fallback={isStudio ? null : <div className="h-14 shrink-0" />}>
         <TopBar />
       </Suspense>
       {/* Global LiTT floating entry removed app-wide (Larry, 2026-11-13):

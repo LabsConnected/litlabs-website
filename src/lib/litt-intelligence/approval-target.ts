@@ -18,11 +18,23 @@
  * nothing on them forced the wrong target to be obvious before the
  * user decided.
  */
+const PLACEHOLDER_PROJECT_NAMES = new Set(["new project", "litt chat", "untitled", "untitled project"]);
+
 export function approvalReasonWithTarget(
   reason: string,
   projectName?: string | null,
+  planTitle?: string | null,
 ): string {
-  const name = typeof projectName === "string" ? projectName.trim() : "";
+  let name = typeof projectName === "string" ? projectName.trim() : "";
+  // A still-placeholder project ("New Project") is not a target the
+  // user can verify (2026-12-29, Paws Up Austin: the card named
+  // "New Project" while the plan carried the real title). When the
+  // gated plan itself names the site, that title is the visible
+  // binding; the compose renames the project to it on execution.
+  const title = typeof planTitle === "string" ? planTitle.trim() : "";
+  if (title && (!name || PLACEHOLDER_PROJECT_NAMES.has(name.toLowerCase()))) {
+    name = title;
+  }
   if (!name) return reason;
   // Never stack the prefix when the reason already names the project
   // (e.g. a destructive-action reason that identifies its target).

@@ -508,10 +508,12 @@ describe("Hybrid shell — chat column left, board right", () => {
     window.localStorage.removeItem("litt-studio-board-layout-v1");
   });
 
-  it("opens on the hybrid — no stage rail, no second nav rail, no Developer bar, no board toggle; chat column left of the board", async () => {
+  it("opens on the hybrid — no stage rail, no Developer bar, no board toggle; chat column left of the board; the Studio nav rail is present", async () => {
     await renderStudioShell();
     expect(screen.getByTestId("studio-board-shell")).toBeTruthy();
     expect(screen.getByTestId("studio-board")).toBeTruthy();
+    // Slice-1 wiring: the collapsible destination rail is back.
+    expect(screen.getByRole("navigation", { name: "Studio navigation" })).toBeTruthy();
     // The retired shell chrome is gone from the Studio view.
     expect(screen.queryByTestId("studio-shell")).toBeNull();
     expect(screen.queryByTestId("studio-workspace-rail")).toBeNull();
@@ -538,15 +540,19 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(column.className).toContain("flex-1");
   });
 
-  it("redesign: labeled Board rail, every tool visible with text", async () => {
+  it("approved-redesign piece 6: horizontal tab strip, every tool visible with text, Images not Media", async () => {
     await renderStudioShell();
     const rail = screen.getByTestId("studio-board-rail");
-    for (const label of ["Preview","Files","Code","Media","Browser","Terminal","Deploy","Focus"]) {
+    // Larry's exact 7, in order — "Images" (not "Media", though the
+    // underlying panel is still MediaUtilityDock's broader hub) and
+    // no separate "Checks" tab (it rides inside Deploy instead).
+    for (const label of ["Preview","Images","Files","Code","Browser","Terminal","Deploy","Focus"]) {
       expect(rail.textContent).toContain(label);
     }
-    // Rail is an in-flow strip: reserves its own width, never overlays
-    // the divider drag surface or blocks the Preview beneath it.
-    expect(rail.className).toContain("relative");
+    expect(rail.textContent).not.toContain("Media");
+    expect(rail.textContent).not.toContain("Checks");
+    // In-flow horizontal strip, never overlays the divider drag
+    // surface or blocks the Preview beneath it.
     expect(rail.className).toContain("shrink-0");
     expect(rail.className).not.toContain("absolute");
   });
@@ -558,10 +564,10 @@ describe("Hybrid shell — chat column left, board right", () => {
     const column = screen.getByTestId("studio-hybrid-chat-column");
     fireEvent.pointerDown(divider, { clientX: 640, pointerId: 1 });
     fireEvent.pointerMove(window, { clientX: 720, pointerId: 1 });
-    expect(column.style.width).toBe("720px");
+    expect(column.style.width).toBe("648px");
     fireEvent.pointerCancel(window, { pointerId: 1 });
     fireEvent.pointerMove(window, { clientX: 840, pointerId: 1 });
-    expect(column.style.width).toBe("720px");
+    expect(column.style.width).toBe("648px");
   });
 
   it("chat width never exceeds the 75vw cap, ArrowLeft responds at once", async () => {
@@ -584,17 +590,18 @@ describe("Hybrid shell — chat column left, board right", () => {
     const divider = screen.getByTestId("studio-chat-board-divider");
     const column = screen.getByTestId("studio-hybrid-chat-column");
     expect(divider.getAttribute("aria-valuemin")).toBe("320");
-    expect(divider.getAttribute("aria-valuemax")).toBe("900");
-    expect(divider.getAttribute("aria-valuenow")).toBe("640");
+    expect(divider.getAttribute("aria-valuemax")).toBe("800");
+    // Prototype split: chat ~37% of the 1600px row (568px), Board the rest.
+    expect(divider.getAttribute("aria-valuenow")).toBe("568");
     expect(divider.className).toContain("z-30");
     fireEvent.keyDown(divider, { key: "ArrowRight" });
-    expect(column.style.width).toBe("656px");
-    expect(divider.getAttribute("aria-valuenow")).toBe("656");
+    expect(column.style.width).toBe("584px");
+    expect(divider.getAttribute("aria-valuenow")).toBe("584");
     fireEvent.keyDown(divider, { key: "ArrowLeft" });
-    expect(column.style.width).toBe("640px");
+    expect(column.style.width).toBe("568px");
     fireEvent.pointerDown(divider, { clientX: 640, pointerId: 2 });
     fireEvent.pointerMove(window, { clientX: 600, pointerId: 2 });
-    expect(column.style.width).toBe("600px");
+    expect(column.style.width).toBe("528px");
     fireEvent.pointerUp(window, { pointerId: 2 });
   });
 
@@ -605,7 +612,7 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(region.className).toContain("hidden");
     fireEvent.click(screen.getByTestId("studio-summon-files"));
     expect(region.className).not.toContain("hidden");
-    expect(column.style.width).toBe("640px");
+    expect(column.style.width).toBe("568px");
     fireEvent.click(screen.getByTestId("studio-board-hide"));
     expect(region.className).toContain("hidden");
     expect(column.className).toContain("flex-1");
@@ -618,18 +625,98 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(region.className).toContain("hidden");
   });
 
-  it("returning ?tool=preview lands chat-only; explicit checks reveals", async () => {
-    for (const tool of ["preview"]) {
-      stableSearchParams.set("tool", tool);
-      try {
-        const { unmount } = await renderStudioShell();
-        await waitFor(() =>
-          expect(screen.getByTestId("studio-hybrid-board-region").className).toContain("hidden"),
-        );
-        expect(screen.getByTestId("studio-hybrid-chat-column").className).toContain("flex-1");
-        unmount();
-      } finally { stableSearchParams.set("tool", "chat"); }
+  it("staging fail #1 (2026-12-27): sidebar Preview/Images/Files/Code opens the Board, not just studioMode", async () => {
+    await renderStudioShell();
+    const region = screen.getByTestId("studio-hybrid-board-region");
+    expect(region.className).toContain("hidden");
+    // The sidebar's Board-tools buttons (CommandStudioNav) summon
+    // through the Board store — the Workspace-section stage buttons
+    // that duplicated them are gone when Board tools render
+    // (duplicate controls, staging 2026-12-29).
+    fireEvent.click(screen.getByTestId("studio-nav-workspace"));
+    expect(screen.queryByTestId("studio-nav-stage-preview")).toBeNull();
+    fireEvent.click(screen.getByTestId("studio-nav-tool-preview"));
+    expect(region.className).not.toContain("hidden");
+  });
+
+  it("nav Images opens Images, not Preview (phone test 2026-12-30)", async () => {
+    await renderStudioShell();
+    fireEvent.click(screen.getByTestId("studio-nav-workspace"));
+    fireEvent.click(screen.getByTestId("studio-nav-tool-media"));
+    await waitFor(() =>
+      expect(screen.getByTestId("studio-summon-media").getAttribute("aria-selected")).toBe("true"),
+    );
+    expect(screen.getByTestId("studio-summon-preview").getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("plain entry with no ?tool= stays chat-only, Board hidden (casual chat, 2026-12-30)", async () => {
+    // Larry: a simple "what's up" started going to Preview and
+    // failed. Plain entry must land chat-first; only an explicit
+    // surface link or summon opens the Board.
+    stableSearchParams.delete("tool");
+    try {
+      const { unmount } = await renderStudioShell();
+      await waitFor(() =>
+        expect(screen.getByTestId("studio-hybrid-board-region").className).toContain("hidden"),
+      );
+      unmount();
+    } finally { stableSearchParams.set("tool", "chat"); }
+  });
+
+  it("explicit ?tool=preview opens the Board split beside chat (prototype, 2026-12-29)", async () => {
+    stableSearchParams.set("tool", "preview");
+    try {
+      const { unmount } = await renderStudioShell();
+      await waitFor(() =>
+        expect(screen.getByTestId("studio-hybrid-board-region").className).not.toContain("hidden"),
+      );
+      expect(screen.getByTestId("studio-hybrid-chat-column").style.width).toBe("568px");
+      expect(screen.getByTestId("studio-summon-preview").getAttribute("aria-selected")).toBe("true");
+      unmount();
+    } finally { stableSearchParams.set("tool", "chat"); }
+  });
+
+  it("reload with persisted ?tool=preview lands plain chat, Board hidden (2026-12-30)", async () => {
+    // A reload replaying a persisted tool=preview URL is a returning
+    // load, not an explicit request: chat-first, panel readied only.
+    // Explicit navigation to the same URL still opens (test above).
+    const original = performance.getEntriesByType.bind(performance);
+    performance.getEntriesByType = ((type: string) =>
+      type === "navigation"
+        ? [{ type: "reload" } as PerformanceNavigationTiming]
+        : original(type)) as typeof performance.getEntriesByType;
+    stableSearchParams.set("tool", "preview");
+    try {
+      const { unmount } = await renderStudioShell();
+      await waitFor(() =>
+        expect(screen.getByTestId("studio-hybrid-board-region").className).toContain("hidden"),
+      );
+      // Board state survives the reload landing: Preview stays the
+      // readied front tab, one tap away (phone test 2026-12-30).
+      expect(screen.getByTestId("studio-summon-preview").getAttribute("aria-selected")).toBe("true");
+      unmount();
+    } finally {
+      performance.getEntriesByType = original;
+      stableSearchParams.set("tool", "chat");
     }
+  });
+
+  it("explicit ?tool=preview opens the Board with NO project bound (staging 2026-12-29)", async () => {
+    // Evidence: ?tool=preview on a No-project load showed no Board
+    // tabs until a manual Workspace > Preview click — the deep-link
+    // effect was gated on boardProjectId even though the Board
+    // mounts under the no-project scope.
+    capState.projectId = null;
+    capState.projectName = null;
+    stableSearchParams.set("tool", "preview");
+    try {
+      const { unmount } = await renderStudioShell();
+      await waitFor(() =>
+        expect(screen.getByTestId("studio-hybrid-board-region").className).not.toContain("hidden"),
+      );
+      expect(screen.getByTestId("studio-summon-preview").getAttribute("aria-selected")).toBe("true");
+      unmount();
+    } finally { stableSearchParams.set("tool", "chat"); }
   });
 
   it("explicit ?tool=checks link reveals the Board", async () => {
@@ -690,10 +777,10 @@ describe("Hybrid shell — chat column left, board right", () => {
     fireEvent.pointerDown(divider, { clientX: 640, pointerId: 3 });
     fireEvent.pointerMove(window, { clientX: 720, pointerId: 3 });
     fireEvent.pointerUp(window, { pointerId: 3 });
-    expect(column.style.width).toBe("720px");
+    expect(column.style.width).toBe("648px");
     fireEvent.click(screen.getByTestId("studio-board-hide"));
     fireEvent.click(screen.getByTestId("studio-summon-preview"));
-    expect(column.style.width).toBe("720px");
+    expect(column.style.width).toBe("648px");
   });
 
   it("PR #1374 family: divider inert while Board hidden or Preview focused", async () => {
@@ -703,13 +790,13 @@ describe("Hybrid shell — chat column left, board right", () => {
     expect(divider.getAttribute("aria-disabled")).toBe("true");
     fireEvent.keyDown(divider, { key: "ArrowRight" });
     fireEvent.click(screen.getByTestId("studio-summon-preview"));
-    expect(screen.getByTestId("studio-hybrid-chat-column").style.width).toBe("640px");
+    expect(screen.getByTestId("studio-hybrid-chat-column").style.width).toBe("568px");
     expect(divider.getAttribute("tabindex")).toBe("0");
     fireEvent.click(screen.getByTestId("studio-preview-focus-toggle"));
     expect(divider.getAttribute("tabindex")).toBe("-1");
     fireEvent.keyDown(divider, { key: "ArrowRight" });
     fireEvent.click(screen.getByTestId("studio-preview-focus-toggle"));
-    expect(screen.getByTestId("studio-hybrid-chat-column").style.width).toBe("640px");
+    expect(screen.getByTestId("studio-hybrid-chat-column").style.width).toBe("568px");
   });
 
   it("PR #1373: composer touch targets stay 48px through the touch layout (compact only at lg)", async () => {
@@ -881,16 +968,14 @@ describe("Board entry — no project selected (live defect fix, Larry 2026-12-17
     expect(screen.queryByTestId("studio-entry-panel-preview")).toBeNull();
     expect(screen.queryByTestId("studio-entry-panel-files")).toBeNull();
     expect(screen.queryByTestId("studio-entry-panel-media")).toBeNull();
-    // …and the default panels carry their real title bars, with
-    // names and working window controls.
-    for (const [id, title] of [
-      ["preview", "Static View"],
-      ["files", "Files"],
-    ] as const) {
-      expect(screen.getByTestId(`board-panel-title-${id}`)).toHaveTextContent(title);
-      expect(screen.getByTestId(`board-panel-minimize-${id}`)).toBeTruthy();
-      expect(screen.getByTestId(`board-panel-close-${id}`)).toBeTruthy();
-    }
+    // …and ONE panel at a time fills the Board (prototype single-
+    // panel), carrying its real title bar and window controls; the
+    // other default panel is one pill tab away.
+    const front = document.querySelector('[data-panel-id="preview"], [data-panel-id="files"]');
+    expect(front).toBeTruthy();
+    const frontId = front!.getAttribute("data-panel-id")!;
+    expect(screen.getByTestId(`board-panel-title-${frontId}`)).toBeTruthy();
+    expect(screen.getByTestId(`board-panel-close-${frontId}`)).toBeTruthy();
     // The one real composer lives in the hybrid's chat column, so
     // it does not move or disappear when a project binds.
     const chatColumn = screen.getByTestId("studio-hybrid-chat-column");
@@ -903,29 +988,24 @@ describe("Board entry — no project selected (live defect fix, Larry 2026-12-17
   it("no-project panels show the plain 'Select or start a project' empty state — no bound system renders", async () => {
     await renderStudioShell();
     await waitFor(() => expect(screen.getByTestId("studio-board")).toBeTruthy());
-    for (const id of ["preview", "files"]) {
-      expect(screen.getByTestId(`board-panel-no-project-${id}`)).toHaveTextContent(
-        "Select or start a project",
-      );
-    }
+    // Exactly one honest placeholder, never a tower of identical boxes.
+    const placeholders = document.querySelectorAll('[data-testid^="board-panel-no-project-"]');
+    expect(placeholders).toHaveLength(1);
+    expect(placeholders[0]).toHaveTextContent("Select or start a project");
     // No project-bound system mounts on an empty project id.
     expect(screen.queryByTestId("board-binding-preview")).toBeNull();
     expect(screen.queryByTestId("board-binding-files")).toBeNull();
     expect(screen.queryByTestId("board-binding-media")).toBeNull();
   });
 
-  it("a no-project panel drags by its title bar and its close control works", async () => {
+  it("a no-project panel fills the Board; pill tabs switch it and close works", async () => {
     const { user } = await renderStudioShell();
     await waitFor(() => expect(screen.getByTestId("studio-board")).toBeTruthy());
     const scope = boardScopeKey("test-user-id", BOARD_NO_PROJECT_ID);
-    const before = useBoardLayoutStore.getState().scopes[scope].panels.preview.rect;
-    const header = screen.getByTestId("board-panel-header-preview");
-    fireEvent.pointerDown(header, { pointerId: 7, clientX: 150, clientY: 90 });
-    fireEvent.pointerMove(window, { pointerId: 7, clientX: 190, clientY: 125 });
-    fireEvent.pointerUp(window, { pointerId: 7, clientX: 190, clientY: 125 });
-    const after = useBoardLayoutStore.getState().scopes[scope].panels.preview.rect;
-    expect(after.x).toBe(before.x + 40);
-    expect(after.y).toBe(before.y + 35);
+    // Single-panel: switching tabs swaps the one placeholder.
+    await user.click(screen.getByTestId("studio-summon-files"));
+    expect(screen.getByTestId("board-panel-no-project-files")).toBeTruthy();
+    expect(screen.queryByTestId("board-panel-no-project-preview")).toBeNull();
     // Close is a real control in this state too, not decoration.
     await user.click(screen.getByTestId("board-panel-close-files"));
     expect(screen.queryByTestId("board-panel-files")).toBeNull();
@@ -1128,7 +1208,14 @@ describe("Hybrid shell — phone width (390px)", () => {
     // own no-pill state by MobileStudioTopBar.test.tsx.
     expect(screen.getByTestId("mobile-studio-topbar")).toBeTruthy();
     expect(screen.queryByTestId("mobile-new-chat")).toBeNull();
-    expect(screen.queryAllByText("New Chat")).toHaveLength(0);
+    // The desktop sidebar (CommandStudioNav, slice-2 port) is a
+    // persistent sibling that stays in the DOM at every width — it's
+    // CSS-hidden below 1024px in a real browser (jsdom doesn't apply
+    // that), so its own "New Chat" entry is excluded here rather than
+    // asserting it out of the whole document.
+    expect(
+      screen.queryAllByText("New Chat").filter((el) => !el.closest('[aria-label="Studio navigation"]')),
+    ).toHaveLength(0);
     expect(screen.queryByTestId("mobile-panel-tab-chat")).toBeNull();
     expect(screen.queryByTestId("mobile-panel-tab-jobs")).toBeNull();
     expect(screen.queryByTestId("board-chat-new-chat")).toBeNull();
@@ -1140,11 +1227,13 @@ describe("Hybrid shell — phone width (390px)", () => {
     expect(region.classList.contains("hidden")).toBe(true);
     expect(region.contains(screen.getByTestId("studio-board"))).toBe(true);
     expect(screen.getByTestId("studio-hybrid-board-pullup")).toBeTruthy();
-    expect(screen.getByTestId("board-mobile-nav")).toBeTruthy();
+    // Left drawer replaces the bottom menu/nav duplication.
+    expect(screen.getByTestId("mobile-studio-drawer-open")).toBeTruthy();
+    expect(screen.queryByTestId("board-mobile-nav")).toBeNull();
     expect(screen.queryByTestId("board-panel-chat")).toBeNull();
   });
 
-  it("the hamburger menu (Bottom Sheet B) carries Chat as a tile — Jobs is NOT in the hamburger; Jobs stays reachable as its own Board window (Larry, 2026-12-18)", async () => {
+  it("the left drawer carries projects/search/recent/tools; Jobs stays its own Board window", async () => {
     const { user } = await renderStudioShell();
     await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
     // Amendment 2 (Larry, 2026-12-18) put Chat / Jobs entries in the
@@ -1152,48 +1241,29 @@ describe("Hybrid shell — phone width (390px)", () => {
     // Jobs entry — "Job is supposed to be it's own window not in
     // hamburger". The menu (Bottom Sheet B since 2026-12-19) keeps
     // the Chat tile and no Jobs tile.
-    await user.click(screen.getByTestId("mobile-studio-menu"));
-    const sheet = screen.getByTestId("studio-menu-sheet");
-    expect(within(sheet).getByTestId("studio-menu-tile-chat")).toBeTruthy();
-    expect(within(sheet).queryByText("Jobs")).toBeNull();
-    // Jobs is reached through the Board instead: the sheet's Open
-    // Board button pulls the board up, and the board's More sheet
-    // summons the Jobs window.
-    await user.click(within(sheet).getByTestId("studio-menu-open-board"));
-    await waitFor(() => expect(screen.queryByTestId("studio-menu-sheet")).toBeNull());
-    await user.click(screen.getByTestId("board-mobile-nav-more"));
-    expect(screen.getByTestId("board-mobile-more-sheet")).toBeTruthy();
-    await user.click(screen.getByTestId("board-mobile-more-jobs"));
+    await user.click(screen.getByTestId("mobile-studio-drawer-open"));
+    const drawer = screen.getByTestId("studio-mobile-drawer");
+    expect(within(drawer).getByTestId("studio-nav-search-input")).toBeTruthy();
+    expect(screen.getByTestId("studio-drawer-scrim")).toBeTruthy();
+    // Jobs is its own Board window, summoned from the drawer tools.
+    await user.click(within(drawer).getByTestId("studio-nav-tool-jobs"));
+    await waitFor(() => expect(screen.queryByTestId("studio-mobile-drawer")).toBeNull());
     expect(screen.getByTestId("board-panel-jobs")).toBeTruthy();
   });
 
-  it("the hamburger opens Bottom Sheet B with the nine tiles; Open Board pulls the board sheet up", async () => {
+  it("the drawer opens over a scrim; a Board tool pulls the board sheet up", async () => {
     const { user } = await renderStudioShell();
     await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
-    // Closed until tapped — the sheet is a real bottom sheet, not a
-    // navigation row stacked over the Studio.
-    expect(screen.queryByTestId("studio-menu-sheet")).toBeNull();
-    await user.click(screen.getByTestId("mobile-studio-menu"));
-    const sheet = screen.getByTestId("studio-menu-sheet");
-    // Bottom Sheet B (Larry, 2026-12-18): nine uniform tiles — Chat
-    // plus the eight main-nav destinations (Studio included; it is
-    // a tile like the rest). Jobs is NOT a tile (its own Board
-    // window). New Chat is NOT in the menu either — since the walk
-    // follow-up it lives only in the utility bar above the composer
-    // (stubbed in this suite, so no "New Chat" text renders in this
-    // shell at all) — and Clear is not in the menu.
-    expect(within(sheet).queryByText("New Chat")).toBeNull();
-    expect(within(sheet).queryByText("Clear Chat")).toBeNull();
-    expect(screen.queryAllByText("New Chat")).toHaveLength(0);
-    for (const label of ["Chat", "Studio", "Discover", "Projects", "Marketplace", "Games", "CLI", "Deployments", "Docs"]) {
-      expect(within(sheet).getByText(label)).toBeTruthy();
+    expect(screen.queryByTestId("studio-mobile-drawer")).toBeNull();
+    await user.click(screen.getByTestId("mobile-studio-drawer-open"));
+    const drawer = screen.getByTestId("studio-mobile-drawer");
+    for (const label of ["Projects", "Board tools", "Preview", "Images", "Files", "Code", "Browser", "Terminal", "Deploy"]) {
+      expect(within(drawer).getAllByText(label).length).toBeGreaterThan(0);
     }
-    // The sheet's Open Board button keeps the hamburger's previous
-    // job: it closes the sheet and pulls the board sheet up.
     const region = screen.getByTestId("studio-hybrid-board-region");
     expect(region.classList.contains("hidden")).toBe(true);
-    await user.click(within(sheet).getByTestId("studio-menu-open-board"));
-    await waitFor(() => expect(screen.queryByTestId("studio-menu-sheet")).toBeNull());
+    await user.click(within(drawer).getByTestId("studio-nav-tool-preview"));
+    await waitFor(() => expect(screen.queryByTestId("studio-mobile-drawer")).toBeNull());
     expect(region.classList.contains("hidden")).toBe(false);
   });
 
@@ -1224,6 +1294,14 @@ describe("Hybrid shell — phone width (390px)", () => {
     expect(screen.queryByTestId("mobile-studio-topbar")).toBeNull();
     expect(screen.queryByTestId("mobile-back-to-chat")).toBeNull();
     expect(screen.getAllByText("Back to chat")).toHaveLength(1);
+    // Mobile home drawer proof (staging 2026-12-29, tool=preview):
+    // with the sheet up and the top bar aside, the sheet handle's
+    // hamburger still opens the drawer, Home included.
+    await user.click(screen.getByTestId("mobile-board-drawer-open"));
+    const drawer = screen.getByTestId("studio-mobile-drawer");
+    expect(within(drawer).getByTestId("studio-nav-site-home").getAttribute("href")).toBe("/");
+    await user.click(screen.getByTestId("studio-drawer-close"));
+    await waitFor(() => expect(screen.queryByTestId("studio-mobile-drawer")).toBeNull());
 
     // Back to chat (the sheet handle's control) puts the sheet down,
     // and the top bar returns with the chat.
@@ -1232,10 +1310,10 @@ describe("Hybrid shell — phone width (390px)", () => {
     expect(screen.getByTestId("studio-hybrid-board-pullup")).toBeTruthy();
     expect(screen.getByTestId("mobile-studio-topbar")).toBeTruthy();
 
-    // Pull it up again and return via the board nav's Chat entry.
+    // Pull it up again and return via the sheet handle.
     await user.click(screen.getByTestId("studio-hybrid-board-pullup"));
     expect(region.classList.contains("hidden")).toBe(false);
-    await user.click(screen.getByTestId("board-mobile-nav-chat"));
+    await user.click(screen.getByTestId("studio-hybrid-board-back-to-chat"));
     expect(region.classList.contains("hidden")).toBe(true);
     expect(screen.getByTestId("studio-hybrid-board-pullup")).toBeTruthy();
   });

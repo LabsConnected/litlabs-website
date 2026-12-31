@@ -784,17 +784,35 @@ function isLegacyFactoryDefault(t: Theme): boolean {
   );
 }
 
-/** Resolve the theme a session starts with from the raw stored value. */
-export function resolveInitialTheme(storedRaw: string | null): Theme {
+/**
+ * Staging fail #2/#10 (2026-12-27): the legacy-default migration above
+ * matches on literal field values, with no way to tell "never chose
+ * anything" apart from "chose exactly this on purpose." Signature/
+ * signature-green/minimal/classic is also the ONLY skin+accent+
+ * background+layout combination most accounts ever have, so any
+ * account on those defaults that explicitly picks Light mode produces
+ * a theme object that is byte-for-byte the migration's trigger — it
+ * gets silently flipped back to dark on every reload, forever, with
+ * no way out. `modeExplicitlyChosen` (set once Theme Mode is ever
+ * clicked — see setMode below) opts a session out of the migration
+ * check entirely: once the user has touched the toggle, their stored
+ * theme is trusted as-is, same as any other real choice.
+ */
+export function resolveInitialTheme(
+  storedRaw: string | null,
+  modeExplicitlyChosen = false,
+): Theme {
   if (!storedRaw) return defaultTheme;
   try {
     const saved = JSON.parse(storedRaw) as Theme;
-    if (isLegacyFactoryDefault(saved)) return defaultTheme;
+    if (!modeExplicitlyChosen && isLegacyFactoryDefault(saved)) return defaultTheme;
     return saved;
   } catch {
     return defaultTheme;
   }
 }
+
+const THEME_MODE_EXPLICIT_KEY = "litlabs-theme-mode-explicit";
 
 // Context
 interface ThemeContextType {
@@ -970,8 +988,15 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     try {
       // Stored explicit choices win; a stored repeat of a former
       // factory default is not a choice and resolves to the current
-      // (LiTT Signature) default — see resolveInitialTheme.
-      setTheme(resolveInitialTheme(localStorage.getItem("litlabs-theme")));
+      // (LiTT Signature) default — see resolveInitialTheme. Once the
+      // user has ever touched the mode toggle themselves, that
+      // migration no longer applies to them (see THEME_MODE_EXPLICIT_KEY).
+      setTheme(
+        resolveInitialTheme(
+          localStorage.getItem("litlabs-theme"),
+          localStorage.getItem(THEME_MODE_EXPLICIT_KEY) === "1",
+        ),
+      );
     } catch {
       /* ignore */
     }
@@ -999,6 +1024,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [theme, mounted, systemPrefersDark]);
 
   const setMode = (mode: ThemeMode) => {
+    try {
+      localStorage.setItem(THEME_MODE_EXPLICIT_KEY, "1");
+    } catch {
+      /* ignore */
+    }
     setTheme((prev) => ({ ...prev, mode }));
   };
 

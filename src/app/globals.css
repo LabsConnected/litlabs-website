@@ -94,9 +94,10 @@
   --text-muted: #8a8299;
   --studio-header-h: 44px;
   --studio-mobile-bottom-h: 62px;
-  --studio-nav-w: 56px;
+  --studio-nav-w: 64px;
+  --studio-nav-w-expanded: 248px;
   --studio-rail-w: 300px;
-  --studio-composer-max-w: 960px;
+  --studio-composer-max-w: 800px;
   --studio-glow-purple: 0 0 16px rgba(155, 77, 255, 0.25);
   --studio-glow-green: 0 0 8px rgba(77, 255, 98, 0.4);
   --studio-glow-purple-soft: 0 0 20px rgba(155, 77, 255, 0.15);
@@ -3068,8 +3069,8 @@ main {
    Re-scopes the Studio's EXISTING token system (--studio-*,
    --text-*, --bg-*, glass + shadow tokens) to the approved
    homepage design language for everything inside the Studio
-   shell: true-white surfaces worked into green, deep-green
-   accent, lime kept as highlight only, one soft green shadow,
+   shell: true-white surfaces worked into lavender, deep-purple
+   accent, lime kept as highlight only, one soft purple shadow,
    light-locked presentation (the Studio frame no longer flips
    dark with the OS or the visual pack — same lesson as the
    homepage mockup's removed dark palette). The lock governs
@@ -3086,55 +3087,55 @@ main {
    own !important surface treatments on top, as before.
    ============================================================ */
 .studio-shell {
-  /* Surfaces — white worked into green. Polish pass (2026-11-13):
+  /* Surfaces — white worked into lavender. Polish pass (2026-11-13):
      the shell backdrop deepened one step and the border/text tokens
      darkened so hairlines and muted labels stay legible on white —
      same light design language, stronger definition. */
-  --studio-bg: #e3edd8;
+  --studio-bg: #f1ebff;
   --studio-surface: #ffffff;
   --studio-elevated: #ffffff;
   --studio-card: #ffffff;
-  --studio-border: #86ac72;
-  --studio-border-strong: #6e9a57;
-  --bg-main: #e3edd8;
+  --studio-border: #c4b5fd;
+  --studio-border-strong: #a78bfa;
+  --bg-main: #f1ebff;
   --bg-elevated: #ffffff;
   --bg-solid: rgba(255, 255, 255, 0.96);
   --bg-card: rgba(255, 255, 255, 0.92);
   --glass-1: rgba(255, 255, 255, 0.85);
   --glass-2: rgba(255, 255, 255, 0.9);
   --glass-3: rgba(244, 249, 238, 0.95);
-  --glass-border: #86ac72;
-  --glass-border-highlight: #6e9a57;
-  --border-soft: rgba(14, 60, 26, 0.18);
-  --border-strong: rgba(14, 60, 26, 0.32);
-  --grid-line: rgba(23, 122, 54, 0.07);
+  --glass-border: #c4b5fd;
+  --glass-border-highlight: #a78bfa;
+  --border-soft: rgba(76, 29, 149, 0.18);
+  --border-strong: rgba(76, 29, 149, 0.32);
+  --grid-line: rgba(124, 58, 237, 0.07);
 
   /* Text — ink on white */
-  --text-main: #0e1510;
-  --text-primary: #0e1510;
-  --text-secondary: #3f5a42;
-  --text-muted: #52684f;
+  --text-main: #1e1433;
+  --text-primary: #1e1433;
+  --text-secondary: #574b6b;
+  --text-muted: #6b5f7d;
 
-  /* Accent — deep green primary; lime survives as highlight
+  /* Accent — deep purple primary (Larry 2026-12-26 prototype direction); lime survives only as voice waveform/listening highlight
      (--mark / chartreuse usages outside these tokens unchanged).
      Scoped override only: the canonical @theme accent tokens
      and litt-tokens.ts are untouched. */
-  --color-accent: #177a36;
-  --color-accent-strong: #0c5a26;
-  --color-accent-deep: #0c5a26;
+  --color-accent: #7c3aed;
+  --color-accent-strong: #5b21b6;
+  --color-accent-deep: #5b21b6;
   --color-on-accent: #ffffff;
-  --litt-primary: #177a36;
-  --litt-primary-strong: #0c5a26;
-  --shadow-accent-glow: 0 0 24px rgba(23, 122, 54, 0.28);
-  --shadow-accent-glow-strong: 0 0 40px rgba(23, 122, 54, 0.4);
+  --litt-primary: #7c3aed;
+  --litt-primary-strong: #5b21b6;
+  --shadow-accent-glow: 0 0 24px rgba(124, 58, 237, 0.28);
+  --shadow-accent-glow-strong: 0 0 40px rgba(124, 58, 237, 0.4);
 
-  /* Depth — one soft green shadow family, no black/purple glow */
-  --shadow-card: 0 20px 54px rgba(14, 60, 26, 0.14);
-  --shadow-glow: 0 0 40px rgba(23, 122, 54, 0.1);
-  --studio-glow-green: 0 0 8px rgba(23, 122, 54, 0.35);
-  --studio-glow-green-soft: 0 0 12px rgba(23, 122, 54, 0.18);
-  --studio-glow-purple: 0 0 16px rgba(23, 122, 54, 0.16);
-  --studio-glow-purple-soft: 0 0 20px rgba(23, 122, 54, 0.1);
+  /* Depth — one soft purple shadow family, no black/green glow */
+  --shadow-card: 0 20px 54px rgba(76, 29, 149, 0.14);
+  --shadow-glow: 0 0 40px rgba(124, 58, 237, 0.1);
+  --studio-glow-green: 0 0 8px rgba(124, 58, 237, 0.35);
+  --studio-glow-green-soft: 0 0 12px rgba(124, 58, 237, 0.18);
+  --studio-glow-purple: 0 0 16px rgba(124, 58, 237, 0.16);
+  --studio-glow-purple-soft: 0 0 20px rgba(124, 58, 237, 0.1);
 }
 
 /* ============================================================
@@ -3150,45 +3151,45 @@ main {
    --accent-color — set on <html> by ThemeProvider from the
    resolved skin). No new palette is authored here: the Studio
    consumes the same skin tokens Discover consumes. For the
-   Signature skin those are Larry's charcoal values (bg
-   #15171B, surface #1F2228, border #2E3238, text #F2F4F3)
-   with his Signature green as the accent voice. Light mode —
+   Prototype alignment (2026-12-29): dark Studio is near-black
+   plum, not charcoal — the charcoal skin read grey against the
+   approved prototype. Values below are the plum palette. Light mode —
    including "system" under a light OS — keeps the scope above
    untouched, byte for byte. The two rules below carry the
    same assignments: one for an explicit Dark choice, one for
    "system" under a dark OS (mirroring resolveEffectiveMode).
    ============================================================ */
 html[data-theme-mode="dark"] .studio-shell {
-  --studio-bg: var(--bg-color);
-  --studio-surface: var(--box-bg);
-  --studio-elevated: var(--box-bg);
-  --studio-card: var(--box-bg);
-  --studio-border: var(--border-color);
-  --studio-border-strong: color-mix(in srgb, var(--border-color) 55%, var(--text-color) 45%);
-  --bg-main: var(--bg-color);
-  --bg-elevated: var(--box-bg);
-  --bg-solid: var(--box-bg);
-  --bg-card: var(--box-bg);
-  --glass-1: var(--box-bg);
-  --glass-2: var(--box-bg);
-  --glass-3: var(--box-bg);
-  --glass-border: var(--border-color);
-  --glass-border-highlight: color-mix(in srgb, var(--border-color) 55%, var(--text-color) 45%);
+  --studio-bg: #140b22;
+  --studio-surface: #1c112e;
+  --studio-elevated: #261840;
+  --studio-card: #211436;
+  --studio-border: rgba(167, 139, 250, 0.22);
+  --studio-border-strong: rgba(167, 139, 250, 0.42);
+  --bg-main: #140b22;
+  --bg-elevated: #261840;
+  --bg-solid: #1c112e;
+  --bg-card: #211436;
+  --glass-1: rgba(38, 24, 64, 0.88);
+  --glass-2: rgba(44, 28, 74, 0.9);
+  --glass-3: rgba(54, 36, 90, 0.92);
+  --glass-border: rgba(167, 139, 250, 0.28);
+  --glass-border-highlight: rgba(196, 181, 253, 0.45);
   --border-soft: color-mix(in srgb, var(--text-color) 14%, transparent);
   --border-strong: color-mix(in srgb, var(--text-color) 28%, transparent);
   --grid-line: color-mix(in srgb, var(--accent-color) 7%, transparent);
 
-  --text-main: var(--text-color);
-  --text-primary: var(--text-color);
-  --text-secondary: color-mix(in srgb, var(--text-color) 76%, var(--bg-color));
-  --text-muted: color-mix(in srgb, var(--text-color) 58%, var(--bg-color));
+  --text-main: #f5f0ff;
+  --text-primary: #f5f0ff;
+  --text-secondary: #c9bce0;
+  --text-muted: #a695c4;
 
-  --color-accent: var(--accent-color);
-  --color-accent-strong: color-mix(in srgb, var(--accent-color) 76%, black);
-  --color-accent-deep: color-mix(in srgb, var(--accent-color) 76%, black);
-  --color-on-accent: var(--bg-color);
-  --litt-primary: var(--accent-color);
-  --litt-primary-strong: color-mix(in srgb, var(--accent-color) 76%, black);
+  --color-accent: #a78bfa;
+  --color-accent-strong: #8b5cf6;
+  --color-accent-deep: #7c3aed;
+  --color-on-accent: #ffffff;
+  --litt-primary: #a78bfa;
+  --litt-primary-strong: #8b5cf6;
   --shadow-accent-glow: 0 0 24px color-mix(in srgb, var(--accent-color) 28%, transparent);
   --shadow-accent-glow-strong: 0 0 40px color-mix(in srgb, var(--accent-color) 40%, transparent);
 
@@ -3202,36 +3203,36 @@ html[data-theme-mode="dark"] .studio-shell {
 
 @media (prefers-color-scheme: dark) {
   html[data-theme-mode="system"] .studio-shell {
-    --studio-bg: var(--bg-color);
-    --studio-surface: var(--box-bg);
-    --studio-elevated: var(--box-bg);
-    --studio-card: var(--box-bg);
-    --studio-border: var(--border-color);
-    --studio-border-strong: color-mix(in srgb, var(--border-color) 55%, var(--text-color) 45%);
-    --bg-main: var(--bg-color);
-    --bg-elevated: var(--box-bg);
-    --bg-solid: var(--box-bg);
-    --bg-card: var(--box-bg);
-    --glass-1: var(--box-bg);
-    --glass-2: var(--box-bg);
-    --glass-3: var(--box-bg);
-    --glass-border: var(--border-color);
-    --glass-border-highlight: color-mix(in srgb, var(--border-color) 55%, var(--text-color) 45%);
+    --studio-bg: #140b22;
+    --studio-surface: #1c112e;
+    --studio-elevated: #261840;
+    --studio-card: #211436;
+    --studio-border: rgba(167, 139, 250, 0.22);
+    --studio-border-strong: rgba(167, 139, 250, 0.42);
+    --bg-main: #140b22;
+    --bg-elevated: #261840;
+    --bg-solid: #1c112e;
+    --bg-card: #211436;
+    --glass-1: rgba(38, 24, 64, 0.88);
+    --glass-2: rgba(44, 28, 74, 0.9);
+    --glass-3: rgba(54, 36, 90, 0.92);
+    --glass-border: rgba(167, 139, 250, 0.28);
+    --glass-border-highlight: rgba(196, 181, 253, 0.45);
     --border-soft: color-mix(in srgb, var(--text-color) 14%, transparent);
     --border-strong: color-mix(in srgb, var(--text-color) 28%, transparent);
     --grid-line: color-mix(in srgb, var(--accent-color) 7%, transparent);
 
-    --text-main: var(--text-color);
-    --text-primary: var(--text-color);
-    --text-secondary: color-mix(in srgb, var(--text-color) 76%, var(--bg-color));
-    --text-muted: color-mix(in srgb, var(--text-color) 58%, var(--bg-color));
+    --text-main: #f5f0ff;
+    --text-primary: #f5f0ff;
+    --text-secondary: #c9bce0;
+    --text-muted: #a695c4;
 
-    --color-accent: var(--accent-color);
-    --color-accent-strong: color-mix(in srgb, var(--accent-color) 76%, black);
-    --color-accent-deep: color-mix(in srgb, var(--accent-color) 76%, black);
-    --color-on-accent: var(--bg-color);
-    --litt-primary: var(--accent-color);
-    --litt-primary-strong: color-mix(in srgb, var(--accent-color) 76%, black);
+    --color-accent: #a78bfa;
+    --color-accent-strong: #8b5cf6;
+    --color-accent-deep: #7c3aed;
+    --color-on-accent: #ffffff;
+    --litt-primary: #a78bfa;
+    --litt-primary-strong: #8b5cf6;
     --shadow-accent-glow: 0 0 24px color-mix(in srgb, var(--accent-color) 28%, transparent);
     --shadow-accent-glow-strong: 0 0 40px color-mix(in srgb, var(--accent-color) 40%, transparent);
 

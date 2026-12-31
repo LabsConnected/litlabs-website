@@ -5,7 +5,7 @@
  *
  * Since C+ (Larry, 2026-12-19) this bar carries ACTIONS and settled
  * facts only: Stop, Activity, Terminal, the ONE New Chat, the More
- * menu (New Chat / Chat History / Clear Chat), approval actions,
+ * menu (New Chat / Chat History / Clear Chat),
  * and the settled record (files saved, terminal status, model,
  * checkpoint). The live status readout that used to lead the bar
  * ("Operator · Planning", "Last run failed", the Running pulse) is
@@ -37,7 +37,6 @@ export interface StudioOperatorBarProps {
   onOpenActivity?: () => void;
   onRollback?: () => void;
   onStop?: () => void;
-  onResolveApproval?: (decision: "approved" | "rejected") => void;
   /** Utility-bar New Chat (Larry, 2026-12-18, Option A): starts a
    *  fresh conversation; history is kept. */
   onNewChat?: () => void;
@@ -56,7 +55,6 @@ export default function StudioOperatorBar({
   onOpenActivity,
   onRollback,
   onStop,
-  onResolveApproval,
   onNewChat,
   onOpenChatHistory,
   onClearChat,
@@ -97,7 +95,6 @@ export default function StudioOperatorBar({
     .slice(0, 12);
   const { tokens } = useTheme();
   const isRunning = useExecutionStore((s) => s.isRunning);
-  const pendingApproval = useExecutionStore((s) => s.pendingApproval);
   const checkpoint = useExecutionStore((s) => s.checkpoint);
   const changesSummary = useExecutionStore((s) => s.changesSummary);
 
@@ -162,32 +159,9 @@ export default function StudioOperatorBar({
 
       <div className="flex-1" />
 
-      {/* Approval actions */}
-      {pendingApproval && onResolveApproval && (
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => onResolveApproval("approved")}
-            className="rounded border border-accent/20 bg-accent/10 px-2 py-0.5 text-[10px] font-bold text-accent transition hover:bg-accent/20"
-            aria-label="Approve"
-          >
-            Approve
-          </button>
-          <button
-            type="button"
-            onClick={() => onResolveApproval("rejected")}
-            className="rounded px-2 py-0.5 text-[10px] font-bold transition hover:bg-white/10"
-            style={{
-              backgroundColor: "rgba(239,68,68,0.1)",
-              color: "#ef4444",
-              border: "1px solid rgba(239,68,68,0.2)",
-            }}
-            aria-label="Reject"
-          >
-            Reject
-          </button>
-        </div>
-      )}
+      {/* No Approve/Reject here: the in-chat ApprovalCard pinned
+          above the composer is the ONE decision surface (staging
+          2026-12-29 showed both at once). */}
 
       {/* Action buttons — only when handlers exist */}
       <div className="flex items-center gap-0.5">
@@ -236,7 +210,10 @@ export default function StudioOperatorBar({
           <button
             type="button"
             onClick={onNewChat}
-            className="flex min-h-6 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-black transition hover:bg-white/10"
+            // One visible New Chat per breakpoint: the desktop rail
+            // (lg+, CommandStudioNav) carries it there; this utility
+            // button is the phone/tablet one, where the rail hides.
+            className="flex min-h-6 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-black transition hover:bg-white/10 lg:hidden"
             style={{ color: "#A855F7" }}
             aria-label="New Chat"
             title="New Chat — start a fresh conversation (history is kept)"

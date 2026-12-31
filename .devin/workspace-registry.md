@@ -384,3 +384,33 @@ determination, and staging's first run against the fixed commit.
 - **Backup caveat (resolved):** tasks had been disabled since the 2026-11-13
   incident; `LiTT-BackupDaily`/`LiTT-BackupVerify` re-enabled 2026-12-06,
   `LiTT-BackupSupervisor` pending elevated enable. See bullets above.
+
+## 2026-12-28 Studio staging qualification — Studio AI on Cloudflare, Brain pending
+
+- **Worktree:** `C:\LiTT\Worktrees\studio-port-shell-20261227`
+- **Branch:** `agent/studio-port-shell-20261226-rebase` (pushed)
+- **HEAD:** `2c3bea8c5` (docs); verified staging build is
+  `fa6a554577b5f94afb61acf3c5783328ee135fae` (commits `40e2477f9`,
+  `6190a63cc`, `fa6a55457`, docs `e2ce59045`, `2c3bea8c5`).
+- **Status:** ACTIVE — staging qualification and Brain coordination lane.
+  Staging only; no merge, no production promotion/deploy.
+- **Verified on staging (2026-12-28 17:20 UTC):** `/api/health` is `ok` with
+  build `fa6a55457`; simple chat, streaming Studio SSE, and buffered Studio
+  regenerate all completed with `provider: cloudflare` on the free Workers AI
+  lane. No paid fallback was used. Cloudflare account is Workers Free
+  (10,000 Neurons/day); usage was 170.37 Neurons at 17:12 UTC. E2B and hosted
+  terminal execution remain disabled.
+- **Shared Brain:** blocked on the staging-only `LITT_BRAIN_KEY`. The webhook
+  path fails safe to no Shared Brain context and logs
+  `brain_context_unavailable reason="key_unset"`. `LITT_BRAIN_V1_STUDIO_BLOCK`
+  is off. Handoff and exact Windows path for Freebuff Master:
+  `C:\LiTT\Worktrees\studio-port-shell-20261227\docs\qa\freebuff-master-brain-handoff-20261228.md`.
+- **Coordination rule:** setting `LITT_BRAIN_KEY` is an environment-only change.
+  It needs no rebuild or code change and does not alter the verified Studio
+  build; the Brain fetch is fail-safe. Keep `LITT_BRAIN_V1_STUDIO_BLOCK` off
+  until Freebuff Master confirms and the Brain migrations are approved. After
+  the key is set in staging, re-check `/api/health`, send one Studio chat turn,
+  confirm logs no longer show `reason="key_unset"`, clean up the test project,
+  and never commit or print the key.
+- **Owner:** Freebuff (Buffy) — staging qualification. Retain this worktree
+  while staging qualification and Brain coordination continue.

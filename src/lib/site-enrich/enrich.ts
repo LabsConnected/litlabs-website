@@ -33,6 +33,7 @@ import {
   BRIEF_GALLERY_MIN_PHOTOS,
   inspectBriefGallery,
   isGallerySection,
+  stripRefusedSectionsFromHtml,
 } from "@/lib/litt-intelligence/brief-sections";
 import type { WorkspaceTransport } from "@/lib/litt-intelligence/workspace-transport";
 import { inspectAssetBuffer } from "@/lib/visual-builds/security";
@@ -761,20 +762,222 @@ const SUBJECT_FILLER_TOKENS = new Set([
   "per", "via", "also", "just",
 ]);
 
-export function distilledPhotoSubject(html: string, fallback: string): string {
-  const distilled =
-    stripPlaceTokens(stockKeywordsFromHtml(html)) || stripPlaceTokens(fallback);
-  const tokens = distilled
-    .split(/\s+/)
-    .filter((t) => t && !SUBJECT_FILLER_TOKENS.has(t.toLowerCase()));
-  if (tokens.length === 0) return fallback;
-  const head = tokens.slice(0, 2);
-  if (head.some((t) => PHOTO_SUBJECT_ANIMALS.has(t.toLowerCase()))) {
-    return head.join(" ");
+/** Section/chrome words that can flood a page-frequency distillation
+ *  (nav + heading + brand repetition) but never describe what a photo
+ *  shows. "gallery" is already a tokenizer stopword; the rest ride
+ *  along in service/hours copy. Filtered only for subject labels. */
+const SUBJECT_CHROME_TOKENS = new Set([
+  "gallery", "photo", "photos", "image", "images", "picture", "pictures",
+  "section", "service", "services", "hour", "hours", "contact", "menu",
+  "home", "about", "welcome", "quality", "care", "local", "area",
+  "price", "prices", "visit", "book", "booking", "appointment",
+]);
+
+/** The page's OWN authored image subjects: blueprint queries stamped
+ *  on PLACED slots. Unmaterialized slot keywords are deliberately
+ *  excluded — those captions may be exactly what just failed
+ *  verification (run 7's specific gallery captions), and retrying
+ *  them as top-up labels burns the candidate pool the floor needs.
+ *  Placed-slot queries are proven vocabulary — the composer chose
+ *  them for this page and the landed photos verified against
+ *  them — while body-frequency
+ *  distillation can be flooded by the brand name repeated in the
+ *  title/nav/hero/footer (2026-12-30 staging: "Paws Gallery Austin"
+ *  distilled the top-up subject "paw austin", a label no provider
+ *  description can cover, so the requested fourth gallery photo
+ *  never placed even though three gallery slots had landed under
+ *  "dog grooming bath" / "happy groomed dog" / "puppy grooming"). */
+function authoredImageSubjects(html: string): string[] {
+  const subjects: string[] = [];
+  for (const m of html.matchAll(/<img\b[^>]*>/gi)) {
+    const tag = m[0];
+    const query = tag.match(
+      /\bdata-litt-blueprint-query\s*=\s*(?:"([^"]*)"|'([^']*)')/i,
+    );
+    if (!query) continue;
+    // Gallery placements only: a hero slot's subject anchoring the
+    // gallery top-up re-aims it at a label the pool was not tuned
+    // against (run 7's hero "dog grooming" vs the gallery fill's
+    // body-distilled subject). Unstamped-purpose tags (older pages)
+    // still count — absence of the stamp is not evidence of hero.
+    const purpose = tag.match(
+      /\bdata-litt-blueprint-purpose\s*=\s*(?:"([^"]*)"|'([^']*)')/i,
+    );
+    const slot = tag.match(/\bdata-litt-slot\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const purposeValue = (purpose?.[1] ?? purpose?.[2] ?? "").toLowerCase();
+    const slotValue = (slot?.[1] ?? slot?.[2] ?? "").toLowerCase();
+    if (
+      (purposeValue && purposeValue !== "gallery") ||
+      (slotValue && slotValue !== "gallery")
+    ) {
+      continue;
+    }
+    const value = decodeHtmlEntities(query[1] ?? query[2] ?? "").trim();
+    if (value && !subjects.includes(value)) subjects.push(value);
   }
-  const animal = tokens.find((t) => PHOTO_SUBJECT_ANIMALS.has(t.toLowerCase()));
-  if (animal && head.length > 0) return [head[0], animal].join(" ");
-  return head.join(" ") || fallback;
+  return subjects;
+}
+
+/** Authored subjects that actually belong to THIS page: a subject
+ *  sharing no token with the page copy, the brief/fallback, or the
+ *  animal anchors is a failed/off-topic slot label (run 13's page
+ *  carried seven nonsense slots whose subjects must not become the
+ *  floor's vocabulary). Landed gallery subjects share their animal/
+ *  activity tokens with the page by construction. */
+function authoredSubjectsForPage(html: string, fallback: string): string[] {
+  const pageTokens = new Set([
+    ...stockKeywordsFromHtml(html, 24).split(/\s+/).filter(Boolean),
+    ...tokenize(fallback),
+  ]);
+  return authoredImageSubjects(html).filter((subject) =>
+    tokenize(subject).some(
+      (token) => pageTokens.has(token) || PHOTO_SUBJECT_ANIMALS.has(token),
+    ),
+  );
+}
+
+/** Brand tokens from the title's first segment and the h1: the
+ *  business name ("Paws Gallery Austin") is WHERE/WHO, never WHAT a
+ *  photo shows — the same rule stripPlaceTokens applies to towns,
+ *  extended to the brand itself. A brand token that is also an
+ *  authored image subject or an animal anchor survives (a business
+ *  literally named "Dog Grooming" keeps its subject words). */
+function brandSubjectTokens(html: string, authoredTokens: Set<string>): Set<string> {
+  const brand = new Set<string>();
+  const title = decodeHtmlEntities(
+    html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "",
+  ).split(/\s+[—–|-]\s+/)[0] ?? "";
+  const h1 = decodeHtmlEntities(
+    html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]*>/g, " ") ?? "",
+  );
+  for (const token of tokenize(`${title} ${h1}`)) {
+    if (!authoredTokens.has(token) && !PHOTO_SUBJECT_ANIMALS.has(token)) {
+      brand.add(token);
+    }
+  }
+  return brand;
+}
+
+function subjectTokenPool(html: string, fallback: string): string[] {
+  const authored = authoredSubjectsForPage(html, fallback);
+  const authoredFreq = new Map<string, number>();
+  for (const token of tokenize(authored.join(" "))) {
+    authoredFreq.set(token, (authoredFreq.get(token) ?? 0) + 1);
+  }
+  // Brand stripping must not eat the subject itself: a token the
+  // brief/fallback or an authored subject names ("groom" in
+  // "Spring Lake Dog Grooming") is WHAT the photo shows even when
+  // it also rides in the business name.
+  const protectedTokens = new Set([
+    ...authoredFreq.keys(),
+    ...tokenize(fallback),
+  ]);
+  // Placed-slot vocabulary anchors the subject only when it
+  // collectively repeats an animal + activity ("dog grooming
+  // bath" / "happy groomed dog" / "puppy grooming" on the
+  // 2026-12-30 staging page). A single specific caption that
+  // happened to land ("puppy's first haircut", run 7) must not
+  // re-aim the top-up at "first puppy" — body frequency carries
+  // the subject there, exactly as before.
+  const authoredAnchors =
+    [...authoredFreq.entries()].some(
+      ([token, n]) => n >= 2 && PHOTO_SUBJECT_ANIMALS.has(token),
+    ) &&
+    [...authoredFreq.entries()].some(
+      ([token, n]) => n >= 2 && !PHOTO_SUBJECT_ANIMALS.has(token),
+    );
+  // Brand stripping only once placed-slot vocabulary anchors the
+  // subject: without it, the old body-frequency head ("dog
+  // gentle" on run 7's page) is the label the pool was tuned
+  // against, and stripping brand words re-aims every resolve at
+  // a stricter label the same pool cannot cover.
+  const brand = authoredAnchors
+    ? brandSubjectTokens(html, protectedTokens)
+    : new Set<string>();
+  const usable = (token: string): boolean =>
+    !SUBJECT_FILLER_TOKENS.has(token) &&
+    !SUBJECT_CHROME_TOKENS.has(token) &&
+    !brand.has(token) &&
+    stripPlaceTokens(token) === token;
+  const pool: string[] = [];
+  const push = (token: string) => {
+    if (usable(token) && !pool.includes(token)) pool.push(token);
+  };
+  // Anchoring authored subjects first, most-repeated token first:
+  // the page's own placed-slot vocabulary outranks body frequency
+  // (which the repeated brand name can flood).
+  if (authoredAnchors) {
+    for (const [token] of [...authoredFreq.entries()].sort(
+      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+    )) {
+      push(token);
+    }
+  }
+  for (const token of stockKeywordsFromHtml(html, 12).split(/\s+/)) push(token);
+  for (const token of tokenize(fallback)) push(token);
+  return pool;
+}
+
+export function distilledPhotoSubject(html: string, fallback: string): string {
+  const pool = subjectTokenPool(html, fallback);
+  if (pool.length === 0) return fallback;
+  const animal = pool.find((t) => PHOTO_SUBJECT_ANIMALS.has(t));
+  if (animal) {
+    // Preserve pool order when the animal already heads the pool
+    // ("dog groom", the phrasing providers index) — reversing to
+    // "groom dog" changes the resolver's head noun and starves
+    // candidate selection against the same pool (run 7 shape).
+    if (pool[0] === animal && pool[1]) return `${animal} ${pool[1]}`;
+    const companion = pool.find((t) => t !== animal);
+    return companion ? `${companion} ${animal}` : animal;
+  }
+  return pool.slice(0, 2).join(" ") || fallback;
+}
+
+/**
+ * Ordered subject candidates for placements the pipeline invents
+ * (gallery fill/top-up, real-photo floor): the distilled subject
+ * first, then each authored slot subject on the page. One subject
+ * starving verification (brand-flooded distillation, a thin provider
+ * pool for that phrasing) must not end the attempt — the next
+ * candidate is vocabulary this same page already placed photos
+ * under. Every candidate is still a full verification label:
+ * verified-or-nothing is unchanged, only the label rotates.
+ */
+export function galleryPhotoSubjects(html: string, fallback: string): string[] {
+  const subjects: string[] = [];
+  const push = (subject: string) => {
+    const normalized = tokenize(subject).slice(0, 3).join(" ");
+    if (normalized && !subjects.includes(normalized)) subjects.push(normalized);
+  };
+  const distilled = distilledPhotoSubject(html, fallback);
+  push(distilled);
+  // Authored alternates must cover the distilled subject's tokens:
+  // a specific caption ("groomer brushing fluffy dog") verifies
+  // hardest and rotating onto it burns the candidate pool the
+  // floor needs (run 7), while a placed subject covering the same
+  // animal+activity ("dog grooming bath", "puppy grooming") is
+  // proven vocabulary for this page.
+  const distilledTokens = tokenize(distilled);
+  const covers = (authoredTokens: string[], token: string): boolean =>
+    authoredTokens.some(
+      (t) =>
+        t === token ||
+        t.startsWith(token) ||
+        token.startsWith(t) ||
+        (token === "dog" && t === "puppy") ||
+        (token === "puppy" && t === "dog") ||
+        (token === "cat" && t === "kitten") ||
+        (token === "kitten" && t === "cat"),
+    );
+  for (const authored of authoredSubjectsForPage(html, fallback)) {
+    const authoredTokens = tokenize(authored);
+    if (distilledTokens.every((token) => covers(authoredTokens, token))) {
+      push(authored);
+    }
+  }
+  if (subjects.length === 0) push(fallback);
+  return subjects;
 }
 
 // ─── Gallery sections (run-7 gallery integrity) ─────────────────────
@@ -937,6 +1140,26 @@ export async function enrichStaticSiteVisuals(
      * gallery up behind it.
      */
     placementScope?: "full" | "authored";
+    /**
+     * Section kinds the brief explicitly refused (2026-12-29 Paws
+     * staging): enrichment is generation too — its real-photo floor
+     * appended a litt-gallery section to a page whose brief said
+     * "no gallery section", and the verifier then failed the build
+     * generation itself had dirtied. Refused sections are stripped
+     * as repair and never re-invented by fill/top-up/floor; the
+     * photo floor yields to the user's constraint.
+     */
+    refusedSections?: Iterable<string>;
+    /**
+     * Gallery photo count the brief explicitly requested
+     * (2026-12-30 staging: "at least four photos" shipped 3 and
+     * closed unqualified). When set above the floor minimum, the
+     * gallery fill/top-up/floor buy to THIS count and the final
+     * shortfall record judges against it — the customer's number
+     * outranks the 3-photo floor. Absent: floor minimum, as
+     * before. A refused gallery still suppresses every phase.
+     */
+    galleryMinPhotos?: number;
     /** Public origin of the site when known (e.g. https://example.com).
      *  og:image is stamped only as an absolute URL: a placed local
      *  photo joined to this origin, or an already-absolute ref.
@@ -984,6 +1207,14 @@ export async function enrichStaticSiteVisuals(
   };
   const budget = opts.maxImages ?? MAX_IMAGES_PER_RUN;
   const topic = opts.topicKeywords ?? "professional photography";
+  const refusedSections = new Set(
+    [...(opts.refusedSections ?? [])].map((k) => String(k).trim().toLowerCase()).filter(Boolean),
+  );
+  const galleryRefused = refusedSections.has("gallery");
+  const galleryMinPhotos = Math.max(
+    BRIEF_GALLERY_MIN_PHOTOS,
+    Math.floor(opts.galleryMinPhotos ?? 0) || 0,
+  );
   // One overall deadline for every network call in this run. Enrichment
   // is additive — it must never stall the build, but the budget must
   // still fit the real-photo floor: each resolve is provider probes plus
@@ -1493,7 +1724,7 @@ export async function enrichStaticSiteVisuals(
       if (sections.length === 0) return { html: pageHtml, added: 0 };
       const galleryInners = sections.map((s) => pageHtml.slice(s.start, s.end));
       const inGallery = countLocalPhotos(galleryInners.join("\n"), dir, false);
-      if (inGallery === 0 || inGallery >= MIN_REAL_PHOTOS) {
+      if (inGallery === 0 || inGallery >= galleryMinPhotos) {
         return { html: pageHtml, added: 0 };
       }
       const target = sections.reduce((a, b) => (b.photoCount > a.photoCount ? b : a));
@@ -1511,11 +1742,33 @@ export async function enrichStaticSiteVisuals(
           }
         }
       }
-      const subject = distilledPhotoSubject(pageHtml, topic);
-      const want = MIN_REAL_PHOTOS - inGallery;
+      // Subject candidates rotate (2026-12-30 staging): one label
+      // starving verification — brand-flooded distillation, a thin
+      // provider pool for that phrasing — must not end the top-up
+      // while the page's own authored slot subjects remain untried.
+      // A failed resolve is evidence about that label/lane, not a
+      // content decision, so attempts continue across candidates
+      // (bounded, signal-capped) instead of breaking on first null.
+      const subjects = galleryPhotoSubjects(pageHtml, topic);
+      const want = galleryMinPhotos - inGallery;
       const imgs: string[] = [];
       let attempts = 0;
-      while (imgs.length < want && attempts < want + 3 && !signal.aborted) {
+      // Advance to the next candidate only when a label fails: a
+      // subject that is placing photos keeps placing (rotating on
+      // every attempt spends the allowance on specific authored
+      // captions that verify hardest — run 7's shape).
+      let subjectIndex = 0;
+      // Stop once every candidate has failed consecutively: further
+      // retries only burn the candidate pool the floor (fresh
+      // clock, same pass) still needs — run 7's shape.
+      let consecutiveFailures = 0;
+      while (
+        imgs.length < want &&
+        attempts < want + 6 &&
+        consecutiveFailures < subjects.length &&
+        !signal.aborted
+      ) {
+        const subject = subjects[subjectIndex % subjects.length];
         attempts += 1;
         const placed = await resolveImage(
           subject,
@@ -1532,7 +1785,12 @@ export async function enrichStaticSiteVisuals(
           subject,
           subject,
         );
-        if (!placed) break;
+        if (!placed) {
+          subjectIndex += 1;
+          consecutiveFailures += 1;
+          continue;
+        }
+        consecutiveFailures = 0;
         const placedPath = placed.sitePath.replace(/^\//, "");
         if (carriedPaths.has(placedPath)) continue;
         carriedPaths.add(placedPath);
@@ -1572,6 +1830,19 @@ export async function enrichStaticSiteVisuals(
         html = floor.html;
         changed = true;
         report.responsiveRepairs += floor.repairs.length;
+      }
+
+      // Refused-section repair (2026-12-29): strip sections/forms
+      // the brief refused and scrub booking promotion BEFORE any
+      // slot materializes into them — a refused gallery's slots
+      // must not buy photos, and the floor below must not re-add
+      // what this removes.
+      if (refusedSections.size > 0) {
+        const stripped = stripRefusedSectionsFromHtml(html, refusedSections);
+        if (stripped !== html) {
+          html = stripped;
+          changed = true;
+        }
       }
 
       // Image blueprint gate (placement): stamp any slot the builder
@@ -1908,7 +2179,7 @@ export async function enrichStaticSiteVisuals(
         // the fill chased the scenery word until an unverifiable
         // landscape landed in the gallery. "dog groom" is what the
         // page's photos are OF; the town is only where it sits.
-        const gallerySubject = () => distilledPhotoSubject(html, topic);
+        const gallerySubjects = () => galleryPhotoSubjects(html, topic);
         // Placement scope (run 8 repeat): in "authored" scope
         // neither the empty-gallery fill nor the top-up below runs
         // — both INVENT placements the page never asked for, and
@@ -1916,7 +2187,7 @@ export async function enrichStaticSiteVisuals(
         // as the edit left them. The phase-4 floor records the
         // shortfall as suppressed placements.
         const emptyGalleries = (
-          opts.placementScope === "authored"
+          galleryRefused || opts.placementScope === "authored"
             ? []
             : findGallerySections(html, (inner) =>
                 countLocalPhotos(inner, fileDir, false),
@@ -1926,13 +2197,30 @@ export async function enrichStaticSiteVisuals(
         // Last-to-first: edits below a section never shift the
         // spans of the sections above it.
         for (const section of [...emptyGalleries].reverse()) {
-          const subject = gallerySubject();
+          const subjects = gallerySubjects();
           const want = Math.max(
             2,
             MIN_REAL_PHOTOS - countLocalPhotos(html, fileDir, true),
+            // An explicitly requested gallery count fills the
+            // empty section to that count, not the floor's.
+            opts.galleryMinPhotos ? galleryMinPhotos : 0,
           );
           const fillImgs: string[] = [];
-          for (let i = 0; i < want; i++) {
+          // Advance subject candidates only on failure and keep
+          // trying across a failed resolve (2026-12-30): one
+          // starving label must not leave the section empty while
+          // authored subjects from the same page remain untried,
+          // and a label that is placing keeps placing.
+          let subjectIndex = 0;
+          let consecutiveFailures = 0;
+          for (
+            let attempt = 0;
+            fillImgs.length < want &&
+            attempt < want + 6 &&
+            consecutiveFailures < subjects.length;
+            attempt++
+          ) {
+            const subject = subjects[subjectIndex % subjects.length];
             const placed = await resolveImage(
               subject,
               overallSignal,
@@ -1948,7 +2236,12 @@ export async function enrichStaticSiteVisuals(
               subject,
               subject,
             );
-            if (!placed) break;
+            if (!placed) {
+              subjectIndex += 1;
+              consecutiveFailures += 1;
+              continue;
+            }
+            consecutiveFailures = 0;
             fillImgs.push(
               galleryFillImg(placed.sitePath, subject, fillImgs.length + 1, placed.assetId, placed.description),
             );
@@ -2000,7 +2293,7 @@ export async function enrichStaticSiteVisuals(
         // never removes anything, and the shortfall is recorded
         // on the report from the final page and named at the
         // finale by the brief-gallery judge.
-        if (opts.placementScope !== "authored") {
+        if (!galleryRefused && opts.placementScope !== "authored") {
           const topped = await topUpGalleryToMinimum(html, file, fileDir, overallSignal);
           if (topped.added > 0) {
             html = topped.html;
@@ -2078,7 +2371,11 @@ export async function enrichStaticSiteVisuals(
       if (opts.placementScope === "authored" && rawNeeded > 0) {
         report.suppressedPlacements += rawNeeded;
       }
-      const needed = opts.placementScope === "authored" ? 0 : rawNeeded;
+      // A refused gallery suppresses the floor entirely: its only
+      // vehicle is a gallery section, and the user's constraint
+      // outranks the photo minimum. No shortfall is recorded —
+      // the page is short by instruction, not by failure.
+      const pageNeeded = galleryRefused || opts.placementScope === "authored" ? 0 : rawNeeded;
       // Run 11 (2026-12-21): the floor's photos all land in a
       // gallery — the page's own, or the one this phase appends —
       // and since fix 1 the brief's gallery is judged on the photos
@@ -2099,7 +2396,16 @@ export async function enrichStaticSiteVisuals(
       // its inner HTML — the same count the insertion below acts
       // on (the floor fills the first gallery in document order).
       const galleryHave = authoredGalleryForGoal ? authoredGalleryForGoal.photoCount : 0;
-      const buyGoal = Math.max(needed, BRIEF_GALLERY_MIN_PHOTOS - galleryHave);
+      // An explicitly requested gallery count is owed even when
+      // the page-wide photo floor is already met (2026-12-30:
+      // hero + 3 gallery photos met every page-wide count while
+      // the brief's four-photo gallery sat short). Without an
+      // explicit count the floor's trigger is unchanged.
+      const needed =
+        pageNeeded > 0 || !opts.galleryMinPhotos || galleryRefused || opts.placementScope === "authored"
+          ? pageNeeded
+          : Math.max(0, galleryMinPhotos - galleryHave);
+      const buyGoal = Math.max(needed, galleryMinPhotos - galleryHave);
       if (needed > 0) {
         // The floor runs under its OWN fresh deadline, not whatever is
         // left of overallSignal: phases 1–3 share that clock, and on
@@ -2148,8 +2454,19 @@ export async function enrichStaticSiteVisuals(
         // they resolve, fail placement, and burn the budget the
         // floor needed (the pre-existing floor tests caught
         // exactly that regression in this lane).
-        const floorSubject = distilledPhotoSubject(html, base);
-        const floorQueries = [floorSubject].filter(Boolean);
+        // Subject candidates rotate across attempts (2026-12-30
+        // staging): the distilled subject first, then the page's
+        // authored slot subjects. These are NOT query variants of
+        // one label — each attempt verifies against its OWN
+        // subject, so the run-9 poison (a variant resolving photos
+        // that cover only half the label) does not apply. One
+        // starving label no longer burns the floor's whole attempt
+        // allowance while proven page vocabulary sits untried.
+        const floorSubjects = galleryPhotoSubjects(
+          html,
+          opts.topicKeywords?.trim() ? topic : base,
+        );
+        const floorSubject = floorSubjects[0] ?? base;
         const imgs: string[] = [];
         const galleryImg = (sitePath: string, n: number, assetId?: string | null) => {
           const alt = `${title || h1 || "Site"} — photo ${n}`.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
@@ -2276,6 +2593,12 @@ export async function enrichStaticSiteVisuals(
         //     before.)
         let floorAttempts = 0;
         const maxFloorAttempts = buyGoal * 4;
+        // One subject per concurrent batch (run 9's shared-pool
+        // arbitration depends on it); the candidate advances only
+        // when a whole batch places nothing — a starving label
+        // yields to the page's authored subjects, a placing label
+        // keeps placing.
+        let floorSubjectIndex = 0;
         const writtenPaths = new Set<string>();
         while (imgs.length < buyGoal && floorAttempts < maxFloorAttempts && !floorSignal.aborted) {
           const owed = buyGoal - imgs.length;
@@ -2296,13 +2619,13 @@ export async function enrichStaticSiteVisuals(
           const budgetRoom = budget - report.imagesResolved;
           const batchSize = Math.min(owed, maxFloorAttempts - floorAttempts, budgetRoom);
           if (batchSize <= 0) break;
-          const batchBase = floorAttempts;
+          const batchSubject =
+            floorSubjects[floorSubjectIndex % floorSubjects.length] ?? floorSubject;
           const batch: Array<Promise<{ sitePath: string; url: string; assetId: string | null } | null>> = [];
           for (let k = 0; k < batchSize; k++) {
             floorAttempts += 1;
-            const attemptIndex = batchBase + k;
             batch.push(
-              resolveImage(floorQueries[attemptIndex % floorQueries.length] ?? floorSubject, floorSignal, {
+              resolveImage(batchSubject, floorSignal, {
                 page: entry,
                 slotKind: "gallery",
                 sectionKey: "gallery",
@@ -2310,15 +2633,17 @@ export async function enrichStaticSiteVisuals(
                 aspectRatio: null,
                 focalX: 0.5,
                 focalY: 0.5,
-              }, floorSubject, floorSubject),
+              }, batchSubject, batchSubject),
             );
           }
           const results = await Promise.all(batch);
+          const placedBeforeBatch = imgs.length;
           for (const result of results) {
             if (!result || writtenPaths.has(result.url)) continue;
             writtenPaths.add(result.url);
             imgs.push(galleryImg(result.sitePath, imgs.length + 1, result.assetId));
           }
+          if (imgs.length === placedBeforeBatch) floorSubjectIndex += 1;
         }
         // Run 9: a short floor is a fact the run must carry, not a
         // silence — the finale's brief-sections judge names it in
@@ -2408,7 +2733,7 @@ export async function enrichStaticSiteVisuals(
     // the report exactly as phase 3.5 used to, so the closing can
     // still name what was taken out. Full placement scope only —
     // an authored-scope edit run never has sections removed.
-    if (opts.placementScope !== "authored") {
+    if (!galleryRefused && opts.placementScope !== "authored") {
       const { content: sweepHtml } = await transport.readFile(entry);
       // The blueprint refusal binds the sweep too: a page whose
       // image blueprint failed validation (foreign/duplicate slots)
@@ -2535,14 +2860,14 @@ export async function enrichStaticSiteVisuals(
     // attaches the gallery component to it, or creates the
     // record to carry the component when the page-wide floor
     // owed nothing (run 10's shape exactly).
-    if (opts.placementScope !== "authored") {
-      const galleryFinal = inspectBriefGallery(finalHtml, postFiles, entryDir);
+    if (!galleryRefused && opts.placementScope !== "authored") {
+      const galleryFinal = inspectBriefGallery(finalHtml, postFiles, entryDir, galleryMinPhotos);
       if (galleryFinal.hasGallerySection && !galleryFinal.passed) {
         report.floorShortfall = {
           needed: report.floorShortfall?.needed ?? 0,
           placed: report.floorShortfall?.placed ?? 0,
           gallery: {
-            minimum: BRIEF_GALLERY_MIN_PHOTOS,
+            minimum: galleryMinPhotos,
             photos: galleryFinal.distinctPhotos,
           },
         };
