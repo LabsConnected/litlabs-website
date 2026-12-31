@@ -136,6 +136,14 @@ const STYLE_SUBJECT =
  *       the trailing span after the LAST " to " (trailing sentence
  *       period trimmed) — unless the subject being changed is a style
  *       property, which makes the tail a style value, not content.
+ *       Request framing is stripped from that span (pilot
+ *       2026-12-31): a leading "exactly:" marker and trailing
+ *       instruction sentences ("Keep everything else the same.",
+ *       "Do not publish") are never part of the literal; demanding
+ *       them failed an edit that had landed correctly. An unquoted
+ *       exact-copy span is sentence-bounded (mirroring
+ *       extractExactHeroHeadline); periods inside a QUOTED literal
+ *       are the author's and stay.
  */
 export function extractExpectedLiteral(instruction: string): string | null {
   if (typeof instruction !== "string") return null;
@@ -143,11 +151,11 @@ export function extractExpectedLiteral(instruction: string): string | null {
   if (!text || !EDIT_VERB.test(text)) return null;
 
   const quoted: Array<{ value: string; index: number; end: number }> = [];
-  const quoteRe = /"([^"]{3,})"|'([^']{3,})'/g;
+  const quoteRe = /"([^"]{3,})"|'([^']{3,})'|“([^”]{3,})”/g;
   let match: RegExpExecArray | null;
   while ((match = quoteRe.exec(text)) !== null) {
     quoted.push({
-      value: match[1] ?? match[2],
+      value: match[1] ?? match[2] ?? match[3],
       index: match.index,
       end: match.index + match[0].length,
     });
@@ -185,13 +193,27 @@ export function extractExpectedLiteral(instruction: string): string | null {
     return cleanLiteral(last.value);
   }
 
-  const toIndex = lower.lastIndexOf(" to ");
+  // "…to exactly: X. Keep everything else the same. Do not publish"
+  // (pilot 2026-12-31): the exact-copy marker anchors the literal, so
+  // a later " to " inside a trailing instruction ("do not publish to
+  // production") must not move the separator. Without the marker the
+  // LAST " to " remains the separator, as before.
+  const exactSep = /\bto\s+exactly\b\s*:?\s*/gi;
+  let exactMatch: RegExpExecArray | null = null;
+  let candidate: RegExpExecArray | null;
+  while ((candidate = exactSep.exec(text)) !== null) {
+    if (!insideQuotedSpan(candidate.index)) exactMatch = candidate;
+  }
+  const toIndex = exactMatch ? exactMatch.index : lower.lastIndexOf(" to ");
   if (toIndex < 0) return null;
   // Changing a style property to an unquoted value names a style
   // descriptor, not literal file text ("change the background to
   // dark blue" — the CSS may legitimately say #00008b).
   if (STYLE_SUBJECT.test(lower.slice(0, toIndex))) return null;
-  const tail = text.slice(toIndex + 4);
+  const rawTail = exactMatch
+    ? text.slice(exactMatch.index + exactMatch[0].length)
+    : text.slice(toIndex + 4);
+  const tail = stripTailFraming(rawTail, exactMatch !== null);
   if (tail.length > 240) return null;
   const literal = cleanLiteral(tail);
   if (!literal) return null;
@@ -212,6 +234,48 @@ export function extractExpectedLiteral(instruction: string): string | null {
 }
 
 /**
+ * Trailing instruction framing that can follow the literal in the
+ * same tail: "…Fresh bread daily. Keep everything else the same.
+ * Do not publish", "…daily, and do not publish". Bounded to clear
+ * instruction openers; a cut only ever weakens the check to a
+ * prefix of the requested text, never invents a wrong literal.
+ */
+const TRAILING_INSTRUCTION =
+  /(?:[.!]\s+|[,;]\s+(?:and\s+)?|\s+—\s+)(?:please\s+)?(?:do not\b|don't\b|keep\s+(?:everything|the rest|the other|all other)\b|leave\s+(?:everything|the rest|the other|all other)\b|make sure\b|never\s+(?:publish|change|touch)\b)/i;
+
+/**
+ * Strip request framing from an unquoted tail: a leading "exactly:"
+ * marker (when the separator did not already consume it) and any
+ * trailing instruction sentences. An exact-copy span is bounded to
+ * its first sentence — the same rule extractExactHeroHeadline uses —
+ * so unknown trailing instructions cannot be swallowed either; a
+ * multi-sentence literal stays available by quoting it.
+ */
+function stripTailFraming(rawTail: string, exact: boolean): string {
+  let tail = rawTail.trim();
+  const marker = /^exactly\b\s*:?\s*/i.exec(tail);
+  if (marker) {
+    exact = true;
+    tail = tail.slice(marker[0].length).trim();
+  }
+  const instruction = TRAILING_INSTRUCTION.exec(tail);
+  if (instruction) tail = tail.slice(0, instruction.index).trim();
+  if (exact) {
+    // First sentence only, skipping abbreviation-like boundaries
+    // ("St. Louis bread" — a <3-char first segment is not a sentence).
+    const boundary = /[.!]\s+(?=[A-Z"“'])/g;
+    let sentence: RegExpExecArray | null;
+    while ((sentence = boundary.exec(tail)) !== null) {
+      if (sentence.index >= 3) {
+        tail = tail.slice(0, sentence.index).trim();
+        break;
+      }
+    }
+  }
+  return tail;
+}
+
+/**
  * A path-like token: no whitespace, carries a file extension or a path
  * separator. "index.html", "src/app.tsx", "./out.json" are destinations
  * a " to " clause can name — never literal page content.
@@ -227,7 +291,7 @@ const INSTRUCTION_VERBS = new Set([
   "include", "add", "mention", "say", "show", "display", "put",
   "make", "use", "have", "feature", "describe", "list", "write",
   "create", "remove", "delete", "keep", "ensure", "contain",
-  "highlight", "emphasize", "link", "point", "refer",
+  "highlight", "emphasize", "link", "point", "refer", "match", "equal",
 ]);
 
 /** Bounded read-back budget for one literal check. */
