@@ -9,6 +9,7 @@ import { describe, it, before } from "node:test";
 import assert from "node:assert/strict";
 import * as path from "path";
 import * as fs from "fs";
+import { execFileSync } from "node:child_process";
 import {
   createShellExecutor,
   resolveProjectContext,
@@ -104,7 +105,12 @@ describe("Phase 1B — Project Detection", () => {
     const repoName = path.basename(REPO_ROOT);
     assert.ok(ctx.root.endsWith(repoName),
       `root should end with ${repoName}, got: ${ctx.root}`);
-    assert.ok(ctx.branch !== null, "branch should be detected");
+    // Branch matches `git branch --show-current` — empty (null) on a
+    // detached HEAD, which is how CI checks out a PR.
+    const currentBranch = execFileSync("git", ["branch", "--show-current"], {
+      cwd: REPO_ROOT, encoding: "utf8",
+    }).trim();
+    assert.equal(ctx.branch, currentBranch || null);
     assert.ok(ctx.name.length > 0, "name should be non-empty");
   });
 });
@@ -240,8 +246,12 @@ describe("Acceptance Gate 2 — No Hardcoded Paths", () => {
     const repoName = path.basename(REPO_ROOT);
     assert.ok(ctx.root.endsWith(repoName),
       `root should be the repo root, got: ${ctx.root}`);
-    // The branch should be detected
-    assert.ok(ctx.branch !== null, "branch should be detected from subdirectory");
+    // The branch matches git's own answer from the subdirectory —
+    // null on a detached HEAD (CI PR checkout).
+    const currentBranch = execFileSync("git", ["branch", "--show-current"], {
+      cwd: subDir, encoding: "utf8",
+    }).trim();
+    assert.equal(ctx.branch, currentBranch || null);
   });
 
   it("core does not import from @/lib, next/, @clerk, or @supabase", async () => {
