@@ -104,5 +104,5 @@ export function buildScopeCoversTool(scopeAuthorized: boolean, toolId: string): 
  * not just the single step.
  */
 export function buildScopeApprovalReason(toolId: string): string {
-  return "Approve this build? One tap covers writing its files and photos. Publishing still asks separately.";
+  return "Approve this build? Nothing is built or checked yet — approving starts the build. One tap covers writing its files and photos. Publishing still asks separately.";
 }

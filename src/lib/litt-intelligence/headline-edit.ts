@@ -60,8 +60,20 @@ function normalizeForCompare(text: string): string {
   return visibleText(text).toLowerCase();
 }
 
-function cleanRequestedText(raw: string): string | null {
+const KEEP_AS_IS = /^(?:as it is|as-is|unchanged|the same|as they are)$/i;
+const KEEP_HEADLINE =
+  /\b(?:keep|leave|preserve|do not change|don't change|never change)\b[^.]{0,60}?\bexactly\s+(?:as\s+it\s+is|as-is|unchanged|the same)\b/i;
+
+function cleanRequestedText(raw: string, quoted = false): string | null {
   let text = decodeHtmlEntities(raw).replace(/\s+/g, " ").trim();
+  // "Keep the hero headline exactly as it is" is a do-not-touch
+  // instruction, not replacement copy: the words after "exactly"
+  // must never become the headline (2026-12-31 review).
+  // A quoted "As it is" is explicit copy the author chose; only the
+  // unquoted keep-phrase stands down.
+  if (!quoted && KEEP_AS_IS.test(text.replace(/[.]$/, ""))) return null;
+  if (!quoted && /^exactly\s+(?:as\s+it\s+is|as-is|unchanged|the same)$/i.test(text.replace(/[.]$/, ""))) return null;
+  if (/^(?:keep|leave|preserve)\b/i.test(text) && KEEP_HEADLINE.test(text)) return null;
   text = text.replace(/^(["“”'])(.*)\1$/, "$2").trim();
   text = text.replace(/[.\s]+$/, "").trim();
   if (/^(please|now|today)$/i.test(text)) return null;
@@ -95,13 +107,15 @@ export function extractExactHeroHeadline(text: string): string | null {
   ) {
     return null;
   }
+  // A keep/leave instruction names no new headline, quoted or not.
+  if (KEEP_HEADLINE.test(message)) return null;
   const quoted = message.match(
     new RegExp(
       `${HEADLINE_NOUN}\\b[^"\u201c]{0,60}?\\bexactly\\b\\s*:?\\s*["\u201c]([^"\u201d]{3,160})["\u201d]`,
       "i",
     ),
   );
-  if (quoted) return cleanRequestedText(quoted[1]);
+  if (quoted) return cleanRequestedText(quoted[1], true);
   const unquoted = message.match(
     new RegExp(
       `${HEADLINE_NOUN}\\b[^.]{0,60}?\\bexactly\\b\\s*:?\\s*([^."\u201c]{3,160})`,
@@ -150,7 +164,7 @@ export function extractHeadlineEditRequest(userMessage: string): string | null {
       "i",
     ),
   );
-  if (quoted) return cleanRequestedText(quoted[1]);
+  if (quoted) return cleanRequestedText(quoted[1], true);
   // "headline: X" / "headline to X" running to the end of the message.
   const tailed = message.match(
     new RegExp(`${HEADLINE_NOUN}\\b[^.]{0,40}?(?:\\bto\\b|:)\\s*:?\\s*([^"“]{3,160})$`, "i"),
