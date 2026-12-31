@@ -36,6 +36,18 @@ export async function register() {
     } catch (e) {
       console.error("[instrumentation] Stale-run sweeper failed to start:", e);
     }
+
+    // Expired billing-hold sweep: expire_stale_reservations() existed in
+    // the B2 migration with no caller, so never-settled holds stayed
+    // 'reserved' forever. Bookkeeping only — moves no money.
+    try {
+      const { startReservationSweeper } = await import(
+        "./lib/billing-reservation-sweep"
+      );
+      startReservationSweeper();
+    } catch (e) {
+      console.error("[instrumentation] Reservation sweeper failed to start:", e);
+    }
   }
 
   if (process.env.NEXT_RUNTIME === "edge") {
