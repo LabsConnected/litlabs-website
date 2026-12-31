@@ -143,6 +143,69 @@ describe("extractExpectedLiteral", () => {
     ).toBe("Welcome to our bakery with fresh bread daily");
   });
 
+  // Pilot 2026-12-31: the edit landed, but the verifier demanded the
+  // whole instruction — "exactly: Edited pilot headline …. Keep
+  // everything else the same. Do not publish" — as the literal, so a
+  // correct edit closed Failed. The "exactly:" marker and trailing
+  // instruction sentences are request framing, never literal text.
+  it("strips 'exactly:' and trailing instruction sentences from an unquoted tail (pilot shape)", () => {
+    expect(
+      extractExpectedLiteral(
+        "Change hero headline to exactly: Edited pilot headline 20261231065931. Keep everything else the same. Do not publish",
+      ),
+    ).toBe("Edited pilot headline 20261231065931");
+    expect(
+      extractExpectedLiteral(
+        "Change the headline to exactly: Fresh bread daily. Do not publish.",
+      ),
+    ).toBe("Fresh bread daily");
+    expect(
+      extractExpectedLiteral(
+        "Update the tagline to exactly Fresh bread daily. Keep the rest of the site unchanged.",
+      ),
+    ).toBe("Fresh bread daily");
+  });
+
+  it("cuts trailing instruction sentences even without 'exactly:'", () => {
+    expect(
+      extractExpectedLiteral(
+        "Change the headline to Fresh bread daily. Keep everything else the same. Do not publish",
+      ),
+    ).toBe("Fresh bread daily");
+    expect(
+      extractExpectedLiteral("Change the headline to Fresh bread daily. Don't publish yet"),
+    ).toBe("Fresh bread daily");
+    expect(
+      extractExpectedLiteral(
+        "Change the headline to Fresh bread daily, and do not publish",
+      ),
+    ).toBe("Fresh bread daily");
+  });
+
+  it("keeps periods inside a QUOTED exact literal, ignoring trailing instructions", () => {
+    expect(
+      extractExpectedLiteral(
+        'Change hero headline to exactly: "Fresh bread. Baked every morning." Keep everything else the same. Do not publish',
+      ),
+    ).toBe("Fresh bread. Baked every morning");
+    expect(
+      extractExpectedLiteral(
+        "Change hero headline to exactly: 'Fresh bread. Baked daily.' Do not publish",
+      ),
+    ).toBe("Fresh bread. Baked daily");
+    expect(
+      extractExpectedLiteral(
+        "Change hero headline to exactly: \u201cFresh bread. Baked daily.\u201d Do not publish",
+      ),
+    ).toBe("Fresh bread. Baked daily");
+  });
+
+  it("does not truncate a multi-sentence unquoted literal with no instruction sentence", () => {
+    expect(
+      extractExpectedLiteral("Update the footer text to Fresh bread daily. Baked on site"),
+    ).toBe("Fresh bread daily. Baked on site");
+  });
+
   it("keeps round-1 source rules when the quoted SOURCE contains ' to '", () => {
     // The quoted span is the text being replaced; with an unquoted
     // replacement the check stays off (round-1 rule), and with a
