@@ -385,11 +385,12 @@ describe("ApprovalCard — request details: WHAT is being approved (approve-in-c
     );
     const row = screen.getByTestId("approval-request-sections");
     // Same content the #1305 sections row carries — footer excluded.
+    expect(row.textContent).toContain("planned sections:");
     expect(row.textContent).toContain("Services · Happy guests · Book a visit");
     expect(row.className).toContain("text-[12px]");
     expect(row.className).not.toContain("rounded-full");
     expect(row.className).not.toContain("font-bold");
-    const chip = screen.getByText(/planned theme: dark/);
+    const chip = screen.getByText(/theme: dark/);
     expect(chip.className).toContain("rounded-full");
     expect(chip.className).toContain("text-[11px]");
     expect(chip.className).toContain("font-semibold");
