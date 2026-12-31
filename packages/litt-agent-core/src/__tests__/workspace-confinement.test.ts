@@ -806,6 +806,13 @@ describe("Option values are not path operands", () => {
         workspaceRoot: ws,
       });
       assert.equal(fileOperand.data.code, "PATH_ARG_ESCAPE");
+      // A POSIX absolute operand is a path, not a DOS option token —
+      // only single-letter `/X[:value]` shapes are options.
+      const posixOperand = await runCommandSecure(shell, "findstr", ["needle", "/etc/passwd"], {
+        cwd: ws,
+        workspaceRoot: ws,
+      });
+      assert.equal(posixOperand.data.code, "PATH_ARG_ESCAPE");
       // dir /B stays inside when the operand does.
       const dirOk = await runCommandSecure(shell, "dir", ["/B", "."], {
         cwd: ws,

@@ -201,8 +201,9 @@ describe("Agent loop evidence discipline", () => {
     const branch = execFileSync("git", ["branch", "--show-current"], {
       cwd: process.cwd(), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"],
     }).trim();
-    const data = result.toolCalls[0].result.data as { branch?: string };
-    assert.equal(data.branch, branch);
+    const data = result.toolCalls[0].result.data as { branch?: string | null };
+    // Detached HEAD (CI PR checkout): --show-current is empty, branch null.
+    assert.equal(data.branch, branch || null);
     assert.equal(result.termination, "complete");
   });
 

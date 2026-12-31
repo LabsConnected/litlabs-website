@@ -1704,16 +1704,23 @@ function wordPathOperands(args: string[], ospec: OperandSpec): string[] {
 }
 
 /**
- * dos grammar: `/X` option tokens (findstr, dir, more). A leading "/" is
- * an option prefix — never a filesystem root — so it is never collected.
+ * dos grammar: `/X` option tokens (findstr, dir, more). Only a token
+ * shaped like a DOS option is an option: a single letter (optionally
+ * with an attached `:value`), `/?`, findstr's `/OFF[LINE]`, or more's
+ * `/Tn` / `/+n`. Any other `/...` token is a path operand — treating
+ * every leading-"/" token as a flag let a POSIX absolute operand
+ * (`findstr needle /tmp/outside/list.txt`) escape confinement entirely
+ * on non-Windows hosts, where operands are `/`-rooted.
  * `/X:value` forms are checked when the flag names a path-bearing option
  * (findstr /G list-file, /F file-list, /D dirlist).
  */
+const DOS_OPTION_TOKEN = /^\/(?:\?|-?[A-Za-z](?::.*)?|OFF(?:LINE)?|T\d+|\+\d+)$/i;
+
 function dosPathOperands(args: string[], ospec: OperandSpec): string[] {
   const operands: string[] = [];
   let seenFirst = false;
   for (const arg of args) {
-    if (arg.length > 1 && arg.startsWith("/")) {
+    if (DOS_OPTION_TOKEN.test(arg)) {
       const colon = arg.indexOf(":");
       if (colon > 0 && ospec.dosPathFlags?.has(arg.slice(0, colon).toUpperCase())) {
         operands.push(arg.slice(colon + 1));

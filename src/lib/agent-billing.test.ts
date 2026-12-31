@@ -108,6 +108,31 @@ describe("agent billing settlement", () => {
     expect(db.reconciliations).toHaveLength(0);
   });
 
+  it("caps the charge at the hold when the measured cost is higher", async () => {
+    db.rpc.mockResolvedValue({ data: [{ success: true, settled_amount: 2, released_amount: 0, reason: "settled" }], error: null });
+
+    const result = await settleRun("run-12345678", completed, 2, "reservation-123");
+
+    expect(db.rpc).toHaveBeenCalledWith("settle_bits", expect.objectContaining({ p_actual_amount: 2 }));
+    expect(result).toMatchObject({ ok: true, billingStatus: "confirmed", creditsCharged: 2, creditsRefunded: 0 });
+    expect(db.runUpdates.at(-1)).toMatchObject({ status: "completed", output: { credits_charged: 2, credits_uncollected: 1 } });
+    expect(db.reconciliations).toHaveLength(0);
+  });
+
+  it.each([
+    ["settle_bits", completed, { success: true, settled_amount: 3, released_amount: 2, reason: "settled" }],
+    ["release_bits", { ...completed, status: "failed" as const }, { success: true, released_amount: 5, reason: "released" }],
+  ])("retries %s once after a transport failure", async (name, run, row) => {
+    db.rpc.mockRejectedValueOnce(new Error("connection reset")).mockResolvedValueOnce({ data: [row], error: null });
+
+    const result = await settleRun("run-12345678", run, 5, "reservation-123");
+
+    expect(db.rpc.mock.calls.map((c) => c[0])).toEqual([name, name]);
+    expect(db.rpc.mock.calls[0]).toEqual(db.rpc.mock.calls[1]);
+    expect(result).toMatchObject({ ok: true, billingStatus: "confirmed" });
+    expect(db.reconciliations).toHaveLength(0);
+  });
+
   it("repeated settlement uses the same run key and original confirmed totals", async () => {
     db.rpc
       .mockResolvedValueOnce({ data: [{ success: true, settled_amount: 3, released_amount: 2, reason: "settled" }], error: null })

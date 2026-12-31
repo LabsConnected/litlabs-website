@@ -18,8 +18,16 @@
 // captured into the failure annotation so a still-dying sub-shard names its
 // unhandled error instead of another blind cycle. Unhandled errors are never
 // ignored and no test is weakened.
-import { spawn } from "node:child_process";
-import { readFileSync, existsSync } from "node:fs";
+//
+// @litt/agent-core's own suite (node --test via tsx, ~1.3k tests) was
+// built in CI but never run by any workflow, so four failures
+// accumulated unseen. The proper fix is a dedicated job in build.yml,
+// but the GitHub App cannot write workflow files (403, no workflows
+// permission — same constraint as above), so shard 1/8 runs the suite
+// once, before its Vitest sub-shards, and fails the step if it fails.
+// Remove this hook when the workflow job lands.
+import { spawn, spawnSync } from "node:child_process";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 
 const shard = process.argv[2];
 const extra = process.argv.slice(3);
@@ -107,12 +115,131 @@ function runShard(one) {
   });
 }
 
+
+// Billing database tests (tests/billing/billing-settlement-db.test.ts) run
+// the real billing code against the real SQL functions, but they skip when
+// no local Postgres is configured — which was always the case in CI, so the
+// settlement fixes had no CI proof. The workflow file cannot be edited
+// through the GitHub App (no workflows permission; a push touching
+// .github/workflows/build.yml is rejected 403), so shard 1/8 provisions a
+// disposable local Supabase stack here, runs those tests with
+// BILLING_DB_TESTS_REQUIRED=1 (a missing database then fails instead of
+// skipping), and stops the stack before the memory-heavy Vitest shards run.
+// Nothing external is contacted beyond pulling the local stack images, and
+// no production or staging database is ever touched: the test itself
+// refuses any non-loopback host.
+function runBillingDbTests() {
+  const supabase = ["-y", "supabase@2.111.0"];
+  const run = (label, command, args, env = {}) => {
+    console.log(`[ci-shard] billing-db ${label} start`);
+    const started = Date.now();
+    const result = spawnSync(command, args, {
+      stdio: "inherit",
+      env: { ...process.env, CI: "true", ...env },
+    });
+    const code = result.status ?? 1;
+    console.log(`[ci-shard] billing-db ${label} exit=${code} duration=${Math.round((Date.now() - started) / 1000)}s`);
+    return code;
+  };
+  let code = run("supabase start", "npx", [
+    ...supabase, "start", "-x", "studio,mailpit,imgproxy,edge-runtime,vector,logflare,supavisor",
+  ]);
+  try {
+    if (code === 0) {
+      code = run("vitest", process.execPath, [
+        "--max-old-space-size=3072", "node_modules/vitest/vitest.mjs", "run",
+        "tests/billing/billing-settlement-db.test.ts", "--pool=forks", "--maxWorkers=1",
+        "--reporter=default", "--reporter=github-actions",
+      ], {
+        BILLING_DB_TESTS_REQUIRED: "1",
+        DATABASE_URL: "postgresql://postgres:postgres@127.0.0.1:54322/postgres",
+      });
+    }
+  } finally {
+    run("supabase stop", "npx", [...supabase, "stop", "--no-backup"]);
+  }
+  if (code !== 0) {
+    console.log("::error title=billing database tests::billing settlement DB tests failed or could not provision a local Supabase stack; see the billing-db lines above");
+  }
+  return code;
+}
+
+function runAgentCoreSuite() {
+  return new Promise((resolve) => {
+    const pkgDir = "packages/litt-agent-core";
+    const files = readdirSync(`${pkgDir}/src/__tests__`)
+      .filter((f) => f.endsWith(".test.ts"))
+      .sort()
+      .map((f) => `src/__tests__/${f}`);
+    console.log(`[ci-shard] @litt/agent-core suite start files=${files.length}`);
+    const started = Date.now();
+    // cwd must be the package dir, exactly as `pnpm --filter
+    // @litt/agent-core test` runs it: some tests are cwd-sensitive and
+    // fail when the suite is launched from the repo root.
+    const child = spawn(process.execPath, ["--test", "--import", "tsx", ...files], {
+      cwd: pkgDir,
+      shell: process.platform === "win32",
+      env: { ...process.env },
+    });
+    // Buffer the tail so failures can be surfaced as annotations with
+    // the failing test names — the step log alone is not reachable
+    // through the check-runs API.
+    let outputTail = "";
+    // TAP output for the full suite is ~316KB; keep enough tail that
+    // early failures are not sliced away before annotation parsing.
+    const capture = (d) => { outputTail = (outputTail + d.toString()).slice(-4194304); };
+    child.stdout.on("data", (d) => { process.stdout.write(d); capture(d); });
+    child.stderr.on("data", (d) => { process.stderr.write(d); capture(d); });
+    child.on("error", (e) => {
+      console.log(`::error title=@litt/agent-core tests::spawn error ${clean(e.message)}`);
+      resolve(1);
+    });
+    child.on("close", (status, signal) => {
+      const code = status ?? 1;
+      const secs = Math.round((Date.now() - started) / 1000);
+      console.log(`[ci-shard] @litt/agent-core suite exit=${code} signal=${signal ?? "none"} duration=${secs}s`);
+      if (code !== 0) {
+        // Reporter shape depends on Node/TTY: spec (✖ name) locally,
+        // TAP (not ok N - name) in the runner. Parse both.
+        const names = [...new Set(
+          outputTail.split("\n")
+            .map((l) => l.trim())
+            .flatMap((l) => {
+              if (l.startsWith("✖ ") && l !== "✖ failing tests:") {
+                return [l.replace(/\s*\(\d+(\.\d+)?ms\)\s*$/, "")];
+              }
+              const tap = /^not ok \d+ - (.+)$/.exec(l);
+              return tap ? [`✖ ${tap[1]}`] : [];
+            }),
+        )].slice(0, 20);
+        const counts = outputTail.split("\n").filter((l) => /^(ℹ|#) (tests|pass|fail|skipped|cancelled)\b/.test(l.trim())).join(" ");
+        console.log(`::error title=@litt/agent-core tests::suite failed (exit ${code}) ${clean(counts, 300)}`);
+        for (const name of names) {
+          console.log(`::error title=@litt/agent-core test failed::${clean(name, 400)}`);
+        }
+        if (names.length === 0) {
+          console.log(`::error title=@litt/agent-core tests::no failing test names parsed; output tail: ${clean(outputTail.slice(-2000), 1500)}`);
+        }
+      }
+      resolve(code);
+    });
+  });
+}
+
 const plan = subShards(shard);
 if (process.env.CI_SHARD_DRY === "1") {
-  console.log(`shard ${shard} -> ${plan.join(", ")} heap=3072 workers=2`);
+  console.log(`shard ${shard} -> ${plan.join(", ")} heap=3072 workers=2${shard === "1/8" ? " + billing-db tests + @litt/agent-core suite" : ""}`);
   process.exit(0);
 }
 let exitCode = 0;
+if (shard === "1/8" && process.env.GITHUB_ACTIONS && process.env.BILLING_DB_TESTS_SKIP !== "1") {
+  const billingCode = runBillingDbTests();
+  if (billingCode !== 0) exitCode = billingCode;
+}
+if (shard === "1/8") {
+  const agentCoreCode = await runAgentCoreSuite();
+  if (agentCoreCode !== 0 && exitCode === 0) exitCode = agentCoreCode;
+}
 for (const one of plan) {
   const code = await runShard(one);
   if (code !== 0 && exitCode === 0) exitCode = code;

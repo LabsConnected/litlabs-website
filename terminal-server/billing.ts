@@ -28,6 +28,7 @@
  * model provider when `ok` is false.
  */
 
+import { createHash } from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 // ─── Plan entitlement (mirrors src/lib/entitlements.ts) ────────────
@@ -211,6 +212,18 @@ function redact(err: unknown): string {
   return "Billing service unavailable";
 }
 
+/**
+ * Stable primary key for one charge attempt's usage row. debit_credits reports
+ * success for a replay, so the RPC cannot say "already charged"; a repeated
+ * insert colliding on this key can, and it also holds under concurrent retries.
+ * was_debited is part of the key so a failed attempt never hides a later charge.
+ */
+function usageRecordId(clerkId: string, callId: string, wasDebited: boolean): string {
+  const hex = createHash("sha256").update(JSON.stringify([clerkId, callId, wasDebited])).digest("hex");
+  // Version 8 (custom) UUID layout.
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
 class SupabaseBillingClient implements BillingClient {
   constructor(private readonly client: SupabaseClient) {}
 
@@ -351,21 +364,15 @@ class SupabaseBillingClient implements BillingClient {
       const success = Boolean((row as { success?: boolean } | undefined)?.success);
       const remaining = Number((row as { remaining?: number } | undefined)?.remaining ?? 0);
 
-      // `debit_credits` is idempotent on p_idempotency_key: a retried
-      // completion for the SAME runId returns success without a second
-      // debit. We cannot distinguish "replay" from "first debit" purely
-      // from the RPC's return shape, so we treat a successful debit as
-      // authoritative and rely on the RPC (not this code) to guarantee
-      // exactly-once ledger effect. The `llm_usage_records` insert below
-      // additionally uses call_id = runId, so a replayed record recording
-      // call is also idempotent-observable (same call_id, no duplicate
-      // ledger effect even if this function runs twice).
-      await this.insertUsageRow(input, costBits, remaining, success);
+      // `debit_credits` is idempotent on p_idempotency_key and reports success
+      // for a replay, so the RPC result cannot distinguish the two. The usage
+      // row's stable primary key can: a repeat collides instead of duplicating.
+      const replayed = (await this.insertUsageRow(input, costBits, remaining, success)) === "duplicate";
 
       return {
         recorded: true,
         debited: success,
-        replayed: false,
+        replayed,
         balanceAfter: remaining,
         costBits,
       };
@@ -386,9 +393,11 @@ class SupabaseBillingClient implements BillingClient {
     costBits: number,
     balanceAfter: number | null,
     wasDebited: boolean,
-  ): Promise<void> {
+  ): Promise<"recorded" | "duplicate" | "failed"> {
     try {
-      await this.client.from("llm_usage_records").insert({
+      const callId = `cli:${input.runId}`;
+      const { error } = await this.client.from("llm_usage_records").insert({
+        id: usageRecordId(input.identity.clerkId, callId, wasDebited),
         clerk_id: input.identity.clerkId,
         provider: input.provider,
         model: input.model,
@@ -402,15 +411,18 @@ class SupabaseBillingClient implements BillingClient {
         shadow_mode: false,
         was_debited: wasDebited,
         balance_after: balanceAfter,
-        call_id: `cli:${input.runId}`,
+        call_id: callId,
         billing_exempt: input.billingExempt ?? false,
         created_at: new Date().toISOString(),
       });
+      if (!error) return "recorded";
+      return error.code === "23505" ? "duplicate" : "failed";
     } catch {
       // Best-effort — matches src/lib/llm-billing.ts's recordUsage()
       // contract: usage recording must never break the response path.
       // The debit itself (the only thing that moves money) already
       // happened via the idempotent RPC above.
+      return "failed";
     }
   }
 }
