@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import { requireOwnerAccess } from "@/lib/require-owner";
+import { DashboardThemeProvider } from "@/components/dashboard/DashboardThemeProvider";
+import { OwnerShell } from "./_components/OwnerShell";
 
 export const metadata: Metadata = {
   robots: {
@@ -21,5 +23,9 @@ export default async function OwnerLayout({
   children: React.ReactNode;
 }) {
   await requireOwnerAccess();
-  return <>{children}</>;
+  return (
+    <DashboardThemeProvider>
+      <OwnerShell>{children}</OwnerShell>
+    </DashboardThemeProvider>
+  );
 }
