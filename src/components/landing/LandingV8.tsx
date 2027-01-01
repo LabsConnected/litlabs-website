@@ -412,7 +412,12 @@ ${items}
                     style={{ backgroundColor: style.panel, color: style.ink }}
                     className={`overflow-hidden ${styleId === "bold" ? "rounded-[2rem]" : "rounded-xl"}`}
                   >
-                    <nav
+                    {/* Group, not a nav element: this is a mock site inside the
+                        illustrative draft, so it must not add a second
+                        navigation landmark beside the header's primary
+                        navigation (broke Playwright nav strict mode). */}
+                    <div
+                      role="group"
                       className="flex flex-wrap gap-1 border-b border-black/10 px-4 py-2 text-sm font-bold"
                       aria-label="Draft site links"
                     >
@@ -431,7 +436,7 @@ ${items}
                           {label}
                         </a>
                       ))}
-                    </nav>
+                    </div>
                     <section id="draft-home" style={sectionStyle} className={`flex flex-col px-5 py-6 ${style.align}`}>
                       <div className="relative aspect-[16/8] w-full overflow-hidden rounded-2xl">
                         <Image

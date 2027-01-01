@@ -66,6 +66,20 @@ describe("Landing V8 settled direction", () => {
     expect(source).toContain("min-h-[44px]");
   });
 
+  it("does not add a second navigation landmark for the mock draft", () => {
+    // Regression (PR #1404 CI, 2027-01-01): the draft preview used
+    // <nav aria-label="Draft site links">, so the homepage had two <nav>
+    // landmarks and Playwright's page.locator("nav") in
+    // tests/playwright/navigation.spec.ts failed strict mode. The draft
+    // is an illustrative mock site; its links are a labelled group.
+    // The only <nav> left in this file is inside the downloaded
+    // standalone draft HTML, where it is that document's sole nav.
+    expect(source).toContain('role="group"');
+    expect(source).toContain('aria-label="Draft site links"');
+    expect(source.split("<nav").length - 1).toBe(1);
+    expect(source).toContain("<nav>\n    <a href=\"#draft-home\">");
+  });
+
   it("uses the plain FAQ wording", () => {
     expect(source).toContain("Do I need code?");
     expect(source).toContain("No. Tell LiTT what you want.");
