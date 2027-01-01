@@ -31,7 +31,15 @@ describe("public landing demo truth", () => {
     expect(homePage).toContain("const SHOW_SAMPLE_SHOWCASE = false;");
     expect(homePage).toContain("{SHOW_SAMPLE_SHOWCASE ? <ShowcaseSection /> : null}");
     expect(homePage).toContain("const SHOWCASE_CATEGORIES");
-    expect(homePage).toContain("Digital Starter");
+    // Website services are proposed-pilot, quote-only: no legacy
+    // Digital Starter / Done-For-You offers and no buy.stripe.com links.
+    expect(homePage).not.toContain("Digital Starter");
+    expect(homePage).not.toContain("Done-For-You");
+    expect(homePage).not.toContain("buy.stripe.com");
+    expect(homePage).toContain("Proposed pilot prices — not live offers yet");
+    expect(homePage).toContain('price: "$100"');
+    expect(homePage).toContain('price: "$200"');
+    expect(homePage).toContain('price: "$29"');
     expect(homePage).toContain("Creator Beta");
     expect(homePage).toContain("(fictional)");
     expect(homePage).toContain("not customer work, customer results, or endorsements");

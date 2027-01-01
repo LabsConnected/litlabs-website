@@ -13,6 +13,10 @@
  *  - Landing plan preselect (?plan=<id>) highlights that card, clears when
  *    the param disappears, and a null useSearchParams() (no Next provider,
  *    as in these tests) renders plain pricing instead of crashing.
+ *  - Website services are the proposed pilot only (Starter $100 one page,
+ *    Business $200 up to 3 pages, Care $29/month), quote-only via mailto:
+ *    no legacy buy.stripe.com checkout links and no legacy $50/$150/$20/$400
+ *    offers anywhere on the page.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, within, waitFor } from "@testing-library/react";
@@ -102,6 +106,39 @@ describe("PricingClient plan cards", () => {
 
     // Regression guard: the 1999-cent plan must not render the rounded "$20".
     expect(screen.queryByText("$20")).toBeNull();
+  });
+
+  it("shows proposed-pilot website services quote-only, with no legacy checkout links", () => {
+    signedOut();
+    const { container } = render(<PricingClient />);
+
+    const services = container.querySelector("#business-services");
+    expect(services).not.toBeNull();
+    const section = within(services as HTMLElement);
+    section.getByText("Starter — $100, one page");
+    section.getByText("Business — $200, up to 3 pages");
+    section.getByText("Care — $29/month");
+    expect(
+      section.getByText(/Proposed pilot prices — not live offers yet/),
+    ).toBeTruthy();
+    expect(section.getByText(/no checkout for these yet/)).toBeTruthy();
+
+    const quoteLinks = section.getAllByRole("link", { name: /Ask for a quote/ });
+    expect(quoteLinks).toHaveLength(3);
+    for (const link of quoteLinks) {
+      const href = link.getAttribute("href") ?? "";
+      expect(href.startsWith("mailto:support@litlabs.net?")).toBe(true);
+      expect(decodeURIComponent(href)).toContain("Quote request:");
+      expect(decodeURIComponent(href)).toContain("not a live offer yet");
+    }
+
+    // Legacy offers and their checkout links are gone from the whole page.
+    const html = container.innerHTML;
+    expect(html).not.toContain("buy.stripe.com");
+    for (const legacy of ["$50", "$150", "$400", "Digital Starter", "Done-For-You"]) {
+      expect(container.textContent).not.toContain(legacy);
+    }
+    expect(section.queryByText(/\$20/)).toBeNull();
   });
 
   it("routes a signed-out Creator Lite click through the pending-plan sign-in flow", () => {
