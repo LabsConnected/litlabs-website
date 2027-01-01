@@ -72,6 +72,24 @@ describe("MarketingHeader nav order", () => {
   });
 });
 
+// Landing V8 staging verify (2027-01-01): the mobile hamburger
+// measured 35.75x35.75px on staging, below the 44px touch-target
+// bar, even though it carried h-11 w-11 — rem-based sizing shrinks
+// with the root font size. Pin explicit px sizing so the target
+// stays at least 44x44px regardless of root font scaling.
+describe("MarketingHeader mobile menu button touch target", () => {
+  it("keeps the hamburger at least 44x44px with explicit px sizing", () => {
+    render(<MarketingHeader />);
+    const button = screen.getByRole("button", { name: "Open menu" });
+    expect(button.className).toContain("h-[44px]");
+    expect(button.className).toContain("min-h-[44px]");
+    expect(button.className).toContain("w-[44px]");
+    expect(button.className).toContain("min-w-[44px]");
+    expect(button.className).not.toMatch(/(^|\s)h-11(\s|$)/);
+    expect(button.className).not.toMatch(/(^|\s)w-11(\s|$)/);
+  });
+});
+
 // Visitor fix (2026-12-17): the header's "Sign in" link is hidden on
 // phones and the mobile menu carried no auth rows, so a signed-out
 // phone visitor could not reach sign-in from the menu at all. The
