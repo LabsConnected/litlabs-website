@@ -80,6 +80,34 @@ describe("Landing V8 settled direction", () => {
     expect(source).toContain("<nav>\n    <a href=\"#draft-home\">");
   });
 
+  it("keeps the Greptile review fixes from PR #1404", () => {
+    // Quote form must never fall back to a GET that puts the visitor's
+    // message in the URL.
+    expect(source).toContain('action="mailto:support@litlabs.net"');
+    expect(source).toContain('method="post"');
+    // Before/after panels stack in one grid cell so the card is as
+    // tall as the taller panel, and the After copy stays readable by
+    // screen readers (no aria-hidden on the panel).
+    expect(source.split("col-start-1 row-start-1").length - 1).toBe(2);
+    expect(source).not.toContain('className="absolute inset-0 bg-[#1e103f]');
+    // Downloaded draft carries the chosen style.
+    expect(source).toContain("const chosen = DRAFT_STYLES[styleId];");
+    expect(source).toContain("${chosen.label} style");
+    // In-draft links scroll only the preview box, not the page.
+    expect(source).toContain("container.scrollTo({ top, behavior: \"smooth\" })");
+    expect(source).not.toContain("scrollIntoView({ behavior: \"smooth\", block: \"start\" })");
+  });
+
+  it("clears the pricing plan highlight when ?plan= goes away", () => {
+    const pricing = readFileSync(
+      join(__dirname, "../../app/(marketing)/pricing/PricingClient.tsx"),
+      "utf-8",
+    );
+    expect(pricing).toContain("useSearchParams");
+    expect(pricing).toContain("onPlan(null)");
+    expect(pricing).toContain("<Suspense fallback={null}>");
+  });
+
   it("uses the plain FAQ wording", () => {
     expect(source).toContain("Do I need code?");
     expect(source).toContain("No. Tell LiTT what you want.");

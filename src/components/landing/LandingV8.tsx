@@ -168,15 +168,24 @@ export default function LandingV8() {
   };
 
   const downloadDraft = () => {
+    const chosen = DRAFT_STYLES[styleId];
     const headline = escapeHtml(draftHeadline(draftPrompt));
     const items = draftServices(draftPrompt)
       .map((item) => `      <li>${escapeHtml(item)}</li>`)
       .join("\n");
     const html = `<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>${headline} — LiTT draft</title></head>
+<head><meta charset="utf-8"><title>${headline} — LiTT draft</title>
+<style>
+  body { background: ${chosen.bg}; color: ${chosen.ink}; font-family: system-ui, sans-serif; margin: 0; padding: 24px; }
+  main { background: ${chosen.panel}; border-radius: ${styleId === "bold" ? "32px" : "16px"}; padding: 24px; text-align: ${styleId === "bold" ? "center" : "left"}; }
+  a { color: ${chosen.accent}; font-weight: 700; }
+  p { color: ${chosen.muted}; }
+  h1, h2 { color: ${chosen.ink}; }
+</style></head>
 <body>
-  <p><em>Illustrative demo draft made on litlabs.net. Sample words only — not a live site.</em></p>
+<main>
+  <p><em>Illustrative demo draft made on litlabs.net (${chosen.label} style). Sample words only — not a live site.</em></p>
   <nav>
     <a href="#draft-home">Home</a> · <a href="#draft-services">Services</a> ·
     <a href="#draft-contact">Contact</a>
@@ -188,6 +197,7 @@ ${items}
   </ul></section>
   <section id="draft-contact"><h2>Talk to us</h2>
   <p>Add your phone and email here.</p></section>
+</main>
 </body>
 </html>
 `;
@@ -202,9 +212,16 @@ ${items}
   /** In-draft links stay inside the draft. They never leave this page. */
   const jumpInDraft = (event: React.MouseEvent<HTMLAnchorElement>, id: string) => {
     event.preventDefault();
-    previewRef.current
-      ?.querySelector(`#${id}`)
-      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const container = previewRef.current;
+    const target = container?.querySelector<HTMLElement>(`#${id}`);
+    if (!container || !target) return;
+    // Scroll only the preview box. scrollIntoView would also scroll
+    // every scrollable ancestor, moving the whole landing page.
+    const top =
+      target.getBoundingClientRect().top -
+      container.getBoundingClientRect().top +
+      container.scrollTop;
+    container.scrollTo({ top, behavior: "smooth" });
   };
 
   const style = DRAFT_STYLES[styleId];
@@ -596,17 +613,16 @@ ${items}
           <p className={kicker}>Before and after</p>
           <h2 className={h2}>From plain words to a real page.</h2>
           <p className={lead}>Move the slider. This is an illustrative demo, not a customer site.</p>
-          <div className="relative mt-10 overflow-hidden rounded-3xl border border-white/15">
-            <div className="bg-zinc-100 p-6 text-zinc-700 sm:p-10">
+          <div className="mt-10 grid overflow-hidden rounded-3xl border border-white/15">
+            <div className="col-start-1 row-start-1 bg-zinc-100 p-6 text-zinc-700 sm:p-10">
               <p className="text-xs font-black uppercase tracking-[0.18em]">Before</p>
               <p className="mt-3 max-w-md text-lg">
                 “We fix roofs. Call us sometime. We are in Michigan.”
               </p>
             </div>
             <div
-              className="absolute inset-0 bg-[#1e103f] p-6 sm:p-10"
+              className="col-start-1 row-start-1 bg-[#1e103f] p-6 sm:p-10"
               style={{ clipPath: `inset(0 ${100 - compare}% 0 0)` }}
-              aria-hidden
             >
               <p className="text-xs font-black uppercase tracking-[0.18em] text-[#b6ff4a]">After</p>
               <p className="mt-3 max-w-md text-2xl font-black leading-tight sm:text-3xl">
@@ -627,6 +643,7 @@ ${items}
             max={100}
             value={compare}
             onChange={(event) => setCompare(Number(event.target.value))}
+            aria-valuetext={`${compare}% of the after example shown`}
             className="mt-2 min-h-[44px] w-full accent-[#b6ff4a]"
           />
         </div>
@@ -696,6 +713,9 @@ ${items}
             to support@litlabs.net. Nothing is sent until you tap send in your email app.
           </p>
           <form
+            action="mailto:support@litlabs.net"
+            method="post"
+            encType="text/plain"
             className="mt-8 grid max-w-2xl gap-4"
             onSubmit={(event) => {
               event.preventDefault();
@@ -715,6 +735,7 @@ ${items}
               </label>
               <select
                 id="landing-v8-package"
+                name="package"
                 value={quotePackage}
                 onChange={(event) => setQuotePackage(event.target.value)}
                 className="mt-2 min-h-[44px] w-full rounded-2xl border border-white/20 bg-black/40 px-4 py-3 text-base text-white focus-visible:outline-2 focus-visible:outline-[#b6ff4a]"

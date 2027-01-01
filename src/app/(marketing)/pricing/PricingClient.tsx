@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useCallback, useEffect, useRef } from "react";
+import { useState, useCallback, useEffect, useRef, Suspense } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import SmartLink from "@/components/marketing/SmartLink";
 import styles from "./pricing.module.css";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
@@ -271,22 +272,34 @@ function PlanCard({
   );
 }
 
+/**
+ * Landing plan CTAs arrive as /pricing?plan=<id>. Highlight that card
+ * and bring it into view; checkout still starts only on its button.
+ * Isolated in its own Suspense boundary so useSearchParams does not
+ * force the whole pricing page into client rendering, and so the
+ * highlight clears when the visitor navigates back to plain /pricing
+ * (the effect reruns when the plan param changes or disappears).
+ */
+function PlanPreselector({ onPlan }: { onPlan: (plan: PlanId | null) => void }) {
+  const requested = useSearchParams().get("plan");
+  useEffect(() => {
+    if (requested && requested in PLANS && PLANS[requested as PlanId].enabled) {
+      onPlan(requested as PlanId);
+      document
+        .querySelector(`[data-plan-id="${requested}"]`)
+        ?.scrollIntoView({ block: "center" });
+    } else {
+      onPlan(null);
+    }
+  }, [requested, onPlan]);
+  return null;
+}
+
 export default function PricingClient() {
   const { isSignedIn } = useClerkAuth();
   const [loading, setLoading] = useState<PlanId | null>(null);
   const [preselectedPlan, setPreselectedPlan] = useState<PlanId | null>(null);
 
-  // Landing plan CTAs arrive as /pricing?plan=<id>. Highlight that card
-  // and bring it into view; checkout still starts only on its button.
-  useEffect(() => {
-    const requested = new URLSearchParams(window.location.search).get("plan");
-    if (requested && requested in PLANS && PLANS[requested as PlanId].enabled) {
-      setPreselectedPlan(requested as PlanId);
-      document
-        .querySelector(`[data-plan-id="${requested}"]`)
-        ?.scrollIntoView({ block: "center" });
-    }
-  }, []);
   const [error, setError] = useState<string | null>(null);
   // Guards the post-sign-in checkout resume so it fires at most once
   // (StrictMode double-effects, re-renders, repeat visits).
@@ -354,6 +367,9 @@ export default function PricingClient() {
 
   return (
     <main className={styles.page}>
+      <Suspense fallback={null}>
+        <PlanPreselector onPlan={setPreselectedPlan} />
+      </Suspense>
       <div className={styles.wallpaper} aria-hidden="true">
         <div className={styles.grid} />
         <div className={styles.orbOne} />
