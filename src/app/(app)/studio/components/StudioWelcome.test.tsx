@@ -4,7 +4,7 @@ import "@testing-library/jest-dom";
 import StudioWelcome from "./StudioWelcome";
 import { useWelcomeOrbMounted } from "@/features/voice/lib/orb-element-claim";
 
-// jsdom has no ResizeObserver; the orb element constructs one.
+// jsdom has no ResizeObserver; voice surfaces may construct one.
 class ResizeObserverStub {
   observe() {}
   unobserve() {}
@@ -33,16 +33,18 @@ describe("StudioWelcome — layout order §4 (Larry, 2026-12-18)", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, json: async () => null }));
   });
 
-  it("greets by preferred name, asks the settled question, and carries ONE orb", () => {
+  it("greets by preferred name, asks the settled question, and carries ONE roots waveform, no orb", () => {
     render(<StudioWelcome onQuickAction={vi.fn()} onJustChat={vi.fn()} />);
     expect(screen.getByText("What do you want to create?")).toBeTruthy();
     expect(screen.getByText(/Hi, Larry/)).toBeTruthy();
     // Hero chips: two-column grid (prototype, 2026-12-29).
     expect(screen.getByTestId("studio-welcome-hero-chips").className).toContain("grid-cols-2");
-    expect(document.querySelectorAll("litt-voice-orb")).toHaveLength(1);
+    // Larry 2026-12-31: roots waveform replaces the orb everywhere.
+    expect(screen.getAllByTestId("voice-roots-waveform")).toHaveLength(1);
+    expect(document.querySelectorAll("litt-voice-orb")).toHaveLength(0);
   });
 
-  it("claims the page's one orb element while mounted and releases it on unmount", () => {
+  it("claims the page's one voice surface while mounted and releases it on unmount", () => {
     const { unmount } = render(
       <>
         <StudioWelcome onQuickAction={vi.fn()} onJustChat={vi.fn()} />

@@ -3,35 +3,25 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import "@testing-library/jest-dom";
 
 /**
- * Single-orb guarantee (double-orb defect, Larry 2026-12-18, live on
- * 22c74aa5: TWO orb elements on screen at once — one orange, one
- * green — "there's double somehow").
+ * Single voice surface guarantee. Originally the double-orb defect
+ * (Larry 2026-12-18: TWO orb elements on screen at once): surface
+ * visibility lived in per-composer useState while the composer tree
+ * is threaded through several host surfaces, so two mounted
+ * composers could each show a surface. The shared orb-surface store
+ * (one page-wide value + render ownership: only the first mounted
+ * composer renders the surface) fixed that.
  *
- * Root cause: the orb's visibility lived in useState flags local to
- * each CommandComposer instance (orbUiOpen / orbHidden), and the
- * composer tree is threaded through several host surfaces (hybrid
- * shell chat column, entry skeleton, classic LiTTPanel, mobile
- * sheet). Nothing page-wide enforced "exactly one orb surface": two
- * mounted composer instances could each show an orb surface — the
- * full panel in one, the floating mini orb in the other — in
- * different session states and colors.
- *
- * The fix moves the surface into the shared orb-surface store: one
- * page-wide value (closed | panel | mini) plus render ownership —
- * only the first mounted composer renders the orb.
- *
- * Speaking button 2+4 (Larry, 2026-12-19) extends the invariant:
- * the owner composer's orb BUTTON now carries the real honeycomb
- * orb element while the surface is closed. Exactly one
- * <litt-voice-orb> exists at EVERY step — closed (the button orb),
- * open (the panel orb, button fallen back to its glyph), hidden
- * (the in-flow mini orb), and after End (the button orb again).
- * This test mounts the relevant surfaces TOGETHER (two composer
- * instances, the exact configuration the defect needs) and asserts
- * the count never leaves 1.
+ * Larry 2026-12-31 replaced the orb/panel/mini with the roots
+ * voice bar: NO <litt-voice-orb> ever, no popup, no mini. The
+ * invariant carries over: exactly ONE roots waveform at every step
+ * — closed (the owner composer's button), open (the one VoiceBar,
+ * button fallen back to its glyph), toggled from the second
+ * composer, and after End (the button waveform again). This test
+ * mounts two composer instances together, the exact configuration
+ * the original defect needed. (Filename kept from the orb era.)
  */
 
-// jsdom has no ResizeObserver; the orb element constructs one.
+// jsdom has no ResizeObserver; voice surfaces may construct one.
 class ResizeObserverStub {
   observe() {}
   unobserve() {}
@@ -102,72 +92,87 @@ function renderTwoComposers() {
 }
 
 const orbElements = () => document.querySelectorAll("litt-voice-orb");
+const waveforms = () => screen.queryAllByTestId("voice-roots-waveform");
+const barButtons = () => screen.getAllByTestId("composer-voice-bar-button");
 
-describe("CommandComposer — exactly one voice orb, ever", () => {
+describe("CommandComposer — exactly one voice bar surface, ever, and no orb", () => {
   beforeEach(() => {
     voice.voiceState = "idle";
     voice.conversationMode = false;
     resetOrbSurface();
   });
 
-  it("closed: the owner composer's button carries the ONE orb; the other composer renders none", () => {
+  it("closed: the owner composer's button carries the ONE roots waveform; the other renders none", () => {
     renderTwoComposers();
-    expect(orbElements()).toHaveLength(1);
-    // The orb lives inside the first (owner) composer's orb button.
-    const buttons = screen.getAllByTestId("composer-voice-orb");
-    expect(buttons[0].querySelector("litt-voice-orb")).not.toBeNull();
-    expect(buttons[1].querySelector("litt-voice-orb")).toBeNull();
+    expect(orbElements()).toHaveLength(0);
+    expect(waveforms()).toHaveLength(1);
+    expect(screen.queryByTestId("voice-bar")).not.toBeInTheDocument();
+    const buttons = barButtons();
+    expect(buttons[0].querySelector('[data-testid="voice-roots-waveform"]')).not.toBeNull();
+    expect(buttons[1].querySelector('[data-testid="voice-roots-waveform"]')).toBeNull();
   });
 
-  it("open: ONE panel and ONE orb element — the button falls back to its glyph", () => {
+  it("open: ONE voice bar and ONE waveform — the button falls back to its glyph", () => {
     renderTwoComposers();
-    fireEvent.click(screen.getAllByTestId("composer-voice-orb")[0]);
+    fireEvent.click(barButtons()[0]);
 
-    expect(screen.getAllByTestId("voice-orb-panel")).toHaveLength(1);
-    expect(screen.queryByTestId("voice-mini-orb")).not.toBeInTheDocument();
-    expect(orbElements()).toHaveLength(1);
-    const buttons = screen.getAllByTestId("composer-voice-orb");
-    expect(buttons[0].querySelector("litt-voice-orb")).toBeNull();
-  });
-
-  it("hide collapses to ONE in-flow mini orb — the panel and mini never coexist", () => {
-    renderTwoComposers();
-    fireEvent.click(screen.getAllByTestId("composer-voice-orb")[0]);
-    expect(orbElements()).toHaveLength(1);
-
-    fireEvent.click(screen.getByTestId("voice-orb-hide"));
-
+    expect(screen.getAllByTestId("voice-bar")).toHaveLength(1);
     expect(screen.queryByTestId("voice-orb-panel")).not.toBeInTheDocument();
-    expect(screen.getAllByTestId("voice-mini-orb")).toHaveLength(1);
-    expect(orbElements()).toHaveLength(1);
+    expect(screen.queryByTestId("voice-mini-orb")).not.toBeInTheDocument();
+    expect(orbElements()).toHaveLength(0);
+    expect(waveforms()).toHaveLength(1);
+    // The one waveform is in the bar, not in either composer button.
+    expect(screen.getByTestId("voice-bar").querySelector('[data-testid="voice-roots-waveform"]')).not.toBeNull();
+    for (const button of barButtons()) {
+      expect(button.querySelector('[data-testid="voice-roots-waveform"]')).toBeNull();
+    }
+    // One Mute, one End.
+    expect(screen.getAllByTestId("voice-bar-mute")).toHaveLength(1);
+    expect(screen.getAllByTestId("voice-bar-end")).toHaveLength(1);
+  });
+
+  it("toggling the composer button collapses the bar — no mini orb, no panel", () => {
+    renderTwoComposers();
+    fireEvent.click(barButtons()[0]);
+    expect(screen.getAllByTestId("voice-bar")).toHaveLength(1);
+
+    fireEvent.click(barButtons()[0]);
+
+    expect(screen.queryByTestId("voice-bar")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("voice-mini-orb")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("voice-mini-bar")).not.toBeInTheDocument();
+    expect(orbElements()).toHaveLength(0);
+    expect(waveforms()).toHaveLength(1);
+    expect(barButtons()[0].querySelector('[data-testid="voice-roots-waveform"]')).not.toBeNull();
   });
 
   it("toggling from the SECOND composer still yields one surface (shared store, single owner)", () => {
     renderTwoComposers();
-    fireEvent.click(screen.getAllByTestId("composer-voice-orb")[0]);
-    fireEvent.click(screen.getByTestId("voice-orb-hide"));
-    expect(screen.getAllByTestId("voice-mini-orb")).toHaveLength(1);
+    // Open from the second composer: the one bar renders (by the owner).
+    fireEvent.click(barButtons()[1]);
+    expect(screen.getAllByTestId("voice-bar")).toHaveLength(1);
+    expect(waveforms()).toHaveLength(1);
+    expect(orbElements()).toHaveLength(0);
 
-    // The other composer's orb button restores the panel — through
-    // the shared surface, rendered by the one owner.
-    fireEvent.click(screen.getAllByTestId("composer-voice-orb")[1]);
-
-    expect(screen.queryByTestId("voice-mini-orb")).not.toBeInTheDocument();
-    expect(screen.getAllByTestId("voice-orb-panel")).toHaveLength(1);
-    expect(orbElements()).toHaveLength(1);
+    // Close from the second composer: still one shared surface.
+    fireEvent.click(barButtons()[1]);
+    expect(screen.queryByTestId("voice-bar")).not.toBeInTheDocument();
+    expect(waveforms()).toHaveLength(1);
+    expect(barButtons()[0].querySelector('[data-testid="voice-roots-waveform"]')).not.toBeNull();
+    expect(barButtons()[1].querySelector('[data-testid="voice-roots-waveform"]')).toBeNull();
   });
 
-  it("ending the session returns to the ONE button orb — never zero, never two", () => {
+  it("ending the session returns to the ONE button waveform — never zero, never two", () => {
     renderTwoComposers();
-    fireEvent.click(screen.getAllByTestId("composer-voice-orb")[0]);
-    expect(orbElements()).toHaveLength(1);
+    fireEvent.click(barButtons()[0]);
+    expect(screen.getAllByTestId("voice-bar")).toHaveLength(1);
 
-    fireEvent.click(screen.getByTestId("voice-orb-end"));
+    fireEvent.click(screen.getByTestId("voice-bar-end"));
 
-    expect(screen.queryByTestId("voice-orb-panel")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("voice-bar")).not.toBeInTheDocument();
     expect(screen.queryByTestId("voice-mini-orb")).not.toBeInTheDocument();
-    expect(orbElements()).toHaveLength(1);
-    const buttons = screen.getAllByTestId("composer-voice-orb");
-    expect(buttons[0].querySelector("litt-voice-orb")).not.toBeNull();
+    expect(orbElements()).toHaveLength(0);
+    expect(waveforms()).toHaveLength(1);
+    expect(barButtons()[0].querySelector('[data-testid="voice-roots-waveform"]')).not.toBeNull();
   });
 });

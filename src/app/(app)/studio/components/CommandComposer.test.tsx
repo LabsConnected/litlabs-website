@@ -850,9 +850,9 @@ describe("CommandComposer — Larry phone voice correction (2026-12-11)", () => 
     expect(screen.getByTestId("composer-model-chip").className).toContain("shrink");
     expect(screen.getByTestId("studio-send-button").className).toContain("shrink-0");
     // No control was removed to make the row fit: speaker, mic and
-    // the voice orb all render inside the row too.
+    // the voice-bar button all render inside the row too.
     expect(row.contains(screen.getByTestId("composer-tts-settings"))).toBe(true);
-    expect(row.contains(screen.getByTestId("composer-voice-orb"))).toBe(true);
+    expect(row.contains(screen.getByTestId("composer-voice-bar-button"))).toBe(true);
   });
 });
 
@@ -1016,19 +1016,21 @@ describe("CommandComposer — browser without voice support (in-app WebView)", (
   });
 });
 
-describe("CommandComposer — voice orb props contract", () => {
-  it("passes only onHide/onClose to VoiceOrbPanel; presets live in settings", async () => {
+describe("CommandComposer — voice bar props contract", () => {
+  it("passes only onClose to VoiceBar; presets live in settings", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const source = fs.readFileSync(
       path.join(process.cwd(), "src/app/(app)/studio/components/CommandComposer.tsx"),
       "utf8",
     );
-    const orbJsx = source.match(/<VoiceOrbPanel[\s\S]*?\/>/)?.[0] ?? "";
-    expect(orbJsx).toContain("onHide=");
-    expect(orbJsx).toContain("onClose=");
-    expect(orbJsx).not.toContain("voicePreset=");
-    expect(orbJsx).not.toContain("onSelectVoicePreset=");
+    const barJsx = source.match(/<VoiceBar[\s\S]*?\/>/)?.[0] ?? "";
+    expect(barJsx).toContain("onClose=");
+    // No orb panel, no hide-to-mini: the bar is the only surface.
+    expect(source).not.toContain("<VoiceOrbPanel");
+    expect(barJsx).not.toContain("onHide=");
+    expect(barJsx).not.toContain("voicePreset=");
+    expect(barJsx).not.toContain("onSelectVoicePreset=");
     // Preset switching itself is preserved through the settings path.
     expect(source).toContain("onSelectVoicePreset={chooseVoicePreset}");
   });
