@@ -1374,8 +1374,16 @@ export function exactInsertTargetFile(
   // quoted spans and the literal itself before searching.
   let searchable = instruction.replace(/"[^"]*"|'[^']*'|\u201c[^\u201d]*\u201d/g, " ");
   const literal = exactInsertLiteral(instruction);
-  if (literal && searchable.includes(literal)) {
-    searchable = searchable.replace(literal, " ");
+  if (literal) {
+    // Remove only a standalone occurrence of the literal — never one
+    // inside a filename ("daily" in daily.html is the target, and
+    // stripping it steered the edit to a leave-unchanged index.html;
+    // PR #1405 review round 3).
+    const escaped = literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    searchable = searchable.replace(
+      new RegExp(`(?<![\\w./-])${escaped}(?![\\w./-])`),
+      " ",
+    );
   }
   const destination =
     /\b(?:save|write|put)(?:\s+the\s+edit)?\s+(?:to|in|into|on)\s+([\w./-]+\.(?:html?|txt|md|markdown|css|js|mjs|ts|tsx|jsx|json|xml|svg))\b/i.exec(searchable);

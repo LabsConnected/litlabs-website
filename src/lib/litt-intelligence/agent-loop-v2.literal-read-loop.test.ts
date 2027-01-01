@@ -195,6 +195,10 @@ describe("exact-literal read-loop escalation (golden run 4)", () => {
     expect(exactInsertTargetFile(
       'Include exactly: "Read help.html for details" in the index.html footer',
     )).toBe("index.html");
+    // Literal text inside the target filename is not stripped.
+    expect(exactInsertTargetFile(
+      'Update daily.html to include exactly: "daily". Leave index.html unchanged.',
+    )).toBe("daily.html");
 
     const call = { toolCallId: "tc-x", toolId: "files.read", inputs: {} } as never;
     const about = buildReadLoopNudgeResult(
