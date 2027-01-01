@@ -31,7 +31,7 @@ describe("public landing demo truth", () => {
     expect(homePage).toContain("const SHOW_SAMPLE_SHOWCASE = false;");
     expect(homePage).toContain("{SHOW_SAMPLE_SHOWCASE ? <ShowcaseSection /> : null}");
     expect(homePage).toContain("const SHOWCASE_CATEGORIES");
-    expect(homePage).toContain("Digital Starter");
+    expect(homePage).toContain("Starter Site");
     expect(homePage).toContain("Creator Beta");
     expect(homePage).toContain("(fictional)");
     expect(homePage).toContain("not customer work, customer results, or endorsements");

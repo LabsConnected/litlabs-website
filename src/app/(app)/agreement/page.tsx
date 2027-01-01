@@ -38,7 +38,7 @@ const sections = [
     body: (
       <>
         <p>
-          <strong>Digital Starter — $50, one-time.</strong> One page: a digital business
+          <strong>Starter Site — $100, one-time.</strong> One page: a digital business
           card, a menu, or a promotional page. Your business name, what you do, your
           service area or town, your hours, and a way to reach you. One accent color
           matched to your business, a mobile-friendly layout, and a contact form or
@@ -46,8 +46,8 @@ const sections = [
           pointed at your own domain.
         </p>
         <p className="mt-4">
-          <strong>Business Website — $150, one-time.</strong> Up to 5 pages (typical:
-          Home, Services, About, Gallery, Contact). Everything in the Digital Starter,
+          <strong>Business Website — $200, one-time.</strong> Up to 5 pages (typical:
+          Home, Services, About, Gallery, Contact). Everything in the Starter Site,
           on every page, plus a photo gallery using your real photos, a contact form
           with email notifications to you, and basic SEO: page titles, descriptions,
           mobile-friendly, fast loading. We help point your own domain at the site —
@@ -72,9 +72,9 @@ const sections = [
     title: "Payment",
     body: (
       <p>
-        Payment is made by card through our secure Stripe checkout links. The $50
-        Digital Starter is paid in full before work begins. The $150 Business Website
-        is split: $75 to begin work and $75 on delivery. There are no other fees from
+        Payment is made by card through our secure Stripe checkout links. The $100
+        Starter Site is paid in full before work begins. The $200 Business Website
+        is split: $100 to begin work and $100 before launch. There are no other fees from
         us. Your domain name, if you buy one, is billed by the domain company to you
         directly. Paying the first invoice or payment link means you agree to the
         terms of this agreement.
@@ -86,7 +86,7 @@ const sections = [
     title: "Timeline",
     body: (
       <p>
-        The Digital Starter is delivered within 3 business days, and the Business
+        The Starter Site is delivered within 3 business days, and the Business
         Website within 7 business days, after we receive your information, text, and
         photos. If you are late sending materials, the delivery date moves by the
         same amount.
