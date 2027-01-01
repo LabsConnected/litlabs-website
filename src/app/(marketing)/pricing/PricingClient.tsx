@@ -187,20 +187,29 @@ function PlanCard({
   plan,
   loading,
   onCheckout,
+  preselected = false,
 }: {
   plan: CardPlan;
   loading: boolean;
   onCheckout: (plan: PlanDefinition) => void;
+  /** True when the visitor arrived with ?plan=<id> (e.g. from the landing). */
+  preselected?: boolean;
 }) {
   const accentClass = styles[`accent_${plan.accent}` as const] ?? "";
   const isLoading = loading;
 
   return (
     <article
+      data-plan-id={plan.id}
+      aria-current={preselected || undefined}
+      style={preselected ? { outline: "3px solid #b6ff4a", outlineOffset: 3 } : undefined}
       className={[styles.planCard, accentClass, plan.featured ? styles.featured : ""]
         .filter(Boolean)
         .join(" ")}
     >
+      {preselected ? (
+        <p style={{ fontWeight: 900, marginBottom: 8 }}>You picked this plan</p>
+      ) : null}
       {plan.featured ? <div className={styles.topGlow} /> : null}
 
       <div className={styles.planHeader}>
@@ -265,6 +274,19 @@ function PlanCard({
 export default function PricingClient() {
   const { isSignedIn } = useClerkAuth();
   const [loading, setLoading] = useState<PlanId | null>(null);
+  const [preselectedPlan, setPreselectedPlan] = useState<PlanId | null>(null);
+
+  // Landing plan CTAs arrive as /pricing?plan=<id>. Highlight that card
+  // and bring it into view; checkout still starts only on its button.
+  useEffect(() => {
+    const requested = new URLSearchParams(window.location.search).get("plan");
+    if (requested && requested in PLANS && PLANS[requested as PlanId].enabled) {
+      setPreselectedPlan(requested as PlanId);
+      document
+        .querySelector(`[data-plan-id="${requested}"]`)
+        ?.scrollIntoView({ block: "center" });
+    }
+  }, []);
   const [error, setError] = useState<string | null>(null);
   // Guards the post-sign-in checkout resume so it fires at most once
   // (StrictMode double-effects, re-renders, repeat visits).
@@ -389,6 +411,7 @@ export default function PricingClient() {
               plan={plan}
               loading={loading === plan.id}
               onCheckout={handleCheckout}
+              preselected={preselectedPlan === plan.id}
             />
           ))}
         </div>

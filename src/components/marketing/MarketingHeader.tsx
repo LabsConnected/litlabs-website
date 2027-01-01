@@ -6,6 +6,7 @@ import {
   ArrowRight,
   BookOpen,
   Briefcase,
+  ChevronDown,
   ChevronRight,
   CircleDollarSign,
   LayoutDashboard,
@@ -51,6 +52,8 @@ const NAV_ITEMS: MarketingNavItem[] = [
 
 export default function MarketingHeader() {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [productsOpen, setProductsOpen] = useState(false);
+  const [mobileProductsOpen, setMobileProductsOpen] = useState(false);
   const { isLoaded, isSignedIn } = useClerkAuth();
   // Auth display (Remediation Batch A, 2026-12-05): this header used
   // to render the signed-out CTAs ("Sign in / Start free") until a
@@ -78,7 +81,11 @@ export default function MarketingHeader() {
 
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMenuOpen(false);
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+        setProductsOpen(false);
+        setMobileProductsOpen(false);
+      }
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
@@ -94,6 +101,40 @@ export default function MarketingHeader() {
           variant="full"
           className="shrink-0 px-1 py-1"
         />
+
+        <div className="relative hidden lg:block">
+          <button
+            type="button"
+            aria-expanded={productsOpen}
+            aria-controls="products-menu"
+            onClick={() => setProductsOpen((open) => !open)}
+            className="inline-flex min-h-[44px] items-center gap-1 rounded-full px-3 text-[13px] font-bold text-white/70 transition hover:text-white focus-visible:outline-2 focus-visible:outline-[#B6FF4A]"
+          >
+            Products <ChevronDown size={14} aria-hidden />
+          </button>
+          {productsOpen && (
+            <div
+              id="products-menu"
+              className="absolute left-0 top-full z-50 mt-2 grid w-56 gap-1 rounded-2xl border border-white/12 bg-[#0a0a0b] p-2 shadow-2xl"
+            >
+              {[
+                { label: "Studio — build your site", href: "/studio" },
+                { label: "AI Chat", href: "/chat" },
+                { label: "LiTT CLI", href: "/cli" },
+                { label: "Pricing", href: "/pricing" },
+              ].map((item) => (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => setProductsOpen(false)}
+                  className="flex min-h-[44px] items-center rounded-xl px-3 text-sm font-semibold text-white transition hover:bg-white/[0.06] focus-visible:outline-2 focus-visible:outline-[#B6FF4A]"
+                >
+                  {item.label}
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
 
         <nav aria-label="Primary navigation" className="hidden items-center gap-7 text-[13px] font-bold text-white/55 lg:flex">
           {NAV_ITEMS.map((item) => {
@@ -126,7 +167,7 @@ export default function MarketingHeader() {
             <>
               <UsageBadge accentColor="#B6FF4A" />
               <NavAuth linkColor="#B6FF4A" />
-              <Link href="/studio" className="litt-primary-button !min-h-10 !px-4 !py-2 text-sm" onClick={() => track("hero_cta_click", { source: "header" })}>
+              <Link href="/studio" className="litt-primary-button !min-h-[44px] !px-4 !py-2 text-sm" onClick={() => track("hero_cta_click", { source: "header" })}>
                 Open Studio <ArrowRight size={14} />
               </Link>
             </>
@@ -135,7 +176,7 @@ export default function MarketingHeader() {
               <Link href="/sign-in" className="hidden px-3 py-2 text-sm font-bold text-white/55 transition hover:text-white sm:block">
                 Sign in
               </Link>
-              <Link href="/sign-up" className="litt-primary-button !min-h-10 !px-4 !py-2 text-sm" onClick={() => track("hero_cta_click", { source: "header" })}>
+              <Link href="/sign-up" className="litt-primary-button !min-h-[44px] !px-4 !py-2 text-sm" onClick={() => track("hero_cta_click", { source: "header" })}>
                 Start free <ArrowRight size={14} />
               </Link>
             </>
@@ -146,7 +187,7 @@ export default function MarketingHeader() {
             aria-expanded={menuOpen}
             aria-controls="mobile-navigation"
             onClick={() => setMenuOpen((open) => !open)}
-            className="grid h-10 w-10 place-items-center rounded-xl border border-white/10 bg-white/5 text-white lg:hidden"
+            className="grid h-11 w-11 place-items-center rounded-xl border border-white/10 bg-white/5 text-white lg:hidden"
           >
             {menuOpen ? <X size={18} /> : <Menu size={18} />}
           </button>
@@ -190,6 +231,35 @@ export default function MarketingHeader() {
                 </Link>
               );
             })}
+            <button
+              type="button"
+              aria-expanded={mobileProductsOpen}
+              aria-controls="mobile-products-menu"
+              onClick={() => setMobileProductsOpen((open) => !open)}
+              className="flex min-h-14 items-center gap-3 rounded-2xl border border-white/8 bg-white/[0.03] px-3.5 py-2.5 text-left text-[15px] font-semibold text-white"
+            >
+              <span className="flex-1">Products</span>
+              <ChevronDown size={16} aria-hidden className="shrink-0 text-white/35" />
+            </button>
+            {mobileProductsOpen && (
+              <div id="mobile-products-menu" className="grid gap-1.5 pl-4">
+                {[
+                  { label: "Studio — build your site", href: "/studio" },
+                  { label: "AI Chat", href: "/chat" },
+                  { label: "LiTT CLI", href: "/cli" },
+                  { label: "Pricing", href: "/pricing" },
+                ].map((item) => (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMenuOpen(false)}
+                    className="flex min-h-[44px] items-center rounded-2xl border border-white/8 bg-white/[0.03] px-3.5 text-[15px] font-semibold text-white"
+                  >
+                    {item.label}
+                  </Link>
+                ))}
+              </div>
+            )}
             {/* Auth rows (visitor fix, 2026-12-17): the header's
                 "Sign in" link is hidden below the sm breakpoint and
                 the mobile menu carried no auth rows at all, so a
