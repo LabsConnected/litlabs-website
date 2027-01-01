@@ -1330,7 +1330,7 @@ export function exactInsertLiteral(
   instruction: string | null | undefined,
 ): string | null {
   if (!instruction) return null;
-  const marker = /\b(?:include|add|insert|append)\s+exactly\b\s*:?\s*/i.exec(instruction);
+  const marker = /\b(?:include|add|insert|append)\s+exactly\b\s*(:)?\s*/i.exec(instruction);
   if (!marker) return null;
   const rest = instruction.slice(marker.index + marker[0].length).trimStart();
   const quoted = /^"([^"]{3,})"|^'([^']{3,})'|^\u201c([^\u201d]{3,})\u201d/.exec(rest);
@@ -1340,6 +1340,12 @@ export function exactInsertLiteral(
   }
   const shared = extractExpectedLiteral(instruction);
   if (shared) return shared;
+  // Without a colon, bare "exactly" is usually a quantity adverb
+  // ("Add exactly three pricing cards to index.html"), not a
+  // literal marker — never invent page text from it (PR #1405
+  // review round 2). The colon form ("Append exactly: Open daily
+  // to about.html") is the explicit literal signal.
+  if (!marker[1]) return null;
   // Bare insert verb with unquoted text: sentence-bounded span after
   // the marker, minus a trailing destination ("... to about.html").
   let tail = rest.split(/(?<=[.!])\s+/)[0].trim();
@@ -1362,11 +1368,20 @@ export function exactInsertTargetFile(
   instruction: string | null | undefined,
 ): string | null {
   if (!instruction) return null;
+  // A filename inside the requested text is content, not the target:
+  // include exactly: "Read help.html for details" in the index.html
+  // footer must target index.html (PR #1405 review round 2). Strip
+  // quoted spans and the literal itself before searching.
+  let searchable = instruction.replace(/"[^"]*"|'[^']*'|\u201c[^\u201d]*\u201d/g, " ");
+  const literal = exactInsertLiteral(instruction);
+  if (literal && searchable.includes(literal)) {
+    searchable = searchable.replace(literal, " ");
+  }
   const destination =
-    /\b(?:save|write|put)(?:\s+the\s+edit)?\s+(?:to|in|into|on)\s+([\w./-]+\.(?:html?|txt|md|markdown|css|js|mjs|ts|tsx|jsx|json|xml|svg))\b/i.exec(instruction);
+    /\b(?:save|write|put)(?:\s+the\s+edit)?\s+(?:to|in|into|on)\s+([\w./-]+\.(?:html?|txt|md|markdown|css|js|mjs|ts|tsx|jsx|json|xml|svg))\b/i.exec(searchable);
   if (destination) return destination[1];
   const first =
-    /\b([\w./-]+\.(?:html?|txt|md|markdown|css|js|mjs|ts|tsx|jsx|json|xml|svg))\b/i.exec(instruction);
+    /\b([\w./-]+\.(?:html?|txt|md|markdown|css|js|mjs|ts|tsx|jsx|json|xml|svg))\b/i.exec(searchable);
   return first ? first[1] : null;
 }
 

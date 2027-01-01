@@ -177,6 +177,8 @@ describe("exact-literal read-loop escalation (golden run 4)", () => {
     expect(exactInsertLiteral('Append exactly: "Open daily" to about.html')).toBe("Open daily");
     expect(exactInsertLiteral("Append exactly: Open daily to about.html")).toBe("Open daily");
     expect(exactInsertLiteral("Keep the footer exactly as it is")).toBeNull();
+    // Bare "exactly" as a quantity adverb is not a literal marker.
+    expect(exactInsertLiteral("Add exactly three pricing cards to index.html")).toBeNull();
   });
 
   // PR #1405 review: the reused nudge hardcoded index.html/footer and
@@ -189,6 +191,10 @@ describe("exact-literal read-loop escalation (golden run 4)", () => {
       "Update the footer to include exactly: Golden Acceptance follow-up verified. Save the edit to index.html.",
     )).toBe("index.html");
     expect(exactInsertTargetFile("Update the footer to include exactly: Open daily")).toBeNull();
+    // A filename inside the requested text is content, not the target.
+    expect(exactInsertTargetFile(
+      'Include exactly: "Read help.html for details" in the index.html footer',
+    )).toBe("index.html");
 
     const call = { toolCallId: "tc-x", toolId: "files.read", inputs: {} } as never;
     const about = buildReadLoopNudgeResult(
