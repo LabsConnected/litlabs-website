@@ -39,6 +39,14 @@ import { resolveAcceptanceUserId } from "./acceptance-user.mjs";
 import { exitCodeForVerdict } from "./verdict-exit.mjs";
 import { ensureMobileChatVisible, openMobileBoardPreview } from "./mobile-chat-surface.mjs";
 import { driveApprovalChain, DEPLOY_TOOL_IDS } from "./approval-chain.mjs";
+import {
+  nodeWait,
+  withTimeout,
+  boundedClose,
+  attachCrashRecorder,
+  applyCrashToVerdict,
+  startResourceSampler,
+} from "./harness-guard.mjs";
 
 // ─── Config ────────────────────────────────────────────────────
 const BASE = (process.env.LITT_PROD_BASE_URL || "https://www.litlabs.net").replace(/\/$/, "");
@@ -116,16 +124,26 @@ const verdict = {
   verdict: "INCOMPLETE",
   notes: [],
   freshAccount: false,
+  crash: null,
+  crashEvents: [],
+  resourceSamples: [],
+  cleanup: [],
 };
 
+let lastStepName = null;
+
 function step(name, ok, detail) {
+  lastStepName = name;
   verdict.steps[name] = { ok, detail: detail ?? null, at: new Date().toISOString() };
   console.log(`${ok ? "✅" : "❌"} ${name}${detail ? ` — ${detail}` : ""}`);
 }
 
 async function shot(page, name) {
   const p = path.join(SHOT_DIR, `${name}.png`);
-  await page.screenshot({ path: p, animations: "disabled" }).catch(() => {});
+  // Bounded: a screenshot against a crashed renderer must not hang
+  // the attempt before its verdict/result can be recorded.
+  await withTimeout(`screenshot:${name}`, () =>
+    page.screenshot({ path: p, animations: "disabled" }), 15_000);
   verdict.screenshots.push(p);
 }
 
@@ -215,6 +233,27 @@ async function main() {
   });
 
   const page = await context.newPage();
+
+  // Crash diagnostics (2027-01-01 attempts 1/8): record renderer
+  // crash / browser disconnect with step context, trace the run
+  // (saved on failure), and sample JS heap + host free RAM so the
+  // next crash is classifiable. A crash still fails the attempt.
+  const crashRecorder = attachCrashRecorder({
+    page,
+    browser,
+    verdict,
+    getStep: () => lastStepName,
+  });
+  const tracingStart = await withTimeout("tracing_start", () =>
+    context.tracing.start({ screenshots: true, snapshots: true, sources: false }), 15_000);
+  if (tracingStart.outcome !== "ok") {
+    verdict.notes.push(`tracing start ${tracingStart.outcome}: ${tracingStart.error ?? ""}`);
+  }
+  const resourceSampler = startResourceSampler({
+    page,
+    verdict,
+    getStep: () => lastStepName,
+  });
 
   page.on("console", (msg) => {
     if (msg.type() === "error") {
@@ -608,7 +647,11 @@ async function main() {
           if (!resp) return null;
           return { ok: resp.ok(), body: await resp.json().catch(() => null) };
         },
-        wait: (ms) => page.waitForTimeout(ms),
+        // Node timer, not page.waitForTimeout: approval state is
+        // server-side and polling/reporting must survive (and name)
+        // a renderer death instead of dying as a wait error.
+        wait: nodeWait,
+        abortReason: () => crashRecorder.crashReason(),
         onNote: (message) => verdict.notes.push(message),
         onHop: ({ pause, approvalBody, runResult }) => {
           if (DEPLOY_TOOL_IDS.has(pause.toolId)) {
@@ -642,6 +685,11 @@ async function main() {
       firstPause
         ? approvalChain.chainError ?? `approved chain: ${approvalChain.pauseChain.join(" → ")}`
         : "no approval pause in stream");
+    // Never continue a dead customer session: a crash ends the
+    // attempt here as FAIL, it is not recovered or retried.
+    if (crashRecorder.crashReason()) {
+      throw new Error(`page crashed during build approval: ${crashRecorder.crashReason()}`);
+    }
 
     // ── Step 6: live preview verification ──
     // Board opens on demand on the phone: pull the Board sheet up and
@@ -1026,7 +1074,9 @@ async function main() {
             let runResult = null;
             let runStatus = "processing";
             while (runStatus === "processing" && Date.now() < chainDeadline) {
-              await page.waitForTimeout(3000);
+              const crashReason = crashRecorder.crashReason();
+              if (crashReason) throw new Error(`follow-up approval wait aborted: ${crashReason}`);
+              await nodeWait(3000);
               const statusResp = await page.request.get(
                 `${BASE}/api/studio/conversations/${convId}/approvals/${currentPause.pausedRunId}`,
                 { timeout: 15_000 },
@@ -1106,19 +1156,31 @@ async function main() {
     await shot(page, "99-fatal");
   }
 
-  // Final verdict
+  // Final verdict. A recorded crash forces FAIL even if every
+  // completed step passed — the customer's page died.
+  await resourceSampler.stop();
+  applyCrashToVerdict(verdict);
   const failed = Object.entries(verdict.steps).filter(([, v]) => !v.ok).map(([k]) => k);
   verdict.verdict = failed.length === 0 ? "PASS" : `FAIL: ${failed.join(", ")}`;
   verdict.finishedAt = new Date().toISOString();
+  // Save the trace on failure only; discard it on PASS.
+  const traceStop = await withTimeout("tracing_stop", () =>
+    failed.length === 0
+      ? context.tracing.stop()
+      : context.tracing.stop({ path: path.join(ARTIFACT_DIR, "trace.zip") }), 15_000);
+  verdict.cleanup.push({ label: "tracing_stop", outcome: traceStop.outcome, error: traceStop.error ?? null });
+  if (failed.length > 0 && traceStop.outcome === "ok") verdict.trace = "trace.zip";
   writeFileSync(path.join(ARTIFACT_DIR, "verdict.json"), JSON.stringify(verdict, null, 2));
   console.log(`\n=== VERDICT: ${verdict.verdict} ===`);
   console.log(`Artifacts: ${ARTIFACT_DIR}`);
 
-  await context.close();
-  await browser.close();
-
-  // Fail the GitHub Actions step after artifacts are written and browser cleanup completes.
+  // Exit code is set before cleanup, and cleanup is bounded: a
+  // crashed renderer hung context.close() in both 2027-01-01
+  // crashes and swallowed the attempt's result file.
   process.exitCode = exitCodeForVerdict(verdict);
+  verdict.cleanup.push(await boundedClose("context_close", () => context.close()));
+  verdict.cleanup.push(await boundedClose("browser_close", () => browser.close()));
+  writeFileSync(path.join(ARTIFACT_DIR, "verdict.json"), JSON.stringify(verdict, null, 2));
 }
 
 main().catch((err) => {
