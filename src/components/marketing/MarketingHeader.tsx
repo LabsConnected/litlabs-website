@@ -187,7 +187,7 @@ export default function MarketingHeader() {
             aria-expanded={menuOpen}
             aria-controls="mobile-navigation"
             onClick={() => setMenuOpen((open) => !open)}
-            className="grid h-11 w-11 place-items-center rounded-xl border border-white/10 bg-white/5 text-white lg:hidden"
+            className="grid h-[44px] min-h-[44px] w-[44px] min-w-[44px] shrink-0 place-items-center rounded-xl border border-white/10 bg-white/5 text-white lg:hidden"
           >
             {menuOpen ? <X size={18} /> : <Menu size={18} />}
           </button>
