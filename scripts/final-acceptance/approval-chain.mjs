@@ -72,7 +72,7 @@ export async function driveApprovalChain({
   now = Date.now,
   onHop = null,
   onNote = null,
-  abortReason = null,
+  abortReason = /** @type {(() => string | null) | null} */ (null),
 }) {
   const pauseChain = firstPause ? [firstPause.toolId] : [];
   let currentPause = firstPause ?? null;
