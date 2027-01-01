@@ -1275,6 +1275,59 @@ export function countSameToolNonWritingStreak(
   return streak;
 }
 
+/**
+ * Golden run 4 (staging ad3cc8ae, 2027-01-01): an exact-literal
+ * follow-up edit looped 33 read-only calls (files.list/read,
+ * code.readFile, varying offsets) across 11 build-guard model
+ * switches and never mutated. Two breakers each missed it by design:
+ * the identical-call detector keys on identical inputs (offsets
+ * varied), and the same-tool streak breaker excludes read-only
+ * tools and build-guarded runs. The build guard only switched
+ * models — its exclusion never removed the serving free models
+ * from the route plan, so the same three models cycled.
+ *
+ * Fix: in a build-guarded run whose instruction names exact text
+ * to include, consecutive successful read-only calls (any read
+ * tool, any inputs) count toward a streak. Past the limit the
+ * read earns the bounded literal nudge; when the nudge budget is
+ * spent the run escalates to mutation-only tool offers instead of
+ * cancelling or cycling — the model can still author the patch
+ * through the normal approval/validation gates, it just cannot
+ * spend another step re-reading. A read emitted anyway after
+ * escalation cancels honestly. Passing golden runs read 5 times
+ * then patched on step 6, so the limit sits below that pattern
+ * without blocking a legitimate first read set.
+ */
+export const LITERAL_READ_STREAK_LIMIT = 3;
+
+export function countConsecutiveSuccessfulReadOnly(
+  records: ToolCallRecord[],
+): number {
+  let streak = 0;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record = records[i];
+    if (record.success !== true || record.mutating !== false) return streak;
+    streak += 1;
+  }
+  return streak;
+}
+
+/** Exact text an include/add/insert/append-exactly instruction names. */
+export function exactInsertLiteral(
+  instruction: string | null | undefined,
+): string | null {
+  if (!instruction) return null;
+  if (!/\b(?:include|add|insert|append)\s+exactly\b/i.test(instruction)) return null;
+  return extractExpectedLiteral(instruction);
+}
+
+/** Narrow a step's tool offer to file-writing tools only. */
+export function filterMutationOnlyToolDefs<T extends { id: string }>(
+  defs: T[],
+): T[] {
+  return defs.filter((d) => isFileWritingTool(d.id));
+}
+
 function buildSameToolStreakNudgeResult(toolCall: ToolCallRequest, streak: number): ToolCallResult {
   return {
     toolCallId: toolCall.toolCallId,
@@ -1309,7 +1362,7 @@ export function sameToolStreakCancelReason(toolId: string, streak: number): stri
 const READ_LOOP_NUDGE_MAX = 2;
 
 function buildReadLoopNudgeResult(toolCall: ToolCallRequest, instruction?: string | null): ToolCallResult {
-  const literal = instruction && /\b(?:include|add|insert|append)\s+exactly\b/i.test(instruction) ? extractExpectedLiteral(instruction) : null;
+  const literal = exactInsertLiteral(instruction);
   const literalDirective = literal
     ? ` The requested exact text is "${literal}". Your NEXT tool call must be apply_patch ` +
       `on index.html inserting that exact text before </footer> (or </body> if there is no footer): ` +
@@ -6095,6 +6148,9 @@ async function runAgentLoopV2Inner(
   // calls (the silent mid-build stall) — see resolveZeroToolCalls.
   let continuationNudges = 0;
   let readLoopNudges = 0;
+  // Golden run 4 escalation: exact-literal read loop spent its
+  // nudges — offer mutation tools only until a write lands.
+  let literalMutationOnly = false;
   // Evidence-answer recovery (2026-12-01): set when a duplicate or
   // over-budget evidence-gathering call is blocked with usable
   // results already in context — the finalize synthesizes the answer
@@ -6194,7 +6250,9 @@ async function runAgentLoopV2Inner(
       llmResponse = await callLLMWithTools(
         cfg.systemPrompt,
         llmMessages,
-        toolDefs,
+        literalMutationOnly && !hasLandedBuildWrite(toolCallLog)
+          ? filterMutationOnlyToolDefs(toolDefs)
+          : toolDefs,
         {
           model: requestedModel,
           temperature: 0.15,
@@ -7164,20 +7222,47 @@ async function runAgentLoopV2Inner(
       // same duplicate — the exact hash alone let it loop.
       const equivalentRepeat = !exactRepeat && toolDef.readOnly && !batchHasMutatingSibling(llmResponse.toolCalls, toolCall.toolCallId, offerableTools) && detectEquivalentRepeats(toolCallRecords, toolCall.toolId, hashEquivalentInputs(toolCall.inputs, toolCall.toolId), hasInterveningMutation);
       const identicalRepeat = exactRepeat || equivalentRepeat;
-      const sameToolStreak = identicalRepeat || toolDef.readOnly || cfg.buildCapabilityGuard
+      // Golden run 4: varied-input reads in an exact-literal edit
+      // evade the identical detector and the read-only-excluded
+      // streak breaker — count them across read tools instead.
+      const literalReadLoop =
+        toolDef.readOnly &&
+        cfg.buildCapabilityGuard != null &&
+        !hasInterveningMutation &&
+        !batchHasMutatingSibling(llmResponse.toolCalls, toolCall.toolCallId, offerableTools) &&
+        exactInsertLiteral(lastUserRequestText(llmMessages)) !== null &&
+        countConsecutiveSuccessfulReadOnly(toolCallRecords) >= LITERAL_READ_STREAK_LIMIT;
+      const sameToolStreak = identicalRepeat || literalReadLoop || toolDef.readOnly || cfg.buildCapabilityGuard
         ? 0
         : countSameToolNonWritingStreak(toolCallRecords, toolCall.toolId);
-      if (identicalRepeat || sameToolStreak >= SAME_TOOL_STREAK_LIMIT) {
+      if (identicalRepeat || literalReadLoop || sameToolStreak >= SAME_TOOL_STREAK_LIMIT) {
         if (readLoopNudges < READ_LOOP_NUDGE_MAX) {
           readLoopNudges += 1;
           localProgress.emit({
             type: "status",
-            summary: identicalRepeat
+            summary: identicalRepeat || literalReadLoop
               ? `Repeated ${toolCall.toolId} — nudging the model to apply the change instead of re-reading`
               : `Repeated ${toolCall.toolId} — nudging the model to use the results already in context instead of fetching more`,
           });
           llmMessages.push(buildToolResultMessage(
-            identicalRepeat ? buildReadLoopNudgeResult(toolCall, lastUserRequestText(llmMessages)) : buildSameToolStreakNudgeResult(toolCall, sameToolStreak),
+            identicalRepeat || literalReadLoop ? buildReadLoopNudgeResult(toolCall, lastUserRequestText(llmMessages)) : buildSameToolStreakNudgeResult(toolCall, sameToolStreak),
+          ));
+          continue;
+        }
+        // Golden run 4 escalation: nudges spent and the model still
+        // re-reads instead of inserting the exact text. Narrow the
+        // next steps' tool offer to file-writing tools — the patch
+        // still faces approval/validation, but another read step is
+        // no longer available to burn. A read emitted anyway falls
+        // through to the honest cancel below.
+        if (literalReadLoop && !literalMutationOnly) {
+          literalMutationOnly = true;
+          localProgress.emit({
+            type: "status",
+            summary: "Exact-text edit is looping on reads — offering file-writing tools only until the change lands",
+          });
+          llmMessages.push(buildToolResultMessage(
+            buildReadLoopNudgeResult(toolCall, lastUserRequestText(llmMessages)),
           ));
           continue;
         }
@@ -7205,9 +7290,11 @@ async function runAgentLoopV2Inner(
           break;
         }
         cancelled = true;
-        cancelReason = identicalRepeat
-          ? `Repeated tool call detected: ${toolCall.toolId} called 3+ times with ${equivalentRepeat && !exactRepeat ? "equivalent" : "same"} inputs and no intervening mutation`
-          : sameToolStreakCancelReason(toolCall.toolId, sameToolStreak);
+        cancelReason = literalReadLoop
+          ? `Repeated read-only tool calls detected: exact-text edit kept re-reading (${toolCall.toolId}) after nudges and mutation-only escalation, with no intervening mutation`
+          : identicalRepeat
+            ? `Repeated tool call detected: ${toolCall.toolId} called 3+ times with ${equivalentRepeat && !exactRepeat ? "equivalent" : "same"} inputs and no intervening mutation`
+            : sameToolStreakCancelReason(toolCall.toolId, sameToolStreak);
         break;
       }
 
@@ -10313,6 +10400,9 @@ async function resumeAgentLoopV2Inner(
   // calls (the silent mid-build stall) — see resolveZeroToolCalls.
   let continuationNudges = 0;
   let readLoopNudges = 0;
+  // Golden run 4 escalation: exact-literal read loop spent its
+  // nudges — offer mutation tools only until a write lands.
+  let literalMutationOnly = false;
   // Deterministic build completion (2026-12-12 dog rebuild): an
   // approved site.compose that landed IS the finished build. Letting
   // the model wander afterward (preview.stop, deploy.verify,
@@ -10947,7 +11037,9 @@ async function resumeAgentLoopV2Inner(
       llmResponse = await callLLMWithTools(
         cfg.systemPrompt,
         llmMessages,
-        toolDefs,
+        literalMutationOnly && !hasLandedBuildWrite(toolCallLog)
+          ? filterMutationOnlyToolDefs(toolDefs)
+          : toolDefs,
         {
           model: requestedModel,
           temperature: 0.15,
@@ -11763,20 +11855,43 @@ async function resumeAgentLoopV2Inner(
       // Equivalence twin of the exact detector (see the initial loop).
       const equivalentRepeat = !exactRepeat && toolDef.readOnly && !batchHasMutatingSibling(llmResponse.toolCalls, toolCall.toolCallId, resumeOfferableTools) && detectEquivalentRepeats(toolCallRecords, toolCall.toolId, hashEquivalentInputs(toolCall.inputs, toolCall.toolId), hasInterveningMutation);
       const identicalRepeat = exactRepeat || equivalentRepeat;
-      const sameToolStreak = identicalRepeat || toolDef.readOnly || cfg.buildCapabilityGuard
+      // Golden run 4: varied-input reads in an exact-literal edit
+      // evade the identical detector and the read-only-excluded
+      // streak breaker — count them across read tools instead.
+      const literalReadLoop =
+        toolDef.readOnly &&
+        cfg.buildCapabilityGuard != null &&
+        !hasInterveningMutation &&
+        !batchHasMutatingSibling(llmResponse.toolCalls, toolCall.toolCallId, resumeOfferableTools) &&
+        exactInsertLiteral(lastUserRequestText(llmMessages)) !== null &&
+        countConsecutiveSuccessfulReadOnly(toolCallRecords) >= LITERAL_READ_STREAK_LIMIT;
+      const sameToolStreak = identicalRepeat || literalReadLoop || toolDef.readOnly || cfg.buildCapabilityGuard
         ? 0
         : countSameToolNonWritingStreak(toolCallRecords, toolCall.toolId);
-      if (identicalRepeat || sameToolStreak >= SAME_TOOL_STREAK_LIMIT) {
+      if (identicalRepeat || literalReadLoop || sameToolStreak >= SAME_TOOL_STREAK_LIMIT) {
         if (readLoopNudges < READ_LOOP_NUDGE_MAX) {
           readLoopNudges += 1;
           localProgress.emit({
             type: "status",
-            summary: identicalRepeat
+            summary: identicalRepeat || literalReadLoop
               ? `Repeated ${toolCall.toolId} — nudging the model to apply the change instead of re-reading`
               : `Repeated ${toolCall.toolId} — nudging the model to use the results already in context instead of fetching more`,
           });
           llmMessages.push(buildToolResultMessage(
-            identicalRepeat ? buildReadLoopNudgeResult(toolCall, lastUserRequestText(llmMessages)) : buildSameToolStreakNudgeResult(toolCall, sameToolStreak),
+            identicalRepeat || literalReadLoop ? buildReadLoopNudgeResult(toolCall, lastUserRequestText(llmMessages)) : buildSameToolStreakNudgeResult(toolCall, sameToolStreak),
+          ));
+          continue;
+        }
+        // Golden run 4 escalation — same contract as the initial
+        // loop (see there): mutation-only offers until a write lands.
+        if (literalReadLoop && !literalMutationOnly) {
+          literalMutationOnly = true;
+          localProgress.emit({
+            type: "status",
+            summary: "Exact-text edit is looping on reads — offering file-writing tools only until the change lands",
+          });
+          llmMessages.push(buildToolResultMessage(
+            buildReadLoopNudgeResult(toolCall, lastUserRequestText(llmMessages)),
           ));
           continue;
         }
@@ -11799,9 +11914,11 @@ async function resumeAgentLoopV2Inner(
           break;
         }
         cancelled = true;
-        cancelReason = identicalRepeat
-          ? `Repeated tool call detected: ${toolCall.toolId} called 3+ times with ${equivalentRepeat && !exactRepeat ? "equivalent" : "same"} inputs and no intervening mutation`
-          : sameToolStreakCancelReason(toolCall.toolId, sameToolStreak);
+        cancelReason = literalReadLoop
+          ? `Repeated read-only tool calls detected: exact-text edit kept re-reading (${toolCall.toolId}) after nudges and mutation-only escalation, with no intervening mutation`
+          : identicalRepeat
+            ? `Repeated tool call detected: ${toolCall.toolId} called 3+ times with ${equivalentRepeat && !exactRepeat ? "equivalent" : "same"} inputs and no intervening mutation`
+            : sameToolStreakCancelReason(toolCall.toolId, sameToolStreak);
         break;
       }
 
