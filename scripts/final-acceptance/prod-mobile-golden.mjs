@@ -1157,30 +1157,38 @@ async function main() {
   }
 
   // Final verdict. A recorded crash forces FAIL even if every
-  // completed step passed — the customer's page died.
+  // completed step passed — the customer's page died. Cleanup runs
+  // before the verdict is written, bounded, and a cleanup failure
+  // fails the attempt rather than being swallowed.
   await resourceSampler.stop();
   applyCrashToVerdict(verdict);
-  const failed = Object.entries(verdict.steps).filter(([, v]) => !v.ok).map(([k]) => k);
-  verdict.verdict = failed.length === 0 ? "PASS" : `FAIL: ${failed.join(", ")}`;
-  verdict.finishedAt = new Date().toISOString();
+  const failedBeforeCleanup = Object.entries(verdict.steps).filter(([, v]) => !v.ok).map(([k]) => k);
   // Save the trace on failure only; discard it on PASS.
   const traceStop = await withTimeout("tracing_stop", () =>
-    failed.length === 0
+    failedBeforeCleanup.length === 0
       ? context.tracing.stop()
       : context.tracing.stop({ path: path.join(ARTIFACT_DIR, "trace.zip") }), 15_000);
   verdict.cleanup.push({ label: "tracing_stop", outcome: traceStop.outcome, error: traceStop.error ?? null });
-  if (failed.length > 0 && traceStop.outcome === "ok") verdict.trace = "trace.zip";
+  if (failedBeforeCleanup.length > 0 && traceStop.outcome === "ok") verdict.trace = "trace.zip";
+  // Normal close emits browser "disconnected" — not a crash.
+  crashRecorder.beginShutdown();
+  verdict.cleanup.push(await boundedClose("context_close", () => context.close()));
+  verdict.cleanup.push(await boundedClose("browser_close", () => browser.close()));
+  const cleanupFailed = verdict.cleanup.filter((c) => c.outcome !== "ok");
+  if (cleanupFailed.length > 0) {
+    step("harness_cleanup", false,
+      cleanupFailed.map((c) => `${c.label}:${c.outcome}`).join(", "));
+  }
+  const failed = Object.entries(verdict.steps).filter(([, v]) => !v.ok).map(([k]) => k);
+  verdict.verdict = failed.length === 0 ? "PASS" : `FAIL: ${failed.join(", ")}`;
+  verdict.finishedAt = new Date().toISOString();
   writeFileSync(path.join(ARTIFACT_DIR, "verdict.json"), JSON.stringify(verdict, null, 2));
   console.log(`\n=== VERDICT: ${verdict.verdict} ===`);
   console.log(`Artifacts: ${ARTIFACT_DIR}`);
 
-  // Exit code is set before cleanup, and cleanup is bounded: a
-  // crashed renderer hung context.close() in both 2027-01-01
-  // crashes and swallowed the attempt's result file.
-  process.exitCode = exitCodeForVerdict(verdict);
-  verdict.cleanup.push(await boundedClose("context_close", () => context.close()));
-  verdict.cleanup.push(await boundedClose("browser_close", () => browser.close()));
-  writeFileSync(path.join(ARTIFACT_DIR, "verdict.json"), JSON.stringify(verdict, null, 2));
+  // Explicit exit: a stalled close() must not keep Node (and the
+  // attempt) alive past its recorded verdict.
+  process.exit(exitCodeForVerdict(verdict));
 }
 
 main().catch((err) => {

@@ -57,6 +57,23 @@ describe("crash recorder", () => {
   });
 });
 
+describe("normal shutdown is not a crash", () => {
+  it("suppresses browser_disconnected after beginShutdown", () => {
+    const browser = new EventEmitter();
+    const verdict = stubVerdict();
+    const recorder = attachCrashRecorder({
+      page: new EventEmitter(),
+      browser,
+      verdict,
+      getStep: () => "desktop_generated_site",
+    });
+    recorder.beginShutdown();
+    browser.emit("disconnected");
+    expect(verdict.crash).toBeNull();
+    expect(recorder.crashReason()).toBeNull();
+  });
+});
+
 describe("approval wait survives renderer death only to report it", () => {
   it("aborts the chain as FAIL when the page crashes mid-approval", async () => {
     const page = new EventEmitter();
@@ -165,5 +182,7 @@ describe("golden vehicle wiring", () => {
     expect(script).not.toContain("await context.close();");
     expect(script).not.toContain("await browser.close();");
     expect(script).toContain("applyCrashToVerdict(verdict)");
+    expect(script).toContain("crashRecorder.beginShutdown()");
+    expect(script).toContain("process.exit(exitCodeForVerdict(verdict))");
   });
 });

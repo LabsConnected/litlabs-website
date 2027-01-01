@@ -67,7 +67,11 @@ export async function boundedClose(label, closeFn, timeoutMs = 15_000) {
 export function attachCrashRecorder({ page, browser, verdict, getStep }) {
   verdict.crash = verdict.crash ?? null;
   verdict.crashEvents = verdict.crashEvents ?? [];
+  let shuttingDown = false;
   const record = (kind) => {
+    // Playwright emits "disconnected" on a normal browser.close();
+    // that is shutdown, not a crash.
+    if (kind === "browser_disconnected" && shuttingDown) return;
     const event = {
       kind,
       at: new Date().toISOString(),
@@ -80,6 +84,9 @@ export function attachCrashRecorder({ page, browser, verdict, getStep }) {
   page?.on?.("crash", () => record("page_crash"));
   browser?.on?.("disconnected", () => record("browser_disconnected"));
   return {
+    beginShutdown() {
+      shuttingDown = true;
+    },
     crashReason() {
       return verdict.crash
         ? `${verdict.crash.kind} after step ${verdict.crash.lastStep ?? "(none)"} at ${verdict.crash.at}`
