@@ -4,12 +4,12 @@ import React from "react";
 import { createInitialTimingMetrics } from "@/features/voice/types";
 
 /**
- * Spoken form of a long reply (Larry, 2026-12-21: "It's not working
- * — it's cutting off"). A long written reply is NOT read verbatim:
- * the spoken form carries its opening sentences and then ENDS WITH
- * A SPOKEN SIGN-OFF, so the ending is unmistakably deliberate. The
- * old behavior simply stopped after the first sentences and
- * reopened the mic — indistinguishable from a failure.
+ * Spoken form of a long reply. Larry, 2026-12-31 (voice bar): speak
+ * the FULL answer, then listen again. This supersedes the
+ * 2026-12-21 opening-sentences-plus-sign-off form ("The rest is on
+ * your screen.") — with nothing truncated, that sign-off would be
+ * false, so it must NOT be spoken. Chunking handles long replies;
+ * every chunk is read, including the tail.
  */
 
 const mocks = vi.hoisted(() => {
@@ -82,8 +82,8 @@ const STORY = [
   "He packed his records, took a breath, and walked in ready to prove that all those years had been worth it.",
 ].join(" ");
 
-describe("speakText — long replies end deliberately, never mid-thought", () => {
-  it("speaks the opening, signs off, and does not read the whole story", async () => {
+describe("speakText — long replies are spoken in full, never truncated", () => {
+  it("speaks the whole story, tail included, with no truncation sign-off", async () => {
     const getSession = mountSession();
     await act(async () => {
       void getSession().speakText(STORY, { userInitiated: true });
@@ -92,7 +92,7 @@ describe("speakText — long replies end deliberately, never mid-thought", () =>
     expect(speak).toHaveBeenCalled();
 
     // Drive the chunk loop: each utterance's end releases the next.
-    for (let i = 0; i < 6 && i < speak.mock.calls.length; i++) {
+    for (let i = 0; i < 20 && i < speak.mock.calls.length; i++) {
       const utterance = speak.mock.calls[i][0] as unknown as {
         onend: (() => void) | null;
       };
@@ -106,11 +106,11 @@ describe("speakText — long replies end deliberately, never mid-thought", () =>
       .join(" ");
     // The opening is spoken…
     expect(spoken).toContain("Marcus had been spinning records");
-    // …the ending is a deliberate sign-off, not a silent stop…
-    expect(spoken).toContain("The rest is on your screen.");
-    // …and the long tail stays on screen, unread.
-    expect(spoken).not.toContain("club owner finally called");
-    expect(spoken).not.toContain("packed his records");
+    // …and so is the long tail — the full answer, not a summary.
+    expect(spoken).toContain("club owner finally called");
+    expect(spoken).toContain("packed his records");
+    // Nothing was truncated, so no sign-off claiming otherwise.
+    expect(spoken).not.toContain("The rest is on your screen.");
   });
 
   it("a short reply is spoken as-is, with no sign-off tacked on", async () => {
