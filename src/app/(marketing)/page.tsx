@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import HomePageClient from "@/app/HomePageClient";
+import LandingV8 from "@/components/landing/LandingV8";
 import { JsonLd } from "@/components/seo/JsonLd";
 import {
   DEFAULT_DESCRIPTION,
@@ -182,7 +182,7 @@ export default function HomePage() {
   return (
     <>
       <JsonLd data={homeSchema} />
-      <HomePageClient />
+      <LandingV8 />
     </>
   );
 }

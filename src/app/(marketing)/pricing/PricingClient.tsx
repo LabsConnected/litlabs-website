@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useCallback, useEffect, useRef } from "react";
+import { useState, useCallback, useEffect, useRef, Suspense } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import SmartLink from "@/components/marketing/SmartLink";
 import styles from "./pricing.module.css";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
@@ -187,20 +188,29 @@ function PlanCard({
   plan,
   loading,
   onCheckout,
+  preselected = false,
 }: {
   plan: CardPlan;
   loading: boolean;
   onCheckout: (plan: PlanDefinition) => void;
+  /** True when the visitor arrived with ?plan=<id> (e.g. from the landing). */
+  preselected?: boolean;
 }) {
   const accentClass = styles[`accent_${plan.accent}` as const] ?? "";
   const isLoading = loading;
 
   return (
     <article
+      data-plan-id={plan.id}
+      aria-current={preselected || undefined}
+      style={preselected ? { outline: "3px solid #b6ff4a", outlineOffset: 3 } : undefined}
       className={[styles.planCard, accentClass, plan.featured ? styles.featured : ""]
         .filter(Boolean)
         .join(" ")}
     >
+      {preselected ? (
+        <p style={{ fontWeight: 900, marginBottom: 8 }}>You picked this plan</p>
+      ) : null}
       {plan.featured ? <div className={styles.topGlow} /> : null}
 
       <div className={styles.planHeader}>
@@ -262,9 +272,37 @@ function PlanCard({
   );
 }
 
+/**
+ * Landing plan CTAs arrive as /pricing?plan=<id>. Highlight that card
+ * and bring it into view; checkout still starts only on its button.
+ * Isolated in its own Suspense boundary so useSearchParams does not
+ * force the whole pricing page into client rendering, and so the
+ * highlight clears when the visitor navigates back to plain /pricing
+ * (the effect reruns when the plan param changes or disappears).
+ */
+function PlanPreselector({ onPlan }: { onPlan: (plan: PlanId | null) => void }) {
+  // useSearchParams() is null when no Next router/search-params provider
+  // is mounted (e.g. unit tests rendering PricingClient directly); treat
+  // that as "no plan requested" instead of crashing the whole page.
+  const requested = useSearchParams()?.get("plan") ?? null;
+  useEffect(() => {
+    if (requested && requested in PLANS && PLANS[requested as PlanId].enabled) {
+      onPlan(requested as PlanId);
+      document
+        .querySelector(`[data-plan-id="${requested}"]`)
+        ?.scrollIntoView({ block: "center" });
+    } else {
+      onPlan(null);
+    }
+  }, [requested, onPlan]);
+  return null;
+}
+
 export default function PricingClient() {
   const { isSignedIn } = useClerkAuth();
   const [loading, setLoading] = useState<PlanId | null>(null);
+  const [preselectedPlan, setPreselectedPlan] = useState<PlanId | null>(null);
+
   const [error, setError] = useState<string | null>(null);
   // Guards the post-sign-in checkout resume so it fires at most once
   // (StrictMode double-effects, re-renders, repeat visits).
@@ -332,6 +370,9 @@ export default function PricingClient() {
 
   return (
     <main className={styles.page}>
+      <Suspense fallback={null}>
+        <PlanPreselector onPlan={setPreselectedPlan} />
+      </Suspense>
       <div className={styles.wallpaper} aria-hidden="true">
         <div className={styles.grid} />
         <div className={styles.orbOne} />
@@ -389,6 +430,7 @@ export default function PricingClient() {
               plan={plan}
               loading={loading === plan.id}
               onCheckout={handleCheckout}
+              preselected={preselectedPlan === plan.id}
             />
           ))}
         </div>
