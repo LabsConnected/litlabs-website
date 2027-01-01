@@ -281,7 +281,10 @@ function PlanCard({
  * (the effect reruns when the plan param changes or disappears).
  */
 function PlanPreselector({ onPlan }: { onPlan: (plan: PlanId | null) => void }) {
-  const requested = useSearchParams().get("plan");
+  // useSearchParams() is null when no Next router/search-params provider
+  // is mounted (e.g. unit tests rendering PricingClient directly); treat
+  // that as "no plan requested" instead of crashing the whole page.
+  const requested = useSearchParams()?.get("plan") ?? null;
   useEffect(() => {
     if (requested && requested in PLANS && PLANS[requested as PlanId].enabled) {
       onPlan(requested as PlanId);

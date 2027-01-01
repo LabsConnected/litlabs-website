@@ -10,6 +10,9 @@
  *  - Paid CTAs use the existing checkout wiring: signed-out visitors save a
  *    pending plan and go to sign-in; signed-in visitors POST the planId to
  *    /api/billing/checkout.
+ *  - Landing plan preselect (?plan=<id>) highlights that card, clears when
+ *    the param disappears, and a null useSearchParams() (no Next provider,
+ *    as in these tests) renders plain pricing instead of crashing.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, within, waitFor } from "@testing-library/react";
@@ -25,6 +28,14 @@ vi.mock("@/hooks/useClerkAuth", () => ({
 
 vi.mock("@/lib/analytics", () => ({
   track: vi.fn(),
+}));
+
+// Default null mirrors useSearchParams() with no Next provider mounted —
+// the exact shape that crashed PlanPreselector in CI. Individual tests
+// return a URLSearchParams to exercise the ?plan=<id> preselect.
+const mockUseSearchParams = vi.fn<() => URLSearchParams | null>(() => null);
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => mockUseSearchParams(),
 }));
 
 import PricingClient from "@/app/(marketing)/pricing/PricingClient";
@@ -58,6 +69,7 @@ function cardFor(name: string): HTMLElement {
 describe("PricingClient plan cards", () => {
   beforeEach(() => {
     sessionStorage.clear();
+    mockUseSearchParams.mockReturnValue(null);
   });
 
   afterEach(() => {
@@ -144,5 +156,31 @@ describe("PricingClient plan cards", () => {
     expect(url).toBe("/api/billing/checkout");
     expect(init.method).toBe("POST");
     expect(JSON.parse(String(init.body))).toEqual({ planId: "creator_lite" });
+  });
+
+  it("highlights the ?plan= card and clears it when the param disappears", () => {
+    signedOut();
+    // jsdom has no scrollIntoView; the preselector calls it on the card.
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    });
+    mockUseSearchParams.mockReturnValue(
+      new URLSearchParams("plan=creator_lite"),
+    );
+
+    const { rerender } = render(<PricingClient />);
+
+    const lite = cardFor("Creator Lite");
+    within(lite).getByText("You picked this plan");
+    expect(lite.getAttribute("aria-current")).toBe("true");
+
+    // Navigating back to plain /pricing (param gone) clears the highlight.
+    mockUseSearchParams.mockReturnValue(null);
+    rerender(<PricingClient />);
+
+    expect(screen.queryByText("You picked this plan")).toBeNull();
+    expect(cardFor("Creator Lite").getAttribute("aria-current")).toBeNull();
   });
 });
