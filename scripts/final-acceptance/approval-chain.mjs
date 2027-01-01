@@ -72,6 +72,7 @@ export async function driveApprovalChain({
   now = Date.now,
   onHop = null,
   onNote = null,
+  abortReason = /** @type {(() => string | null) | null} */ (null),
 }) {
   const pauseChain = firstPause ? [firstPause.toolId] : [];
   let currentPause = firstPause ?? null;
@@ -105,6 +106,14 @@ export async function driveApprovalChain({
       approvalBody?.runStatus ?? approvalBody?.status ?? "processing";
     if (!runResult && !runError && seedStatus === "processing") {
       while (now() < deadlineMs) {
+        // A crashed renderer fails the attempt: stop polling and
+        // report the crash instead of waiting out the deadline or
+        // continuing a dead customer session toward a PASS.
+        const abort = abortReason?.() ?? null;
+        if (abort) {
+          runError = `approval wait aborted: ${abort}`;
+          break;
+        }
         await wait(3000);
         const statusResp = await getApprovalStatus(
           currentPause.pausedRunId,

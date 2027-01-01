@@ -53,26 +53,9 @@ import "@/app/homepage-mockup.css";
      stable; application generation is experimental and is
      labeled as such wherever it is mentioned.
    - Prices: platform tiers live in src/config/plans.ts and
-     /pricing; Business Services prices are Larry's locked
-     offers ($50 / $150 / $20-mo / $400).
+     /pricing; website services are proposed pilot prices
+     ($100 / $200 / $29-mo), quote only with no checkout.
    ============================================================ */
-
-/**
- * Done-for-you checkout target for the $400 package CTA — the
- * live Stripe payment link for the Done-For-You Website Build
- * offer (created 2026-12-05). Single source for every $400 CTA
- * on the page.
- */
-export const DONE_FOR_YOU_CHECKOUT_URL =
-  "https://buy.stripe.com/4gM14o3jUev8acn0vHcIE04";
-
-/** Live Stripe payment links for the Business Services packages. */
-const SERVICE_CHECKOUT_URLS = {
-  starter: "https://buy.stripe.com/6oU14obQqgDg4S31zLcIE01",
-  website: "https://buy.stripe.com/7sY14o5s21Imacn2DPcIE02",
-  care: "https://buy.stripe.com/bJe00kcUu4Uybgr1zLcIE03",
-  doneForYou: DONE_FOR_YOU_CHECKOUT_URL,
-} as const;
 
 function MpPill({
   children,
@@ -250,36 +233,28 @@ const SERVICE_STEPS = [
 
 const SERVICE_PACKAGES = [
   {
-    name: "Digital Starter",
-    price: "$50",
-    suffix: "one-time",
-    d: "One-page site that says who you are, what you do, and how to reach you. Copy included.",
-    cta: "Get the Digital Starter",
-    href: SERVICE_CHECKOUT_URLS.starter,
+    name: "Starter",
+    price: "$100",
+    suffix: "one page",
+    d: "One page about your business. Words and pictures set up, with two rounds of changes.",
+    cta: "Ask for a quote",
+    href: "mailto:support@litlabs.net?subject=Quote%20request%3A%20Starter%20%E2%80%94%20%24100%20one%20page&body=Package%3A%20Starter%20%E2%80%94%20%24100%20one%20page%20(proposed%20pilot%20price%20%E2%80%94%20not%20a%20live%20offer%20yet)%0AName%3A%20%0AAbout%20my%20site%3A%20",
   },
   {
-    name: "Website",
-    price: "$150",
-    suffix: "$75 to start, $75 at launch",
-    d: "Full small-business site with an estimate/contact form. You see a live preview before the second half is due.",
-    cta: "Get the Website",
-    href: SERVICE_CHECKOUT_URLS.website,
+    name: "Business",
+    price: "$200",
+    suffix: "up to 3 pages",
+    d: "Up to three pages about your business. Words and pictures set up, with two rounds of changes.",
+    cta: "Ask for a quote",
+    href: "mailto:support@litlabs.net?subject=Quote%20request%3A%20Business%20%E2%80%94%20%24200%20up%20to%203%20pages&body=Package%3A%20Business%20%E2%80%94%20%24200%20up%20to%203%20pages%20(proposed%20pilot%20price%20%E2%80%94%20not%20a%20live%20offer%20yet)%0AName%3A%20%0AAbout%20my%20site%3A%20",
   },
   {
     name: "Care",
-    price: "$20",
-    suffix: "/month, optional",
-    d: "Edits, updates, and hosting handled. Email us what to change at support@litlabs.net — no mandatory subscription, cancel anytime.",
-    cta: "Add Website Care",
-    href: SERVICE_CHECKOUT_URLS.care,
-  },
-  {
-    name: "Done-For-You",
-    price: "$400",
-    suffix: "one-time",
-    d: "The full build, hands-off, launched for you — design, copy, build, and launch, live in 3 days.",
-    cta: "Book my build",
-    href: SERVICE_CHECKOUT_URLS.doneForYou,
+    price: "$29",
+    suffix: "/month",
+    d: "Hosting handled, with 30 minutes of updates a month. Cancel any time.",
+    cta: "Ask for a quote",
+    href: "mailto:support@litlabs.net?subject=Quote%20request%3A%20Care%20%E2%80%94%20%2429%20per%20month&body=Package%3A%20Care%20%E2%80%94%20%2429%20per%20month%20(proposed%20pilot%20price%20%E2%80%94%20not%20a%20live%20offer%20yet)%0AName%3A%20%0AAbout%20my%20site%3A%20",
   },
 ];
 
@@ -293,7 +268,7 @@ function BusinessServicesSection() {
             Need it built for you? <span className="text-[var(--hm-green)]">We do that too.</span>
           </>
         }
-        copy="Real, live websites for small businesses — written, designed, checked, and launched. You approve everything before it goes live."
+        copy="Proposed pilot prices — not live offers yet. Ask for a quote first. There is no checkout for these yet, and no price is final until we agree it with you in writing."
       />
 
       <div className="mt-10 grid gap-3 md:grid-cols-3">
@@ -309,7 +284,7 @@ function BusinessServicesSection() {
         ))}
       </div>
 
-      <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {SERVICE_PACKAGES.map((p) => (
           <article
             key={p.name}
@@ -322,27 +297,21 @@ function BusinessServicesSection() {
             <p className="mt-3 flex-1 text-sm leading-relaxed text-zinc-400">{p.d}</p>
             <a
               href={p.href}
-              target="_blank"
-              rel="noreferrer"
               onClick={() => track("hero_cta_click", { source: `homepage_services_${p.name}` })}
               className="hm-btn-ghost mt-6 inline-flex items-center justify-center gap-2 rounded-full border border-white/20 px-5 py-3 font-bold"
             >
               {p.cta} <ArrowUpRight size={16} />
             </a>
             <p className="mt-3 text-center text-[11px] leading-5 text-zinc-400">
-              By paying, you agree to{" "}
-              <Link href="/agreement" className="hm-terms-link">
-                these terms
-              </Link>
-              .
+              Proposed pilot — this opens your email app. Nothing is sent until you
+              tap send there.
             </p>
           </article>
         ))}
       </div>
 
       <p className="mt-8 text-center text-base font-black text-white">
-        Full refund any time before you approve your preview. If we can’t deliver what we promised, full
-        refund — no fine print.
+        Proposed pilot prices are not live offers yet — ask for a quote first.
       </p>
       <div className="mt-6 text-center">
         <Link
@@ -656,7 +625,7 @@ function PricingSection() {
         <MpSectionHead
           kicker="Business Services — for businesses"
           title="Or have it built for you."
-          copy="Separate from the platform plans: these are our team building your site, at flat prices — $50 Digital Starter, $150 Website ($75 to start, $75 at launch), $20/mo optional Care, $400 Done-For-You. No mandatory subscriptions, no hidden fees."
+          copy="Separate from the platform plans: proposed pilot website services — Starter $100 for one page, Business $200 for up to 3 pages, Care $29/month. Quote only, not live offers yet, and no checkout for these yet."
         />
         <Link
           href="/pricing#business-services"

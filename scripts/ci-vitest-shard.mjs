@@ -28,6 +28,8 @@
 // Remove this hook when the workflow job lands.
 import { spawn, spawnSync } from "node:child_process";
 import { readFileSync, existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 const shard = process.argv[2];
 const extra = process.argv.slice(3);
@@ -226,6 +228,34 @@ function runAgentCoreSuite() {
   });
 }
 
+// Shards 2/8-8/8 run with if: always(), so when an earlier step fails the
+// workflow's Playwright install step is skipped and browser tests fail with
+// "Executable doesn't exist" instead of their real result. The workflow file
+// cannot be edited through the GitHub App, so ensure Chromium here: install
+// only when the executable (or headless shell) is actually missing.
+async function ensurePlaywrightChromium() {
+  if (!process.env.GITHUB_ACTIONS) return 0;
+  let exe = null;
+  try {
+    const { chromium } = await import("@playwright/test");
+    exe = chromium.executablePath();
+  } catch (e) {
+    console.log(`[ci-shard] playwright executable probe failed: ${clean(e.message)}`);
+  }
+  const headlessShell = exe
+    ? exe.replace(/chromium-(\d+)\/chrome-linux\/chrome$/, "chromium_headless_shell-$1/chrome-headless-shell-linux64/chrome-headless-shell")
+    : join(homedir(), ".cache", "ms-playwright");
+  if (exe && existsSync(exe) && existsSync(headlessShell)) {
+    console.log("[ci-shard] playwright chromium present");
+    return 0;
+  }
+  console.log("[ci-shard] playwright chromium missing; installing");
+  const result = spawnSync("pnpm", ["exec", "playwright", "install", "--with-deps", "chromium"], { stdio: "inherit", env: { ...process.env } });
+  const code = result.status ?? 1;
+  if (code !== 0) console.log("::error title=playwright install::could not install Chromium for Vitest browser tests");
+  return code;
+}
+
 const plan = subShards(shard);
 if (process.env.CI_SHARD_DRY === "1") {
   console.log(`shard ${shard} -> ${plan.join(", ")} heap=3072 workers=2${shard === "1/8" ? " + billing-db tests + @litt/agent-core suite" : ""}`);
@@ -240,6 +270,8 @@ if (shard === "1/8") {
   const agentCoreCode = await runAgentCoreSuite();
   if (agentCoreCode !== 0 && exitCode === 0) exitCode = agentCoreCode;
 }
+const playwrightCode = await ensurePlaywrightChromium();
+if (playwrightCode !== 0 && exitCode === 0) exitCode = playwrightCode;
 for (const one of plan) {
   const code = await runShard(one);
   if (code !== 0 && exitCode === 0) exitCode = code;

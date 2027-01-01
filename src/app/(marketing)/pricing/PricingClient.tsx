@@ -441,57 +441,55 @@ export default function PricingClient() {
       <section id="business-services" className={styles.trustSection} aria-label="Business Services pricing">
         <div className={styles.sectionHeading}>
           <div>
-            <p className={styles.eyebrow}>Business Services</p>
+            <p className={styles.eyebrow}>Website services</p>
             <h2>Prefer we build it for you?</h2>
           </div>
           <p>
-            Separate from the platform plans above: these are flat-price packages where our team builds your
-            site for you. No mandatory subscriptions and no hidden fees. Full refund any time before you
-            approve your preview.
+            Separate from the platform plans above.{" "}
+            <strong>Proposed pilot prices — not live offers yet.</strong> Ask for a quote
+            first. There is no checkout for these yet, and no price is final until we
+            agree it with you in writing.
           </p>
         </div>
         <div className={styles.trustGrid}>
           {[
             {
-              name: "Digital Starter — $50 one-time",
-              copy: "One-page site that says who you are, what you do, and how to reach you. Copy included.",
-              cta: "Get the Digital Starter",
-              href: "https://buy.stripe.com/6oU14obQqgDg4S31zLcIE01",
+              name: "Starter — $100, one page",
+              copy: "One page about your business. Words and pictures set up, with two rounds of changes.",
+              quote: "Starter — $100 one page",
             },
             {
-              name: "Website — $150",
-              copy: "Full small-business site with an estimate/contact form. $75 to start, $75 at launch — you see a live preview before the second half is due.",
-              cta: "Get the Website",
-              href: "https://buy.stripe.com/7sY14o5s21Imacn2DPcIE02",
+              name: "Business — $200, up to 3 pages",
+              copy: "Up to three pages about your business. Words and pictures set up, with two rounds of changes.",
+              quote: "Business — $200 up to 3 pages",
             },
             {
-              name: "Website Care — $20/month, optional",
-              copy: "Edits, updates, and hosting handled. Email us what to change at support@litlabs.net. Cancel anytime.",
-              cta: "Add Website Care",
-              href: "https://buy.stripe.com/bJe00kcUu4Uybgr1zLcIE03",
-            },
-            {
-              name: "Done-For-You — $400 one-time",
-              copy: "The full build, hands-off, launched for you — design, copy, build, and launch, live in 3 days.",
-              cta: "Book my build",
-              href: "https://buy.stripe.com/4gM14o3jUev8acn0vHcIE04",
+              name: "Care — $29/month",
+              copy: "Hosting handled, with 30 minutes of updates a month. Cancel any time.",
+              quote: "Care — $29 per month",
             },
           ].map((item) => (
             <article key={item.name} className={styles.trustCard}>
+              <p className={styles.eyebrow}>Proposed pilot</p>
               <h3>{item.name}</h3>
               <p>{item.copy}</p>
-              <a className={styles.serviceCta} href={item.href} target="_blank" rel="noreferrer">
-                {item.cta} →
+              <a
+                className={styles.serviceCta}
+                href={`mailto:support@litlabs.net?subject=${encodeURIComponent(
+                  `Quote request: ${item.quote}`,
+                )}&body=${encodeURIComponent(
+                  `Package: ${item.quote} (proposed pilot price — not a live offer yet)\nName: \nAbout my site: `,
+                )}`}
+              >
+                Ask for a quote →
               </a>
               <p className={styles.serviceTerms}>
-                By paying, you agree to <Link href="/agreement">these terms</Link>.
+                This opens your email app, addressed to support@litlabs.net. Nothing is
+                sent until you tap send in your email app.
               </p>
             </article>
           ))}
         </div>
-        <p style={{ marginTop: 20, textAlign: "center", fontWeight: 900 }}>
-          Full refund any time before you approve your preview. If we can’t deliver what we promised, full refund — no fine print.
-        </p>
       </section>
 
       <section className={styles.trustSection} aria-label="Trust signals">
