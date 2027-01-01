@@ -16,7 +16,7 @@
  *  - Website services are the proposed pilot only (Starter $100 one page,
  *    Business $200 up to 3 pages, Care $29/month), quote-only via mailto:
  *    no legacy buy.stripe.com checkout links and no legacy $50/$150/$20/$400
- *    offers anywhere on the page.
+ *    offers anywhere on the page (staging candidate consistency).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, within, waitFor } from "@testing-library/react";
