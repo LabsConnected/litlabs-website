@@ -135,10 +135,9 @@ describe("PricingClient plan cards", () => {
     // Legacy offers and their checkout links are gone from the whole page.
     const html = container.innerHTML;
     expect(html).not.toContain("buy.stripe.com");
-    for (const legacy of ["$50", "$150", "$400", "Digital Starter", "Done-For-You"]) {
+    for (const legacy of ["$50", "$150", "$20/month", "$400", "Digital Starter", "Website Care", "Done-For-You"]) {
       expect(container.textContent).not.toContain(legacy);
     }
-    expect(section.queryByText(/\$20/)).toBeNull();
   });
 
   it("routes a signed-out Creator Lite click through the pending-plan sign-in flow", () => {
