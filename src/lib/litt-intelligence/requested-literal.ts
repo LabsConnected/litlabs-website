@@ -198,7 +198,7 @@ export function extractExpectedLiteral(instruction: string): string | null {
   // a later " to " inside a trailing instruction ("do not publish to
   // production") must not move the separator. Without the marker the
   // LAST " to " remains the separator, as before.
-  const exactSep = /\bto\s+exactly\b\s*:?\s*/gi;
+  const exactSep = /\b(?:to|include|add|insert|append)\s+exactly\b\s*:?\s*/gi;
   let exactMatch: RegExpExecArray | null = null;
   let candidate: RegExpExecArray | null;
   while ((candidate = exactSep.exec(text)) !== null) {

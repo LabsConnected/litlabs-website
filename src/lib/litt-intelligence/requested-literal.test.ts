@@ -63,7 +63,7 @@ describe("extractExpectedLiteral", () => {
       extractExpectedLiteral(
         "Change the hero text to include exactly: Golden Acceptance follow-up verified. Keep the rest of the site unchanged and save the edit to index.html",
       ),
-    ).toBeNull();
+    ).toBe("Golden Acceptance follow-up verified");
     expect(extractExpectedLiteral("Update the page and write the result to out.json")).toBeNull();
     expect(extractExpectedLiteral("Apply the change to src/app.tsx")).toBeNull();
   });

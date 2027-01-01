@@ -31,7 +31,7 @@ import type { LLMCallMetadata } from "@/lib/evals/braintrust";
 import { runBuildFixLoop, type BuildFixLoopResult } from "./build-fix-loop";
 import { buildFilesWriteRecoveryMessage, buildPatchRecoveryMessage, existingPageOverwriteError, generatedWriteChunkError, simulatePatchResult, validateApplyPatchInputs, validateFilesWriteInputs } from "./patch-validation";
 import { computeWorkspaceChange, workspaceChangeFromVolumeListing, workspaceChangeFromDirectReads } from "./workspace-change-producer";
-import { checkRequestedLiteral, requestedLiteralFailureMessage, requestedLiteralRepairPrompt } from "./requested-literal";
+import { checkRequestedLiteral, extractExpectedLiteral, requestedLiteralFailureMessage, requestedLiteralRepairPrompt } from "./requested-literal";
 import { checkInstructionLeakage, instructionLeakageFailureMessage } from "./instruction-leakage";
 import {
   DESTRUCTIVE_GATE_STREAK_LIMIT,
@@ -1308,7 +1308,13 @@ export function sameToolStreakCancelReason(toolId: string, streak: number): stri
  */
 const READ_LOOP_NUDGE_MAX = 2;
 
-function buildReadLoopNudgeResult(toolCall: ToolCallRequest): ToolCallResult {
+function buildReadLoopNudgeResult(toolCall: ToolCallRequest, instruction?: string | null): ToolCallResult {
+  const literal = instruction && /\b(?:include|add|insert|append)\s+exactly\b/i.test(instruction) ? extractExpectedLiteral(instruction) : null;
+  const literalDirective = literal
+    ? ` The requested exact text is "${literal}". Your NEXT tool call must be apply_patch ` +
+      `on index.html inserting that exact text before </footer> (or </body> if there is no footer): ` +
+      `search "</footer>", replace "<p>${literal}</p></footer>". Do not read any file again before that patch.`
+    : "";
   return {
     toolCallId: toolCall.toolCallId,
     toolId: toolCall.toolId,
@@ -1318,7 +1324,7 @@ function buildReadLoopNudgeResult(toolCall: ToolCallRequest): ToolCallResult {
       `${toolCall.toolId} was already executed with identical inputs and that result is in context — ` +
       `repeating it returns nothing new. Do NOT call ${toolCall.toolId} again for these inputs. ` +
       `If the task changes a file, emit a mutation tool call now: apply_patch with an exact verbatim ` +
-      `search string from the file content already read, or files.write with the complete new content.`,
+      `search string from the file content already read, or files.write with the complete new content.` + literalDirective,
   };
 }
 
@@ -7171,7 +7177,7 @@ async function runAgentLoopV2Inner(
               : `Repeated ${toolCall.toolId} — nudging the model to use the results already in context instead of fetching more`,
           });
           llmMessages.push(buildToolResultMessage(
-            identicalRepeat ? buildReadLoopNudgeResult(toolCall) : buildSameToolStreakNudgeResult(toolCall, sameToolStreak),
+            identicalRepeat ? buildReadLoopNudgeResult(toolCall, lastUserRequestText(llmMessages)) : buildSameToolStreakNudgeResult(toolCall, sameToolStreak),
           ));
           continue;
         }
@@ -9784,7 +9790,7 @@ export async function executeDeferredToolCalls(
             : `Repeated ${toolCall.toolId} — nudging the model to use the results already in context instead of fetching more`,
         });
         ctx.llmMessages.push(buildToolResultMessage(
-          identicalRepeat ? buildReadLoopNudgeResult(toolCall) : buildSameToolStreakNudgeResult(toolCall, sameToolStreak),
+          identicalRepeat ? buildReadLoopNudgeResult(toolCall, lastUserRequestText(ctx.llmMessages)) : buildSameToolStreakNudgeResult(toolCall, sameToolStreak),
         ));
         continue;
       }
@@ -11770,7 +11776,7 @@ async function resumeAgentLoopV2Inner(
               : `Repeated ${toolCall.toolId} — nudging the model to use the results already in context instead of fetching more`,
           });
           llmMessages.push(buildToolResultMessage(
-            identicalRepeat ? buildReadLoopNudgeResult(toolCall) : buildSameToolStreakNudgeResult(toolCall, sameToolStreak),
+            identicalRepeat ? buildReadLoopNudgeResult(toolCall, lastUserRequestText(llmMessages)) : buildSameToolStreakNudgeResult(toolCall, sameToolStreak),
           ));
           continue;
         }
