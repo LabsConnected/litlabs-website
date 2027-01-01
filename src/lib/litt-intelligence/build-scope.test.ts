@@ -83,6 +83,8 @@ describe("build-scope — the scope line", () => {
   it("the approval card text displays what the approval authorizes — and excludes", () => {
     const reason = buildScopeApprovalReason("files.write");
     expect(reason).toContain("Approve this build?");
+    expect(reason).toContain("Nothing is built or checked yet");
+    expect(reason).toContain("approving starts the build");
     expect(reason).toContain("writing its files");
     expect(reason).toContain("photos");
     expect(reason).toContain("Publishing still asks separately");

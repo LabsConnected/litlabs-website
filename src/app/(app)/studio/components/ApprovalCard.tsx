@@ -552,7 +552,14 @@ export function ApprovalCard({
   constraints,
 }: ApprovalCardProps) {
   // FR-091: plain words, never the raw tool id (code.writeFile).
-  const toolLabel = customerToolLabel(approval.toolId);
+  // A compose gate is shown BEFORE anything is built, so its label
+  // must not read as work already in progress ("Building your
+  // page…") or imply the plan's requirements were checked in a
+  // built page that does not exist yet (2026-12-31 review).
+  const toolLabel =
+    approval.toolId === "site.compose" && phase !== "executing"
+      ? "Build your page"
+      : customerToolLabel(approval.toolId);
   const affectedCount = countAffectedFiles(approval.inputs);
   const affectedFiles = listAffectedFiles(approval.inputs);
   const isBatch = affectedFiles.length > 1;
@@ -820,7 +827,7 @@ export function ApprovalCard({
                     className="w-full pt-0.5 text-[12px] leading-snug"
                     style={{ color: "var(--text-secondary)" }}
                   >
-                    <span style={{ color: "var(--text-muted)" }}>{key}: </span>
+                    <span style={{ color: "var(--text-muted)" }}>planned {key}: </span>
                     {value}
                   </div>
                 ) : (
@@ -935,7 +942,7 @@ export function ApprovalCard({
         style={{ borderColor: "rgba(255,255,255,0.08)", backgroundColor: "rgba(255,255,255,0.03)" }}
       >
         <div className="flex items-center gap-1.5 pb-1 text-[11px] font-black uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-          <ShieldCheck size={12} aria-hidden /> Constraints holding
+          <ShieldCheck size={12} aria-hidden /> Constraints for this gate
         </div>
         <ul className="grid gap-1">
           {ledger.map((row) => (

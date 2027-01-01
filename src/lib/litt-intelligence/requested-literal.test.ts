@@ -364,3 +364,20 @@ describe("checkRequestedLiteral", () => {
     expect(result.checkedFiles).toContain("page9.html");
   });
 });
+
+describe("keep-exactly is not literal copy (2026-12-31)", () => {
+  it("stands down on exactly-as-it-is tails", () => {
+    expect(
+      extractExpectedLiteral("Change the hero headline to exactly as it is"),
+    ).toBeNull();
+    expect(
+      extractExpectedLiteral("Update the tagline to keep it exactly as it is"),
+    ).toBeNull();
+  });
+
+  it("still extracts real exact copy", () => {
+    expect(
+      extractExpectedLiteral("Change the hero headline to exactly: Fresh bread daily."),
+    ).toBe("Fresh bread daily");
+  });
+});

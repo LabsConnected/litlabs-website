@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyHeadlineCompletion,
+  extractExactHeroHeadline,
   extractHeadlineEditRequest,
   inspectHeadline,
   syncImageAltWithHeadline,
@@ -246,5 +247,25 @@ describe("pilot 2026-12-30: exact headline phrasing", () => {
         "Change the hero headline to exactly: Edited pilot headline 20261231035054. Keep everything else the same. Do not publish.",
       ),
     ).toBe("Edited pilot headline 20261231035054");
+  });
+});
+
+describe("keep-exactly is a do-not-touch instruction, not copy (2026-12-31)", () => {
+  it("stands down on keep/leave exactly-as-it-is phrasing", () => {
+    expect(extractExactHeroHeadline("Keep the hero headline exactly as it is.")).toBeNull();
+    expect(extractExactHeroHeadline("Leave the headline exactly unchanged")).toBeNull();
+    expect(extractHeadlineEditRequest("Keep the hero headline exactly as it is.")).toBeNull();
+    expect(
+      extractHeadlineEditRequest("Change the hero headline to exactly as it is"),
+    ).toBeNull();
+  });
+
+  it("still extracts real exact copy, including quoted 'As it is'", () => {
+    expect(
+      extractExactHeroHeadline('The hero headline must be exactly "As it is"'),
+    ).toBe("As it is");
+    expect(
+      extractExactHeroHeadline("The hero headline must be exactly: Fresh bread daily."),
+    ).toBe("Fresh bread daily");
   });
 });

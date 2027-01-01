@@ -37,9 +37,11 @@ export async function register() {
       console.error("[instrumentation] Stale-run sweeper failed to start:", e);
     }
 
-    // Expired billing-hold sweep: expire_stale_reservations() existed in
-    // the B2 migration with no caller, so never-settled holds stayed
-    // 'reserved' forever. Bookkeeping only — moves no money.
+    // Expired billing-hold sweep: OFF unless
+    // BILLING_RESERVATION_SWEEP_ENABLED=1. The October #684 migration
+    // redefines expire_stale_reservations() to settle (charge)
+    // abandoned Studio approvals, so this must never run on the old
+    // "bookkeeping only" assumption. See billing-reservation-sweep.
     try {
       const { startReservationSweeper } = await import(
         "./lib/billing-reservation-sweep"

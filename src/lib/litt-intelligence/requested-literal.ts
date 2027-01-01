@@ -230,6 +230,16 @@ export function extractExpectedLiteral(instruction: string): string | null {
   // morning") opens with the content itself.
   const firstWord = literal.split(/\s+/, 1)[0].toLowerCase();
   if (INSTRUCTION_VERBS.has(firstWord)) return null;
+  // "…exactly as it is" / "keep it exactly as it is" is a
+  // do-not-touch instruction, not literal copy to verify in the
+  // file (2026-12-31 review, same shape as the headline bug).
+  if (/^(?:as it is|as-is|unchanged|the same)$/i.test(literal)) return null;
+  if (
+    /^(?:keep|leave|preserve)\b/i.test(literal) &&
+    /\bexactly\s+(?:as\s+it\s+is|as-is|unchanged|the same)\b/i.test(literal)
+  ) {
+    return null;
+  }
   return literal;
 }
 

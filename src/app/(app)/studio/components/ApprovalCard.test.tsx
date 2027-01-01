@@ -385,6 +385,7 @@ describe("ApprovalCard — request details: WHAT is being approved (approve-in-c
     );
     const row = screen.getByTestId("approval-request-sections");
     // Same content the #1305 sections row carries — footer excluded.
+    expect(row.textContent).toContain("planned sections:");
     expect(row.textContent).toContain("Services · Happy guests · Book a visit");
     expect(row.className).toContain("text-[12px]");
     expect(row.className).not.toContain("rounded-full");
@@ -393,6 +394,21 @@ describe("ApprovalCard — request details: WHAT is being approved (approve-in-c
     expect(chip.className).toContain("rounded-full");
     expect(chip.className).toContain("text-[11px]");
     expect(chip.className).toContain("font-semibold");
+  });
+
+  it("labels a pending compose gate as not yet built (2026-12-31)", () => {
+    render(
+      <ApprovalCard
+        approval={{
+          toolId: "site.compose",
+          reason: "Build requires approval in ACT mode",
+          inputs: { title: "Spring Lake Dog Grooming", theme: "dark" },
+        }}
+        onResolve={vi.fn()}
+      />
+    );
+    expect(screen.getByText("Build your page")).toBeTruthy();
+    expect(screen.queryByText(/Building your page/)).toBeNull();
   });
 
   it("does not duplicate a file path already listed as an affected file", () => {
@@ -426,7 +442,8 @@ describe("ApprovalCard constraint ledger + timeline (prototype, 2026-12-29)", ()
       />,
     );
     const ledger = screen.getByTestId("approval-constraint-ledger");
-    expect(ledger.textContent).toContain("Constraints holding");
+    expect(ledger.textContent).toContain("Constraints for this gate");
+    expect(ledger.textContent).not.toContain("Constraints holding");
     expect(ledger.textContent).toContain("Only Sudsy Paws is touched.");
     expect(ledger.textContent).toContain("Nothing goes live until you approve.");
     const timeline = screen.getByTestId("approval-timeline");
