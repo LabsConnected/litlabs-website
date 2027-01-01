@@ -603,7 +603,7 @@ function PricingSection() {
           title="Build and preview free. Publish from $9.99 a month."
           copy="LiTTBits pay for billable AI actions — chat, builds, media, and runtime. A build that fails costs 0 LiTTBits. Every plan includes a live preview link; Creator Lite and up publish your site to a real address on litlabs.net. Custom domains are coming soon."
         />
-        <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {PLATFORM_PLANS.map((p) => (
             <div key={p.name} className="rounded-3xl border border-white/10 bg-[var(--hm-surface)] p-6">
               <p className="hm-mono text-[11px] font-bold uppercase tracking-[0.22em] text-zinc-400">{p.name}</p>
