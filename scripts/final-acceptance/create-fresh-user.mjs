@@ -127,13 +127,18 @@ export async function createFreshUser({
       throw err;
     }
     log(JSON.stringify({ ...structured, selfHeal: "deleting_tagged_disposable_users" }));
-    const cleanup = await deleteDisposableAcceptanceUsers(secretKey, fetchFn);
+    // Age guard: never delete a tagged user a concurrent run may
+    // have just created (30 min >> one attempt's lifetime).
+    const cleanup = await deleteDisposableAcceptanceUsers(secretKey, fetchFn, {
+      minAgeMs: 30 * 60_000,
+    });
     log(JSON.stringify({
       event: "create_fresh_user_quota_cleanup",
       total: cleanup.total,
       disposable: cleanup.disposable,
       deleted: cleanup.deleted,
       failures: cleanup.failures.length,
+      protectedRecent: cleanup.protectedRecent ?? 0,
     }));
     try {
       // Exactly one retry, with a fresh stamp/email.
@@ -166,9 +171,26 @@ export async function createFreshUser({
 const isMain =
   process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
-  const { id, email } = await createFreshUser({
-    secretKey: process.env.CLERK_SECRET_KEY,
-  });
+  let created;
+  try {
+    created = await createFreshUser({
+      secretKey: process.env.CLERK_SECRET_KEY,
+    });
+  } catch (err) {
+    // Caught on purpose: an uncaught top-level rejection makes Node
+    // append a multiline report ending in "Node.js v…" — exactly
+    // the last-line-only capture that hid the Clerk quota error on
+    // 2027-01-02. The structured JSON must be the FINAL stderr
+    // line so even a last-line wrapper preserves status/body.
+    process.stderr.write(`${JSON.stringify({
+      event: "create_fresh_user_fatal",
+      status: err instanceof FreshUserCreateError ? err.status : null,
+      body: err instanceof FreshUserCreateError ? err.body : "",
+      message: err instanceof Error ? err.message : String(err),
+    })}\n`);
+    process.exit(1);
+  }
+  const { id, email } = created;
   // Also publish the generated address as a step output when running
   // under GitHub Actions, so the checkout script can fill Stripe's email
   // field with the SAME address this user was created with. stdout stays

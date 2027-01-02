@@ -53,15 +53,39 @@ export async function listAllUsers(secretKey, fetchFn = fetch) {
 }
 
 
+/** Creation time (ms epoch) of a Clerk user, or null if unknown.
+ *  Prefers the harness-stamped public_metadata.createdAt, falls
+ *  back to Clerk's own created_at. */
+export function acceptanceUserCreatedAtMs(user) {
+  const stamped = Date.parse(user?.public_metadata?.createdAt ?? "");
+  if (Number.isFinite(stamped)) return stamped;
+  return typeof user?.created_at === "number" ? user.created_at : null;
+}
+
 /**
  * Delete ONLY tagged disposable acceptance users (the predicate
  * above — never widened). Shared by this CLI and by
  * create-fresh-user.mjs quota self-heal. Returns counts; per-user
  * delete failures are collected, never swallowed.
+ *
+ * opts.minAgeMs > 0 additionally protects tagged users younger
+ * than that (and users whose age is unknown): automatic quota
+ * self-heal must never delete a user a concurrent acceptance run
+ * just created and has not signed in as yet. The CLI keeps the
+ * historical delete-all-tagged behavior (minAgeMs 0) because the
+ * staging workflow runs it as explicit pre/post cleanup.
  */
-export async function deleteDisposableAcceptanceUsers(secretKey, fetchFn = fetch) {
+export async function deleteDisposableAcceptanceUsers(secretKey, fetchFn = fetch, opts = {}) {
+  const minAgeMs = opts.minAgeMs ?? 0;
+  const nowMs = opts.nowMs ?? Date.now();
   const { users, headers } = await listAllUsers(secretKey, fetchFn);
-  const disposable = users.filter(isDisposableAcceptanceUser);
+  const tagged = users.filter(isDisposableAcceptanceUser);
+  const disposable = minAgeMs > 0
+    ? tagged.filter((u) => {
+        const createdAtMs = acceptanceUserCreatedAtMs(u);
+        return createdAtMs !== null && nowMs - createdAtMs >= minAgeMs;
+      })
+    : tagged;
   let deleted = 0;
   const failures = [];
   for (const u of disposable) {
@@ -72,7 +96,7 @@ export async function deleteDisposableAcceptanceUsers(secretKey, fetchFn = fetch
     }
     deleted += 1;
   }
-  return { total: users.length, disposable: disposable.length, deleted, failures };
+  return { total: users.length, disposable: disposable.length, protectedRecent: tagged.length - disposable.length, deleted, failures };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;

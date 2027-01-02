@@ -90,10 +90,10 @@ describe("createFreshUser quota self-heal", () => {
       }
       if (method === "GET") {
         return jsonResponse(200, [
-          { id: "user_tagged1", public_metadata: { littAcceptance: true } },
+          { id: "user_tagged1", public_metadata: { littAcceptance: true, createdAt: "2026-12-01T00:00:00Z" } },
           { id: "user_owner", public_metadata: {} },
           { id: "user_qa", public_metadata: { littAcceptance: false } },
-          { id: "user_tagged2", public_metadata: { littAcceptance: true } },
+          { id: "user_tagged2", public_metadata: { littAcceptance: true, createdAt: "2026-12-01T00:00:00Z" } },
         ]);
       }
       return jsonResponse(200, {});
@@ -171,7 +171,7 @@ describe("createFreshUser quota self-heal", () => {
       }
       if (method === "GET") {
         return jsonResponse(200, [
-          { id: "user_tagged1", public_metadata: { littAcceptance: true } },
+          { id: "user_tagged1", public_metadata: { littAcceptance: true, createdAt: "2026-12-01T00:00:00Z" } },
           { id: "user_owner", public_metadata: {} },
         ]);
       }
@@ -218,5 +218,57 @@ describe("deleteDisposableAcceptanceUsers", () => {
     const result = await deleteDisposableAcceptanceUsers("sk_test_dummy", fetchFn as any);
     expect(result).toMatchObject({ total: 3, disposable: 2, deleted: 1 });
     expect(result.failures).toEqual([{ id: "user_tagged2", status: 500, body: "boom" }]);
+  });
+});
+
+describe("quota self-heal concurrency + error-preservation guards", () => {
+  it("never deletes a just-created tagged user (concurrent run protection)", async () => {
+    let creates = 0;
+    const deletes: string[] = [];
+    const fetchFn = async (url: string, opts: any = {}) => {
+      const method = opts.method ?? "GET";
+      if (method === "POST") {
+        creates += 1;
+        return creates === 1
+          ? jsonResponse(403, QUOTA_BODY)
+          : jsonResponse(200, { id: "user_fresh456" });
+      }
+      if (method === "GET") {
+        return jsonResponse(200, [
+          // Created seconds ago by a concurrent run: protected.
+          { id: "user_recent", public_metadata: { littAcceptance: true, createdAt: new Date().toISOString() } },
+          // Age unknown: protected in age-guarded mode.
+          { id: "user_unknown_age", public_metadata: { littAcceptance: true } },
+          { id: "user_old", public_metadata: { littAcceptance: true, createdAt: "2026-12-01T00:00:00Z" } },
+        ]);
+      }
+      deletes.push(url);
+      return jsonResponse(200, {});
+    };
+    const logs: string[] = [];
+    const result = await createFreshUser({
+      secretKey: "sk_test_dummy",
+      fetchFn: fetchFn as any,
+      log: (line: string) => logs.push(line),
+    });
+    expect(result.id).toBe("user_fresh456");
+    expect(deletes).toEqual(["https://api.clerk.com/v1/users/user_old"]);
+    const cleanup = logs.map((l) => JSON.parse(l)).find((e) => e.event === "create_fresh_user_quota_cleanup");
+    expect(cleanup).toMatchObject({ disposable: 1, deleted: 1, protectedRecent: 2 });
+  });
+
+  it("CLI main catches failures so structured JSON is the final stderr line", async () => {
+    const { readFileSync } = await import("fs");
+    const path = await import("path");
+    const script = readFileSync(
+      path.resolve(__dirname, "../scripts/final-acceptance/create-fresh-user.mjs"),
+      "utf-8",
+    );
+    // No uncaught top-level await: Node would append a multiline
+    // report ending in "Node.js v…" and a last-line wrapper would
+    // lose the Clerk error again (2027-01-02 attempts 11-20).
+    expect(script).toContain("create_fresh_user_fatal");
+    expect(script).toContain("process.exit(1)");
+    expect(script).not.toContain("const { id, email } = await createFreshUser(");
   });
 });
