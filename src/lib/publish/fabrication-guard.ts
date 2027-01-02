@@ -784,7 +784,7 @@ export function scrubUntraceableFoundingYears(
   // a founding adjunct, so an unrelated sentence ending in
   // have/has/had is never cut (Greptile, PR #1408).
   const chunks =
-    text.match(/(?:[^.!?]|(?<=\b[Ee]st)\.)+(?:[.!?]+\s*|\s*$)/g) ?? [text];
+    text.match(/(?:[^.!?]|(?<=\best)\.)+(?:[.!?]+\s*|\s*$)/gi) ?? [text];
   let scrubbedAny = false;
   const cleanedChunks = chunks.map((chunk) => {
     let scrubbed = false;

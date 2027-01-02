@@ -104,6 +104,18 @@ describe("scrubUntraceableFoundingYears", () => {
     ).toBe("Use the gear you already have.");
   });
 
+  it("scrubs uppercase EST. without splitting the claim", () => {
+    expect(
+      scrubUntraceableFoundingYears(
+        "EST. 2020. Use the gear you already have.",
+        BRIEF,
+      ),
+    ).toBe("Use the gear you already have.");
+    expect(
+      scrubUntraceableFoundingYears("Family coffee, EST. 2020.", BRIEF),
+    ).toBe("Family coffee.");
+  });
+
   it("leaves copy without a founding adjunct byte-identical", () => {
     const text = "Gentle grooming, honest prices, happy dogs since day one.";
     expect(scrubUntraceableFoundingYears(text, BRIEF)).toBe(text);
