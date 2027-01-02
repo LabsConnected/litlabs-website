@@ -22,7 +22,7 @@ import {
   extractTimesInText,
   parseBusinessHours,
 } from "../business-hours";
-import { hoursClaimDaySet } from "../publish/fabrication-guard";
+import { hoursClaimDaySet, scrubUntraceableFoundingYears } from "../publish/fabrication-guard";
 
 /**
  * Deterministic site composer — the JSON-first generation path for the
@@ -948,6 +948,11 @@ export interface ValidateSitePlanOptions {
   /** The user's brief: refused sections in it are stripped and
    *  exempt from pack completeness (2026-12-29). */
   userBrief?: string;
+  /** Business-profile facts the owner provided (tool handler):
+   *  a founding year stated here traces and is kept; an
+   *  untraceable founding adjunct is scrubbed pre-write
+   *  (2027-01-01 Golden attempt 7). */
+  providedFacts?: string;
 }
 
 export { scrubRefusedBookingCopy } from "./brief-sections";
@@ -1122,12 +1127,50 @@ function stripPhones(value: unknown): unknown {
   return value;
 }
 
+/**
+ * Deep-scrub untraceable founding-year adjuncts from every string
+ * in a plan (Golden attempt 7, 2027-01-01). Trace source is the
+ * owner's own words: their brief plus their business-profile
+ * facts. Only the adjunct is removed — counts, ratings, and
+ * testimonials still honest-fail at the fabrication guard, and no
+ * placeholder or extra model turn is introduced.
+ */
+function scrubPlanFoundingYears<T>(value: T, traceFacts: string | undefined): T {
+  if (typeof value === "string") {
+    return scrubUntraceableFoundingYears(value, traceFacts) as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((v) => scrubPlanFoundingYears(v, traceFacts)) as T;
+  }
+  if (isObj(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = scrubPlanFoundingYears(v, traceFacts);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function foundingTraceFacts(
+  userBrief: string | undefined,
+  providedFacts: string | undefined,
+): string | undefined {
+  const parts = [userBrief, providedFacts].filter(
+    (x): x is string => typeof x === "string" && x.trim().length > 0,
+  );
+  return parts.length > 0 ? parts.join("\n") : undefined;
+}
+
 export function repairSitePlan(
   raw: Record<string, unknown>,
   pack: import("./topic-packs/types").TopicPack,
-  opts?: { userBrief?: string },
+  opts?: { userBrief?: string; providedFacts?: string },
 ): Record<string, unknown> {
-  const plan = stripPhones(JSON.parse(JSON.stringify(raw))) as Record<string, unknown>;
+  const plan = scrubPlanFoundingYears(
+    stripPhones(JSON.parse(JSON.stringify(raw))) as Record<string, unknown>,
+    foundingTraceFacts(opts?.userBrief, opts?.providedFacts),
+  );
   const GENERIC_TITLE = /^(your business|your website|litt chat|untitled( project)?|business|website|home|index)$/i;
   const heroHeading = isObj(plan.hero) ? str(plan.hero.heading, 80) : undefined;
   let title = str(plan.title, 80) ?? "";
@@ -1908,7 +1951,13 @@ export function repairSitePlan(
     finalSections.slice(0, PACK_MAX_SECTIONS), refused,
   ) as Array<Record<string, unknown>>;
   if (isObj(plan.hero)) plan.hero = scrubRefusedBookingCopy(plan.hero, refused);
-  return plan;
+  // Final founding-year sweep: copy synthesized above (pack
+  // top-ups, footer) gets the same untraceable-adjunct scrub as
+  // the model copy scrubbed on entry.
+  return scrubPlanFoundingYears(
+    plan,
+    foundingTraceFacts(opts?.userBrief, opts?.providedFacts),
+  );
 }
 
 /**
@@ -2030,18 +2079,26 @@ export function validateSitePlan(raw: unknown, opts?: ValidateSitePlanOptions): 
     : typeof raw.galleryMinPhotos === "number" && raw.galleryMinPhotos > 0
       ? Math.min(12, Math.floor(raw.galleryMinPhotos))
       : null;
+  const traceFacts = foundingTraceFacts(opts?.userBrief, opts?.providedFacts);
   const plan: SitePlan = {
-    title: title!,
-    description: scrubRefusedBookingCopy(str(raw.description, 200), refused) as string | undefined,
-    seoTitle: str(raw.seoTitle, 140),
+    title: scrubUntraceableFoundingYears(title!, traceFacts),
+    description: scrubRefusedBookingCopy(
+      scrubPlanFoundingYears(str(raw.description, 200), traceFacts),
+      refused,
+    ) as string | undefined,
+    seoTitle: scrubPlanFoundingYears(str(raw.seoTitle, 140), traceFacts),
     theme,
     accentHue,
-    nav,
+    nav: scrubPlanFoundingYears(nav, traceFacts),
     hero: hero
-      ? (scrubRefusedBookingCopy(hero, refused) as SitePlanSection)
+      ? (scrubRefusedBookingCopy(
+          scrubPlanFoundingYears(hero, traceFacts),
+          refused,
+        ) as SitePlanSection)
       : hero,
     sections: scrubRefusedBookingCopy(
-      sections.slice(0, maxSections), refused,
+      scrubPlanFoundingYears(sections.slice(0, maxSections), traceFacts),
+      refused,
     ) as SitePlanSection[],
     ...(refused.size > 0 ? { refusedSections: [...refused] } : {}),
     ...(galleryMin && !refused.has("gallery") ? { galleryMinPhotos: galleryMin } : {}),

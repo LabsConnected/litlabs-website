@@ -46,6 +46,8 @@ import {
   attachCrashRecorder,
   applyCrashToVerdict,
   startResourceSampler,
+  launchFullChromium,
+  killProcessTree,
 } from "./harness-guard.mjs";
 
 // ─── Config ────────────────────────────────────────────────────
@@ -126,6 +128,7 @@ const verdict = {
   freshAccount: false,
   crash: null,
   crashEvents: [],
+  browser: null,
   resourceSamples: [],
   cleanup: [],
 };
@@ -211,7 +214,20 @@ async function main() {
   const secretKey = loadSecret();
   const signInToken = await createSignInToken(secretKey);
 
-  const browser = await chromium.launch({ headless: true });
+  // Full Chromium build via launchServer+connect — never the
+  // headless shell (2027-01-01 strict Golden attempts 2/11: shell
+  // renderer crashed with heap/RAM healthy). Fail closed: no shell
+  // fallback if the full build cannot launch.
+  const launched = await launchFullChromium(chromium);
+  const browser = launched.browser;
+  const browserServer = launched.browserServer;
+  verdict.browser = {
+    channel: launched.channel,
+    version: launched.version,
+    headless: true,
+    pid: launched.pid,
+  };
+  console.log(`browser: channel=${launched.channel} version=${launched.version}`);
   const context = await browser.newContext({
     ...devices["Pixel 7"],
     recordVideo: { dir: path.join(ARTIFACT_DIR, "video"), size: { width: 412, height: 915 } },
@@ -232,6 +248,17 @@ async function main() {
     try { localStorage.setItem("litt:executionMode", "auto"); } catch {}
   });
 
+  // With launchServer+connect, recordVideo.dir is server-side and
+  // its temp artifacts are deleted on server close — recordings
+  // must be pulled back with video.saveAs() before disconnect
+  // (Greptile, PR #1408; verified on the PC). Collect every page's
+  // video handle as pages open.
+  const pageVideos = [];
+  context.on("page", (p) => {
+    const v = p.video();
+    if (v) pageVideos.push(v);
+  });
+
   const page = await context.newPage();
 
   // Crash diagnostics (2027-01-01 attempts 1/8): record renderer
@@ -245,7 +272,10 @@ async function main() {
     getStep: () => lastStepName,
   });
   const tracingStart = await withTimeout("tracing_start", () =>
-    context.tracing.start({ screenshots: true, snapshots: true, sources: false }), 15_000);
+    // No screenshots/snapshots: they ballooned traces to 124-170MB
+    // and tracing_stop timed out / lost JPEGs on the crash path
+    // (attempts 9/11). Events + sources-off trace stays small.
+    context.tracing.start({ screenshots: false, snapshots: false, sources: false }), 15_000);
   if (tracingStart.outcome !== "ok") {
     verdict.notes.push(`tracing start ${tracingStart.outcome}: ${tracingStart.error ?? ""}`);
   }
@@ -1173,7 +1203,31 @@ async function main() {
   // Normal close emits browser "disconnected" — not a crash.
   crashRecorder.beginShutdown();
   verdict.cleanup.push(await boundedClose("context_close", () => context.close()));
+  // Pull recordings back before disconnect (see pageVideos above).
+  // Bounded and recorded: a lost video is a cleanup failure, never
+  // silently swallowed.
+  verdict.videos = [];
+  for (const [i, video] of pageVideos.entries()) {
+    const videoPath = path.join(ARTIFACT_DIR, "video", `page-${i}.webm`);
+    const saved = await withTimeout(`video_save_${i}`, () => video.saveAs(videoPath), 15_000);
+    verdict.cleanup.push({ label: `video_save_${i}`, outcome: saved.outcome, error: saved.error ?? null });
+    if (saved.outcome === "ok") verdict.videos.push(videoPath);
+  }
   verdict.cleanup.push(await boundedClose("browser_close", () => browser.close()));
+  verdict.cleanup.push(await boundedClose("browser_server_close", () => browserServer.close()));
+  // A crash or any cleanup failure can leave an orphan browser
+  // process tree holding the runner's stdio (the runner hung past
+  // its verdict and needed Ctrl-C). Kill the tree, bounded, and
+  // record the kill — never swallow it, never raise a timeout to
+  // hide it.
+  if (verdict.crash || verdict.cleanup.some((c) => c.outcome !== "ok")) {
+    verdict.cleanup.push(await killProcessTree(launched.pid));
+  }
+  // Re-apply the crash verdict AFTER cleanup: a crash recorded
+  // during cleanup (after the first apply above) must still fail
+  // the attempt — otherwise an all-steps-passed run could PASS
+  // with a dead renderer.
+  applyCrashToVerdict(verdict);
   const cleanupFailed = verdict.cleanup.filter((c) => c.outcome !== "ok");
   if (cleanupFailed.length > 0) {
     step("harness_cleanup", false,

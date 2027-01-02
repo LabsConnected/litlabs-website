@@ -14,6 +14,7 @@
  * customer session toward a PASS.
  */
 import { freemem, totalmem } from "os";
+import { spawn } from "child_process";
 
 /** Wait on a Node timer, independent of the page/renderer. */
 export function nodeWait(ms) {
@@ -168,4 +169,97 @@ export function startResourceSampler({
       }
     },
   };
+}
+
+/**
+ * Launch the FULL Chromium build (channel "chromium", new headless)
+ * as a browser server and connect to it — never the headless shell.
+ *
+ * Regression (2027-01-01 strict Golden on 33c1af83, attempts 2/11):
+ * chromium.launch({ headless: true }) ran the headless shell, whose
+ * renderer crashed on the long-lived polling-heavy Studio page with
+ * heap/RAM healthy. The full build is the browser a customer runs.
+ * Fail closed: if the full build cannot launch or connect, this
+ * throws — there is NO fallback to the headless shell, because a
+ * shell run would silently reintroduce the crash vehicle. The
+ * server handle also gives cleanup a process to kill when a crash
+ * wedges close() (orphan tree holding stdio hung the runner).
+ */
+export async function launchFullChromium(chromiumType) {
+  const browserServer = await chromiumType.launchServer({
+    channel: "chromium",
+    headless: true,
+  });
+  try {
+    const browser = await chromiumType.connect(browserServer.wsEndpoint());
+    return {
+      browser,
+      browserServer,
+      channel: "chromium",
+      version: typeof browser.version === "function" ? browser.version() : null,
+      pid: browserServer.process?.()?.pid ?? null,
+    };
+  } catch (err) {
+    // Connect failed: do not leave the server (or its process tree)
+    // behind, and do not fall back to any other browser build.
+    await boundedClose("browser_server_close", () => browserServer.close());
+    await killProcessTree(browserServer.process?.()?.pid ?? null);
+    throw err;
+  }
+}
+
+/**
+ * Kill a browser process TREE, bounded, never throws. Windows:
+ * taskkill /PID <pid> /T /F (children first — a crashed renderer's
+ * orphan tree held the runner's stdio and hung it past its verdict).
+ * POSIX: SIGKILL the process group, falling back to the pid alone.
+ * Returns a cleanup entry { label, outcome, error?, ... } so the
+ * kill is recorded in the verdict, never swallowed.
+ */
+export async function killProcessTree(pid, opts = {}) {
+  const platform = opts.platform ?? process.platform;
+  const timeoutMs = opts.timeoutMs ?? 15_000;
+  const startedAt = new Date().toISOString();
+  const entry = (outcome, error) => ({
+    label: "browser_process_kill",
+    outcome,
+    ...(error ? { error } : {}),
+    pid: pid ?? null,
+    startedAt,
+    finishedAt: new Date().toISOString(),
+  });
+  if (!pid || typeof pid !== "number") {
+    return entry("error", "no browser server pid to kill");
+  }
+  try {
+    if (platform === "win32") {
+      const spawnFn = opts.spawnFn ?? spawn;
+      const result = await withTimeout("browser_process_kill", () =>
+        new Promise((resolve, reject) => {
+          const child = spawnFn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+            windowsHide: true,
+            stdio: "ignore",
+          });
+          child.on("error", reject);
+          child.on("exit", (code) => {
+            // taskkill exits 128 when the tree is already gone —
+            // that is the desired end state, not a cleanup failure.
+            if (code === 0 || code === 128) resolve(code);
+            else reject(new Error(`taskkill exited ${code}`));
+          });
+        }), timeoutMs);
+      return entry(result.outcome, result.error ?? null);
+    }
+    const killFn = opts.killFn ?? process.kill.bind(process);
+    try {
+      killFn(-pid, "SIGKILL");
+    } catch {
+      killFn(pid, "SIGKILL");
+    }
+    return entry("ok", null);
+  } catch (err) {
+    // ESRCH: already dead — the desired end state.
+    if (err && err.code === "ESRCH") return entry("ok", null);
+    return entry("error", err instanceof Error ? err.message : String(err));
+  }
 }

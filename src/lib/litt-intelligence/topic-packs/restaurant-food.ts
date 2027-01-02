@@ -38,7 +38,7 @@ export const RESTAURANT_FOOD_PACK: TopicPack = {
   requiredSections: [
     {
       kind: "about", label: "Our story", headingHints: ["Our story", "About"],
-      notes: "Who cooks, since when, what the place stands for — two or three real sentences.",
+      notes: "Who cooks and what the place stands for — two or three real sentences. Never state a founding year the owner did not provide.",
     },
     {
       kind: "menu", label: "Menu", headingHints: ["Menu", "Eat & drink"],

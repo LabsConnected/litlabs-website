@@ -159,4 +159,131 @@ describe("approval outcome identity", () => {
     expect(g2.runResult?.pendingApproval?.pausedRunId).toBe("gate-3");
     expect(g3.runResult?.finalText).toBe("done");
   });
+
+  // Golden attempt 9 (2027-01-01): a poll straddling the settle
+  // read the run row before its events, so failureMessage was
+  // stale-null beside the fresh run.failed event and the outcome
+  // returned failed with runError null — a bare "Execution failed"
+  // with no named cause, ignoring the event's final text and
+  // failure contributors. The attempt still fails, truthfully named.
+  it("straddled settle: derives the error from the event contributor", async () => {
+    vi.mocked(getActionRun).mockResolvedValue({
+      status: "working", // stale read, pre-settle
+      startedAt: "2027-01-01T20:00:00.000Z",
+      completedAt: null,
+      failureMessage: null,
+    } as never);
+    vi.mocked(listActionEvents).mockResolvedValue([
+      {
+        type: "run.failed",
+        payload: {
+          pausedRunId: "gate-1",
+          result: {
+            finalText: "I wrote the page, but some of its content isn't real yet.",
+            failureContributors: [
+              { kind: "honest_failure", detail: "Fabrication guard: invented founding year \"since 2020\"" },
+            ],
+          },
+        },
+      },
+    ] as never);
+    const result = await getRunOutcomeForPausedRun(
+      { id: "gate-1", actionRunId: "run", runStatus: "processing", runError: null } as PausedRunRecord,
+      "owner",
+    );
+    expect(result.runStatus).toBe("failed");
+    expect(result.runError).toContain("since 2020");
+  });
+
+  it("straddled settle: falls back to event final text, then record error", async () => {
+    vi.mocked(getActionRun).mockResolvedValue({
+      status: "working", failureMessage: null,
+    } as never);
+    vi.mocked(listActionEvents).mockResolvedValue([
+      { type: "run.failed", payload: { pausedRunId: "gate-1", result: { finalText: "The build failed verification." } } },
+    ] as never);
+    const byFinalText = await getRunOutcomeForPausedRun(
+      { id: "gate-1", actionRunId: "run", runStatus: "processing", runError: "recorded" } as PausedRunRecord,
+      "owner",
+    );
+    expect(byFinalText.runError).toBe("The build failed verification.");
+
+    vi.mocked(listActionEvents).mockResolvedValue([
+      { type: "run.cancelled", payload: { pausedRunId: "gate-1", result: { finalText: "  " } } },
+    ] as never);
+    const byRecord = await getRunOutcomeForPausedRun(
+      { id: "gate-1", actionRunId: "run", runStatus: "processing", runError: "Cancelled by owner" } as PausedRunRecord,
+      "owner",
+    );
+    expect(byRecord.runStatus).toBe("failed");
+    expect(byRecord.runError).toBe("Cancelled by owner");
+  });
+
+  it("run failure message still wins over contributor and final text", async () => {
+    vi.mocked(getActionRun).mockResolvedValue({
+      status: "failed", failureMessage: "Canonical failure message",
+    } as never);
+    vi.mocked(listActionEvents).mockResolvedValue([
+      { type: "run.failed", payload: { pausedRunId: "gate-1", result: { finalText: "final", failureContributors: [{ kind: "tool_failure", detail: "contributor" }] } } },
+    ] as never);
+    const result = await getRunOutcomeForPausedRun(
+      { id: "gate-1", actionRunId: "run", runStatus: "processing", runError: null } as PausedRunRecord,
+      "owner",
+    );
+    expect(result.runError).toBe("Canonical failure message");
+  });
+
+  it("missing run: failed claim with no recorded error reports processing, never failed-null", async () => {
+    vi.mocked(getActionRun).mockResolvedValue(null as never);
+    const result = await getRunOutcomeForPausedRun(
+      { id: "gate-1", actionRunId: "run", runStatus: "failed", runError: null } as PausedRunRecord,
+      "owner",
+    );
+    expect(result.runStatus).toBe("processing");
+    expect(result.runError).toBeNull();
+    expect(studioLog).toHaveBeenCalledWith(
+      "paused_run:outcome_unreadable_claim_failed",
+      expect.objectContaining({ gateId: "gate-1", status: "missing_run" }),
+    );
+  });
+
+  it("missing run: failed claim WITH a recorded error stays truthfully failed", async () => {
+    vi.mocked(getActionRun).mockResolvedValue(null as never);
+    const result = await getRunOutcomeForPausedRun(
+      { id: "gate-1", actionRunId: "run", runStatus: "failed", runError: "Execution lost" } as PausedRunRecord,
+      "owner",
+    );
+    expect(result.runStatus).toBe("failed");
+    expect(result.runError).toBe("Execution lost");
+  });
+
+  it("read error: failed claim with no recorded error reports processing + log", async () => {
+    vi.mocked(getActionRun).mockRejectedValue(new Error("db down"));
+    const result = await getRunOutcomeForPausedRun(
+      { id: "gate-1", actionRunId: "run", runStatus: "failed", runError: null } as PausedRunRecord,
+      "owner",
+    );
+    expect(result.runStatus).toBe("processing");
+    expect(studioLog).toHaveBeenCalledWith(
+      "paused_run:outcome_unreadable_claim_failed",
+      expect.objectContaining({ gateId: "gate-1", status: "read_error" }),
+    );
+  });
+
+  it("claim divergence with no error anywhere fails named, never wedged processing", async () => {
+    // A fenced failed claim can never advance again; "processing"
+    // would wedge polling and block controlled retry forever
+    // (Greptile, PR #1408). Failed with a named cause instead —
+    // never failed with a null error.
+    vi.mocked(getActionRun).mockResolvedValue({
+      status: "working", failureMessage: null,
+    } as never);
+    vi.mocked(listActionEvents).mockResolvedValue([] as never);
+    const result = await getRunOutcomeForPausedRun(
+      { id: "gate-1", actionRunId: "run", runStatus: "failed", runError: null } as PausedRunRecord,
+      "owner",
+    );
+    expect(result.runStatus).toBe("failed");
+    expect(result.runError).toContain("failed before its outcome was recorded");
+  });
 });

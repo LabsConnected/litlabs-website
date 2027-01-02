@@ -5295,6 +5295,23 @@ async function runPreApprovalWriteValidation(
     // reaches the approval card promptly instead of bouncing through
     // slow model retries. The repaired plan is written back into the
     // tool inputs so approval freezes exactly what will execute.
+    // Business-profile facts ride into repair/validation as the
+    // founding-year trace source (2027-01-01 Golden attempt 7):
+    // repair scrubs untraceable founding adjuncts before the
+    // approval card freezes the plan, and a year the owner stated
+    // in their profile must survive that scrub. Best-effort —
+    // missing facts degrade to the brief alone, never block.
+    let composeProfileFacts: string | undefined;
+    try {
+      const { getBusinessProfile } = await import("@/lib/business-profile-server");
+      const profile = await getBusinessProfile({
+        userId: transport.userId,
+        projectId: transport.projectId,
+      }).catch(() => null);
+      composeProfileFacts = providedFactsText(profile);
+    } catch {
+      composeProfileFacts = undefined;
+    }
     if (composePack && planInput && typeof planInput === "object" && !Array.isArray(planInput)) {
       // The user's own brief rides along so a design it explicitly
       // stated (dark, accent color) survives repair instead of being
@@ -5303,6 +5320,7 @@ async function runPreApprovalWriteValidation(
       // internal repair nudge is never the customer's brief.
       planInput = repairSitePlan(planInput as Record<string, unknown>, composePack, {
         userBrief: lastUserRequestText(llmMessages),
+        ...(composeProfileFacts ? { providedFacts: composeProfileFacts } : {}),
       });
       if (toolCall.inputs.plan !== undefined) {
         toolCall.inputs = { ...toolCall.inputs, plan: planInput };
@@ -5313,6 +5331,7 @@ async function runPreApprovalWriteValidation(
     const v = validateSitePlan(planInput, {
       ...(composePack ? { pack: composePack } : {}),
       userBrief: lastUserRequestText(llmMessages),
+      ...(composeProfileFacts ? { providedFacts: composeProfileFacts } : {}),
     });
     if (!v.ok) {
       const isPackFailure =
