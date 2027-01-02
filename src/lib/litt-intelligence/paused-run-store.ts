@@ -1041,7 +1041,7 @@ function unreadableRunOutcome(
       actionRunId: record.actionRunId ?? undefined,
       pausedRunId: record.id,
       gateId: record.id,
-      reason,
+      status: reason,
     });
     return {
       ...EMPTY_OUTCOME,

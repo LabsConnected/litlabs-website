@@ -243,7 +243,7 @@ describe("approval outcome identity", () => {
     expect(result.runError).toBeNull();
     expect(studioLog).toHaveBeenCalledWith(
       "paused_run:outcome_unreadable_claim_failed",
-      expect.objectContaining({ gateId: "gate-1", reason: "missing_run" }),
+      expect.objectContaining({ gateId: "gate-1", status: "missing_run" }),
     );
   });
 
@@ -266,7 +266,7 @@ describe("approval outcome identity", () => {
     expect(result.runStatus).toBe("processing");
     expect(studioLog).toHaveBeenCalledWith(
       "paused_run:outcome_unreadable_claim_failed",
-      expect.objectContaining({ gateId: "gate-1", reason: "read_error" }),
+      expect.objectContaining({ gateId: "gate-1", status: "read_error" }),
     );
   });
 
