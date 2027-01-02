@@ -36,7 +36,7 @@ export const NONPROFIT_COMMUNITY_PACK: TopicPack = {
   requiredSections: [
     {
       kind: "about", label: "Our mission", headingHints: ["Our mission", "Why we exist"],
-      notes: "The mission in plain words: who is served, what changes, since when.",
+      notes: "The mission in plain words: who is served and what changes. Never state a founding year the owner did not provide.",
     },
     {
       kind: "stats", label: "Impact numbers", headingHints: ["Our impact", "By the numbers"],

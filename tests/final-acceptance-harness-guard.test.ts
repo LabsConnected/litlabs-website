@@ -8,6 +8,8 @@ import {
   attachCrashRecorder,
   applyCrashToVerdict,
   startResourceSampler,
+  launchFullChromium,
+  killProcessTree,
 } from "../scripts/final-acceptance/harness-guard.mjs";
 import { driveApprovalChain } from "../scripts/final-acceptance/approval-chain.mjs";
 
@@ -182,7 +184,150 @@ describe("golden vehicle wiring", () => {
     expect(script).not.toContain("await context.close();");
     expect(script).not.toContain("await browser.close();");
     expect(script).toContain("applyCrashToVerdict(verdict)");
+    // Full Chromium via launchServer+connect, never the headless
+    // shell; channel/version recorded; no shell fallback.
+    expect(script).toContain("launchFullChromium(chromium)");
+    expect(script).not.toContain("chromium.launch(");
+    expect(script).toContain("verdict.browser = {");
+    // Tracing without screenshots/snapshots (124-170MB traces,
+    // tracing_stop timeouts on the crash path).
+    expect(script).toContain("screenshots: false, snapshots: false");
+    expect(script).not.toContain("screenshots: true");
+    // Bounded browser-server close + process-tree kill on crash /
+    // cleanup failure, crash re-applied after cleanup.
+    expect(script).toContain('boundedClose("browser_server_close"');
+    expect(script).toContain("killProcessTree(launched.pid)");
+    const cleanupIdx = script.indexOf('boundedClose("browser_server_close"');
+    const reapplyIdx = script.indexOf("applyCrashToVerdict(verdict)", cleanupIdx);
+    const verdictIdx = script.indexOf("verdict.verdict = failed.length");
+    expect(reapplyIdx).toBeGreaterThan(cleanupIdx);
+    expect(reapplyIdx).toBeLessThan(verdictIdx);
     expect(script).toContain("crashRecorder.beginShutdown()");
     expect(script).toContain("process.exit(exitCodeForVerdict(verdict))");
+  });
+});
+
+describe("full Chromium launch (never headless shell)", () => {
+  it("launchServer with channel chromium + connect, records version/pid", async () => {
+    const calls: unknown[] = [];
+    const fakeBrowser = { version: () => "141.0.0.0" };
+    const fakeServer = {
+      wsEndpoint: () => "ws://127.0.0.1:1234/abc",
+      process: () => ({ pid: 4242 }),
+      close: async () => {},
+    };
+    const chromiumType = {
+      launchServer: async (opts: unknown) => { calls.push(opts); return fakeServer; },
+      connect: async (endpoint: string) => { calls.push(endpoint); return fakeBrowser; },
+      launch: async () => { throw new Error("shell launch must never be called"); },
+    };
+    const launched = await launchFullChromium(chromiumType);
+    expect(calls[0]).toEqual({ channel: "chromium", headless: true });
+    expect(calls[1]).toBe("ws://127.0.0.1:1234/abc");
+    expect(launched.channel).toBe("chromium");
+    expect(launched.version).toBe("141.0.0.0");
+    expect(launched.pid).toBe(4242);
+    expect(launched.browser).toBe(fakeBrowser);
+    expect(launched.browserServer).toBe(fakeServer);
+  });
+
+  it("fails closed when the full build cannot launch — no shell fallback", async () => {
+    let launchCalled = false;
+    const chromiumType = {
+      launchServer: async () => { throw new Error("full chromium not installed"); },
+      connect: async () => { throw new Error("unreachable"); },
+      launch: async () => { launchCalled = true; return {}; },
+    };
+    await expect(launchFullChromium(chromiumType)).rejects.toThrow(/not installed/);
+    expect(launchCalled).toBe(false);
+  });
+
+  it("closes and kills the server when connect fails, then rethrows", async () => {
+    let closed = false;
+    const chromiumType = {
+      launchServer: async () => ({
+        wsEndpoint: () => "ws://127.0.0.1:1234/abc",
+        process: () => ({ pid: null }),
+        close: async () => { closed = true; },
+      }),
+      connect: async () => { throw new Error("connect refused"); },
+    };
+    await expect(launchFullChromium(chromiumType)).rejects.toThrow(/connect refused/);
+    expect(closed).toBe(true);
+  });
+});
+
+describe("process-tree kill", () => {
+  it("Windows: taskkill /PID <pid> /T /F, bounded, recorded ok", async () => {
+    const seen: unknown[] = [];
+    const spawnFn = (cmd: string, args: string[]) => {
+      seen.push([cmd, args]);
+      const child = new EventEmitter() as any;
+      queueMicrotask(() => child.emit("exit", 0));
+      return child;
+    };
+    const entry = await killProcessTree(4242, { platform: "win32", spawnFn });
+    expect(seen).toEqual([["taskkill", ["/PID", "4242", "/T", "/F"]]]);
+    expect(entry.label).toBe("browser_process_kill");
+    expect(entry.outcome).toBe("ok");
+    expect(entry.pid).toBe(4242);
+  });
+
+  it("Windows: already-gone tree (taskkill 128) is ok, other codes are errors", async () => {
+    const mk = (code: number) => () => {
+      const child = new EventEmitter() as any;
+      queueMicrotask(() => child.emit("exit", code));
+      return child;
+    };
+    expect((await killProcessTree(1, { platform: "win32", spawnFn: mk(128) })).outcome).toBe("ok");
+    const failed = await killProcessTree(1, { platform: "win32", spawnFn: mk(1) });
+    expect(failed.outcome).toBe("error");
+    expect(failed.error).toMatch(/taskkill exited 1/);
+  });
+
+  it("POSIX: SIGKILLs the process group, falls back to the pid, ESRCH is ok", async () => {
+    const seen: unknown[] = [];
+    const entry = await killProcessTree(777, {
+      platform: "linux",
+      killFn: (pid: number, sig: string) => { seen.push([pid, sig]); },
+    });
+    expect(seen).toEqual([[-777, "SIGKILL"]]);
+    expect(entry.outcome).toBe("ok");
+
+    const seen2: unknown[] = [];
+    await killProcessTree(777, {
+      platform: "linux",
+      killFn: (pid: number, sig: string) => {
+        seen2.push([pid, sig]);
+        if (pid < 0) throw Object.assign(new Error("no group"), { code: "ESRCH" });
+      },
+    });
+    expect(seen2).toEqual([[-777, "SIGKILL"], [777, "SIGKILL"]]);
+
+    const gone = await killProcessTree(777, {
+      platform: "linux",
+      killFn: () => { throw Object.assign(new Error("gone"), { code: "ESRCH" }); },
+    });
+    expect(gone.outcome).toBe("ok");
+  });
+
+  it("never throws: missing pid and spawn failure are recorded errors", async () => {
+    expect((await killProcessTree(null)).outcome).toBe("error");
+    const entry = await killProcessTree(5, {
+      platform: "win32",
+      spawnFn: () => { throw new Error("spawn ENOENT"); },
+    });
+    expect(entry.outcome).toBe("error");
+    expect(entry.error).toMatch(/ENOENT/);
+  });
+
+  it("a crash recorded during cleanup still fails after re-apply", () => {
+    const verdict = stubVerdict();
+    verdict.steps.build_approval_chain = { ok: true };
+    applyCrashToVerdict(verdict); // before cleanup: no crash yet
+    expect(verdict.steps.page_crash).toBeUndefined();
+    verdict.crash = { kind: "page_crash", lastStep: "desktop_generated_site", at: "2027-01-01T00:00:00Z" };
+    applyCrashToVerdict(verdict); // re-apply after cleanup
+    expect(verdict.steps.page_crash.ok).toBe(false);
   });
 });

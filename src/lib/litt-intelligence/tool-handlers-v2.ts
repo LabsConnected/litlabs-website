@@ -1604,6 +1604,27 @@ export const handleSiteCompose: ToolHandler = async (inputs, transport, executio
     }
   }
 
+  // Profile facts are fetched BEFORE validation (2027-01-01 Golden
+  // attempt 7): validateSitePlan scrubs untraceable founding-year
+  // adjuncts pre-write, and a founding year the owner stated in
+  // their business profile must trace and survive. Best-effort,
+  // exactly like the pack lookup above — missing facts never block
+  // a compose; they just leave the scrub its strictest posture.
+  // The same facts ride into composeSiteHtml below as the
+  // testimonial trace source (one fetch, both consumers).
+  let composeFacts: string | undefined;
+  try {
+    const { getBusinessProfile } = await import("@/lib/business-profile-server");
+    const { providedFactsText } = await import("@/lib/publish/fabrication-guard");
+    const profile = await getBusinessProfile({
+      userId: transport.userId,
+      projectId: transport.projectId,
+    }).catch(() => null);
+    composeFacts = providedFactsText(profile);
+  } catch {
+    composeFacts = undefined;
+  }
+
   const validation = validateSitePlan(planInput, {
     ...(pack ? { pack } : {}),
     projectId: transport.projectId,
@@ -1611,6 +1632,7 @@ export const handleSiteCompose: ToolHandler = async (inputs, transport, executio
     // the approval plan did (2026-12-29) — pack completeness at
     // execution must not resurrect a refused gallery/booking.
     userBrief: executionContext?.userRequestText,
+    ...(composeFacts ? { providedFacts: composeFacts } : {}),
   });
   if (!validation.ok || !validation.plan) {
     return {
@@ -1638,18 +1660,6 @@ export const handleSiteCompose: ToolHandler = async (inputs, transport, executio
   // The request text now rides alongside the profile facts as a
   // trace source, and the renderer re-verifies plan-carried
   // provenance stamps against the combined source.
-  let composeFacts: string | undefined;
-  try {
-    const { getBusinessProfile } = await import("@/lib/business-profile-server");
-    const { providedFactsText } = await import("@/lib/publish/fabrication-guard");
-    const profile = await getBusinessProfile({
-      userId: transport.userId,
-      projectId: transport.projectId,
-    }).catch(() => null);
-    composeFacts = providedFactsText(profile);
-  } catch {
-    composeFacts = undefined;
-  }
   const composeTraceText =
     [composeFacts, executionContext?.userRequestText]
       .filter((p): p is string => typeof p === "string" && p.trim().length > 0)

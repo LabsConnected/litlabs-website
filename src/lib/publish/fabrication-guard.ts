@@ -507,7 +507,7 @@ export function validateNoFabricatedContent(input: {
     const yearsMatch = [
       /\b(?:over\s+|more than\s+)?\d{1,3}\+?\s+years?\s+(?:in business|of experience|of service|serving|in the (?:business|trade|industry))\b/gi,
       /\bserving\s+[^<.]{0,50}?\bfor\s+(?:over\s+|more than\s+)?\d{1,3}\+?\s+years?\b/gi,
-      /\b(?:family[- ]owned\s+since|established\s+in|founded\s+in|est\.?|since)\s+(?:19|20)\d{2}\b/gi,
+      new RegExp(FOUNDING_YEAR_CLAIM_PATTERN, "gi"),
     ]
       .flatMap((re) => [...visibleContent.matchAll(re)])
       .sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
@@ -747,6 +747,65 @@ function ratingIsTraceable(
     );
   }
   return facts.includes("star") || facts.includes("★");
+}
+
+/**
+ * The founding-year adjunct grammar, shared verbatim between this
+ * guard (which flags it on a finished page) and the composer's
+ * pre-write scrub (scrubUntraceableFoundingYears): one pattern, one
+ * trace rule, so the scrub can never remove a claim the guard would
+ * have kept, or keep one the guard would flag.
+ */
+export const FOUNDING_YEAR_CLAIM_PATTERN = String.raw`\b(?:family[- ]owned\s+since|established\s+in|founded\s+in|est\.?|since)\s+(?:19|20)\d{2}\b`;
+
+/**
+ * Deterministic pre-write scrub of UNTRACEABLE founding-year
+ * adjuncts only (Golden attempt 7, 2027-01-01: the model invented
+ * "since 2020" for a business that never stated a founding year and
+ * the whole build failed at settlement). A founding adjunct
+ * ("since YYYY", "est. YYYY", "founded/established in YYYY",
+ * "family-owned since YYYY") is removable copy decoration — unlike
+ * a review count, rating, or testimonial, deleting it leaves the
+ * sentence true, so it is scrubbed instead of failing the build or
+ * burning a model retry. A year traceable to the provided facts
+ * (the guard's own trace rule: the same 4-digit year in the facts)
+ * is kept verbatim. Counts/ratings/testimonials are NOT scrubbed —
+ * they still honest-fail at the guard. No placeholder is written.
+ */
+export function scrubUntraceableFoundingYears(
+  text: string,
+  providedFacts?: string | null,
+): string {
+  if (!text) return text;
+  const facts = (providedFacts ?? "").toLowerCase();
+  const traceable = (token: string): boolean =>
+    token.length > 0 && facts.includes(token.toLowerCase());
+  let scrubbedAny = false;
+  const out = text.replace(
+    new RegExp(FOUNDING_YEAR_CLAIM_PATTERN, "gi"),
+    (match) => {
+      if (yearsClaimIsTraceable(match, traceable)) return match;
+      scrubbedAny = true;
+      return "";
+    },
+  );
+  if (!scrubbedAny) return text;
+  const cleaned = out
+    .replace(/\(\s*\)|\[\s*\]/g, "")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/([,;:])\s*([.;:!?])/g, "$2")
+    .replace(/([,;:])\s*([,;:])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[\s,;:—–-]+/, "")
+    .replace(/^[.!?]+\s+/, "")
+    .replace(/[\s,;:—–-]+$/, "")
+    .trim();
+  // "Since 2020, we groom dogs" loses its capitalized opener with
+  // the adjunct; restore sentence case when the original had it.
+  if (/^[A-Z]/.test(text.trim()) && /^[a-z]/.test(cleaned)) {
+    return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+  }
+  return cleaned;
 }
 
 /**

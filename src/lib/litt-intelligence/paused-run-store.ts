@@ -981,6 +981,78 @@ const EMPTY_OUTCOME: DerivedRunOutcome = {
 };
 
 /**
+ * Derive the user-facing error for a failed run from every durable
+ * source, in order: the action_run failure message, the event
+ * result's failure contributors, the event result's final text,
+ * then the gate row's recorded error.
+ *
+ * Regression (Golden attempt 9, 2027-01-01): getRunOutcomeForPausedRun
+ * reads the run row BEFORE its events, so a poll straddling the
+ * settle saw a stale run (failureMessage still null) beside the
+ * fresh run.failed event — and returned failed with runError null,
+ * ignoring the event's own final text/contributors. The client
+ * rendered a bare "Execution failed" with no named cause. The event
+ * result is written atomically with the terminal transition, so it
+ * is never staler than the run row read that preceded it.
+ */
+function deriveFailedRunError(opts: {
+  failureMessage?: string | null;
+  result?: RunResult | null;
+  recordError?: string | null;
+}): string | null {
+  const clean = (v: unknown): string | null =>
+    typeof v === "string" && v.trim() ? v.trim() : null;
+  const fromFailureMessage = clean(opts.failureMessage);
+  if (fromFailureMessage) return fromFailureMessage;
+  const contributors = opts.result?.failureContributors ?? [];
+  for (let i = contributors.length - 1; i >= 0; i--) {
+    const detail = clean(contributors[i]?.detail);
+    if (detail) return detail;
+  }
+  const fromFinalText = clean(opts.result?.finalText);
+  if (fromFinalText) return fromFinalText;
+  return clean(opts.recordError);
+}
+
+/**
+ * Outcome when the canonical run cannot be read (missing row or a
+ * thrown read): never report terminal "failed" with a null error
+ * from the claim alone — that is the bare "Execution failed" hole.
+ * A recorded gate error is a truthful terminal failure; without
+ * one, report processing (the next poll re-reads) and log it.
+ */
+function unreadableRunOutcome(
+  record: PausedRunRecord,
+  userId: string,
+  reason: "missing_run" | "read_error",
+): DerivedRunOutcome {
+  if (record.runStatus === "failed" && record.runError?.trim()) {
+    return {
+      runStatus: "failed",
+      runResult: record.runResult,
+      runError: record.runError,
+      runStartedAt: record.runStartedAt,
+      runCompletedAt: record.runCompletedAt,
+    };
+  }
+  if (record.runStatus === "failed") {
+    studioLog("paused_run:outcome_unreadable_claim_failed", {
+      userId,
+      actionRunId: record.actionRunId ?? undefined,
+      pausedRunId: record.id,
+      gateId: record.id,
+      reason,
+    });
+    return {
+      ...EMPTY_OUTCOME,
+      runStatus: "processing",
+      runStartedAt: record.runStartedAt,
+    };
+  }
+  return { ...EMPTY_OUTCOME, runStatus: record.runStatus };
+}
+
+/**
  * The single read path for "what is this approval gate's run doing?"
  *
  * The outcome is DERIVED from the canonical action_run (action_runs +
@@ -1009,7 +1081,7 @@ export async function getRunOutcomeForPausedRun(
   try {
     run = await getActionRun(record.actionRunId, userId);
     if (!run) {
-      return { ...EMPTY_OUTCOME, runStatus: record.runStatus };
+      return unreadableRunOutcome(record, userId, "missing_run");
     }
     const events = await listActionEvents(record.actionRunId, userId, { limit: 200 });
     // Latest outcome-bearing event wins. Terminal transition events carry
@@ -1035,7 +1107,14 @@ export async function getRunOutcomeForPausedRun(
         return {
           runStatus: "failed",
           runResult: result,
-          runError: run.failureMessage,
+          // The run row was read before the events: on a poll
+          // straddling the settle its failureMessage is stale-null
+          // while this event already carries the truth (attempt 9).
+          runError: deriveFailedRunError({
+            failureMessage: run.failureMessage,
+            result,
+            recordError: record.runError,
+          }),
           runStartedAt: run.startedAt,
           runCompletedAt: run.completedAt,
         };
@@ -1091,7 +1170,13 @@ export async function getRunOutcomeForPausedRun(
       return {
         runStatus: run.status === "completed" ? "completed" : "failed",
         runResult: null,
-        runError: run.failureMessage,
+        runError:
+          run.status === "completed"
+            ? null
+            : deriveFailedRunError({
+                failureMessage: run.failureMessage,
+                recordError: record.runError,
+              }),
         runStartedAt: run.startedAt,
         runCompletedAt: run.completedAt,
       };
@@ -1111,6 +1196,10 @@ export async function getRunOutcomeForPausedRun(
     // run never resumed, nothing errored). The row's recorded failure
     // is the only outcome this gate will ever have — report it.
     if (record.runStatus === "failed") {
+      const divergenceError = deriveFailedRunError({
+        failureMessage: run.failureMessage,
+        recordError: record.runError,
+      });
       studioLog("paused_run:outcome_claim_divergence", {
         userId,
         actionRunId: record.actionRunId,
@@ -1119,17 +1208,28 @@ export async function getRunOutcomeForPausedRun(
         actionRunStatus: run.status,
         claimError: record.runError ?? undefined,
       });
+      if (!divergenceError) {
+        // Never terminal-failed with a null error from the claim
+        // alone (bare "Execution failed"): with no recorded error
+        // anywhere, report processing and let the next poll
+        // re-read the canonical run.
+        return {
+          ...EMPTY_OUTCOME,
+          runStatus: "processing",
+          runStartedAt: run.startedAt,
+        };
+      }
       return {
         runStatus: "failed",
         runResult: null,
-        runError: record.runError ?? run.failureMessage,
+        runError: divergenceError,
         runStartedAt: run.startedAt,
         runCompletedAt: record.runCompletedAt ?? run.completedAt,
       };
     }
     return { ...EMPTY_OUTCOME, runStatus: "processing", runStartedAt: run.startedAt };
   } catch {
-    return { ...EMPTY_OUTCOME, runStatus: record.runStatus };
+    return unreadableRunOutcome(record, userId, "read_error");
   }
 }
 
