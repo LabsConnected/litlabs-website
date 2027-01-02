@@ -270,7 +270,11 @@ describe("approval outcome identity", () => {
     );
   });
 
-  it("claim divergence with no error anywhere reports processing, never failed-null", async () => {
+  it("claim divergence with no error anywhere fails named, never wedged processing", async () => {
+    // A fenced failed claim can never advance again; "processing"
+    // would wedge polling and block controlled retry forever
+    // (Greptile, PR #1408). Failed with a named cause instead —
+    // never failed with a null error.
     vi.mocked(getActionRun).mockResolvedValue({
       status: "working", failureMessage: null,
     } as never);
@@ -279,7 +283,7 @@ describe("approval outcome identity", () => {
       { id: "gate-1", actionRunId: "run", runStatus: "failed", runError: null } as PausedRunRecord,
       "owner",
     );
-    expect(result.runStatus).toBe("processing");
-    expect(result.runError).toBeNull();
+    expect(result.runStatus).toBe("failed");
+    expect(result.runError).toContain("failed before its outcome was recorded");
   });
 });

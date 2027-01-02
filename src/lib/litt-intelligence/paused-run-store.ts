@@ -1209,14 +1209,20 @@ export async function getRunOutcomeForPausedRun(
         claimError: record.runError ?? undefined,
       });
       if (!divergenceError) {
-        // Never terminal-failed with a null error from the claim
-        // alone (bare "Execution failed"): with no recorded error
-        // anywhere, report processing and let the next poll
-        // re-read the canonical run.
+        // The claim is fenced and terminal-failed but no error was
+        // recorded anywhere (releaseRunClaim sets run_status only).
+        // Reporting "processing" here wedges the gate forever: no
+        // executor or sweep can advance a failed claim, and the
+        // controlled-retry path requires a failed outcome
+        // (Greptile, PR #1408). Report failed with a named cause —
+        // never a null error, never a bare "Execution failed".
         return {
-          ...EMPTY_OUTCOME,
-          runStatus: "processing",
+          runStatus: "failed",
+          runResult: null,
+          runError:
+            "The approved run failed before its outcome was recorded — send the request again to retry.",
           runStartedAt: run.startedAt,
+          runCompletedAt: record.runCompletedAt ?? run.completedAt,
         };
       }
       return {

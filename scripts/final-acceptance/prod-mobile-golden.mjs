@@ -248,6 +248,17 @@ async function main() {
     try { localStorage.setItem("litt:executionMode", "auto"); } catch {}
   });
 
+  // With launchServer+connect, recordVideo.dir is server-side and
+  // its temp artifacts are deleted on server close — recordings
+  // must be pulled back with video.saveAs() before disconnect
+  // (Greptile, PR #1408; verified on the PC). Collect every page's
+  // video handle as pages open.
+  const pageVideos = [];
+  context.on("page", (p) => {
+    const v = p.video();
+    if (v) pageVideos.push(v);
+  });
+
   const page = await context.newPage();
 
   // Crash diagnostics (2027-01-01 attempts 1/8): record renderer
@@ -1192,6 +1203,16 @@ async function main() {
   // Normal close emits browser "disconnected" — not a crash.
   crashRecorder.beginShutdown();
   verdict.cleanup.push(await boundedClose("context_close", () => context.close()));
+  // Pull recordings back before disconnect (see pageVideos above).
+  // Bounded and recorded: a lost video is a cleanup failure, never
+  // silently swallowed.
+  verdict.videos = [];
+  for (const [i, video] of pageVideos.entries()) {
+    const videoPath = path.join(ARTIFACT_DIR, "video", `page-${i}.webm`);
+    const saved = await withTimeout(`video_save_${i}`, () => video.saveAs(videoPath), 15_000);
+    verdict.cleanup.push({ label: `video_save_${i}`, outcome: saved.outcome, error: saved.error ?? null });
+    if (saved.outcome === "ok") verdict.videos.push(videoPath);
+  }
   verdict.cleanup.push(await boundedClose("browser_close", () => browser.close()));
   verdict.cleanup.push(await boundedClose("browser_server_close", () => browserServer.close()));
   // A crash or any cleanup failure can leave an orphan browser

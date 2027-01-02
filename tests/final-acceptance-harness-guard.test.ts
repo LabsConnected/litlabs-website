@@ -197,6 +197,10 @@ describe("golden vehicle wiring", () => {
     // cleanup failure, crash re-applied after cleanup.
     expect(script).toContain('boundedClose("browser_server_close"');
     expect(script).toContain("killProcessTree(launched.pid)");
+    // Recordings pulled back over the remote connection before
+    // disconnect — recordVideo.dir alone loses them (PR #1408).
+    expect(script).toContain("video.saveAs(videoPath)");
+    expect(script).toContain('context.on("page"');
     const cleanupIdx = script.indexOf('boundedClose("browser_server_close"');
     const reapplyIdx = script.indexOf("applyCrashToVerdict(verdict)", cleanupIdx);
     const verdictIdx = script.indexOf("verdict.verdict = failed.length");

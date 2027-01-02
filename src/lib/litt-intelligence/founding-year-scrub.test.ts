@@ -48,6 +48,16 @@ describe("scrubUntraceableFoundingYears", () => {
       .toBe("Open — walk-ins welcome");
   });
 
+  it("never leaves a broken sentence behind (Greptile, PR #1408)", () => {
+    expect(scrubUntraceableFoundingYears("We have been family-owned since 2020.", BRIEF))
+      .toBe("");
+    expect(scrubUntraceableFoundingYears("Established in 2020.", BRIEF)).toBe("");
+    expect(scrubUntraceableFoundingYears("Since 2020, grooming is what it is.", BRIEF))
+      .toBe("Grooming is what it is.");
+    expect(scrubUntraceableFoundingYears("Established in 2020. Walk-ins welcome.", BRIEF))
+      .toBe("Walk-ins welcome.");
+  });
+
   it("keeps a founding year traceable to the brief or profile facts", () => {
     expect(
       scrubUntraceableFoundingYears("Family-owned since 1998.", "We opened in 1998."),

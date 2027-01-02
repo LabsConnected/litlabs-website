@@ -799,7 +799,14 @@ export function scrubUntraceableFoundingYears(
     .replace(/^[\s,;:—–-]+/, "")
     .replace(/^[.!?]+\s+/, "")
     .replace(/[\s,;:—–-]+$/, "")
-    .trim();
+    .trim()
+    // A scrubbed adjunct can strand its auxiliary ("We have been
+    // family-owned since 2020." -> "We have been.") or leave a
+    // lone punctuation mark ("Established in 2020." -> ".").
+    // Neither publishes as a broken sentence (Greptile, PR #1408).
+    .replace(/\s+(?:have been|has been|had been|have|has|had)([.!?])$/i, "$1")
+    .replace(/^[.!?,;:]+$/, "")
+    .replace(/^(?:we|it|they|he|she|i)(?:\s+(?:is|are|was|were))?[.!?]?$/i, "");
   // "Since 2020, we groom dogs" loses its capitalized opener with
   // the adjunct; restore sentence case when the original had it.
   if (/^[A-Z]/.test(text.trim()) && /^[a-z]/.test(cleaned)) {
