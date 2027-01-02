@@ -21,6 +21,8 @@
  *   --dry   list what would be deleted; delete nothing.
  */
 
+import { pathToFileURL } from "node:url";
+
 const CLERK_API = "https://api.clerk.com/v1";
 
 /** The ONLY deletion predicate. Exported for tests — never widen it to
@@ -29,7 +31,7 @@ export function isDisposableAcceptanceUser(user) {
   return user?.public_metadata?.littAcceptance === true;
 }
 
-export async function listAllUsers(secretKey) {
+export async function listAllUsers(secretKey, fetchFn = fetch) {
   const headers = {
     Authorization: `Bearer ${secretKey}`,
     "User-Agent": "LiTT-acceptance-cleanup/1.0",
@@ -37,7 +39,7 @@ export async function listAllUsers(secretKey) {
   const users = [];
   let offset = 0;
   for (;;) {
-    const resp = await fetch(`${CLERK_API}/users?limit=100&offset=${offset}`, { headers });
+    const resp = await fetchFn(`${CLERK_API}/users?limit=100&offset=${offset}`, { headers });
     if (!resp.ok) {
       throw new Error(`Clerk user list failed: HTTP ${resp.status} ${(await resp.text()).slice(0, 200)}`);
     }
@@ -50,7 +52,30 @@ export async function listAllUsers(secretKey) {
   return { users, headers };
 }
 
-const isMain = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
+
+/**
+ * Delete ONLY tagged disposable acceptance users (the predicate
+ * above — never widened). Shared by this CLI and by
+ * create-fresh-user.mjs quota self-heal. Returns counts; per-user
+ * delete failures are collected, never swallowed.
+ */
+export async function deleteDisposableAcceptanceUsers(secretKey, fetchFn = fetch) {
+  const { users, headers } = await listAllUsers(secretKey, fetchFn);
+  const disposable = users.filter(isDisposableAcceptanceUser);
+  let deleted = 0;
+  const failures = [];
+  for (const u of disposable) {
+    const resp = await fetchFn(`${CLERK_API}/users/${u.id}`, { method: "DELETE", headers });
+    if (!resp.ok) {
+      failures.push({ id: u.id, status: resp.status, body: (await resp.text()).slice(0, 200) });
+      continue;
+    }
+    deleted += 1;
+  }
+  return { total: users.length, disposable: disposable.length, deleted, failures };
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
   const secretKey = process.env.CLERK_SECRET_KEY;
   if (!secretKey) throw new Error("CLERK_SECRET_KEY is required");

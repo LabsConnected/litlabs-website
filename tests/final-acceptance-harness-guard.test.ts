@@ -10,6 +10,10 @@ import {
   startResourceSampler,
   launchFullChromium,
   killProcessTree,
+  hasBrowserDisconnected,
+  reclassifyDisconnectedCleanup,
+  cleanupFailureEntries,
+  SKIPPED_BROWSER_DISCONNECTED,
 } from "../scripts/final-acceptance/harness-guard.mjs";
 import { driveApprovalChain } from "../scripts/final-acceptance/approval-chain.mjs";
 
@@ -333,5 +337,103 @@ describe("process-tree kill", () => {
     verdict.crash = { kind: "page_crash", lastStep: "desktop_generated_site", at: "2027-01-01T00:00:00Z" };
     applyCrashToVerdict(verdict); // re-apply after cleanup
     expect(verdict.steps.page_crash.ok).toBe(false);
+  });
+});
+
+describe("disconnected-browser cleanup classification", () => {
+  // 2027-01-02 strict Golden attempt 10 on 21213dc1: browser
+  // disconnected during build approval; tracing_stop/video_save_0
+  // then errored "Browser closed" and added harness_cleanup noise
+  // on top of the page_crash FAIL. The disconnect consequences are
+  // explicit skipped entries — never ok, never swallowed — and the
+  // crash still fails the attempt.
+  function disconnectedVerdict() {
+    const verdict = stubVerdict();
+    verdict.crash = {
+      kind: "browser_disconnected",
+      lastStep: "build_approval_chain",
+      at: "2027-01-02T15:24:04Z",
+    };
+    verdict.crashEvents = [verdict.crash];
+    verdict.steps.build_approval_chain = { ok: false };
+    return verdict;
+  }
+
+  it("reclassifies tracing/video Browser-closed errors as skipped, preserving the error", () => {
+    const verdict = disconnectedVerdict();
+    const cleanup = [
+      { label: "tracing_stop", outcome: "error", error: "Browser closed" },
+      { label: "context_close", outcome: "ok", error: null },
+      { label: "video_save_0", outcome: "error", error: "browser has been closed" },
+      { label: "browser_close", outcome: "ok", error: null },
+      { label: "browser_process_kill", outcome: "ok", error: null },
+    ] as any[];
+    reclassifyDisconnectedCleanup(cleanup, verdict);
+    expect(cleanup[0].outcome).toBe(SKIPPED_BROWSER_DISCONNECTED);
+    expect(cleanup[0].error).toBe("Browser closed"); // not swallowed
+    expect(cleanup[2].outcome).toBe(SKIPPED_BROWSER_DISCONNECTED);
+    expect(cleanupFailureEntries(cleanup)).toEqual([]); // no harness_cleanup
+  });
+
+  it("crash still FAILs the attempt even with skipped cleanup", () => {
+    const verdict = disconnectedVerdict();
+    applyCrashToVerdict(verdict);
+    expect(verdict.steps.page_crash.ok).toBe(false);
+    expect(verdict.steps.page_crash.detail).toMatch(/browser_disconnected/);
+  });
+
+  it("other cleanup failures still fail harness_cleanup after a disconnect", () => {
+    const verdict = disconnectedVerdict();
+    const cleanup = [
+      { label: "tracing_stop", outcome: "error", error: "Browser closed" },
+      { label: "context_close", outcome: "timeout", error: "context_close timed out after 15000ms" },
+      { label: "video_save_0", outcome: "error", error: "ENOSPC: no space left on device" },
+      { label: "browser_process_kill", outcome: "error", error: "taskkill exited 1" },
+    ] as any[];
+    reclassifyDisconnectedCleanup(cleanup, verdict);
+    expect(cleanup[0].outcome).toBe(SKIPPED_BROWSER_DISCONNECTED);
+    expect(cleanupFailureEntries(cleanup).map((c: any) => c.label)).toEqual([
+      "context_close",
+      "video_save_0",
+      "browser_process_kill",
+    ]);
+  });
+
+  it("without a recorded disconnect, Browser-closed errors stay failures", () => {
+    const verdict = stubVerdict(); // no crash recorded
+    const cleanup = [
+      { label: "tracing_stop", outcome: "error", error: "Browser closed" },
+    ] as any[];
+    expect(hasBrowserDisconnected(verdict)).toBe(false);
+    reclassifyDisconnectedCleanup(cleanup, verdict);
+    expect(cleanup[0].outcome).toBe("error");
+    expect(cleanupFailureEntries(cleanup)).toHaveLength(1);
+  });
+
+  it("page_crash alone does not excuse tracing/video errors", () => {
+    const verdict = stubVerdict();
+    verdict.crash = { kind: "page_crash", lastStep: "x", at: "2027-01-02T15:24:04Z" };
+    verdict.crashEvents = [verdict.crash];
+    const cleanup = [
+      { label: "video_save_0", outcome: "error", error: "Browser closed" },
+    ] as any[];
+    reclassifyDisconnectedCleanup(cleanup, verdict);
+    expect(cleanup[0].outcome).toBe("error");
+  });
+
+  it("vehicle wiring: skipped entries, reclassification, unconditional tree kill", () => {
+    const script = readFileSync(
+      path.resolve(__dirname, "../scripts/final-acceptance/prod-mobile-golden.mjs"),
+      "utf-8",
+    );
+    expect(script).toContain("SKIPPED_BROWSER_DISCONNECTED");
+    expect(script).toContain("hasBrowserDisconnected(verdict)");
+    expect(script).toContain("reclassifyDisconnectedCleanup(verdict.cleanup, verdict)");
+    expect(script).toContain("cleanupFailureEntries(verdict.cleanup)");
+    // Kill is unconditional now (closes reporting ok after a
+    // disconnect still left an orphan holding stdio) — the old
+    // crash-or-cleanup-failure gate must be gone.
+    expect(script).toContain("verdict.cleanup.push(await killProcessTree(launched.pid));");
+    expect(script).not.toContain("if (verdict.crash || verdict.cleanup.some");
   });
 });

@@ -263,3 +263,61 @@ export async function killProcessTree(pid, opts = {}) {
     return entry("error", err instanceof Error ? err.message : String(err));
   }
 }
+
+/**
+ * Disconnected-browser cleanup classification (2027-01-02 strict
+ * Golden attempt 10 on 21213dc1): browser_disconnected was recorded
+ * during the build-approval wait, then tracing_stop and video_save_0
+ * necessarily errored "Browser closed" — expected consequences of
+ * the already-recorded disconnect, not independent harness failures.
+ * They must stay explicit in verdict.cleanup (never ok, never
+ * swallowed) but must not add a harness_cleanup failure on top of
+ * the page_crash FAIL that already fails/resets the attempt. Any
+ * other cleanup failure still fails harness_cleanup.
+ */
+export const SKIPPED_BROWSER_DISCONNECTED = "skipped_browser_disconnected";
+
+/** True when a browser_disconnected crash was already recorded. */
+export function hasBrowserDisconnected(verdict) {
+  if (verdict?.crash?.kind === "browser_disconnected") return true;
+  return (verdict?.crashEvents ?? []).some(
+    (e) => e?.kind === "browser_disconnected",
+  );
+}
+
+const DISCONNECT_CONSEQUENCE_LABEL = /^(tracing_stop|video_save_\d+)$/;
+const BROWSER_CLOSED_ERROR =
+  /browser (has been )?closed|target (page|context|browser).*closed|connection closed/i;
+
+/**
+ * Reclassify tracing/video cleanup entries that errored because the
+ * browser had already disconnected (recorded before cleanup, or
+ * recorded by the time cleanup finished — the disconnect can land
+ * mid-cleanup). The original error text is preserved on the entry;
+ * only the outcome changes, to skipped_browser_disconnected.
+ * Entries with any other error, and all entries when no disconnect
+ * was recorded, are untouched. Mutates and returns the array.
+ */
+export function reclassifyDisconnectedCleanup(cleanup, verdict) {
+  if (!hasBrowserDisconnected(verdict)) return cleanup;
+  for (const entry of cleanup ?? []) {
+    if (
+      DISCONNECT_CONSEQUENCE_LABEL.test(entry?.label ?? "") &&
+      entry.outcome === "error" &&
+      BROWSER_CLOSED_ERROR.test(entry.error ?? "")
+    ) {
+      entry.outcome = SKIPPED_BROWSER_DISCONNECTED;
+    }
+  }
+  return cleanup;
+}
+
+/**
+ * Cleanup entries that fail harness_cleanup: anything not ok and
+ * not an explicitly skipped disconnect consequence.
+ */
+export function cleanupFailureEntries(cleanup) {
+  return (cleanup ?? []).filter(
+    (c) => c.outcome !== "ok" && c.outcome !== SKIPPED_BROWSER_DISCONNECTED,
+  );
+}
