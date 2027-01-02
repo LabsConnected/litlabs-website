@@ -48,6 +48,10 @@ import {
   startResourceSampler,
   launchFullChromium,
   killProcessTree,
+  hasBrowserDisconnected,
+  reclassifyDisconnectedCleanup,
+  cleanupFailureEntries,
+  SKIPPED_BROWSER_DISCONNECTED,
 } from "./harness-guard.mjs";
 
 // ─── Config ────────────────────────────────────────────────────
@@ -1193,13 +1197,25 @@ async function main() {
   await resourceSampler.stop();
   applyCrashToVerdict(verdict);
   const failedBeforeCleanup = Object.entries(verdict.steps).filter(([, v]) => !v.ok).map(([k]) => k);
-  // Save the trace on failure only; discard it on PASS.
-  const traceStop = await withTimeout("tracing_stop", () =>
-    failedBeforeCleanup.length === 0
-      ? context.tracing.stop()
-      : context.tracing.stop({ path: path.join(ARTIFACT_DIR, "trace.zip") }), 15_000);
-  verdict.cleanup.push({ label: "tracing_stop", outcome: traceStop.outcome, error: traceStop.error ?? null });
-  if (failedBeforeCleanup.length > 0 && traceStop.outcome === "ok") verdict.trace = "trace.zip";
+  // Save the trace on failure only; discard it on PASS. When
+  // browser_disconnected was already recorded (2027-01-02 attempt
+  // 10), tracing.stop can only error "Browser closed" — record it
+  // explicitly as skipped_browser_disconnected instead of adding
+  // harness_cleanup noise on top of the page_crash FAIL.
+  if (hasBrowserDisconnected(verdict)) {
+    verdict.cleanup.push({
+      label: "tracing_stop",
+      outcome: SKIPPED_BROWSER_DISCONNECTED,
+      error: "browser_disconnected already recorded; tracing stop not attempted",
+    });
+  } else {
+    const traceStop = await withTimeout("tracing_stop", () =>
+      failedBeforeCleanup.length === 0
+        ? context.tracing.stop()
+        : context.tracing.stop({ path: path.join(ARTIFACT_DIR, "trace.zip") }), 15_000);
+    verdict.cleanup.push({ label: "tracing_stop", outcome: traceStop.outcome, error: traceStop.error ?? null });
+    if (failedBeforeCleanup.length > 0 && traceStop.outcome === "ok") verdict.trace = "trace.zip";
+  }
   // Normal close emits browser "disconnected" — not a crash.
   crashRecorder.beginShutdown();
   verdict.cleanup.push(await boundedClose("context_close", () => context.close()));
@@ -1209,26 +1225,39 @@ async function main() {
   verdict.videos = [];
   for (const [i, video] of pageVideos.entries()) {
     const videoPath = path.join(ARTIFACT_DIR, "video", `page-${i}.webm`);
+    if (hasBrowserDisconnected(verdict)) {
+      // Same disconnect consequence as tracing_stop above: explicit
+      // skipped entry, never ok, never a harness_cleanup failure.
+      verdict.cleanup.push({
+        label: `video_save_${i}`,
+        outcome: SKIPPED_BROWSER_DISCONNECTED,
+        error: "browser_disconnected already recorded; video save not attempted",
+      });
+      continue;
+    }
     const saved = await withTimeout(`video_save_${i}`, () => video.saveAs(videoPath), 15_000);
     verdict.cleanup.push({ label: `video_save_${i}`, outcome: saved.outcome, error: saved.error ?? null });
     if (saved.outcome === "ok") verdict.videos.push(videoPath);
   }
   verdict.cleanup.push(await boundedClose("browser_close", () => browser.close()));
   verdict.cleanup.push(await boundedClose("browser_server_close", () => browserServer.close()));
-  // A crash or any cleanup failure can leave an orphan browser
-  // process tree holding the runner's stdio (the runner hung past
-  // its verdict and needed Ctrl-C). Kill the tree, bounded, and
-  // record the kill — never swallow it, never raise a timeout to
-  // hide it.
-  if (verdict.crash || verdict.cleanup.some((c) => c.outcome !== "ok")) {
-    verdict.cleanup.push(await killProcessTree(launched.pid));
-  }
+  // An orphan browser process tree can hold the runner's stdio
+  // (the runner hung past its written verdict and needed Ctrl-C,
+  // 2027-01-02 attempt 10) — including when every close() reported
+  // ok after a disconnect. Kill OUR launched tree unconditionally,
+  // bounded, and record the kill — never swallow it, never raise a
+  // timeout to hide it. Already-gone is ok (taskkill 128 / ESRCH).
+  verdict.cleanup.push(await killProcessTree(launched.pid));
+  // A disconnect recorded mid-cleanup (before beginShutdown) turns
+  // tracing/video "Browser closed" errors into explicit skipped
+  // entries; any other cleanup failure still fails below.
+  reclassifyDisconnectedCleanup(verdict.cleanup, verdict);
   // Re-apply the crash verdict AFTER cleanup: a crash recorded
   // during cleanup (after the first apply above) must still fail
   // the attempt — otherwise an all-steps-passed run could PASS
   // with a dead renderer.
   applyCrashToVerdict(verdict);
-  const cleanupFailed = verdict.cleanup.filter((c) => c.outcome !== "ok");
+  const cleanupFailed = cleanupFailureEntries(verdict.cleanup);
   if (cleanupFailed.length > 0) {
     step("harness_cleanup", false,
       cleanupFailed.map((c) => `${c.label}:${c.outcome}`).join(", "));
