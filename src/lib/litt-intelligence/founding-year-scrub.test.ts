@@ -86,6 +86,24 @@ describe("scrubUntraceableFoundingYears", () => {
     expect(guard.ok).toBe(false);
   });
 
+  it("never cuts words from an unrelated later sentence", () => {
+    expect(
+      scrubUntraceableFoundingYears(
+        "Established in 2020. Use the gear you already have.",
+        BRIEF,
+      ),
+    ).toBe("Use the gear you already have.");
+  });
+
+  it("cleans a stranded auxiliary mid-field without touching later copy", () => {
+    expect(
+      scrubUntraceableFoundingYears(
+        "We have been family-owned since 2020. Use the gear you already have.",
+        BRIEF,
+      ),
+    ).toBe("Use the gear you already have.");
+  });
+
   it("leaves copy without a founding adjunct byte-identical", () => {
     const text = "Gentle grooming, honest prices, happy dogs since day one.";
     expect(scrubUntraceableFoundingYears(text, BRIEF)).toBe(text);

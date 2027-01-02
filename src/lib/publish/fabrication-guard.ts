@@ -780,33 +780,46 @@ export function scrubUntraceableFoundingYears(
   const facts = (providedFacts ?? "").toLowerCase();
   const traceable = (token: string): boolean =>
     token.length > 0 && facts.includes(token.toLowerCase());
+  // Sentence-scoped: cleanup runs only on a chunk that actually lost
+  // a founding adjunct, so an unrelated sentence ending in
+  // have/has/had is never cut (Greptile, PR #1408).
+  const chunks =
+    text.match(/(?:[^.!?]|(?<=\b[Ee]st)\.)+(?:[.!?]+\s*|\s*$)/g) ?? [text];
   let scrubbedAny = false;
-  const out = text.replace(
-    new RegExp(FOUNDING_YEAR_CLAIM_PATTERN, "gi"),
-    (match) => {
-      if (yearsClaimIsTraceable(match, traceable)) return match;
-      scrubbedAny = true;
-      return "";
-    },
-  );
+  const cleanedChunks = chunks.map((chunk) => {
+    let scrubbed = false;
+    const out = chunk.replace(
+      new RegExp(FOUNDING_YEAR_CLAIM_PATTERN, "gi"),
+      (match) => {
+        if (yearsClaimIsTraceable(match, traceable)) return match;
+        scrubbed = true;
+        scrubbedAny = true;
+        return "";
+      },
+    );
+    if (!scrubbed) return chunk;
+    const trailingSpace = /\s$/.test(chunk) ? " " : "";
+    const cleaned = out
+      .replace(/\(\s*\)|\[\s*\]/g, "")
+      .replace(/\s+([,.;:!?])/g, "$1")
+      .replace(/([,;:])\s*([.;:!?])/g, "$2")
+      .replace(/([,;:])\s*([,;:])/g, "$1")
+      .replace(/\s{2,}/g, " ")
+      .replace(/^[\s,;:—–-]+/, "")
+      .replace(/^[.!?]+\s+/, "")
+      .replace(/[\s,;:—–-]+$/, "")
+      .trim()
+      // A scrubbed adjunct can strand its auxiliary ("We have been
+      // family-owned since 2020." -> "We have been.") or leave a
+      // lone punctuation mark ("Established in 2020." -> ".").
+      // Neither publishes as a broken sentence.
+      .replace(/\s+(?:have been|has been|had been|have|has|had)([.!?])$/i, "$1")
+      .replace(/^[.!?,;:]+$/, "")
+      .replace(/^(?:we|it|they|he|she|i)(?:\s+(?:is|are|was|were))?[.!?]?$/i, "");
+    return cleaned ? cleaned + trailingSpace : "";
+  });
   if (!scrubbedAny) return text;
-  const cleaned = out
-    .replace(/\(\s*\)|\[\s*\]/g, "")
-    .replace(/\s+([,.;:!?])/g, "$1")
-    .replace(/([,;:])\s*([.;:!?])/g, "$2")
-    .replace(/([,;:])\s*([,;:])/g, "$1")
-    .replace(/\s{2,}/g, " ")
-    .replace(/^[\s,;:—–-]+/, "")
-    .replace(/^[.!?]+\s+/, "")
-    .replace(/[\s,;:—–-]+$/, "")
-    .trim()
-    // A scrubbed adjunct can strand its auxiliary ("We have been
-    // family-owned since 2020." -> "We have been.") or leave a
-    // lone punctuation mark ("Established in 2020." -> ".").
-    // Neither publishes as a broken sentence (Greptile, PR #1408).
-    .replace(/\s+(?:have been|has been|had been|have|has|had)([.!?])$/i, "$1")
-    .replace(/^[.!?,;:]+$/, "")
-    .replace(/^(?:we|it|they|he|she|i)(?:\s+(?:is|are|was|were))?[.!?]?$/i, "");
+  const cleaned = cleanedChunks.join("").replace(/\s{2,}/g, " ").trim();
   // "Since 2020, we groom dogs" loses its capitalized opener with
   // the adjunct; restore sentence case when the original had it.
   if (/^[A-Z]/.test(text.trim()) && /^[a-z]/.test(cleaned)) {
